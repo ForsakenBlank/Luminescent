@@ -33,6 +33,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("automation: the engine, an event trigger, the hotkeys", automation),
     ("performance sampler, and a threshold trigger reading it", perf_sampler),
     ("system modules: Performance window, HUD, System Monitor and their pages", system_modules),
+    ("the Boost page and the root helper", boost_and_helper),
 ];
 
 pub fn run(app: &mut App) -> u8 {
@@ -701,5 +702,49 @@ fn system_modules(app: &mut App) -> Result<(), String> {
     (0..12).for_each(|_| {
         painted(app);
     });
+    Ok(())
+}
+
+/// The Boost page reads this computer's settings and draws, and the root helper sits next to the app and refuses
+/// a write that is not on its list (it is run directly here, without pkexec). Game mode is left alone: on a real
+/// desktop it would change the power mode and the effects.
+fn boost_and_helper(app: &mut App) -> Result<(), String> {
+    let ctx = headless_context();
+    let painted = |app: &mut App| -> usize {
+        let output = lum_ui::headless_pass(&ctx, input(&[]), |ui| app.show_modules(ui.ctx()));
+        ctx.tessellate(output.shapes, output.pixels_per_point).len()
+    };
+    let before = (0..3).map(|_| painted(app)).last().unwrap_or(0);
+    let answer = app.run_action("performance:boost");
+    if answer != "ok" {
+        return Err(format!("performance:boost: {answer}"));
+    }
+    let after = (0..20)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            painted(app)
+        })
+        .last()
+        .unwrap_or(0);
+    if after <= before {
+        return Err(format!("the Boost page drew nothing ({before} meshes before, {after} after)"));
+    }
+    app.run_action("performance:toggle");
+    (0..6).for_each(|_| {
+        painted(app);
+    });
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let helper = me.with_file_name(format!("luminescent-helper{}", std::env::consts::EXE_SUFFIX));
+    if !helper.is_file() {
+        return Err(format!("{} is missing", helper.display()));
+    }
+    let out = std::process::Command::new(&helper)
+        .args(["sysfs", "/etc/hostname", "x"])
+        .output()
+        .map_err(|e| format!("the helper did not start: {e}"))?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() != Some(2) || !said.starts_with("refused") {
+        return Err(format!("the helper took a write that is not on its list ({:?}, {said:?})", out.status));
+    }
     Ok(())
 }

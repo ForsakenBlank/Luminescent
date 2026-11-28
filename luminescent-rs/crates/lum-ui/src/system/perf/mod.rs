@@ -2,14 +2,22 @@
 //! memory, GPU and VRAM, and the settings that make it faster; plus the gaming HUD. The numbers come from
 //! `lum_perf::Perf`, which measures only while this module (or something else) asks for them.
 
+pub mod alerts;
 pub mod apps;
+pub mod boost;
 pub mod data;
+pub mod game;
 pub mod hud;
 pub mod options;
 pub mod overview;
+mod pages;
 pub mod processes;
+pub mod startup;
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use egui::{Align, Layout, Rect, Ui, UiBuilder, pos2, vec2};
 use lum_core::actions::Action;
@@ -17,6 +25,10 @@ use lum_core::module::{Module, ModuleCx, StartError};
 use lum_core::pyjson::{self, Style};
 use lum_core::store::Writer;
 use lum_perf::format::bytes;
+use lum_perf::root::Write;
+use lum_perf::startup::StartupApp;
+use lum_perf::tweaks::{Tweak, Val};
+use lum_perf::watch::{Alerts, Rules};
 use lum_perf::{Perf, Priority, Sample, Want};
 use serde_json::{Value, json};
 
@@ -48,12 +60,34 @@ enum Cmd {
     Toggle,
     Open(&'static str),
     ToggleHud,
+    ToggleGame,
+    /// What the worker threads found or did.
+    Tweaks(Vec<Tweak>),
+    TweakDone {
+        key: String,
+        label: String,
+        result: Result<(), String>,
+        now: Option<Val>,
+    },
+    Size(PathBuf, u64),
+    Startup(Vec<StartupApp>),
+    StartupFailed(String, String),
+    GameStarted {
+        saved: Value,
+        closed: Vec<String>,
+        quiet: bool,
+        why: String,
+    },
+    Notify(&'static str, String),
 }
 
 #[derive(Debug)]
 enum Ask {
     Reset,
     End { pids: Vec<u32>, force: bool },
+    EndAsRoot { pids: Vec<u32>, force: bool },
+    Empty { name: &'static str, path: PathBuf },
+    TypeName(&'static str),
 }
 
 /// One place the pages are drawn: the floating window or the overlay's page. Each keeps its own page and
@@ -63,6 +97,8 @@ struct View {
     page: &'static str,
     overview: overview::State,
     processes: processes::State,
+    game: game::State,
+    alerts: alerts::State,
 }
 
 impl View {
@@ -71,6 +107,8 @@ impl View {
             page: "overview",
             overview: overview::State::default(),
             processes: processes::State::default(),
+            game: game::State::default(),
+            alerts: alerts::State::default(),
         }
     }
 
@@ -102,6 +140,19 @@ pub struct PerformanceModule {
     hud_on: bool,
     wanted: Option<Want>,
     dialog: Option<(DialogWindow, Ask)>,
+    boost: boost::State,
+    boost_asked: bool,
+    startup: startup::State,
+    startup_asked: bool,
+    alerts: Alerts,
+    rules: Rules,
+    game_on: bool,
+    /// Game mode started by itself because a game from the list runs.
+    game_auto: bool,
+    /// Processes Game mode lowered, with the priority each had.
+    lowered: HashMap<u32, Option<Priority>>,
+    /// "+ Running app" asked for the list of processes until then.
+    procs_until: Option<Instant>,
 }
 
 impl std::fmt::Debug for PerformanceModule {
@@ -133,7 +184,21 @@ impl PerformanceModule {
             hud_on: false,
             wanted: None,
             dialog: None,
+            boost: boost::State::default(),
+            boost_asked: false,
+            startup: startup::State::default(),
+            startup_asked: false,
+            alerts: Alerts::default(),
+            rules: Rules::default(),
+            game_on: false,
+            game_auto: false,
+            lowered: HashMap::new(),
+            procs_until: None,
         }
+    }
+
+    pub fn game_on(&self) -> bool {
+        self.game_on
     }
 
     /// The newest sample, for tests and the dashboard.
@@ -162,7 +227,24 @@ impl PerformanceModule {
     }
 
     fn notify(&self, text: impl Into<String>) {
-        self.services.send(Request::Notify { title: "Performance".into(), text: text.into(), ms: 4000 });
+        self.notify_as("Performance", text);
+    }
+
+    fn notify_as(&self, title: &str, text: impl Into<String>) {
+        self.services.send(Request::Notify { title: title.into(), text: text.into(), ms: 4000 });
+    }
+
+    /// Runs `job` on a thread of its own; what it gives back comes in through the inbox.
+    fn work(&self, name: &str, job: impl FnOnce() -> Option<Cmd> + Send + 'static) {
+        let inbox = self.inbox.clone();
+        let started = std::thread::Builder::new().name(format!("perf-{name}")).spawn(move || {
+            if let Some(cmd) = job() {
+                inbox.push(cmd);
+            }
+        });
+        if let Err(e) = started {
+            tracing::warn!("could not start a thread for {name}: {e}");
+        }
     }
 
     fn open_panel(&mut self) {
@@ -192,7 +274,174 @@ impl PerformanceModule {
                     self.panel_view.page = page;
                 }
                 Cmd::ToggleHud => self.hud_on = !self.hud_on,
+                Cmd::ToggleGame => self.set_game(!self.game_on, false, String::new()),
+                Cmd::Tweaks(list) => self.boost.tweaks = Some(list),
+                Cmd::TweakDone { key, label, result, now } => match result {
+                    Ok(()) => self.notify_as("Boost", format!("{label}: done.")),
+                    Err(e) => {
+                        self.notify_as("Boost", format!("{label}: {e}"));
+                        self.boost.put(&key, now);
+                    }
+                },
+                Cmd::Size(path, size) => {
+                    if let Some(place) = self.boost.places.iter_mut().find(|p| p.1 == path) {
+                        place.2 = Some(size);
+                    }
+                }
+                Cmd::Startup(apps) => self.startup.apps = Some(apps),
+                Cmd::StartupFailed(name, e) => {
+                    self.notify_as("Startup apps", format!("{name}: {e}"));
+                    self.load_startup();
+                }
+                Cmd::GameStarted { saved, closed, quiet, why } => {
+                    self.game_started(saved, closed, quiet, &why)
+                }
+                Cmd::Notify(title, text) => self.notify_as(title, text),
             }
+        }
+    }
+
+    fn load_boost(&mut self) {
+        self.boost_asked = true;
+        self.boost.tweaks = None;
+        self.work("boost", || Some(Cmd::Tweaks(lum_perf::tweaks::read_all())));
+        self.boost.places = lum_perf::clean::temp_places().into_iter().map(|(n, p)| (n, p, None)).collect();
+        for (_, path, _) in &self.boost.places {
+            let path = path.clone();
+            self.work("size", move || {
+                let size = lum_perf::clean::folder_size(&path);
+                Some(Cmd::Size(path, size))
+            });
+        }
+    }
+
+    fn load_startup(&mut self) {
+        self.startup_asked = true;
+        self.startup.apps = None;
+        self.work("startup", || Some(Cmd::Startup(lum_perf::startup::list())));
+    }
+
+    /// Alerts, rules and Game mode look at every new sample, whatever is on screen.
+    fn watch(&mut self, s: &Sample) {
+        let per_core = self.data["cpu_mode"] == "core";
+        for alert in self.alerts.check(s, &self.data["alerts"], per_core, Instant::now()) {
+            self.services.send(Request::Toast { title: alert.title, text: alert.text, ms: 8000 });
+        }
+        let Some(procs) = &s.procs else { return };
+        for rule in self.rules.due(procs, &self.data["rules"]) {
+            if let Some(level) = rule.priority
+                && let Err(e) = lum_perf::actions::set_priority(rule.pid, level)
+            {
+                tracing::info!("rule {}: priority of {}: {e}", rule.rule, rule.pid);
+            }
+            if !rule.cores.is_empty()
+                && let Err(e) = lum_perf::actions::set_affinity(rule.pid, &rule.cores)
+            {
+                tracing::info!("rule {}: cores of {}: {e}", rule.rule, rule.pid);
+            }
+        }
+        let auto = lum_perf::watch::names(&self.data["game"]["auto"]);
+        if !auto.is_empty() {
+            let running = lum_perf::watch::running_game(procs, &auto).map(|p| p.name().to_owned());
+            match running {
+                Some(name) if !self.game_on => {
+                    self.set_game(true, false, name);
+                    self.game_auto = true;
+                }
+                None if self.game_on && self.game_auto => self.set_game(false, false, String::new()),
+                _ => {}
+            }
+        }
+        if self.game_on {
+            let lower = lum_perf::watch::names(&self.data["game"]["lower"]);
+            for (pid, was) in lum_perf::watch::to_lower(procs, &lower, &self.lowered) {
+                self.lowered.insert(pid, was);
+                let _ = lum_perf::actions::set_priority(pid, Priority::Low);
+            }
+        }
+    }
+
+    /// Game mode on or off. Turning it on changes things on a worker thread; what it changed comes back as
+    /// `Cmd::GameStarted` and is kept in `game_saved` until it is put back.
+    fn set_game(&mut self, on: bool, quiet: bool, why: String) {
+        if on == self.game_on {
+            return;
+        }
+        self.game_on = on;
+        self.game_auto = false;
+        let hud = self.data["game"]["hud"].as_bool().unwrap_or(false);
+        if on {
+            let choices = lum_perf::game::Choices::from_json(&self.data["game"]);
+            self.work("game", move || {
+                let (saved, closed) = lum_perf::game::start(&choices);
+                Some(Cmd::GameStarted { saved, closed, quiet, why })
+            });
+            if hud {
+                self.hud_on = true;
+            }
+            return;
+        }
+        let saved = std::mem::take(&mut self.data["game_saved"]);
+        self.save();
+        self.work("game-off", move || {
+            lum_perf::game::restore(&saved);
+            None
+        });
+        self.put_back_priorities();
+        if hud {
+            self.hud_on = false;
+        }
+        if !quiet {
+            self.notify_as("Game mode off", "Everything is back as it was.");
+        }
+    }
+
+    fn put_back_priorities(&mut self) {
+        for (pid, was) in std::mem::take(&mut self.lowered) {
+            if let Some(was) = was {
+                let _ = lum_perf::actions::set_priority(pid, was);
+            }
+        }
+    }
+
+    fn game_started(&mut self, saved: Value, closed: Vec<String>, quiet: bool, why: &str) {
+        if !self.game_on {
+            // stopped again before the changes were made: put them straight back
+            self.work("game-off", move || {
+                lum_perf::game::restore(&saved);
+                None
+            });
+            return;
+        }
+        self.data["game_saved"] = saved;
+        self.save();
+        if !quiet {
+            let mut text = "Fastest settings on".to_owned();
+            if !why.is_empty() {
+                text.push_str(&format!(" for {why}"));
+            }
+            text.push('.');
+            if !closed.is_empty() {
+                text.push_str(&format!(" Closed {}.", closed.join(", ")));
+            }
+            self.notify_as("Game mode on", text);
+        }
+    }
+
+    fn add_name(&mut self, list: &'static str, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let names = &mut self.data["game"][list];
+        if !names.is_array() {
+            *names = json!([]);
+        }
+        if let Some(names) = names.as_array_mut()
+            && !names.iter().any(|n| n.as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        {
+            names.push(json!(name));
+            self.save();
         }
     }
 
@@ -205,8 +454,21 @@ impl PerformanceModule {
         self.seq = seq;
         if let Some(s) = self.perf.latest() {
             self.history.record(&s);
+            self.watch(&s);
             self.last = Some(s);
         }
+    }
+
+    /// (measure in the background, with processes) for alerts, rules and Game mode, as Python's
+    /// `_background_needs`.
+    fn background_needs(&self) -> (bool, bool) {
+        let a = &self.data["alerts"];
+        let alerts = a["on"].as_bool().unwrap_or(false);
+        let rules = self.data["rules"].as_array().is_some_and(|r| !r.is_empty());
+        let has = |k: &str| self.data["game"][k].as_array().is_some_and(|l| !l.is_empty());
+        let auto = has("auto");
+        let app_cpu = alerts && a["app_cpu"]["on"].as_bool().unwrap_or(false);
+        (alerts || rules || auto || self.game_on, rules || auto || app_cpu || (self.game_on && has("lower")))
     }
 
     /// Tells the sampler what is needed now: numbers while a page or the HUD is on screen.
@@ -216,8 +478,21 @@ impl PerformanceModule {
         let views = panel || page_shown;
         let procs = (panel && self.panel_view.wants_processes(&self.data))
             || (page_shown && self.page_view.wants_processes(&self.data));
-        let want = (self.running && (views || self.hud_on))
-            .then(|| Want::every(data::interval(&self.data)).with_procs(procs));
+        let (bg, bg_procs) = self.background_needs();
+        let asked = self.procs_until.is_some_and(|t| Instant::now() < t);
+        let interval = data::interval(&self.data);
+        let want = if !self.running {
+            None
+        } else if views || self.hud_on || asked {
+            Some(
+                Want::every(if asked { interval.min(1.0) } else { interval })
+                    .with_procs(procs || bg_procs || asked),
+            )
+        } else if bg {
+            Some(Want::every(interval.max(2.0)).with_procs(bg_procs))
+        } else {
+            None
+        };
         if want != self.wanted {
             self.wanted = want;
             let services = self.services.clone();
@@ -266,20 +541,37 @@ impl PerformanceModule {
                 self.dialog = Some((dialog_window(dialog), Ask::End { pids, force }));
             }
             P::Priority(targets, level) => {
+                let mut as_root = Vec::new();
                 for (pid, name) in targets {
-                    if let Err(e) = lum_perf::actions::set_priority(pid, level) {
-                        self.notify(format!("Priority of {name}: {e}"));
-                        break;
+                    match lum_perf::actions::set_priority(pid, level) {
+                        Ok(()) => {}
+                        // raising a priority, or changing another user's app, needs root on Linux
+                        Err(lum_perf::actions::ActionError::Denied) if cfg!(target_os = "linux") => {
+                            as_root.push(Write::Renice { pid, nice: level.nice() });
+                        }
+                        Err(e) => {
+                            self.notify(format!("Priority of {name}: {e}"));
+                            break;
+                        }
                     }
                 }
+                self.as_root(as_root, "Priority");
             }
             P::Cores(targets, cores) => {
+                let mut as_root = Vec::new();
                 for (pid, name) in targets {
-                    if let Err(e) = lum_perf::actions::set_affinity(pid, &cores) {
-                        self.notify(format!("Cores of {name}: {e}"));
-                        break;
+                    match lum_perf::actions::set_affinity(pid, &cores) {
+                        Ok(()) => {}
+                        Err(lum_perf::actions::ActionError::Denied) if cfg!(target_os = "linux") => {
+                            as_root.push(Write::Taskset { pid, cores: cores.clone() });
+                        }
+                        Err(e) => {
+                            self.notify(format!("Cores of {name}: {e}"));
+                            break;
+                        }
                     }
                 }
+                self.as_root(as_root, "Cores");
             }
             P::Rule(name, level) => self.add_rule(&name, level),
             P::Game(name, key) => {
@@ -329,28 +621,192 @@ impl PerformanceModule {
         self.notify(format!("{name} now always starts with {} priority (Alerts & rules).", level.label()));
     }
 
+    /// Makes these changes through the helper (one password prompt for all of them).
+    fn as_root(&self, writes: Vec<Write>, what: &'static str) {
+        if writes.is_empty() {
+            return;
+        }
+        self.work("root", move || {
+            let e = lum_perf::root::run(&writes).err()?;
+            Some(Cmd::Notify("Performance", format!("{what}: {e}")))
+        });
+    }
+
     fn end(&mut self, pids: &[u32], force: bool) {
-        let mut denied = 0;
+        let mut denied = Vec::new();
         for pid in pids {
             match lum_perf::actions::end_process(*pid, force) {
                 Ok(()) => {}
-                Err(lum_perf::actions::ActionError::Denied) => denied += 1,
+                Err(lum_perf::actions::ActionError::Denied) => denied.push(*pid),
                 Err(e) => {
                     self.notify(format!("Could not end {pid}: {e}"));
                     return;
                 }
             }
         }
-        if denied > 0 {
-            let text = if cfg!(windows) {
-                "Windows did not let Luminescent end that. Run it as administrator to end system processes."
-                    .to_owned()
+        if denied.is_empty() {
+            return;
+        }
+        if cfg!(windows) {
+            self.notify(
+                "Windows did not let Luminescent end that. Run it as administrator to end system processes.",
+            );
+            return;
+        }
+        let text = format!(
+            "{} of them belong to the system or another user. End them as administrator (asks for your password)?",
+            denied.len()
+        );
+        let dialog = AskDialog::confirm(
+            dialog_id("perf-end-root"),
+            "End task",
+            &text,
+            "End as administrator",
+            "Cancel",
+            true,
+        );
+        self.dialog = Some((dialog_window(dialog), Ask::EndAsRoot { pids: denied, force }));
+    }
+
+    fn end_as_root(&self, pids: Vec<u32>, force: bool) {
+        self.work("end", move || {
+            let first = *pids.first()?;
+            let writes: Vec<Write> = pids.into_iter().map(|pid| Write::Kill { pid, force }).collect();
+            let e = lum_perf::root::run(&writes).err()?;
+            Some(Cmd::Notify("Performance", format!("Could not end {first}: {e}")))
+        });
+    }
+
+    fn handle_boost(&mut self, act: boost::Act) {
+        match act {
+            boost::Act::Set { key, label, value } => self.work("tweak", move || {
+                let result = lum_perf::tweaks::set(&key, &value);
+                // show what it really is again when it did not work
+                let now = if result.is_err() { lum_perf::tweaks::read(&key) } else { Some(value) };
+                Some(Cmd::TweakDone { key, label, result, now })
+            }),
+            boost::Act::FreeMemory => self.work("drop-caches", || {
+                let text = match lum_perf::clean::drop_caches() {
+                    Ok(()) => "Cached memory freed.".to_owned(),
+                    Err(e) => e,
+                };
+                Some(Cmd::Notify("Boost", text))
+            }),
+            boost::Act::Empty { name, path } => {
+                let text =
+                    format!("Delete everything in {}? Files that are in use are skipped.", path.display());
+                let dialog =
+                    AskDialog::confirm(dialog_id("perf-empty"), name, &text, "Empty", "Cancel", true);
+                self.dialog = Some((dialog_window(dialog), Ask::Empty { name, path }));
+            }
+            boost::Act::AddUltimate => {
+                let inbox = self.inbox.clone();
+                self.work("ultimate", move || {
+                    let text = match lum_perf::tweaks::add_ultimate_plan() {
+                        Ok(()) => {
+                            inbox.push(Cmd::Tweaks(lum_perf::tweaks::read_all()));
+                            "Added. Pick it in Power plan above.".to_owned()
+                        }
+                        Err(e) => e,
+                    };
+                    Some(Cmd::Notify("Boost", text))
+                });
+            }
+        }
+    }
+
+    fn empty(&self, name: &'static str, path: PathBuf) {
+        self.work("empty", move || {
+            let (freed, skipped) = lum_perf::clean::empty_folder(&path);
+            let mut text = format!("{name}: freed {}", bytes(freed));
+            if skipped > 0 {
+                text.push_str(&format!(", {skipped} files in use were left."));
             } else {
-                format!(
-                    "{denied} of them belong to the system or another user, so Luminescent may not end them."
-                )
-            };
-            self.notify(text);
+                text.push('.');
+            }
+            Some(Cmd::Notify("Boost", text))
+        });
+        let path_again = self.boost.places.iter().find(|p| p.0 == name).map(|p| p.1.clone());
+        if let Some(path) = path_again {
+            self.work("size", move || {
+                // after the emptying above has had its go
+                std::thread::sleep(Duration::from_millis(500));
+                let size = lum_perf::clean::folder_size(&path);
+                Some(Cmd::Size(path, size))
+            });
+        }
+    }
+
+    fn handle_game(&mut self, act: game::Act) {
+        match act {
+            game::Act::Toggle => self.set_game(!self.game_on, false, String::new()),
+            game::Act::Choice(key, on) => {
+                self.data["game"][key] = json!(on);
+                self.save();
+            }
+            game::Act::Add(list, name) => self.add_name(list, &name),
+            game::Act::Remove(list, name) => {
+                if let Some(names) = self.data["game"][list].as_array_mut() {
+                    names.retain(|n| n.as_str() != Some(name.as_str()));
+                    self.save();
+                }
+            }
+            game::Act::NeedApps => {
+                self.notify_as(
+                    "Game mode",
+                    "The list of running apps is still being read; try again in a second.",
+                );
+                self.procs_until = Some(Instant::now() + Duration::from_secs(10));
+            }
+            game::Act::Type(list) => {
+                let dialog = AskDialog::ask_text(
+                    dialog_id("perf-game-name"),
+                    "Add an app",
+                    "Its name or program (e.g. steam, cs2, minecraft):",
+                    "",
+                );
+                self.dialog = Some((dialog_window(dialog), Ask::TypeName(list)));
+            }
+        }
+    }
+
+    fn handle_alerts(&mut self, act: alerts::Act) {
+        match act {
+            alerts::Act::Master(on) => self.data["alerts"]["on"] = json!(on),
+            alerts::Act::Set(key, field, value) => self.data["alerts"][key][field] = value,
+            alerts::Act::Rule(i, field, value) => {
+                if let Some(rule) = self.data["rules"].get_mut(i) {
+                    rule[field] = value;
+                    // apply them again with the new settings
+                    self.rules.forget();
+                }
+            }
+            alerts::Act::RemoveRule(i) => {
+                if let Some(rules) = self.data["rules"].as_array_mut()
+                    && i < rules.len()
+                {
+                    rules.remove(i);
+                }
+            }
+            alerts::Act::AddRule => {
+                if !self.data["rules"].is_array() {
+                    self.data["rules"] = json!([]);
+                }
+                if let Some(rules) = self.data["rules"].as_array_mut() {
+                    rules.push(json!({"match": "", "priority": "below", "cores": []}));
+                }
+            }
+        }
+        self.save();
+    }
+
+    fn handle_startup(&mut self, act: startup::Act) {
+        match act {
+            startup::Act::Refresh => self.load_startup(),
+            startup::Act::Toggle(app, on) => self.work("startup-set", move || {
+                let e = lum_perf::startup::set(&app, on).err()?;
+                Some(Cmd::StartupFailed(app.name, e))
+            }),
         }
     }
 
@@ -360,7 +816,8 @@ impl PerformanceModule {
         if outcome == Outcome::Open {
             return;
         }
-        let Some((_, ask)) = self.dialog.take() else { return };
+        let Some((window, ask)) = self.dialog.take() else { return };
+        let typed = window.dialog.text().to_owned();
         if let Outcome::Accepted(_) = outcome {
             match ask {
                 Ask::Reset => {
@@ -368,6 +825,9 @@ impl PerformanceModule {
                     self.save();
                 }
                 Ask::End { pids, force } => self.end(&pids, force),
+                Ask::EndAsRoot { pids, force } => self.end_as_root(pids, force),
+                Ask::Empty { name, path } => self.empty(name, path),
+                Ask::TypeName(list) => self.add_name(list, &typed),
             }
         }
     }
@@ -452,21 +912,53 @@ impl PerformanceModule {
                     self.hud_act(a);
                 }
             }
-            other => {
-                let title = PAGES
-                    .iter()
-                    .find(|p| p.0 == other)
-                    .and_then(|p| p.1.split_once("  "))
-                    .map_or(other, |(_, t)| t);
-                let ui = ui.new_child(UiBuilder::new().max_rect(content));
-                let galley = ui.painter().layout(
-                    format!("{title} is not in this build yet."),
-                    tokens.font(12.0, crate::fonts::Weight::Regular, false),
-                    tokens.p.text_muted,
-                    content.width() - 48.0,
-                );
-                ui.painter().galley(content.center() - galley.size() / 2.0, galley, tokens.p.text_muted);
+            "boost" => {
+                if !self.boost_asked {
+                    self.load_boost();
+                }
+                for a in boost::page(ui, content, &mut self.boost) {
+                    self.handle_boost(a);
+                }
             }
+            "game" => {
+                let apps = self.last.as_ref().is_some_and(|s| s.procs.is_some()).then(|| self.apps());
+                let status = game::Status { on: self.game_on, auto: self.game_auto };
+                let view = if embedded { &mut self.page_view } else { &mut self.panel_view };
+                let acts = game::page(
+                    ui,
+                    content,
+                    &self.data["game"],
+                    status,
+                    apps.as_deref(),
+                    &mut view.game,
+                    &mut self.icons,
+                    tokens,
+                );
+                for a in acts {
+                    self.handle_game(a);
+                }
+            }
+            "alerts" => {
+                let cores = self.last.as_ref().map_or(0, |s| s.cpu.logical);
+                let cores = if cores > 0 {
+                    cores
+                } else {
+                    std::thread::available_parallelism().map_or(1, usize::from)
+                };
+                let view = if embedded { &mut self.page_view } else { &mut self.panel_view };
+                for a in alerts::page(ui, content, &self.data, cores, &mut view.alerts) {
+                    self.handle_alerts(a);
+                }
+            }
+            "startup" => {
+                if !self.startup_asked {
+                    self.load_startup();
+                }
+                for a in startup::page(ui, content, &mut self.startup, &mut self.icons, tokens) {
+                    self.handle_startup(a);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -525,6 +1017,16 @@ impl Module for PerformanceModule {
         self.data = data::load(&self.path());
         self.panel.opacity = cx.settings.get_f64("performance.bg_opacity").unwrap_or(0.95) as f32;
         self.running = true;
+        if !self.data["game_saved"].is_null() {
+            // it stopped while Game mode was on: put things back
+            let saved = std::mem::take(&mut self.data["game_saved"]);
+            self.save();
+            self.work("game-restore", move || {
+                std::thread::sleep(Duration::from_secs(3));
+                lum_perf::game::restore(&saved);
+                None
+            });
+        }
         if cx.shows_on_start("performance") {
             self.open_panel();
         }
@@ -532,6 +1034,15 @@ impl Module for PerformanceModule {
     }
 
     fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
+        if self.game_on {
+            // put things back now rather than on a thread that may not get to finish
+            self.game_on = false;
+            self.game_auto = false;
+            let saved = std::mem::take(&mut self.data["game_saved"]);
+            self.save();
+            lum_perf::game::restore(&saved);
+            self.put_back_priorities();
+        }
         self.writer.flush();
         self.panel.close();
         self.hud_on = false;
@@ -540,6 +1051,10 @@ impl Module for PerformanceModule {
         self.perf.want("performance", None, None);
         self.icons.clear();
         self.dialog = None;
+        self.boost_asked = false;
+        self.startup_asked = false;
+        self.alerts = Alerts::default();
+        self.rules = Rules::default();
     }
 
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
@@ -551,6 +1066,7 @@ impl Module for PerformanceModule {
         vec![
             self.inbox.action("toggle", "Performance (CPU, GPU, VRAM, processes, boost)", || Cmd::Toggle),
             self.inbox.action("processes", "Performance: processes", || Cmd::Open("processes")),
+            self.inbox.action("game", "Game mode on / off", || Cmd::ToggleGame),
             self.inbox.action("hud", "Gaming HUD on / off", || Cmd::ToggleHud),
             self.inbox.action("boost", "Performance: boost settings", || Cmd::Open("boost")),
         ]
@@ -561,6 +1077,7 @@ impl UiModule for PerformanceModule {
     fn binds(&self) -> Vec<Bind> {
         vec![
             Bind { setting: "hotkey", id: "toggle", label: "performance" },
+            Bind { setting: "game_hotkey", id: "game", label: "game mode" },
             Bind { setting: "hud_hotkey", id: "hud", label: "gaming HUD" },
         ]
     }
@@ -568,6 +1085,7 @@ impl UiModule for PerformanceModule {
     fn bind_pressed(&mut self, id: &str) {
         match id {
             "toggle" => self.inbox.push(Cmd::Toggle),
+            "game" => self.inbox.push(Cmd::ToggleGame),
             "hud" => self.inbox.push(Cmd::ToggleHud),
             _ => {}
         }
@@ -582,7 +1100,11 @@ impl UiModule for PerformanceModule {
     }
 
     fn tray_actions(&self) -> Vec<(String, String)> {
-        vec![("toggle".into(), "Performance".into()), ("hud".into(), "Gaming HUD".into())]
+        vec![
+            ("toggle".into(), "Performance".into()),
+            ("game".into(), "Game mode on / off".into()),
+            ("hud".into(), "Gaming HUD".into()),
+        ]
     }
 
     fn show(&mut self, cx: &mut UiCx<'_>) {
@@ -592,6 +1114,13 @@ impl UiModule for PerformanceModule {
         }
         self.take_sample();
         self.refresh_wants(cx.ctx.cumulative_pass_nr());
+        let now = Instant::now();
+        for act in self.boost.settled(now) {
+            self.handle_boost(act);
+        }
+        if let Some(wait) = self.boost.next_settle(now) {
+            cx.ctx.request_repaint_after(wait);
+        }
         self.show_dialog(cx.ctx);
         if self.panel.is_open() {
             let tokens = cx.tokens.clone();

@@ -1,0 +1,13 @@
+[package]
+name = "lum-helper"
+description = "The allow-list for the small program pkexec runs for Luminescent's root changes (luminescent-helper)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

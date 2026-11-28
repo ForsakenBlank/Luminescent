@@ -81,6 +81,17 @@ impl Hypr {
         self.request(&format!("repl return {expr}")).ok().map(|r| r.trim().to_owned())
     }
 
+    /// A config option's value (`decoration:blur:enabled`), `None` when it can not be read.
+    pub fn option(&self, path: &str) -> Option<Value> {
+        let reply: Value = serde_json::from_str(&self.request(&format!("j/getoption {path}")).ok()?).ok()?;
+        lua::option_value(&reply)
+    }
+
+    /// Changes a config option until the next reload.
+    pub fn set_option(&self, path: &str, value: &Value) -> Result<(), String> {
+        self.lua(&lua::set_option(path, value))
+    }
+
     /// A JSON query (`clients`, `monitors`, `binds`, `cursorpos`, `activewindow`).
     pub fn query(&self, name: &str) -> Option<Value> {
         let reply = self.request(&format!("j/{name}")).ok()?;

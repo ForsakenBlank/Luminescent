@@ -160,6 +160,7 @@ fn sample(i: usize) -> Sample {
 }
 
 struct State {
+    services: Services,
     perf_module: PerformanceModule,
     sysmon: SysmonModule,
     perf: Perf,
@@ -187,7 +188,7 @@ fn make(dir: &Path, light: bool, performance_json: Option<&str>) -> State {
         ModuleCx { settings: &mut settings, events: &events, notifier: &LogNotifier, safe_mode: false };
     perf_module.start(&mut cx).unwrap();
     sysmon.start(&mut cx).unwrap();
-    State { perf_module, sysmon, perf, settings, light, ready: false, page: None }
+    State { services, perf_module, sysmon, perf, settings, light, ready: false, page: None }
 }
 
 fn harness(state: State, size: [f32; 2], render: bool) -> Harness<'static, State> {
@@ -425,7 +426,7 @@ fn every_character_the_pages_draw_is_in_the_fonts() {
     for (_, label) in lum_ui::system::perf::PAGES {
         text.push_str(label);
     }
-    text.push_str("⚙ ◀ ▶ ✕ ⋯ ▾ ▴ ↓ ↑ ° · … – ⚠ ◆ ▸ ▦ ☰ ⚡ 🎮 🔔");
+    text.push_str("⚙ ◀ ▶ ✕ ⋯ ▾ ▴ ↓ ↑ ° · … – ⚠ ◆ ▸ ▦ ☰ ⚡ 🎮 🔔 ▤ ✦ ✧ →");
     for mono in [false, true] {
         let font = tokens.font(12.0, lum_ui::fonts::Weight::Regular, mono);
         let missing: String = text
@@ -434,4 +435,176 @@ fn every_character_the_pages_draw_is_in_the_fonts() {
             .collect();
         assert!(missing.is_empty(), "missing in the {} font: {missing}", if mono { "mono" } else { "text" });
     }
+}
+
+/// Steps until `done` says so; worker threads get a generous while.
+fn wait_for(h: &mut Harness<'_, State>, what: &str, done: impl Fn(&State) -> bool) {
+    let started = std::time::Instant::now();
+    while !done(h.state()) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "waited too long for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.step();
+    }
+}
+
+#[test]
+fn boost_game_alerts_and_startup_draw() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, None);
+    state.page = Some("performance");
+    let mut h = harness(state, [1200.0, 760.0], false);
+    h.step();
+    feed(&mut h, 2);
+    click_label(&mut h, "⚡  Boost");
+    assert!(h.query_by_label("✧  CLEAN UP").is_some());
+    click_label(&mut h, "🎮  Game mode");
+    assert!(h.query_by_label("Start Game mode").is_some());
+    assert!(h.query_by_label("Lower the priority of these").is_some());
+    click_label(&mut h, "🔔  Alerts & rules");
+    assert!(h.query_by_label("Watch in the background (also when this window is closed)").is_some());
+    click_label(&mut h, "+ Add a rule");
+    assert_eq!(
+        h.state().perf_module.data()["rules"],
+        serde_json::json!([{"match": "", "priority": "below", "cores": []}])
+    );
+    click_label(&mut h, "▸  Startup apps");
+    assert!(h.query_by_label("Refresh").is_some());
+}
+
+#[test]
+fn game_mode_keeps_what_it_changed_and_puts_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let game = r#"{"game": {"power": false, "effects": false, "dnd": false, "hud": true, "free_memory": false,
+                   "lower": [], "close": [], "auto": []}}"#;
+    let state = make(dir.path(), false, Some(game));
+    let mut h = harness(state, [1200.0, 800.0], false);
+    h.step();
+    h.state_mut().perf_module.bind_pressed("game");
+    wait_for(&mut h, "Game mode to start", |s| s.perf_module.data()["game_saved"].is_object());
+    assert!(h.state().perf_module.game_on());
+    assert!(h.state().perf_module.hud_on(), "the HUD comes with it");
+    assert!(h.state().perf.wanted().is_some(), "Game mode measures in the background");
+    h.state_mut().perf_module.bind_pressed("game");
+    h.step();
+    h.step();
+    assert!(!h.state().perf_module.game_on());
+    assert!(!h.state().perf_module.hud_on());
+    assert!(h.state().perf_module.data()["game_saved"].is_null());
+    let requests = h.state().services.take();
+    assert!(
+        requests
+            .iter()
+            .any(|r| matches!(r, lum_ui::Request::Notify { title, .. } if title == "Game mode on"))
+    );
+    assert!(requests.iter().any(
+        |r| matches!(r, lum_ui::Request::Notify { text, .. } if text == "Everything is back as it was.")
+    ));
+}
+
+#[test]
+fn what_game_mode_changed_is_put_back_after_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = r#"{"game_saved": {"power": null, "hypr": {}, "win": {}, "dnd": false}, "custom": 1}"#;
+    let state = make(dir.path(), false, Some(saved));
+    assert!(state.perf_module.data()["game_saved"].is_null(), "taken out of the file straight away");
+    drop(state);
+    let text = std::fs::read_to_string(dir.path().join("data/performance.json")).unwrap_or_default();
+    if !text.is_empty() {
+        let back: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(back["game_saved"].is_null());
+        assert_eq!(back["custom"], 1, "unknown keys stay");
+    }
+}
+
+#[test]
+fn background_needs_like_python() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = make(dir.path(), false, Some(r#"{"alerts": {"on": true}}"#));
+    let mut h = harness(state, [800.0, 600.0], false);
+    h.step();
+    let w = h.state().perf.wanted().expect("alerts measure in the background");
+    assert_eq!(w.every.as_secs_f64(), 2.0, "at least every 2 s");
+    assert!(!w.procs);
+    let dir = tempfile::tempdir().unwrap();
+    let state =
+        make(dir.path(), false, Some(r#"{"rules": [{"match": "discord", "priority": "low", "cores": []}]}"#));
+    let mut h = harness(state, [800.0, 600.0], false);
+    h.step();
+    assert!(h.state().perf.wanted().is_some_and(|w| w.procs), "rules need the processes");
+}
+
+#[test]
+fn alerts_come_as_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = make(dir.path(), false, Some(r#"{"alerts": {"on": true}}"#));
+    let mut h = harness(state, [800.0, 600.0], false);
+    h.step();
+    let mut s = sample(0);
+    s.battery = Some(Battery { percent: 7.0, plugged: false, secs_left: None });
+    h.state().perf.publish(s);
+    h.step();
+    let requests = h.state().services.take();
+    assert!(
+        requests.iter().any(|r| matches!(r, lum_ui::Request::Toast { title, text, .. } if title == "Battery low" && text == "7 % left.")),
+        "{requests:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rules_and_automatic_game_mode_act_on_new_processes() {
+    let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let dir = tempfile::tempdir().unwrap();
+    let json = r#"{"rules": [{"match": "sleepy-test", "priority": "low", "cores": []}],
+                   "game": {"power": false, "effects": false, "dnd": false, "hud": false, "free_memory": false,
+                            "auto": ["gamey"], "lower": [], "close": []}}"#;
+    let state = make(dir.path(), false, Some(json));
+    let mut h = harness(state, [800.0, 600.0], false);
+    h.step();
+    let mut s = sample(0);
+    s.procs = Some(vec![
+        proc(pid, "sleepy-test", "/usr/bin/sleep", 0.0, 1, 0.0, 0),
+        proc(4_000_000, "gamey", "/games/gamey", 90.0, 900, 50.0, 2000),
+    ]);
+    h.state().perf.publish(s);
+    h.step();
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let nice: i32 = stat.rsplit(')').next().unwrap().split_whitespace().nth(16).unwrap().parse().unwrap();
+    assert_eq!(nice, 15, "the rule gave it Low priority");
+    assert!(h.state().perf_module.game_on(), "the game started Game mode");
+    let mut s = sample(1);
+    s.procs = Some(vec![proc(pid, "sleepy-test", "/usr/bin/sleep", 0.0, 1, 0.0, 0)]);
+    h.state().perf.publish(s);
+    h.step();
+    assert!(!h.state().perf_module.game_on(), "and it stops when the game closes");
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn game_mode_page_dark() {
+    let dir = tempfile::tempdir().unwrap();
+    let json = r#"{"game": {"auto": ["cs2", "minecraft"], "lower": ["firefox", "discord"], "close": []}}"#;
+    let mut state = make(dir.path(), false, Some(json));
+    state.page = Some("performance");
+    let mut h = harness(state, [1200.0, 900.0], true);
+    h.step();
+    feed(&mut h, 3);
+    click_label(&mut h, "🎮  Game mode");
+    photograph(&mut h, "perf_game_dark");
+}
+
+#[test]
+fn alerts_page_light() {
+    let dir = tempfile::tempdir().unwrap();
+    let json =
+        r#"{"alerts": {"on": true}, "rules": [{"match": "discord", "priority": "below", "cores": [0, 1]}]}"#;
+    let mut state = make(dir.path(), true, Some(json));
+    state.page = Some("performance");
+    let mut h = harness(state, [1200.0, 900.0], true);
+    h.step();
+    feed(&mut h, 3);
+    click_label(&mut h, "🔔  Alerts & rules");
+    photograph(&mut h, "perf_alerts_light");
 }

@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
+default-run = "luminescent"
 
 [features]
 # the second renderer, for the phase 2 spike's comparison
@@ -21,6 +22,7 @@ lum-automation.workspace = true
 lum-calc.workspace = true
 lum-core.workspace = true
 lum-perf.workspace = true
+lum-helper.workspace = true
 lum-platform.workspace = true
 lum-theme.workspace = true
 lum-ui.workspace = true

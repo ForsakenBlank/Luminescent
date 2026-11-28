@@ -8,13 +8,21 @@ publish = false
 
 [dependencies]
 lum-core.workspace = true
+lum-helper.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 # loads libnvidia-ml / nvml.dll at run time, so machines without an NVIDIA driver are fine
 nvml-wrapper = "0.13"
 
+[target.'cfg(unix)'.dependencies]
+lum-hypr.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+# power-profiles-daemon over D-Bus
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { workspace = true, features = ["rt"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
@@ -34,6 +42,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

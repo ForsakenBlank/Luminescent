@@ -1,11 +1,13 @@
 //! System sampling and tweaks: CPU (every core, clock, temperature), memory and swap, every GPU (NVML, the
 //! DRM files on Linux, PDH counters on Windows), disks, network, sensors, battery and every process, plus what
-//! can be done to a process. [`Perf`] runs the [`Sampler`] on a thread of its own only while something wants it.
+//! can be done to a process, the speed settings (Boost and Game mode), startup apps and the alerts and rules. [`Perf`] runs the [`Sampler`] on a thread of its own only while something wants it.
 
 pub mod actions;
+pub mod clean;
 #[cfg(target_os = "linux")]
 mod drm;
 pub mod format;
+pub mod game;
 #[cfg(target_os = "linux")]
 mod linux;
 pub mod names;
@@ -14,9 +16,14 @@ mod nvidia;
 mod other;
 #[cfg(any(windows, test))]
 mod pdh;
+pub mod power;
+pub mod root;
 pub mod sample;
 mod sampler;
 mod service;
+pub mod startup;
+pub mod tweaks;
+pub mod watch;
 #[cfg(windows)]
 mod windows;
 

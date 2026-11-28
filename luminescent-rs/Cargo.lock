@@ -2496,6 +2496,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lum-helper"
+version = "2.0.0-dev"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "lum-hypr"
 version = "2.0.0-dev"
 dependencies = [
@@ -2516,12 +2523,17 @@ version = "2.0.0-dev"
 dependencies = [
  "libc",
  "lum-core",
+ "lum-helper",
+ "lum-hypr",
  "nvml-wrapper",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "windows-sys 0.61.2",
  "winreg",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -2633,6 +2645,7 @@ dependencies = [
  "lum-automation",
  "lum-calc",
  "lum-core",
+ "lum-helper",
  "lum-perf",
  "lum-platform",
  "lum-theme",

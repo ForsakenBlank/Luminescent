@@ -62,6 +62,48 @@ pub fn lstr(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
 }
 
+/// A value as a Lua literal: booleans and numbers as they are, everything else as a string.
+pub fn literal(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::String(s) => lstr(s),
+        other => lstr(&other.to_string()),
+    }
+}
+
+/// `hl.config({ a = { b = { c = value } } })` for the option `a:b:c`.
+pub fn set_option(path: &str, value: &serde_json::Value) -> String {
+    let mut parts = path.split(':').rev();
+    let mut body = format!("{} = {}", parts.next().unwrap_or(path), literal(value));
+    for p in parts {
+        body = format!("{p} = {{ {body} }}");
+    }
+    format!("hl.config({{ {body} }})")
+}
+
+/// The value in a `j/getoption` reply: a bool, number or string (an empty one for `[[EMPTY]]`), the first
+/// number of a gaps option ("top right bottom left", shown as one number), or a custom value as text.
+pub fn option_value(reply: &serde_json::Value) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    for key in ["bool", "int", "float", "str"] {
+        let Some(v) = reply.get(key) else { continue };
+        return Some(match (key, v) {
+            ("str", Value::String(s)) if s == "[[EMPTY]]" => Value::String(String::new()),
+            ("float", Value::Number(n)) => {
+                let f = n.as_f64().unwrap_or(0.0);
+                serde_json::json!((f * 1000.0).round() / 1000.0)
+            }
+            _ => v.clone(),
+        });
+    }
+    if let Some(css) = reply.get("css") {
+        let text = css.as_str().map_or_else(|| css.to_string(), str::to_owned);
+        return text.split_whitespace().next()?.parse::<i64>().ok().map(Value::from);
+    }
+    reply.get("custom").cloned()
+}
+
 fn title_has(m: char) -> String {
     lstr(&format!("^.*{m}.*$"))
 }
@@ -302,6 +344,23 @@ mod tests {
 
     fn cases() -> Value {
         read_json("hypr_cases.json")
+    }
+
+    #[test]
+    fn options_as_python_reads_and_writes_them() {
+        use serde_json::json;
+        assert_eq!(
+            set_option("decoration:blur:enabled", &json!(false)),
+            "hl.config({ decoration = { blur = { enabled = false } } })"
+        );
+        assert_eq!(set_option("misc:vfr", &json!(1)), "hl.config({ misc = { vfr = 1 } })");
+        assert_eq!(option_value(&json!({"option": "x", "bool": true})), Some(json!(true)));
+        assert_eq!(option_value(&json!({"int": 2})), Some(json!(2)));
+        assert_eq!(option_value(&json!({"float": 0.123_456})), Some(json!(0.123)));
+        assert_eq!(option_value(&json!({"str": "[[EMPTY]]"})), Some(json!("")));
+        assert_eq!(option_value(&json!({"css": "5 10 5 10"})), Some(json!(5)));
+        assert_eq!(option_value(&json!({"custom": "abc"})), Some(json!("abc")));
+        assert_eq!(option_value(&json!({"error": "no such option"})), None);
     }
 
     fn python() -> Names {

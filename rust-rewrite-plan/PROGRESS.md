@@ -112,7 +112,7 @@ Overall: 78.5 %   [###############.....]   Current phase: Phase 11 at 75 % (Boos
 - [x] 25 %: sampler on Linux and Windows within budget
 - [x] 50 %: Performance Overview, Processes, HUD, System Monitor panel
 - [x] 75 %: Boost, Game mode, Alerts & rules, Startup apps, pkexec helper
-- [ ] 100 %: System Settings in full, workspace sets with mlua tests
+- [ ] 100 %: System Settings in full, workspace sets with mlua tests (the workspace sets' Lua and its mlua tests are done; System Settings is left)
 
 ### Phase 12: Audio + media
 - [ ] 25 %: capture on both systems, DSP with accuracy fixtures
@@ -178,7 +178,17 @@ deny` ok; `--smoke` OK; `--idle-check 20` OK (0.7 wake-ups a second, the sampler
 **Not tried on a real machine**: anything that writes (the helper under pkexec, power-profiles-daemon, Hyprland options,
 powercfg, the registry). The check is in "Waiting on the user".
 
-**Next: Phase 11, checkpoint 100 %** (System Settings in full, workspace sets with the Lua tests on mlua; read
+**Started on 100 %: workspace sets' engine** (`lum_hypr::workspaces`): `config` (Python's defaults, limits and the 1.9.0 names),
+`monitor_order`, `layout`, `lua_code` (Python's Lua copied as it is, with the same placeholders), `stray`, `anim_of`,
+`slide_parts`, `apply` / `turn_off` / `available` against a running Hyprland, and Caelestia's `bar.workspaces.shown` (other keys
+kept). `lum-hypr/tests/workspaces.rs` runs all ten of `tests/test_workspaces.py` (the same pretend Hyprland, the same scripts and
+answers) plus two more inside `mlua`'s vendored Lua 5.4: 12 passed, no `lua` program needed. With them the full suite is 785 passed (fmt, both
+clippy runs, `--smoke`, `--idle-check 20` at 0.7 wake-ups a second and `cargo deny` all OK). The container's disk allowance filled up
+twice from build output; deleting `target/x86_64-pc-windows-gnu` and `target/debug/incremental` frees it. Nothing calls `apply` yet: the System
+Settings module does that (at start, on Hyprland's `configreloaded`, and from its Workspaces page), so the user sees no change.
+
+**Next: Phase 11, checkpoint 100 %** (System Settings in full: the module, its window and overlay page, every page, the Workspaces
+page calling `lum_hypr::workspaces`; read
 `modules/syscontrol.py`, `core/syscontrol.py`, `core/workspaces.py`, `tests/test_workspaces.py` and `tests/test_system_1_8_3.py`
 first; reuse `lum_perf::power` for Power & sleep, `lum_perf::tweaks::Val` / `hypr_read` / `hypr_set` for the Hyprland options, the
 helper for any root write (add to its allow-list, with a test), and extend `lum_platform::control` for sound devices and the

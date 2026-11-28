@@ -1,0 +1,1182 @@
+//! System Settings: the computer's own settings in one panel, on Linux and Windows (`modules/syscontrol.py`).
+//!
+//!   * Displays: every monitor drawn where it is. Drag one to move it (it snaps against the others), pick its
+//!     resolution, refresh rate, scale, rotation, main screen and variable refresh, switch it off, show a big
+//!     number on each screen. Changes ask "keep these?" and go back by themselves after 15 seconds, in case a
+//!     screen goes black.
+//!   * Brightness (DDC/CI for monitors, the backlight for laptops) and night light.
+//!   * Mouse, touchpad, keyboard, windows & desktop (Hyprland), appearance, Explorer & taskbar (Windows), power &
+//!     sleep, date & time, network & system.
+//!   * Sound devices and volume, workspace sets on Hyprland, and what this computer is.
+//!
+//! The talking to the system is in `lum_perf::settings` and `lum_platform::sound`, always on worker threads.
+//! Hyprland forgets runtime changes when its config reloads, so with Keep my changes on, what you changed here
+//! goes back on after a reload and when Luminescent starts.
+
+pub mod displays;
+pub mod pages;
+pub mod workspaces;
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use egui::{Align, Layout, Rect, Ui, UiBuilder, pos2, vec2};
+use lum_core::actions::Action;
+use lum_core::module::{Module, ModuleCx, StartError};
+use lum_perf::settings::brightness::Screen;
+use lum_perf::settings::displays::Monitor;
+use lum_perf::settings::night::NightLight;
+use lum_perf::settings::{self as sys, Desk, GROUPS};
+use lum_perf::tweaks::{Tweak, Val};
+use lum_platform::desktop::DesktopEvent;
+use lum_platform::sound::Flow;
+use serde_json::{Value, json};
+
+use crate::dialog::{AskDialog, DialogWindow, Outcome};
+use crate::overlay::PageFrame;
+use crate::panel::{FloatingPanel, Geometry, centred_on};
+use crate::system::pages::{hint, scroll_page, side_button};
+use crate::system::rows::{Pending, slider_value};
+use crate::theme::Tokens;
+use crate::tools::{dialog_id, dialog_window};
+use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
+use displays::{Edit, Keep, MapState};
+use pages::Devices;
+
+const SIDEBAR: f32 = 200.0;
+
+/// The pages that are always there: key and label. ☀ and ♪ are Python's icons; its ⓘ is not in the fonts, so This computer has ℹ.
+const FIXED: &[(&str, &str)] =
+    &[("displays", "▭  Displays"), ("screen", "☀  Brightness & night"), ("sound", "♪  Sound")];
+const WORKSPACES: (&str, &str) = ("workspaces", "▦  Workspaces");
+const ABOUT: (&str, &str) = ("about", "ℹ  This computer");
+
+/// The numbers Identify shows until when: number, connector, the screen's rectangle.
+type Shown = (Instant, Vec<(usize, String, Rect)>);
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+#[derive(Debug)]
+enum Cmd {
+    Toggle,
+    OpenDisplays,
+    Identify,
+    ToggleNight,
+    Power(String),
+    /// What the workers found or did.
+    Options(Vec<Tweak>),
+    OptionFailed {
+        key: String,
+        label: String,
+        error: String,
+        now: Option<Val>,
+    },
+    OptionKept {
+        key: String,
+        value: Val,
+    },
+    Monitors(Vec<Monitor>),
+    Applied {
+        before: Vec<Monitor>,
+        want: Vec<Monitor>,
+    },
+    IdentifyThese(Vec<Monitor>),
+    Screens(Vec<Screen>),
+    Sound(Box<Devices>),
+    Volume(Option<(f64, bool)>),
+    About(Vec<(String, String)>),
+    Profiles(Vec<(String, String)>),
+    Workspaces {
+        available: bool,
+        order: Vec<String>,
+    },
+    NightFailed(String),
+    Notify(&'static str, String),
+}
+
+#[derive(Debug)]
+enum Ask {
+    Keep,
+}
+
+/// One place the pages are drawn: the floating window or the overlay's page. Each keeps its own page and drag.
+#[derive(Debug)]
+struct View {
+    page: String,
+    map: MapState,
+}
+
+impl View {
+    fn new() -> View {
+        View { page: "displays".into(), map: MapState::default() }
+    }
+}
+
+/// The module's settings, as last read or written.
+#[derive(Debug, Clone, Default)]
+struct Saved {
+    keep: bool,
+    /// Options changed here that Hyprland forgets: key → value.
+    options: serde_json::Map<String, Value>,
+    monitors: Vec<Value>,
+    night_on: bool,
+    night_kelvin: u32,
+    workspaces: Value,
+}
+
+pub struct SystemModule {
+    services: Services,
+    inbox: Inbox<Cmd>,
+    desk: Desk,
+    running: bool,
+    clock: Clock,
+    panel: FloatingPanel,
+    panel_view: View,
+    page_view: View,
+    saved: Saved,
+    options: Option<Vec<Tweak>>,
+    options_asked: bool,
+    pending: Pending,
+    edit: Edit,
+    monitors_asked: bool,
+    keep: Option<Keep>,
+    dialog: Option<(DialogWindow, Ask)>,
+    identify: Option<Shown>,
+    screens: Option<Vec<Screen>>,
+    screens_asked: bool,
+    brightness: Pending,
+    night: Arc<Mutex<NightLight>>,
+    night_tool: &'static str,
+    /// Where the night light slider is (the warmth it switches on with).
+    night_slider: u32,
+    night_moving: Pending,
+    devices: Option<Box<Devices>>,
+    volume: Option<(f64, bool)>,
+    sound_asked: bool,
+    volume_moving: Pending,
+    about: Option<Vec<(String, String)>>,
+    about_asked: bool,
+    profiles: Vec<(String, String)>,
+    ws_state: Option<(bool, Vec<String>)>,
+    ws_asked: bool,
+    ws_due: Option<Instant>,
+}
+
+impl std::fmt::Debug for SystemModule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SystemModule").field("running", &self.running).finish_non_exhaustive()
+    }
+}
+
+impl SystemModule {
+    pub fn new(services: &Services) -> SystemModule {
+        SystemModule::with_desk(services, Desk::detect())
+    }
+
+    /// With a desktop of the caller's choosing (tests hand in a pretend Hyprland).
+    pub fn with_desk(services: &Services, desk: Desk) -> SystemModule {
+        let geometry = Geometry { x: 0.0, y: 0.0, w: 940.0, h: 680.0 };
+        SystemModule {
+            services: services.clone(),
+            inbox: Inbox::new(services),
+            desk,
+            running: false,
+            clock: Arc::new(Instant::now),
+            panel: FloatingPanel::new("syscontrol", "System Settings", geometry)
+                .min_size(vec2(820.0, 560.0))
+                .drag_needs_edit_mode(false),
+            panel_view: View::new(),
+            page_view: View::new(),
+            saved: Saved::default(),
+            options: None,
+            options_asked: false,
+            pending: Pending::new(Duration::from_millis(250)),
+            edit: Edit::default(),
+            monitors_asked: false,
+            keep: None,
+            dialog: None,
+            identify: None,
+            screens: None,
+            screens_asked: false,
+            brightness: Pending::new(Duration::from_millis(350)),
+            night: Arc::new(Mutex::new(NightLight::default())),
+            night_tool: "",
+            night_slider: 4000,
+            night_moving: Pending::new(Duration::from_millis(300)),
+            devices: None,
+            volume: None,
+            sound_asked: false,
+            volume_moving: Pending::new(Duration::from_millis(120)),
+            about: None,
+            about_asked: false,
+            profiles: Vec::new(),
+            ws_state: None,
+            ws_asked: false,
+            ws_due: None,
+        }
+    }
+
+    /// The time the 15 s of "keep these?" are counted in (tests pass a made-up clock).
+    pub fn set_clock(&mut self, clock: impl Fn() -> Instant + Send + Sync + 'static) {
+        self.clock = Arc::new(clock);
+    }
+
+    pub fn panel_open(&self) -> bool {
+        self.panel.is_open()
+    }
+
+    /// The monitors as edited on the Displays page.
+    pub fn monitors(&self) -> Option<&[Monitor]> {
+        self.edit.mons.as_deref()
+    }
+
+    pub fn monitors_mut(&mut self) -> Option<&mut Vec<Monitor>> {
+        self.edit.dirty = true;
+        self.edit.mons.as_mut()
+    }
+
+    /// New display settings are waiting for "Keep them".
+    pub fn keep_pending(&self) -> bool {
+        self.keep.is_some()
+    }
+
+    pub fn options(&self) -> Option<&[Tweak]> {
+        self.options.as_deref()
+    }
+
+    /// Shows a page in the window (`displays`, `mouse`, `about`...).
+    pub fn open_page(&mut self, page: &str) {
+        self.open_panel();
+        self.panel_view.page = page.to_owned();
+    }
+
+    fn now(&self) -> Instant {
+        (self.clock)()
+    }
+
+    fn notify(&self, title: &str, text: impl Into<String>) {
+        self.services.send(Request::Notify { title: title.into(), text: text.into(), ms: 4000 });
+    }
+
+    fn set_setting(&self, key: &str, value: Value) {
+        self.services.send(Request::SetSetting { key: format!("syscontrol.{key}"), value });
+    }
+
+    /// Runs `job` on a thread of its own; what it gives back comes in through the inbox.
+    fn work(&self, name: &str, job: impl FnOnce() -> Option<Cmd> + Send + 'static) {
+        let inbox = self.inbox.clone();
+        let started = std::thread::Builder::new().name(format!("syscontrol-{name}")).spawn(move || {
+            if let Some(cmd) = job() {
+                inbox.push(cmd);
+            }
+        });
+        if let Err(e) = started {
+            tracing::warn!("could not start a thread for {name}: {e}");
+        }
+    }
+
+    fn open_panel(&mut self) {
+        if !self.panel.is_open() {
+            let screens = crate::window::screens();
+            if let Some(i) = crate::window::cursor_screen(&screens).or((!screens.is_empty()).then_some(0)) {
+                let at = centred_on(vec2(self.panel.geometry.w, self.panel.geometry.h), screens[i].rect);
+                self.panel.geometry.x = at.x;
+                self.panel.geometry.y = at.y;
+            }
+        }
+        self.panel.open();
+    }
+
+    fn read_settings(&mut self, settings: &lum_core::settings::Settings) {
+        self.saved = Saved {
+            keep: settings.get_bool("syscontrol.keep", true),
+            options: settings.get("syscontrol.saved").and_then(Value::as_object).cloned().unwrap_or_default(),
+            monitors: settings
+                .get("syscontrol.monitors")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            night_on: settings.get_bool("syscontrol.night_on", false),
+            night_kelvin: settings.get_i64("syscontrol.night_kelvin").unwrap_or(4000).clamp(1500, 6500)
+                as u32,
+            workspaces: settings.get("syscontrol.workspaces").cloned().unwrap_or_else(|| json!({})),
+        };
+        self.panel.opacity = settings.get_f64("syscontrol.bg_opacity").unwrap_or(0.96) as f32;
+    }
+
+    fn take_commands(&mut self) {
+        for cmd in self.inbox.take() {
+            match cmd {
+                Cmd::Toggle => {
+                    if self.panel.is_open() {
+                        self.panel.close();
+                    } else {
+                        self.open_panel();
+                    }
+                }
+                Cmd::OpenDisplays => self.open_page("displays"),
+                Cmd::Identify => {
+                    let desk = self.desk.clone();
+                    self.work("identify", move || Some(Cmd::IdentifyThese(sys::displays::monitors(&desk))));
+                }
+                Cmd::IdentifyThese(mons) => self.identify(&mons),
+                Cmd::ToggleNight => self.toggle_night(),
+                Cmd::Power(id) => self.work("power", move || {
+                    let text = match lum_perf::power::set_active(&id) {
+                        Ok(()) => format!("Power mode: {id}"),
+                        Err(e) => e,
+                    };
+                    Some(Cmd::Notify("Power", text))
+                }),
+                Cmd::Options(list) => self.options = Some(list),
+                Cmd::OptionFailed { key, label, error, now } => {
+                    self.notify("System Settings", format!("{label}: {error}"));
+                    if let Some(t) = self.options.iter_mut().flatten().find(|t| t.key == key) {
+                        t.value = now;
+                    }
+                }
+                Cmd::OptionKept { key, value } => self.remember(&key, &value),
+                Cmd::Monitors(mons) => self.edit.set(mons),
+                Cmd::Applied { before, want } => {
+                    let keep = Keep::new(self.now(), before, want);
+                    let dialog = AskDialog::confirm(
+                        dialog_id("displays-keep"),
+                        "Displays",
+                        &keep.message(self.now()),
+                        "Keep them",
+                        "Go back",
+                        false,
+                    );
+                    self.dialog = Some((dialog_window(dialog), Ask::Keep));
+                    self.keep = Some(keep);
+                }
+                Cmd::Screens(list) => self.screens = Some(list),
+                Cmd::Sound(devices) => self.devices = Some(devices),
+                Cmd::Volume(v) => self.volume = v,
+                Cmd::About(info) => self.about = Some(info),
+                Cmd::Profiles(list) => self.profiles = list,
+                Cmd::Workspaces { available, order } => self.ws_state = Some((available, order)),
+                Cmd::NightFailed(e) => self.notify("Night light", e),
+                Cmd::Notify(title, text) => self.notify(title, text),
+            }
+        }
+    }
+
+    // ── reading ────────────────────────────────────────────────────────────
+
+    fn load_options(&mut self, delay: Duration) {
+        self.options_asked = true;
+        let desk = self.desk.clone();
+        self.work("options", move || {
+            std::thread::sleep(delay);
+            Some(Cmd::Options(sys::read_all(&desk)))
+        });
+    }
+
+    fn load_monitors(&mut self, delay: Duration) {
+        self.monitors_asked = true;
+        let desk = self.desk.clone();
+        self.work("monitors", move || {
+            std::thread::sleep(delay);
+            Some(Cmd::Monitors(sys::displays::monitors(&desk)))
+        });
+    }
+
+    /// Reads what the page needs the first time it is shown.
+    fn load_page(&mut self, page: &str) {
+        match page {
+            "displays" if !self.monitors_asked => self.load_monitors(Duration::ZERO),
+            "screen" if !self.screens_asked => {
+                self.screens_asked = true;
+                self.work("brightness", || Some(Cmd::Screens(sys::brightness::list())));
+            }
+            "sound" if !self.sound_asked => {
+                self.sound_asked = true;
+                let inbox = self.inbox.clone();
+                self.work("sound", move || {
+                    inbox.push(Cmd::Volume(lum_platform::control::volume()));
+                    let devices = (
+                        lum_platform::sound::devices(Flow::Output),
+                        lum_platform::sound::devices(Flow::Input),
+                    );
+                    Some(Cmd::Sound(Box::new(devices)))
+                });
+            }
+            "about" if !self.about_asked => {
+                self.about_asked = true;
+                let desk = self.desk.clone();
+                self.work("about", move || Some(Cmd::About(sys::about::about(&desk))));
+            }
+            "workspaces" if !self.ws_asked => {
+                self.ws_asked = true;
+                self.load_workspaces();
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(unix)]
+    fn load_workspaces(&self) {
+        let (hypr, first) =
+            (self.desk.hypr.clone(), self.saved.workspaces["first"].as_str().unwrap_or("").to_owned());
+        self.work("workspaces", move || {
+            let Some(hypr) = hypr else {
+                return Some(Cmd::Workspaces { available: false, order: Vec::new() });
+            };
+            let available = lum_hypr::workspaces::available(&hypr);
+            let order = lum_hypr::workspaces::monitor_order(
+                &hypr.query("monitors").unwrap_or(Value::Null),
+                &hypr.query("workspacerules").unwrap_or(Value::Null),
+                &first,
+            );
+            Some(Cmd::Workspaces { available, order })
+        });
+    }
+
+    #[cfg(not(unix))]
+    fn load_workspaces(&self) {
+        self.inbox.push(Cmd::Workspaces { available: false, order: Vec::new() });
+    }
+
+    // ── keeping changes (Hyprland forgets them on a reload) ───────────────
+
+    fn remember(&mut self, key: &str, value: &Val) {
+        self.saved.options.insert(key.to_owned(), value.to_json());
+        self.set_setting("saved", Value::Object(self.saved.options.clone()));
+    }
+
+    fn forget_options(&mut self) {
+        self.saved.options.clear();
+        self.set_setting("saved", json!({}));
+    }
+
+    /// `None` forgets them. Windows keeps them itself.
+    fn remember_monitors(&mut self, mons: Option<&[Monitor]>) {
+        if cfg!(windows) {
+            return;
+        }
+        self.saved.monitors = mons.map(|m| m.iter().map(Monitor::saved).collect()).unwrap_or_default();
+        self.set_setting("monitors", Value::Array(self.saved.monitors.clone()));
+    }
+
+    /// Puts back what was changed here, after `delay` (Hyprland only forgets; Windows and gsettings keep their own).
+    fn restore(&self, delay: Duration) {
+        if !self.saved.keep || (self.saved.options.is_empty() && self.saved.monitors.is_empty()) {
+            return;
+        }
+        let (desk, options, mons) =
+            (self.desk.clone(), self.saved.options.clone(), self.saved.monitors.clone());
+        self.work("restore", move || {
+            std::thread::sleep(delay);
+            for (key, value) in &options {
+                // only what Hyprland forgets; the rest keeps itself
+                if !(key.starts_with("hypr:") || key.starts_with("cursor:")) {
+                    continue;
+                }
+                if let Some(v) = Val::from_json(value)
+                    && let Err(e) = sys::set(&desk, key, &v)
+                {
+                    tracing::warn!("restoring {key}: {e}");
+                }
+            }
+            if !mons.is_empty() && desk.is_hyprland() {
+                let plugged = sys::displays::monitors(&desk);
+                let find = |name: &str| plugged.iter().find(|p| p.name == name);
+                // only the same set of screens
+                if mons.iter().all(|m| m["name"].as_str().is_some_and(|n| find(n).is_some())) {
+                    let want: Vec<Monitor> =
+                        mons.iter().filter_map(|m| Some(find(m["name"].as_str()?)?.with_saved(m))).collect();
+                    if let Err(e) = sys::displays::apply(&desk, &want) {
+                        tracing::warn!("restoring the displays: {e}");
+                    }
+                }
+            }
+            None
+        });
+    }
+
+    /// Workspace sets back into Hyprland after a start or a config reload.
+    #[cfg(unix)]
+    fn apply_workspaces(&self, delay: Duration) {
+        let cfg = self.saved.workspaces.clone();
+        let Some(hypr) = self.desk.hypr.clone() else { return };
+        if !cfg["on"].as_bool().unwrap_or(false) {
+            return;
+        }
+        self.work("workspaces", move || {
+            std::thread::sleep(delay);
+            let e = lum_hypr::workspaces::apply(&hypr, &cfg).err()?;
+            Some(Cmd::Notify("Workspaces", e))
+        });
+    }
+
+    #[cfg(not(unix))]
+    fn apply_workspaces(&self, _delay: Duration) {}
+
+    fn put_workspaces(&mut self, puts: Vec<workspaces::Put>, now: Instant) {
+        if puts.is_empty() {
+            return;
+        }
+        let was_on = self.saved.workspaces["on"].as_bool().unwrap_or(false);
+        if !self.saved.workspaces.is_object() {
+            self.saved.workspaces = json!({});
+        }
+        for (key, value) in puts {
+            self.saved.workspaces[key] = value;
+            if key == "first" {
+                self.ws_asked = false;
+            }
+        }
+        self.set_setting("workspaces", self.saved.workspaces.clone());
+        let on = self.saved.workspaces["on"].as_bool().unwrap_or(false);
+        if was_on && !on {
+            self.ws_due = None;
+            #[cfg(unix)]
+            if let Some(hypr) = self.desk.hypr.clone() {
+                self.work("workspaces-off", move || {
+                    lum_hypr::workspaces::turn_off(&hypr);
+                    None
+                });
+            }
+            return;
+        }
+        self.ws_due = Some(now + Duration::from_millis(450));
+    }
+
+    // ── displays ───────────────────────────────────────────────────────────
+
+    /// Applies the edited monitors. If Windows or Hyprland refuses, the old ones go straight back.
+    pub fn apply_displays(&mut self) {
+        let Some(want) = self.edit.mons.clone() else { return };
+        let desk = self.desk.clone();
+        self.work("apply", move || {
+            let before = sys::displays::monitors(&desk);
+            match sys::displays::apply(&desk, &want) {
+                Ok(()) => Some(Cmd::Applied { before, want }),
+                Err(e) => {
+                    let _ = sys::displays::apply(&desk, &before);
+                    std::thread::sleep(Duration::from_millis(400));
+                    Some(Cmd::Notify("Displays", format!("The displays could not be changed: {e}")))
+                }
+            }
+        });
+    }
+
+    /// "Keep them" (`true`) or "Go back".
+    pub fn answer_keep(&mut self, keep: bool) {
+        self.dialog = None;
+        let Some(k) = self.keep.take() else { return };
+        if keep {
+            self.remember_monitors(Some(&k.want));
+            self.notify("Displays", "Display settings kept.");
+            self.load_monitors(Duration::from_millis(400));
+        } else {
+            self.revert(k);
+        }
+    }
+
+    fn revert(&mut self, k: Keep) {
+        self.dialog = None;
+        let desk = self.desk.clone();
+        self.monitors_asked = true;
+        self.work("revert", move || {
+            if let Err(e) = sys::displays::apply(&desk, &k.before) {
+                tracing::warn!("putting the displays back: {e}");
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            Some(Cmd::Monitors(sys::displays::monitors(&desk)))
+        });
+    }
+
+    /// Counts the 15 s down and goes back when they run out, whatever is on screen.
+    fn tick_keep(&mut self, ctx: &egui::Context) {
+        let now = self.now();
+        let Some(keep) = &self.keep else { return };
+        if keep.expired(now) {
+            if let Some(k) = self.keep.take() {
+                self.revert(k);
+            }
+            return;
+        }
+        let message = keep.message(now);
+        let to_next = keep.until.saturating_duration_since(now).subsec_millis();
+        if let Some((window, Ask::Keep)) = &mut self.dialog {
+            window.dialog.set_message(&message);
+        }
+        ctx.request_repaint_after(Duration::from_millis(u64::from(to_next.max(50))));
+    }
+
+    fn show_dialog(&mut self, ctx: &egui::Context) {
+        let Some((window, _)) = self.dialog.as_mut() else { return };
+        match window.show(ctx) {
+            Outcome::Open => {}
+            Outcome::Accepted(_) => self.answer_keep(true),
+            _ => self.answer_keep(false),
+        }
+    }
+
+    fn handle_displays(&mut self, act: displays::Act) {
+        match act {
+            displays::Act::Identify => {
+                let mons = self.edit.mons.clone().unwrap_or_default();
+                self.identify(&mons);
+            }
+            displays::Act::Copy => {
+                let text = sys::displays::config_text(
+                    self.edit.mons.as_deref().unwrap_or_default(),
+                    self.desk.backend,
+                );
+                match lum_platform::clipboard::set_text(&text) {
+                    Ok(()) => self.notify("Displays", "Copied. Paste it into your config to keep it."),
+                    Err(e) => self.notify("Displays", e),
+                }
+            }
+            displays::Act::Undo => self.load_monitors(Duration::ZERO),
+            displays::Act::Apply => self.apply_displays(),
+            displays::Act::Forget => {
+                self.remember_monitors(None);
+                self.notify(
+                    "Displays",
+                    "Your display changes won't be put back any more. Hyprland's config decides after its next reload.",
+                );
+            }
+            displays::Act::Notify(text) => self.notify("Displays", text),
+        }
+    }
+
+    /// A big number on each screen for three seconds.
+    fn identify(&mut self, mons: &[Monitor]) {
+        let screens = crate::window::screens();
+        let mut shown = Vec::new();
+        for (i, m) in mons.iter().enumerate().filter(|(_, m)| m.enabled) {
+            let screen = screens
+                .iter()
+                .find(|s| s.name == m.name)
+                .or_else(|| screens.iter().find(|s| s.rect.min == pos2(m.x as f32, m.y as f32)));
+            if let Some(s) = screen {
+                shown.push((i + 1, m.short(), s.rect));
+            }
+        }
+        self.identify = (!shown.is_empty()).then(|| (Instant::now() + Duration::from_secs(3), shown));
+    }
+
+    fn show_identify(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let Some((until, list)) = &self.identify else { return };
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            self.identify = None;
+            return;
+        }
+        ctx.request_repaint_after(left);
+        for (number, name, screen) in list {
+            let size = vec2(260.0, 220.0);
+            let at = screen.center() - size / 2.0;
+            let draw = |ui: &mut Ui| paint_identify(ui, *number, name, tokens);
+            if ctx.embed_viewports() {
+                egui::Area::new(egui::Id::unique(("lum-identify", *number)))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(at)
+                    .show(ctx, |ui| {
+                        ui.set_min_size(size);
+                        draw(ui);
+                    });
+                continue;
+            }
+            let builder = egui::ViewportBuilder::default()
+                .with_title("Luminescent identify")
+                .with_app_id(lum_platform::desktop::APP_ID)
+                .with_decorations(false)
+                .with_transparent(true)
+                .with_always_on_top()
+                .with_taskbar(false)
+                .with_resizable(false)
+                .with_active(false)
+                .with_position(at)
+                .with_inner_size(size);
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of(("lum-identify", *number)),
+                builder,
+                |ui, _| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, draw);
+                },
+            );
+        }
+    }
+
+    // ── options ────────────────────────────────────────────────────────────
+
+    fn set_option(&self, key: String, label: String, value: Val, keep: bool) {
+        let desk = self.desk.clone();
+        self.work("option", move || match sys::set(&desk, &key, &value) {
+            Ok(()) => keep.then_some(Cmd::OptionKept { key, value }),
+            // show what it really is again
+            Err(error) => {
+                let now = sys::read(&desk, &key);
+                Some(Cmd::OptionFailed { key, label, error, now })
+            }
+        });
+    }
+
+    fn settle(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        for (key, value) in self.pending.settled(now) {
+            let Some(t) = self.options.iter_mut().flatten().find(|t| t.key == key) else { continue };
+            let value = slider_value(&t.kind, value);
+            t.value = Some(value.clone());
+            let (label, keep) = (t.label.clone(), t.keep);
+            self.set_option(key, label, value, keep);
+        }
+        for (id, value) in self.brightness.settled(now) {
+            if let Some(s) = self.screens.iter_mut().flatten().find(|s| s.id == id) {
+                s.value = Some(value as u8);
+            }
+            self.work("brightness-set", move || {
+                let e = sys::brightness::set(&id, value as u8).err()?;
+                Some(Cmd::Notify("Brightness", e))
+            });
+        }
+        for (_, value) in self.night_moving.settled(now) {
+            if self.saved.night_on {
+                self.set_night(value as u32);
+            }
+        }
+        for (_, value) in self.volume_moving.settled(now) {
+            if let Some(v) = &mut self.volume {
+                v.0 = value;
+            }
+            self.work("volume", move || {
+                let e = lum_platform::control::set_volume("set", value).err()?;
+                Some(Cmd::Notify("Sound", e))
+            });
+        }
+        if let Some(due) = self.ws_due {
+            if now >= due {
+                self.ws_due = None;
+                self.apply_workspaces(Duration::ZERO);
+            } else {
+                ctx.request_repaint_after(due - now);
+            }
+        }
+        let next = [&self.pending, &self.brightness, &self.night_moving, &self.volume_moving]
+            .iter()
+            .filter_map(|p| p.next_settle(now))
+            .min();
+        if let Some(wait) = next {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
+    // ── night light, sound ─────────────────────────────────────────────────
+
+    fn set_night(&mut self, kelvin: u32) {
+        let on = kelvin < 6500;
+        if on {
+            self.saved.night_kelvin = kelvin;
+            self.set_setting("night_kelvin", json!(kelvin));
+        }
+        self.saved.night_on = on;
+        self.set_setting("night_on", json!(on));
+        let night = self.night.clone();
+        self.work("night", move || {
+            let e = night.lock().ok()?.set(kelvin).err()?;
+            Some(Cmd::NightFailed(e))
+        });
+    }
+
+    fn toggle_night(&mut self) {
+        let on = self.saved.night_on;
+        let k = if self.saved.night_kelvin >= 6500 { 4000 } else { self.saved.night_kelvin };
+        self.set_night(if on { 6500 } else { k });
+        self.services.send(Request::Notify {
+            title: "Night light".into(),
+            text: if on { "Off" } else { "On" }.into(),
+            ms: 1500,
+        });
+    }
+
+    fn handle_page(&mut self, act: pages::Act) {
+        let now = Instant::now();
+        match act {
+            pages::Act::Set { key, label, value, keep } => self.set_option(key, label, value, keep),
+            pages::Act::BackToHyprland => {
+                self.forget_options();
+                #[cfg(unix)]
+                if let Some(hypr) = self.desk.hypr.clone() {
+                    self.work("reload", move || {
+                        let _ = hypr.request("reload");
+                        None
+                    });
+                }
+                self.notify("System Settings", "Hyprland reloaded its config.");
+                self.load_options(Duration::from_millis(800));
+            }
+            pages::Act::Brightness(id, v) => self.brightness.moved(&id, f64::from(v), now),
+            pages::Act::Night(k) => self.set_night(k.unwrap_or(6500)),
+            pages::Act::NightPreset(k) => {
+                self.night_slider = k;
+                self.set_night(k);
+            }
+            pages::Act::NightSlider(k) => {
+                self.night_slider = k;
+                self.night_moving.moved("night", f64::from(k), now);
+            }
+            pages::Act::Device { output, id } => {
+                if let Some(d) = &mut self.devices {
+                    if output { d.0.1 = id.clone() } else { d.1.1 = id.clone() }
+                }
+                let flow = if output { Flow::Output } else { Flow::Input };
+                self.work("sound-device", move || {
+                    let e = lum_platform::sound::set_default(flow, &id).err()?;
+                    Some(Cmd::Notify("Sound", e))
+                });
+            }
+            pages::Act::Volume(v) => self.volume_moving.moved("volume", f64::from(v), now),
+            pages::Act::Mute(on) => {
+                if let Some(v) = &mut self.volume {
+                    v.1 = on;
+                }
+                self.work("mute", move || {
+                    let e =
+                        lum_platform::control::set_volume(if on { "mute" } else { "unmute" }, 0.0).err()?;
+                    Some(Cmd::Notify("Sound", e))
+                });
+            }
+            pages::Act::WindowsSound => {
+                if let Err(e) = lum_platform::runner::open_path("ms-settings:sound") {
+                    self.notify("Sound", e);
+                }
+            }
+            pages::Act::CopyAbout => {
+                let text = sys::about::as_text(self.about.as_deref().unwrap_or_default());
+                match lum_platform::clipboard::set_text(&text) {
+                    Ok(()) => self.notify("System Settings", "Copied."),
+                    Err(e) => self.notify("System Settings", e),
+                }
+            }
+        }
+    }
+
+    // ── drawing ────────────────────────────────────────────────────────────
+
+    /// The pages down the side, in order, with the options' groups once they are read.
+    fn side_pages(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> =
+            FIXED.iter().map(|(k, l)| ((*k).to_owned(), (*l).to_owned())).collect();
+        if self.desk.is_hyprland() {
+            out.push((WORKSPACES.0.into(), WORKSPACES.1.into()));
+        }
+        for (gid, title, icon) in GROUPS {
+            if self.options.iter().flatten().any(|t| t.group == *gid) {
+                out.push(((*gid).to_owned(), format!("{icon}  {title}")));
+            }
+        }
+        out
+    }
+
+    fn body(&mut self, ui: &mut Ui, rect: Rect, embedded: bool, tokens: &Tokens) {
+        let side = Rect::from_min_size(rect.min, vec2(SIDEBAR, rect.height()));
+        let content = Rect::from_min_max(pos2(side.right(), rect.top()), rect.max);
+        ui.painter().rect_filled(side, 0.0, tokens.p.bg_frame);
+        let mut bar = ui.new_child(
+            UiBuilder::new().max_rect(side.shrink2(vec2(10.0, 12.0))).layout(Layout::top_down(Align::Min)),
+        );
+        bar.spacing_mut().item_spacing.y = 2.0;
+        let current = if embedded { self.page_view.page.clone() } else { self.panel_view.page.clone() };
+        let width = side.width() - 20.0;
+        let mut chosen = None;
+        for (key, label) in self.side_pages() {
+            if side_button(&mut bar, &label, current == key, width, tokens).clicked() {
+                chosen = Some(key);
+            }
+        }
+        if self.options.is_none() {
+            hint(&mut bar, "  Reading settings…");
+        }
+        let foot =
+            Rect::from_min_max(pos2(side.left() + 10.0, side.bottom() - 50.0), side.max - vec2(10.0, 12.0));
+        let mut low = ui.new_child(UiBuilder::new().max_rect(foot).layout(Layout::bottom_up(Align::Min)));
+        if side_button(&mut low, ABOUT.1, current == ABOUT.0, width, tokens).clicked() {
+            chosen = Some(ABOUT.0.to_owned());
+        }
+        if let Some(page) = chosen {
+            if embedded {
+                self.page_view.page = page;
+            } else {
+                self.panel_view.page = page;
+            }
+        }
+        let page = if embedded { self.page_view.page.clone() } else { self.panel_view.page.clone() };
+        self.load_page(&page);
+        self.draw_page(ui, content, &page, embedded, tokens);
+    }
+
+    fn draw_page(&mut self, ui: &mut Ui, rect: Rect, page: &str, embedded: bool, tokens: &Tokens) {
+        let salt = format!("syscontrol-{page}-{embedded}");
+        let mut acts = Vec::new();
+        match page {
+            "displays" => {
+                let sub = "Drag a screen to move it; it snaps against the others. Changes show after Apply, and go back by themselves unless you keep them.";
+                let view = if embedded { &mut self.page_view } else { &mut self.panel_view };
+                let (edit, desk) = (&mut self.edit, &self.desk);
+                let list = scroll_page(ui, rect, &salt, "Displays", sub, |ui| {
+                    displays::page(ui, edit, &mut view.map, desk, tokens)
+                });
+                for act in list {
+                    self.handle_displays(act);
+                }
+                return;
+            }
+            "screen" => {
+                let moving = self.brightness.values();
+                let data = pages::ScreenData {
+                    screens: self.screens.as_deref(),
+                    moving: &moving,
+                    tool: self.night_tool,
+                    night_on: self.saved.night_on,
+                    kelvin: self.night_moving.waiting("night").map_or(self.night_slider, |k| k as u32),
+                };
+                scroll_page(ui, rect, &salt, "Brightness & night light", "", |ui| {
+                    pages::screen(ui, &data, &mut acts)
+                });
+            }
+            "sound" => {
+                let mut volume = self.volume;
+                if let (Some(v), Some(moving)) = (&mut volume, self.volume_moving.waiting("volume")) {
+                    v.0 = moving;
+                }
+                let data = pages::SoundData { devices: self.devices.as_deref(), volume };
+                scroll_page(ui, rect, &salt, "Sound", "", |ui| pages::sound(ui, &data, &mut acts));
+            }
+            "about" => {
+                let info = self.about.as_deref();
+                scroll_page(ui, rect, &salt, "This computer", "", |ui| pages::about(ui, info, &mut acts));
+            }
+            "workspaces" => {
+                let state = self.ws_state.clone();
+                let saved = self.saved.workspaces.clone();
+                let sub = "Group your workspaces into sets (rows). The arrow keys move along a row and between rows, and the screen always slides the way you pressed.";
+                let puts = scroll_page(ui, rect, &salt, "Workspaces", sub, |ui| {
+                    workspaces::page(
+                        ui,
+                        &saved,
+                        state.as_ref().map(|s| s.0),
+                        state.as_ref().map_or(&[][..], |s| &s.1),
+                    )
+                });
+                self.put_workspaces(puts, Instant::now());
+            }
+            group => {
+                let title = GROUPS.iter().find(|g| g.0 == group).map_or("", |g| g.1);
+                let Some(mut list) = self.options.take() else {
+                    scroll_page(ui, rect, &salt, title, "", |ui| hint(ui, "Reading settings…"));
+                    return;
+                };
+                let pending = &mut self.pending;
+                scroll_page(ui, rect, &salt, title, pages::group_sub(group), |ui| {
+                    pages::options(ui, &mut list, group, pending, &mut acts)
+                });
+                self.options = Some(list);
+            }
+        }
+        for act in acts {
+            self.handle_page(act);
+        }
+    }
+}
+
+fn paint_identify(ui: &mut Ui, number: usize, name: &str, tokens: &Tokens) {
+    let rect = Rect::from_min_size(ui.min_rect().min, vec2(260.0, 220.0));
+    let p = &tokens.p;
+    let painter = ui.painter();
+    painter.rect(
+        rect.shrink(2.0),
+        24.0,
+        p.bg_base,
+        egui::Stroke::new(3.0, p.primary),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        pos2(rect.center().x, rect.top() + 85.0),
+        egui::Align2::CENTER_CENTER,
+        number.to_string(),
+        tokens.font(96.0, crate::fonts::Weight::SemiBold, false),
+        p.text_primary,
+    );
+    painter.text(
+        pos2(rect.center().x, rect.bottom() - 40.0),
+        egui::Align2::CENTER_CENTER,
+        name,
+        tokens.font(13.0, crate::fonts::Weight::Medium, false),
+        p.text_secondary,
+    );
+    ui.allocate_rect(rect, egui::Sense::hover()).widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Monitor {number} {name}"))
+    });
+}
+
+impl Module for SystemModule {
+    fn key(&self) -> &'static str {
+        "syscontrol"
+    }
+
+    fn title(&self) -> &'static str {
+        "System Settings"
+    }
+
+    fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
+        self.read_settings(cx.settings);
+        self.running = true;
+        self.night_tool = sys::night::tool();
+        self.night_slider = self.saved.night_kelvin;
+        self.restore(Duration::from_millis(1500));
+        self.apply_workspaces(Duration::from_millis(1800));
+        let k = self.saved.night_kelvin;
+        if self.saved.night_on && k < 6500 {
+            let night = self.night.clone();
+            self.work("night-start", move || {
+                std::thread::sleep(Duration::from_secs(2));
+                let e = night.lock().ok()?.set(k).err()?;
+                Some(Cmd::NightFailed(e))
+            });
+        }
+        if cfg!(not(windows)) {
+            // the power modes for the palette, read once (D-Bus can take a moment)
+            self.work("profiles", || Some(Cmd::Profiles(lum_perf::power::profiles())));
+        }
+        if cx.shows_on_start("syscontrol") {
+            self.open_panel();
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
+        if let Some(k) = self.keep.take() {
+            // never leave untested display settings behind: put them back now
+            if let Err(e) = sys::displays::apply(&self.desk, &k.before) {
+                tracing::warn!("putting the displays back: {e}");
+            }
+        }
+        if let Ok(mut night) = self.night.lock() {
+            night.stop_proc();
+        }
+        self.panel.close();
+        self.running = false;
+        self.dialog = None;
+        self.identify = None;
+        self.options = None;
+        self.options_asked = false;
+        self.edit = Edit::default();
+        self.monitors_asked = false;
+        self.screens_asked = false;
+        self.sound_asked = false;
+        self.about_asked = false;
+        self.ws_asked = false;
+        self.ws_due = None;
+    }
+
+    fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
+        self.read_settings(cx.settings);
+        Ok(())
+    }
+
+    fn actions(&self) -> Vec<Action> {
+        let mut out = vec![
+            self.inbox
+                .action("toggle", "System settings (displays, mouse, keyboard, power…)", || Cmd::Toggle),
+            self.inbox.action("displays", "Display settings", || Cmd::OpenDisplays),
+            self.inbox.action("identify", "Identify monitors (show their numbers)", || Cmd::Identify),
+            self.inbox.action("night", "Night light on / off", || Cmd::ToggleNight),
+        ];
+        for (id, name) in &self.profiles {
+            let id = id.clone();
+            out.push(self.inbox.action(&format!("power_{id}"), &format!("Power mode: {name}"), move || {
+                Cmd::Power(id.clone())
+            }));
+        }
+        out
+    }
+}
+
+impl UiModule for SystemModule {
+    fn binds(&self) -> Vec<Bind> {
+        vec![
+            Bind { setting: "hotkey", id: "toggle", label: "system settings" },
+            Bind { setting: "displays_hotkey", id: "displays", label: "display settings" },
+            Bind { setting: "night_hotkey", id: "night", label: "night light" },
+        ]
+    }
+
+    fn bind_pressed(&mut self, id: &str) {
+        match id {
+            "toggle" => self.inbox.push(Cmd::Toggle),
+            "displays" => self.inbox.push(Cmd::OpenDisplays),
+            "night" => self.inbox.push(Cmd::ToggleNight),
+            _ => {}
+        }
+    }
+
+    fn desktop_event(&mut self, event: &DesktopEvent) {
+        if !self.running {
+            return;
+        }
+        match event {
+            DesktopEvent::Reloaded => {
+                self.restore(Duration::from_millis(400));
+                self.apply_workspaces(Duration::from_millis(600));
+            }
+            // a monitor plugged in or pulled out: the blocks of workspaces are worked out again
+            DesktopEvent::MonitorsChanged => self.apply_workspaces(Duration::from_millis(1200)),
+            _ => {}
+        }
+    }
+
+    fn page_key(&self) -> Option<&'static str> {
+        Some("syscontrol")
+    }
+
+    fn reset_page(&mut self) {
+        self.page_view = View::new();
+    }
+
+    fn tray_actions(&self) -> Vec<(String, String)> {
+        vec![("toggle".into(), "System settings".into()), ("displays".into(), "Display settings".into())]
+    }
+
+    fn show(&mut self, cx: &mut UiCx<'_>) {
+        self.take_commands();
+        if !self.running {
+            return;
+        }
+        self.tick_keep(cx.ctx);
+        self.settle(cx.ctx);
+        self.show_dialog(cx.ctx);
+        self.show_identify(cx.ctx, &cx.tokens.clone());
+        if self.panel.is_open() {
+            if !self.options_asked {
+                self.load_options(Duration::ZERO);
+            }
+            let tokens = cx.tokens.clone();
+            let mut panel = self.panel.clone();
+            panel.show(cx.ctx, |ui| {
+                let rect = ui.max_rect();
+                self.body(ui, rect, false, &tokens);
+            });
+            self.panel = panel;
+        }
+    }
+
+    fn page(&mut self, ui: &mut Ui, rect: Rect, cx: &mut UiCx<'_>) -> PageFrame {
+        self.take_commands();
+        if !self.running {
+            return PageFrame::default();
+        }
+        if !self.options_asked {
+            self.load_options(Duration::ZERO);
+        }
+        self.tick_keep(cx.ctx);
+        let tokens = cx.tokens.clone();
+        self.body(ui, rect, true, &tokens);
+        self.show_dialog(cx.ctx);
+        let typing = cx.ctx.egui_wants_keyboard_input();
+        PageFrame { busy: typing || self.dialog.is_some() }
+    }
+}

@@ -7,7 +7,7 @@ use egui::{Rect, Ui, vec2};
 use lum_perf::Priority;
 use serde_json::{Value, json};
 
-use super::pages::{heading, hint, scroll_page, wide_card};
+use crate::system::pages::{heading, hint, scroll_page, wide_card};
 use crate::text::Text;
 use crate::theme::Tone;
 use crate::widgets::{Button, Checkbox, Combo, IconButton, SpinBox, TextInput};

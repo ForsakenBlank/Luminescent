@@ -7,7 +7,7 @@ use egui::{Rect, Ui, vec2};
 use lum_perf::startup::StartupApp;
 
 use super::apps::{Icons, draw_icon};
-use super::pages::{hint, scroll_page, wide_card};
+use crate::system::pages::{hint, scroll_page, wide_card};
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::widgets::{Button, Checkbox};

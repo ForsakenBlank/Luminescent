@@ -20,6 +20,7 @@ pub mod process;
 pub mod runner;
 pub mod signals;
 pub mod snap;
+pub mod sound;
 pub mod sounds;
 pub mod system;
 pub mod terminal;

@@ -21,11 +21,14 @@ pub mod root;
 pub mod sample;
 mod sampler;
 mod service;
+pub mod settings;
 pub mod startup;
 pub mod tweaks;
 pub mod watch;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod winset;
 
 pub use sample::{
     Battery, Cpu, Disk, Drive, Gpu, Memory, Net, Priority, Proc, ProcMeta, Sample, Sensor, System,

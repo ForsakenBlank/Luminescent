@@ -121,6 +121,11 @@ impl<M: ?Sized + Module> ModuleHost<M> {
         self.slots.iter().filter(|s| s.running).map(|s| &*s.module)
     }
 
+    /// The modules that run now, to tell something.
+    pub fn running_mut(&mut self) -> impl Iterator<Item = &mut M> {
+        self.slots.iter_mut().filter(|s| s.running).map(|s| &mut *s.module)
+    }
+
     /// The module behind `key`, while it runs (for drawing its page).
     pub fn running_module(&mut self, key: &str) -> Option<&mut M> {
         self.slots.iter_mut().find(|s| s.running && s.module.key() == key).map(|s| &mut *s.module)

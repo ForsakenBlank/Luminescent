@@ -2,31 +2,37 @@
 //! cleaning up (freeing the file cache, emptying the thumbnail cache). Reading and changing them happens on a
 //! worker thread; the module owns that and hands this page what it found.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui::{Rect, Ui};
 use lum_perf::format::bytes;
-use lum_perf::tweaks::{GROUPS, Kind, Tweak, Val};
+use lum_perf::tweaks::{GROUPS, Tweak, Val};
 
-use super::pages::{heading, hint, scroll_page, split_row, wide_card};
+use crate::system::pages::{heading, hint, scroll_page, split_row, wide_card};
+use crate::system::rows::{Pending, option_row, slider_value};
 use crate::text::Text;
 use crate::theme::Tone;
-use crate::widgets::{Button, Checkbox, Combo, Slider, tip};
+use crate::widgets::Button;
 
 /// A slider waits this long after the last move before it changes the setting: a password prompt per tick
 /// would be awful.
 const SETTLE: Duration = Duration::from_millis(600);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct State {
     /// `None` while the settings are being read.
     pub tweaks: Option<Vec<Tweak>>,
     /// The folders Clean up can empty, with their size once it is known.
     pub places: Vec<(&'static str, PathBuf, Option<u64>)>,
-    /// Sliders that moved and have not been sent yet: key, value and when it last moved.
-    sliders: HashMap<String, (f64, Instant)>,
+    /// Sliders that moved and have not been sent yet.
+    pending: Pending,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State { tweaks: None, places: Vec::new(), pending: Pending::new(SETTLE) }
+    }
 }
 
 impl State {
@@ -40,23 +46,10 @@ impl State {
     /// Sliders that have been still long enough: their changes are due. The module asks every frame, so a
     /// change is not lost when the page is left right after moving one.
     pub fn settled(&mut self, now: Instant) -> Vec<Act> {
-        let due: Vec<String> = self
-            .sliders
-            .iter()
-            .filter(|(_, (_, at))| now.duration_since(*at) >= SETTLE)
-            .map(|(k, _)| k.clone())
-            .collect();
         let mut acts = Vec::new();
-        for key in due {
-            let Some((value, _)) = self.sliders.remove(&key) else { continue };
-            let label = self
-                .tweaks
-                .iter()
-                .flatten()
-                .find(|t| t.key == key)
-                .map(|t| t.label.clone())
-                .unwrap_or_default();
-            let value = Val::Int(value.round() as i64);
+        for (key, value) in self.pending.settled(now) {
+            let Some(t) = self.tweaks.iter().flatten().find(|t| t.key == key) else { continue };
+            let (label, value) = (t.label.clone(), slider_value(&t.kind, value));
             self.put(&key, Some(value.clone()));
             acts.push(Act::Set { key, label, value });
         }
@@ -65,7 +58,7 @@ impl State {
 
     /// When the next slider settles, so the module can ask for a frame then.
     pub fn next_settle(&self, now: Instant) -> Option<Duration> {
-        self.sliders.values().map(|(_, at)| (*at + SETTLE).saturating_duration_since(now)).min()
+        self.pending.next_settle(now)
     }
 }
 
@@ -100,102 +93,19 @@ pub fn page(ui: &mut Ui, rect: Rect, state: &mut State) -> Vec<Act> {
 }
 
 fn groups(ui: &mut Ui, state: &mut State, acts: &mut Vec<Act>) {
-    let Some(list) = state.tweaks.take() else { return };
-    let mut list = list;
+    let Some(mut list) = state.tweaks.take() else { return };
     for (gid, title, icon) in GROUPS {
         if !list.iter().any(|t| t.group == *gid) {
             continue;
         }
         heading(ui, &format!("{icon}  {title}"));
         for t in list.iter_mut().filter(|t| t.group == *gid) {
-            if let Some(act) = row(ui, t, &mut state.sliders) {
-                acts.push(act);
+            if let Some(value) = option_row(ui, t, &mut state.pending, "boost") {
+                acts.push(Act::Set { key: t.key.clone(), label: t.label.clone(), value });
             }
         }
     }
     state.tweaks = Some(list);
-}
-
-/// One setting's card: a switch, a list or a slider (Python's `option_row`).
-fn row(ui: &mut Ui, t: &mut Tweak, sliders: &mut HashMap<String, (f64, Instant)>) -> Option<Act> {
-    let readable = t.value.is_some();
-    let mut act = None;
-    let id = ui.scope_id().with(("boost", &t.key));
-    let response = ui
-        .add_enabled_ui(readable, |ui| {
-            wide_card(ui, |ui| {
-                match &t.kind {
-                    Kind::Bool => {
-                        let mut on = t.value.as_ref().is_some_and(Val::as_bool);
-                        if ui.add(Checkbox::new(&mut on, &t.label)).changed() {
-                            t.value = Some(Val::Bool(on));
-                            act = Some(Act::Set {
-                                key: t.key.clone(),
-                                label: t.label.clone(),
-                                value: Val::Bool(on),
-                            });
-                        }
-                    }
-                    Kind::Choice(choices) => {
-                        let mut labels: Vec<String> = choices.iter().map(|(_, l)| l.clone()).collect();
-                        let mut at = choices.iter().position(|(v, _)| Some(v) == t.value.as_ref());
-                        if at.is_none()
-                            && let Some(v) = &t.value
-                        {
-                            labels.push(v.text());
-                            at = Some(labels.len() - 1);
-                        }
-                        let mut at = at.unwrap_or(0);
-                        let mut picked = None;
-                        split_row(
-                            ui,
-                            |ui| {
-                                ui.add(Text::new(&t.label).px(13.0));
-                            },
-                            |ui| {
-                                if ui.add(Combo::new(id, &mut at, &labels).width(300.0)).changed() {
-                                    picked = choices.get(at).map(|(v, _)| v.clone());
-                                }
-                            },
-                        );
-                        if let Some(v) = picked {
-                            t.value = Some(v.clone());
-                            act = Some(Act::Set { key: t.key.clone(), label: t.label.clone(), value: v });
-                        }
-                    }
-                    Kind::Int { min, max, step, suffix } => {
-                        let now = t.value.as_ref().map_or(*min, Val::as_int) as f64;
-                        let mut value = sliders.get(&t.key).map_or(now, |(v, _)| *v);
-                        let readout = format!("{}{suffix}", value.round() as i64);
-                        split_row(
-                            ui,
-                            |ui| {
-                                ui.add(Text::new(&t.label).px(13.0));
-                            },
-                            |ui| {
-                                ui.add(Text::new(readout).px(12.0).medium().mono());
-                            },
-                        );
-                        let range = (*min as f64)..=((*max).max(*min) as f64);
-                        let slider = Slider::new(&mut value, range)
-                            .step((*step).max(1) as f64)
-                            .width(ui.available_width());
-                        if ui.add(slider).changed() {
-                            sliders.insert(t.key.clone(), (value, Instant::now()));
-                            ui.ctx().request_repaint_after(SETTLE);
-                        }
-                    }
-                }
-                if !t.help.is_empty() {
-                    hint(ui, &t.help);
-                }
-            })
-        })
-        .response;
-    if !readable {
-        tip(response, "Could not be read on this computer.");
-    }
-    act
 }
 
 fn clean_up(ui: &mut Ui, state: &State, acts: &mut Vec<Act>) {

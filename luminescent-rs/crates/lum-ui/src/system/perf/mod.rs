@@ -10,7 +10,6 @@ pub mod game;
 pub mod hud;
 pub mod options;
 pub mod overview;
-mod pages;
 pub mod processes;
 pub mod startup;
 
@@ -36,6 +35,7 @@ use crate::dialog::{AskDialog, DialogWindow, Outcome};
 use crate::overlay::PageFrame;
 use crate::panel::{FloatingPanel, Geometry, centred_on};
 use crate::system::graph::pct;
+use crate::system::pages::side_button;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::tools::{dialog_id, dialog_window};
@@ -961,35 +961,6 @@ impl PerformanceModule {
             _ => {}
         }
     }
-}
-
-/// A page's button down the side: the label on the left, the current page in the accent.
-fn side_button(ui: &mut Ui, label: &str, current: bool, width: f32, tokens: &Tokens) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, current, label));
-    let fill = if current {
-        Some(tokens.p.primary_muted)
-    } else if response.hovered() {
-        Some(tokens.p.bg_card_hover)
-    } else {
-        None
-    };
-    if let Some(fill) = fill {
-        ui.painter().rect_filled(rect, tokens.rs(), fill);
-    }
-    let colour = if current { tokens.p.primary_text } else { tokens.p.text_secondary };
-    let weight = if current { crate::fonts::Weight::SemiBold } else { crate::fonts::Weight::Medium };
-    ui.painter().text(
-        rect.left_center() + vec2(10.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        label,
-        tokens.font(13.0, weight, false),
-        colour,
-    );
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    response
 }
 
 /// The small summary under the side buttons.

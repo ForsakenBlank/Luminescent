@@ -7,7 +7,7 @@ use egui::{Rect, Sense, Ui, vec2};
 use serde_json::Value;
 
 use super::apps::{App, Icons, draw_icon};
-use super::pages::{heading, hint, scroll_page, split_row, wide_card};
+use crate::system::pages::{heading, hint, scroll_page, split_row, wide_card};
 use crate::text::Text;
 use crate::theme::Tokens;
 use crate::widgets::{Button, Checkbox, menu};

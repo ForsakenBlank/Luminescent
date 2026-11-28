@@ -1,13 +1,10 @@
 //! Windows' speed settings: the processor's top and bottom speed of the current power plan (powercfg) and a
 //! few switches in the registry and `SystemParametersInfo`. None of them need administrator rights.
 
-use std::time::Duration;
-
-use winreg::RegKey;
-use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
-
 use super::{Kind, Tweak, Val};
-use crate::nvidia::{find_program, run};
+use crate::winset::{
+    broadcast, powercfg_err, powercfg_put, powercfg_query, reg_read, reg_write, spi_get, spi_set,
+};
 
 const PROC: &str = "54533251-82be-4824-96c1-47b60b740d00";
 const PROC_MAX: &str = "bc5038f7-23e0-4960-96da-33abaf5935ec";
@@ -74,76 +71,21 @@ const SWITCHES: &[RegSwitch] = &[
     },
 ];
 
-fn powercfg(args: &[&str]) -> Option<String> {
-    run(&find_program("powercfg")?, args, Duration::from_secs(5))
-}
-
-fn powercfg_err(args: &[&str]) -> Result<(), String> {
-    powercfg(args).map(|_| ()).ok_or_else(|| "powercfg refused it".to_owned())
-}
-
 fn proc_value(setting: &str) -> Option<Val> {
-    crate::power::powercfg_value(&powercfg(&["/query", "SCHEME_CURRENT", PROC, setting])?).map(Val::Int)
+    powercfg_query(PROC, setting).map(Val::Int)
 }
 
 fn proc_put(setting: &str, value: i64) -> Result<(), String> {
-    let v = value.clamp(0, 100).to_string();
-    let err = powercfg_err(&["/setacvalueindex", "SCHEME_CURRENT", PROC, setting, &v]);
-    // a desktop has no battery: this one failing is harmless
-    let _ = powercfg_err(&["/setdcvalueindex", "SCHEME_CURRENT", PROC, setting, &v]);
-    err.and_then(|()| powercfg_err(&["/setactive", "SCHEME_CURRENT"]))
-}
-
-fn reg_read(path: &str, name: &str) -> Option<u32> {
-    RegKey::predef(HKEY_CURRENT_USER).open_subkey(path).ok()?.get_value::<u32, _>(name).ok()
-}
-
-fn reg_write(path: &str, name: &str, value: u32) -> Result<(), String> {
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey_with_flags(path, KEY_SET_VALUE)
-        .map_err(|e| format!("could not write the setting: {e}"))?;
-    key.set_value(name, &value).map_err(|e| format!("could not write the setting: {e}"))
-}
-
-/// Tells every window a setting changed (Explorer, the taskbar and apps pick it up).
-fn broadcast(area: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
-    };
-    let wide: Vec<u16> = area.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut result = 0usize;
-    // SAFETY: the string lives until the call returns; the result is a plain number.
-    unsafe {
-        SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            0,
-            wide.as_ptr() as isize,
-            SMTO_ABORTIFHUNG,
-            1000,
-            &mut result,
-        )
-    };
+    powercfg_put(PROC, setting, value.clamp(0, 100))
 }
 
 fn animations() -> Option<bool> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
-    let mut on: i32 = 0;
-    // SAFETY: the call writes one BOOL into `on`.
-    let ok = unsafe { SystemParametersInfoW(SPI_GET_ANIMATION, 0, (&raw mut on).cast(), 0) };
-    (ok != 0).then_some(on != 0)
+    spi_get(SPI_GET_ANIMATION).map(|v| v != 0)
 }
 
 fn set_animations(on: bool) -> Result<(), String> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
-    };
     // this setting takes its value in the pointer itself
-    let value = usize::from(on) as *mut core::ffi::c_void;
-    // SAFETY: no memory is read through the pointer for this action.
-    let ok =
-        unsafe { SystemParametersInfoW(SPI_SET_ANIMATION, 0, value, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) };
-    if ok != 0 { Ok(()) } else { Err(format!("Windows refused it ({})", std::io::Error::last_os_error())) }
+    spi_set(SPI_SET_ANIMATION, u32::from(on), true)
 }
 
 fn switch(s: &RegSwitch) -> Tweak {

@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 76.0 %   [###############.....]   Current phase: Phase 11 at 50 % (Performance window, HUD, System Monitor; next Boost, Game mode, Alerts, Startup, the helper) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 77.25 % with them)
+Overall: 78.5 %   [###############.....]   Current phase: Phase 11 at 75 % (Boost, Game mode, Alerts & rules, Startup apps, the root helper; next System Settings and workspace sets) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 79.75 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -25,7 +25,7 @@ Overall: 76.0 %   [###############.....]   Current phase: Phase 11 at 50 % (Perf
 | 8 | Everyday tools | 10 % | 47 % | 57 % | 90 % (100 % built, waiting on the Daily-drivable alpha check) | in progress |
 | 9 | Screen tools | 5 % | 57 % | 62 % | 75 % (100 % built, waiting on the two-monitor check) | in progress |
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
-| 11 | System modules | 10 % | 71 % | 81 % | 50 % | in progress |
+| 11 | System modules | 10 % | 71 % | 81 % | 75 % | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 0 % | not started |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
@@ -111,7 +111,7 @@ Overall: 76.0 %   [###############.....]   Current phase: Phase 11 at 50 % (Perf
 ### Phase 11: System modules
 - [x] 25 %: sampler on Linux and Windows within budget
 - [x] 50 %: Performance Overview, Processes, HUD, System Monitor panel
-- [ ] 75 %: Boost, Game mode, Alerts & rules, Startup apps, pkexec helper
+- [x] 75 %: Boost, Game mode, Alerts & rules, Startup apps, pkexec helper
 - [ ] 100 %: System Settings in full, workspace sets with mlua tests
 
 ### Phase 12: Audio + media
@@ -142,6 +142,47 @@ Overall: 76.0 %   [###############.....]   Current phase: Phase 11 at 50 % (Perf
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-11-28, Phase 11 at 75 %: Boost, Game mode, Alerts & rules, Startup apps and the root helper (overall 78.5 %; 79.75 % with the open checks)
+
+Branch `claude/youthful-planck-gvwc78` (on top of "Plan: phase 11 at 50 %"), a cloud container (lavapipe, MinGW).
+
+**Done** (D77 to D79). **The helper**: `lum-helper` is the allow-list (sysfs patterns with their values, `vm.swappiness` 0 to 200
+and `vm.vfs_cache_pressure` 1 to 500, `drop-caches`, renice / taskset / kill of a PID above 1, the NVIDIA power limit and
+persistence); `luminescent-helper` is a second binary of the `luminescent` package (`default-run` keeps `cargo run -p luminescent`
+working), so it is built next to the app; `lum_perf::root::run` runs it through pkexec, one call (one password) per change.
+**Tweaks** (`lum_perf::tweaks`, `power`): every option of `perftweaks.py` with Python's labels, help, ranges and groups, on Linux
+(power modes over D-Bus, governor, energy preference, boost or Intel's no_turbo, top speed, the two sysctls, huge pages, NVIDIA
+power limit and persistence (NVML reads, `nvidia-smi` only without NVML; Windows sets the limit through NVML), AMD level, Hyprland
+effects, blur passes, direct scanout, VFR) and Windows (power plans, top and lowest processor speed, Game Mode, transparency,
+animations, background apps, Game Bar recording, the Ultimate plan). `lum-hypr` gained `Hypr::option` / `set_option`.
+**Boost page**: grouped cards (switch, list, slider that waits 600 ms), unreadable ones greyed with Python's tooltip, Clean up (free
+cached memory, the thumbnail cache with its size and Empty after a confirm; Windows: Temporary files and the Ultimate plan). 🧹 is
+not in the fonts, so the heading has ✧. **Game mode** (`lum_perf::game`, the page, the `game_hotkey`, the "Game mode on / off"
+action and tray entry): power, effects (Hyprland or Windows), do not disturb (Caelestia, swaync, dunst, mako), free memory, close
+list, lower list (put back when it stops), the HUD, start by itself when a listed game runs and stop when it closes; `game_saved`
+in Python's shape, put back 3 s after a start that finds one, and at once when the module stops. **Alerts & rules**
+(`lum_perf::watch`, the page): the eight alerts with Python's texts as cards (10 minutes quiet), rules once per new process, the
+rule editor (name, priority, cores like `0-3`). **Startup apps** (`lum_perf::startup`, the page): the autostart folders (yours
+override the system's, `OnlyShowIn`, `Hidden=` written into your own copy), the Run keys and Startup folder with
+`StartupApproved` on Windows. **Processes**: End task on another user's process asks "End as administrator", and a refused
+priority or cores change goes through the helper (as Python's `root_ok`). Background measuring follows `_background_needs`.
+`--smoke` opens Boost and runs the helper directly to see it refuse `/etc/hostname`; it leaves Game mode alone (it would change a
+real desktop). Tests: `lum-helper` (5: the allow-list, round trips, one bad write refuses all), `lum-perf` (tweaks on a made-up
+/sys, the writes are all on the helper's list, Intel turbo, powercfg parsing, startup folders, clean up, alerts and their texts,
+rules, game lists, cores), `lum-hypr` (options), `lum-ui/tests/system.rs` (+8: the four pages draw, Game mode keeps and puts back,
+a crash leaves nothing changed, background needs, alerts as cards, rules and automatic Game mode on a real child process, pictures
+of Game mode (Dark) and Alerts (Light)). The full suite: 773 passed; clippy clean on Linux and `x86_64-pc-windows-gnu`; `cargo
+deny` ok; `--smoke` OK; `--idle-check 20` OK (0.7 wake-ups a second, the sampler not running).
+
+**Not tried on a real machine**: anything that writes (the helper under pkexec, power-profiles-daemon, Hyprland options,
+powercfg, the registry). The check is in "Waiting on the user".
+
+**Next: Phase 11, checkpoint 100 %** (System Settings in full, workspace sets with the Lua tests on mlua; read
+`modules/syscontrol.py`, `core/syscontrol.py`, `core/workspaces.py`, `tests/test_workspaces.py` and `tests/test_system_1_8_3.py`
+first; reuse `lum_perf::power` for Power & sleep, `lum_perf::tweaks::Val` / `hypr_read` / `hypr_set` for the Hyprland options, the
+helper for any root write (add to its allow-list, with a test), and extend `lum_platform::control` for sound devices and the
+Windows volume).
 
 ### 2026-11-28, Phase 11 at 50 %: the Performance window, the HUD and the System Monitor (overall 76.0 %; 77.25 % with the open checks)
 
@@ -1243,6 +1284,23 @@ start phase 1.
 ## Waiting on the user
 
 Manual checks on real desktops that a session asked for and is waiting on.
+
+* **Phase 11, Boost, Game mode, Alerts & rules, Startup apps (does not block the next checkpoint; these change real settings,
+  each one is put back by the app or by hand as said):** build with `cd luminescent-rs && cargo build --release -p luminescent`
+  (it builds `luminescent-helper` next to the app) and run with a throw-away home: `LUMINESCENT_HOME=/tmp/lumhome
+  ./target/release/luminescent`. First, without root, check the helper refuses what is not on its list:
+  `./target/release/luminescent-helper sysfs /etc/hostname x; echo $?` (prints `refused: ...` and 2). Then palette →
+  "Performance: boost settings": every option your machine has should show with its current value (compare with
+  `powerprofilesctl get`, `cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor`, `sysctl vm.swappiness`). Change Swappiness
+  by one step: one password prompt, then "Swappiness: done." and `sysctl vm.swappiness` shows it; put it back the same way. Switch
+  Blur off and on (no password, `hyprctl getoption decoration:blur:enabled` follows). Game mode page: tick only "Show the gaming
+  HUD" and "Do not disturb", Start Game mode, check the HUD and that notifications stay quiet, Stop it (both go back). Alerts &
+  rules: turn on "Watch in the background", add a rule "sleep" with Low, run `sleep 600` and check `ps -o ni -p $(pgrep -n sleep)`
+  says 15. Startup apps: untick one you can spare, check `~/.config/autostart/<it>.desktop` has `Hidden=true`, tick it again.
+  Processes: right-click a root process you can spare (or `sudo sleep 600`) → End task → End as administrator. **Windows 11**:
+  the same pages; Boost's Power plan and Top processor speed (compare with `powercfg /query SCHEME_CURRENT
+  54533251-82be-4824-96c1-47b60b740d00`), Transparency effects (Settings → Personalisation → Colours follows), Startup apps
+  against Task Manager's Startup tab. Say what was wrong or different from the Python app.
 
 * **Phase 11, the Performance window, HUD and System Monitor on a real desktop (does not block the next checkpoint):** quit the
   Python app first, build with `cd luminescent-rs && cargo build --release -p luminescent`, copy your data

@@ -108,6 +108,7 @@ crates/lum-calc        calculator, conversions, time parsing
 crates/lum-vault       Ghost Vault storage and crypto
 crates/lum-atlas       Atlas Sync protocol and host
 crates/lum-perf        system sampling and tweaks
+crates/lum-helper      the allow-list of root writes; luminescent-helper (in crates/luminescent/src/bin) runs it under pkexec
 crates/lum-audio       Hearing Guard, media sessions, sounds, speech
 crates/lum-ui          egui app: widget kit, overlay, pages, panels
 crates/luminescent     the binary

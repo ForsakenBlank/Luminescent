@@ -34,6 +34,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("performance sampler, and a threshold trigger reading it", perf_sampler),
     ("system modules: Performance window, HUD, System Monitor and their pages", system_modules),
     ("the Boost page and the root helper", boost_and_helper),
+    ("System Settings: the window and its overlay page, nothing applied", system_settings),
 ];
 
 pub fn run(app: &mut App) -> u8 {
@@ -746,5 +747,46 @@ fn boost_and_helper(app: &mut App) -> Result<(), String> {
     if out.status.code() != Some(2) || !said.starts_with("refused") {
         return Err(format!("the helper took a write that is not on its list ({:?}, {said:?})", out.status));
     }
+    Ok(())
+}
+
+/// System Settings opens from its actions and draws its window and its overlay page. Nothing is applied: on a real
+/// desktop that would change the screens.
+fn system_settings(app: &mut App) -> Result<(), String> {
+    if !app.host.is_running("syscontrol") {
+        return Err("syscontrol is not running".into());
+    }
+    let ctx = headless_context();
+    let painted = |app: &mut App| -> usize {
+        let output = lum_ui::headless_pass(&ctx, input(&[]), |ui| app.show_modules(ui.ctx()));
+        ctx.tessellate(output.shapes, output.pixels_per_point).len()
+    };
+    let before = (0..3).map(|_| painted(app)).last().unwrap_or(0);
+    let answer = app.run_action("syscontrol:displays");
+    if answer != "ok" {
+        return Err(format!("syscontrol:displays: {answer}"));
+    }
+    let after = (0..20)
+        .map(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            painted(app)
+        })
+        .last()
+        .unwrap_or(0);
+    if after <= before {
+        return Err(format!(
+            "the System Settings window drew nothing ({before} meshes before, {after} after)"
+        ));
+    }
+    app.run_action("syscontrol:toggle");
+    painted(app);
+    app.open_overlay("syscontrol");
+    if (0..3).map(|_| painted(app)).last().unwrap_or(0) == 0 {
+        return Err("the System Settings page drew nothing".into());
+    }
+    app.hide_overlay();
+    (0..6).for_each(|_| {
+        painted(app);
+    });
     Ok(())
 }

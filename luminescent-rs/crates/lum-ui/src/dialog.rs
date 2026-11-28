@@ -244,6 +244,11 @@ impl AskDialog {
         self.when.as_ref().map(WhenState::value)
     }
 
+    /// Changes the message (a countdown in it).
+    pub fn set_message(&mut self, text: &str) {
+        text.clone_into(&mut self.text);
+    }
+
     /// What is typed in an `ask_text` dialog.
     pub fn text(&self) -> &str {
         self.input.as_deref().unwrap_or("")

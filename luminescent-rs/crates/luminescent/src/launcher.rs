@@ -202,6 +202,7 @@ fn modules(services: &Services, perf: &lum_perf::Perf) -> Vec<Box<dyn UiModule>>
         Box::new(lum_ui::tools::ruler::RulerModule::new(services)),
         Box::new(lum_ui::tools::qr::QrModule::new(services)),
         Box::new(lum_ui::system::sysmon::SysmonModule::new(services, perf.clone())),
+        Box::new(lum_ui::system::settings::SystemModule::new(services)),
         Box::new(lum_ui::system::perf::PerformanceModule::new(services, perf.clone())),
     ]
 }
@@ -1297,6 +1298,11 @@ impl App {
                     self.foreign_opened(addr);
                 }
                 self.hotkeys.desktop_event(&event);
+                if !matches!(event, DesktopEvent::Bind { .. }) {
+                    for module in self.host.running_mut() {
+                        module.desktop_event(&event);
+                    }
+                }
             }
             AppMsg::Tray(event) => self.tray_event(event),
             AppMsg::ThemeFile(job, path) => {

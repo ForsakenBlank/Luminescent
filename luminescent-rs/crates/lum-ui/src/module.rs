@@ -229,6 +229,9 @@ pub trait UiModule: Module {
 
     fn bind_pressed(&mut self, _id: &str) {}
 
+    /// Something the desktop said: Hyprland reloaded its config, a monitor came or went.
+    fn desktop_event(&mut self, _event: &lum_platform::desktop::DesktopEvent) {}
+
     /// Keys the module wants that are not settings (Esc while drawing).
     fn fixed_binds(&self) -> Vec<FixedBind> {
         Vec::new()

@@ -408,14 +408,12 @@ mod imp {
         }
     }
 
-    // The speakers' volume is Windows' audio endpoint COM interface, which the sound settings of a later phase
-    // bring; until then the node says so.
     pub fn volume() -> Option<(f64, bool)> {
-        None
+        crate::sound::imp::volume()
     }
 
-    pub fn set_volume(_mode: &str, _amount: f64) -> Result<(), String> {
-        Err("not available yet".into())
+    pub fn set_volume(mode: &str, amount: f64) -> Result<(), String> {
+        crate::sound::imp::set_volume(mode, amount)
     }
 
     pub fn power(action: &str) -> Result<(), String> {

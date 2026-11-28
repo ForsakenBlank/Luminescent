@@ -32,6 +32,7 @@ pub const HYPR_EFFECTS: &[(&str, &str)] = &[
 pub enum Val {
     Bool(bool),
     Int(i64),
+    Float(f64),
     Text(String),
 }
 
@@ -40,6 +41,7 @@ impl Val {
         match self {
             Val::Bool(b) => *b,
             Val::Int(n) => *n != 0,
+            Val::Float(f) => *f != 0.0,
             Val::Text(t) => !t.is_empty(),
         }
     }
@@ -48,7 +50,16 @@ impl Val {
         match self {
             Val::Bool(b) => i64::from(*b),
             Val::Int(n) => *n,
+            Val::Float(f) => f.round() as i64,
             Val::Text(t) => t.trim().parse().unwrap_or(0),
+        }
+    }
+
+    pub fn as_float(&self) -> f64 {
+        match self {
+            Val::Float(f) => *f,
+            Val::Text(t) => t.trim().parse().unwrap_or(0.0),
+            other => other.as_int() as f64,
         }
     }
 
@@ -56,6 +67,7 @@ impl Val {
         match self {
             Val::Bool(b) => b.to_string(),
             Val::Int(n) => n.to_string(),
+            Val::Float(f) => short_float(*f),
             Val::Text(t) => t.clone(),
         }
     }
@@ -64,6 +76,7 @@ impl Val {
         match self {
             Val::Bool(b) => (*b).into(),
             Val::Int(n) => (*n).into(),
+            Val::Float(f) => (*f).into(),
             Val::Text(t) => t.as_str().into(),
         }
     }
@@ -71,7 +84,7 @@ impl Val {
     pub fn from_json(v: &serde_json::Value) -> Option<Val> {
         match v {
             serde_json::Value::Bool(b) => Some(Val::Bool(*b)),
-            serde_json::Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)).map(Val::Int),
+            serde_json::Value::Number(n) => n.as_i64().map(Val::Int).or_else(|| n.as_f64().map(Val::Float)),
             serde_json::Value::String(s) => Some(Val::Text(s.clone())),
             _ => None,
         }
@@ -82,7 +95,16 @@ impl Val {
 pub enum Kind {
     Bool,
     Int { min: i64, max: i64, step: i64, suffix: &'static str },
+    Float { min: f64, max: f64, step: f64, suffix: &'static str },
     Choice(Vec<(Val, String)>),
+    Text,
+}
+
+/// A float as Python's `f"{x:.2f}".rstrip("0").rstrip(".")` shows it: 0.5, 1, -0.25.
+pub fn short_float(f: f64) -> String {
+    let text = format!("{f:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0".to_owned() } else { text.to_owned() }
 }
 
 /// One setting with what it is now (`None` when it could not be read).
@@ -94,20 +116,41 @@ pub struct Tweak {
     pub kind: Kind,
     pub help: String,
     pub value: Option<Val>,
+    /// Hyprland forgets it when its config reloads, so System Settings puts it back (Keep my changes).
+    pub keep: bool,
 }
 
 impl Tweak {
-    fn new(group: &'static str, key: impl Into<String>, label: impl Into<String>, kind: Kind) -> Tweak {
-        Tweak { group, key: key.into(), label: label.into(), kind, help: String::new(), value: None }
+    pub(crate) fn new(
+        group: &'static str,
+        key: impl Into<String>,
+        label: impl Into<String>,
+        kind: Kind,
+    ) -> Tweak {
+        Tweak {
+            group,
+            key: key.into(),
+            label: label.into(),
+            kind,
+            help: String::new(),
+            value: None,
+            keep: false,
+        }
     }
 
-    fn help(mut self, text: &str) -> Tweak {
+    pub(crate) fn help(mut self, text: &str) -> Tweak {
         self.help = text.to_owned();
         self
     }
 
-    fn value(mut self, value: Option<Val>) -> Tweak {
+    pub(crate) fn value(mut self, value: Option<Val>) -> Tweak {
         self.value = value;
+        self
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn keep(mut self) -> Tweak {
+        self.keep = true;
         self
     }
 }

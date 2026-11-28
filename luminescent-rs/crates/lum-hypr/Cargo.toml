@@ -22,6 +22,8 @@ libc = "0.2"
 tokio = { workspace = true, features = ["net", "rt", "io-util", "time"] }
 
 [dev-dependencies]
+# the workspace sets' Lua tests run in a Lua of their own, no `lua` program needed
+mlua = { version = "0.11", features = ["lua54", "vendored"] }
 lum-fixtures.workspace = true
 lum-hypr = { path = ".", features = ["fake"] }
 tempfile.workspace = true

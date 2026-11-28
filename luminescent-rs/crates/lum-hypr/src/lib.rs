@@ -13,6 +13,7 @@
 
 pub mod lua;
 pub mod marker;
+pub mod workspaces;
 
 #[cfg(unix)]
 pub mod events;

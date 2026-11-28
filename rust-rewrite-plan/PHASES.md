@@ -1349,7 +1349,7 @@ night light, input, desktop, appearance, power, sound, about) and workspace sets
 * **System Monitor panel** with a minute of history (`sysmon.json`).
 * **System Settings**: displays (drag with snapping, resolution, refresh, scale, rotation, main display, variable
   refresh, mirroring, off, Identify, Apply with the 15 s keep-or-revert, Copy as config), brightness (DDC/CI
-  through `ddc-hi`, laptop backlight), night light (hyprsunset / gammastep / wlsunset, the colour ramp on Windows),
+  written by hand, D80; laptop backlight), night light (hyprsunset / gammastep / wlsunset, the colour ramp on Windows),
   mouse / touchpad / keyboard, windows & desktop (Hyprland), Explorer & taskbar (Windows), appearance, power,
   sound devices and volume, This computer with Copy all; Keep my changes after a Hyprland reload; Back to my
   Hyprland config.
@@ -1508,31 +1508,80 @@ CPU while music plays and nothing while silent; the limiter never leaves the vol
 
 ```text
 We are rewriting Luminescent (a Python + PyQt6 tray app in this repo) as a native Rust app. Read
-rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 12 section), rust-rewrite-plan/PROGRESS.md,
-rust-rewrite-plan/CRATES.md, rust-rewrite-plan/PERFORMANCE.md and luminescent-rs/CLAUDE.md first. If
-PROGRESS.md shows Phase 12 already started, continue from its handoff note.
+rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 12 section), rust-rewrite-plan/PROGRESS.md (the newest handoff
+notes first), rust-rewrite-plan/ARCHITECTURE.md (threads and data flow, the decision log, D72 to D82 above all),
+rust-rewrite-plan/PLATFORM_MATRIX.md, rust-rewrite-plan/CRATES.md, rust-rewrite-plan/PERFORMANCE.md and luminescent-rs/CLAUDE.md first.
+If PROGRESS.md shows Phase 12 already started, continue from its handoff note.
 
-This session is Phase 12: audio and media. The spec is modules/hearing.py (read the long docstring carefully: it
-explains the dB estimate), modules/hearing_win.py, modules/media.py, modules/media_win.py and core/sounds.py.
+Before anything else check the branch: PROGRESS.md must say "Phase 11 done" and `git log --oneline -3` must show "Plan: phase 11
+at 100 %..." near the top. If it says less, the branch is main without the later work: it is on
+origin/claude/luminescent-phase-11-settings-b2tz1j (or whichever branch the handoff note names), so fast-forward onto it (`git merge
+--ff-only origin/<branch>`) and say so. If your checkout has uncommitted work of the user's on another branch, leave it alone and
+work in a git worktree on a new branch cut from origin/main.
 
-Build everything in the Phase 12 Deliverables list: lum-audio capture (PipeWire or PulseAudio monitor on Linux,
-WASAPI loopback on Windows), the DSP with A-weighting checked against fixture signals generated from the Python
-FIR, the Hearing Guard logic and UI, Media controls on MPRIS and Windows media sessions, and speech for the
-automation node. The audio thread must never allocate or lock in its hot loop.
+This session is Phase 12: audio and media. The spec is modules/hearing.py (read the long docstring carefully: it explains the dB
+estimate), modules/hearing_win.py, modules/media.py, modules/media_win.py and core/sounds.py. Read them before writing code.
 
-If the phase 0 fixtures lack the audio test signals, add them to luminescent-rs/tools/make_fixtures.py first
-(sine sweeps and pink noise through the Python A-weighting and RMS code).
+Build everything in the Phase 12 Deliverables list: lum-audio capture (PipeWire or PulseAudio monitor on Linux, WASAPI loopback on
+Windows), the DSP with A-weighting checked against fixture signals generated from the Python FIR, the Hearing Guard logic and UI
+(panel, overlay page with a `View` each as D75, dashboard box), Media controls on MPRIS and Windows media sessions, and speech for
+the automation node. The audio thread must never allocate or lock in its hot loop.
 
-Rules: follow luminescent-rs/CLAUDE.md. Same labels as the Python app. The limiter must restore volumes on quit
-and on a crash-restart, as the Python code does. Never use em dashes anywhere. Code should read like a careful
-human wrote it. Commit after each checkpoint.
+If the phase 0 fixtures lack the audio test signals, add them to luminescent-rs/tools/make_fixtures.py first (sine sweeps and pink
+noise through the Python A-weighting and RMS code).
 
-Finish: fmt, clippy -D warnings, tests, --smoke. Update rust-rewrite-plan/PROGRESS.md and FEATURE_INVENTORY.md.
-Stop at a checkpoint boundary if you run low on room.
+What earlier sessions left for you:
+- `lum_platform::sound` lists outputs and inputs and switches the default (pactl JSON on Linux; the audio endpoints and the
+  undocumented IPolicyConfig on Windows) and reads and sets the speakers' volume through `IAudioEndpointVolume` (COM started per
+  worker thread with `CoInitializeEx(COINIT_MULTITHREADED)`; the `windows` crate's `interface` macro needs `windows-core` as a direct
+  dependency). `lum_platform::control::volume` / `set_volume` use it on Windows and still spawn wpctl / pactl on Linux: Hearing
+  Guard's master volume in dB and the limiter want libpulse (or PipeWire) instead, so move `control` onto that and keep its API.
+- `lum_ui::system::rows::Pending` debounces sliders (a value waits until it has been still for a moment, the module asks every
+  frame); `lum_ui::system::pages` has the page scaffold (`scroll_page`, `hint`, `heading`, `wide_card`, `split_row`, `fixed_label`,
+  `side_button`). `UiModule::desktop_event` tells modules about Hyprland reloads and monitors coming and going (D82).
+- Settings a module stores quietly go through `Request::SetSetting` (`hearing.calibration` and the like); keep a snapshot in the
+  module, as `SystemModule` does with `Saved`.
+- Waiting on the user (leave them on the list, do not ask again unless the user brings them up): the Hello tray, Looks right,
+  Dashboard, Settings, Daily-drivable alpha, two-monitor, automation, sampler, Performance window, Boost / Game mode / Alerts /
+  Startup, and System Settings checks.
 
-Last, give me the prompt for the next phase (the next phase from rust-rewrite-plan/PHASES.md, updated with anything you
-learned in this phase), say which model and effort level to set, and tell me if the branch needs merging first.
-Include this same last paragraph at the end of the prompt you give me, so every phase hands over the next one.
+Gotchas: before adopting a crate, build it here and run `cargo deny check`: `ddc-hi` needed libudev at build time and pulled in
+unmaintained crates, so it was dropped (D80); `libpulse-binding` needs `libpulse-dev` (apt) in a cloud container and the library at
+run time, so load it at run time or keep a pactl fallback when it is missing. `Settings::get` takes `section.key` only;
+`ctx.data_mut` must not call other `ctx` methods inside; `IdTypeMap::remove_temp` needs `Default`, use `remove::<T>(id)`; egui 0.37
+has no `raw_scroll_delta` (read `Event::MouseWheel`), uses `egui::Role` (not `WidgetType`), `Context::egui_wants_keyboard_input`,
+`Ui::scope_id` (not `Ui::id`), `Id::unique((salt, ...))` (`Id::new` is deprecated); give widgets that a window and an overlay page
+can both draw in one pass ids from `ui.scope_id().with(...)`; `f32::clamp` panics when its bounds cross; `allocate_ui_with_layout`
+gives back only the room used, so call `ui.set_min_width` inside it for columns; give painted widgets and text
+`response.widget_info(...)`; fonts lack `＋`, `⧉`, `⌗`, `⏲`, `⏻`, `🧹`, `ⓘ`, `🗂`, `🕒` and `📶` (🎮, 🔔, ⚡, ▦, ▤, ◆, ✦, ✧, ☀, ♪, ℹ, ◷
+and ◉ are there), probe new characters with `ctx.fonts_mut(|f| f.has_glyph(&font, c))` after `lum_ui::headless_pass` (as
+`lum-ui/tests/syssettings.rs` does); kittest's `run()` lets timers fire, use `step()`; one harness per test when taking pictures,
+and paint the theme's background behind a page; worker threads need a wait loop with a generous limit (`wait_for`); a clock the
+test moves by hand (`SystemModule::set_clock`) tests anything timed without sleeping; `AskDialog::set_message` changes a dialog's
+text while it shows; a viewport drawn with embedded viewports (tests, `--smoke`) needs its size allocated or an `Area`; `--smoke`
+counts tessellated meshes, so compare before and after, and it must never change a real desktop's settings (no volume changes, no
+limiter dips there); `luminescent` has two binaries (`default-run` keeps `cargo run -p luminescent` working); `git stash` leaves new
+files behind; `lum-automation`'s throughput test can fail once when the whole workspace tests in parallel on a loaded machine (it
+passes alone). In a cloud container: `apt-get update`, then `apt-get install -y libasound2-dev pkg-config libxkbcommon-x11-0
+mesa-vulkan-drivers xvfb gcc-mingw-w64-x86-64` (plus what the audio crates need), `cargo install cargo-deny --locked`, and `rustup
+target add x86_64-pc-windows-gnu` inside luminescent-rs/; run the tests under `xvfb-run -a`. On the user's own desktop install
+nothing system-wide: run tests with `HYPRLAND_INSTANCE_SIGNATURE` unset, expect the screen tool pictures to differ without lavapipe,
+and if `x86_64-w64-mingw32-gcc` is missing run the Windows clippy only for crates without ureq or mlua.
+
+Rules: follow luminescent-rs/CLAUDE.md. Same labels as the Python app. The limiter must restore volumes on quit and on a
+crash-restart, as the Python code does. Never use em dashes anywhere. Code should read like a careful human wrote it. Commit after
+each checkpoint.
+
+Finish the session: fmt, clippy -D warnings (and the Windows target), tests, --smoke, --idle-check, cargo deny check. Update
+rust-rewrite-plan/PROGRESS.md (checkpoints, percentages, handoff note naming the next checkpoint) and FEATURE_INVENTORY.md. When
+Phase 12 is at 100 %, the next phase is Phase 13 (Ghost Vault, Metadata Stripper, Atlas Sync, Prompt Log, Keybinds): update its
+prompt in PHASES.md with what this phase learned. Stop at a checkpoint boundary if you run low on room.
+
+Last, give me the prompt for the next phase (the next phase from rust-rewrite-plan/PHASES.md, updated with anything you learned in
+this phase) and say which model and effort level to set. You have my permission to merge: once the session's work is committed,
+every check passes and your branch is a fast-forward of main, push it to main yourself (`git push origin HEAD:main`) and tell me
+you did; if it is not a fast-forward, stop and ask me. Include this same last paragraph at the end of the prompt you give me, so
+every phase hands over the next one and keeps this permission.
 ```
 
 ---

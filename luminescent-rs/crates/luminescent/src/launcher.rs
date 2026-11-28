@@ -188,7 +188,7 @@ impl Passes {
 }
 
 /// The modules, in the order `modules/__init__.py` lists them. Each phase adds the ones it ports.
-fn modules(services: &Services) -> Vec<Box<dyn UiModule>> {
+fn modules(services: &Services, perf: &lum_perf::Perf) -> Vec<Box<dyn UiModule>> {
     vec![
         Box::new(lum_ui::tools::snippets::SnippetsModule::new(services)),
         Box::new(lum_ui::tools::notes::NotesModule::new(services)),
@@ -201,6 +201,8 @@ fn modules(services: &Services) -> Vec<Box<dyn UiModule>> {
         Box::new(lum_ui::tools::snapper::SnapperModule::new(services)),
         Box::new(lum_ui::tools::ruler::RulerModule::new(services)),
         Box::new(lum_ui::tools::qr::QrModule::new(services)),
+        Box::new(lum_ui::system::sysmon::SysmonModule::new(services, perf.clone())),
+        Box::new(lum_ui::system::perf::PerformanceModule::new(services, perf.clone())),
     ]
 }
 
@@ -404,9 +406,10 @@ impl App {
             let waker = waker.clone();
             Services::new(paths.data.clone(), move || waker.wake())
         };
+        let perf = lum_perf::Perf::new();
         let mut app = App {
             usage: Usage::new(&paths, clock.clone()),
-            host: ModuleHost::new(modules(&services)),
+            host: ModuleHost::new(modules(&services, &perf)),
             events: EventBus::new(),
             actions: ActionRegistry::new(),
             notifier: AppNotifier { waker: waker.clone(), ..AppNotifier::default() },
@@ -468,7 +471,7 @@ impl App {
             flush_at: None,
             shut_down: false,
             automation: None,
-            perf: lum_perf::Perf::new(),
+            perf,
             auto_keep_awake: Arc::default(),
             auto_terminal: Arc::default(),
             auto_dialogs: Vec::new(),

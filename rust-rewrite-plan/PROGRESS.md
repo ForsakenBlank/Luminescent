@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 73.5 %   [###############.....]   Current phase: Phase 11 at 25 % (the sampler; next the Performance window) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 74.75 % with them)
+Overall: 76.0 %   [###############.....]   Current phase: Phase 11 at 50 % (Performance window, HUD, System Monitor; next Boost, Game mode, Alerts, Startup, the helper) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 77.25 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -25,7 +25,7 @@ Overall: 73.5 %   [###############.....]   Current phase: Phase 11 at 25 % (the 
 | 8 | Everyday tools | 10 % | 47 % | 57 % | 90 % (100 % built, waiting on the Daily-drivable alpha check) | in progress |
 | 9 | Screen tools | 5 % | 57 % | 62 % | 75 % (100 % built, waiting on the two-monitor check) | in progress |
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
-| 11 | System modules | 10 % | 71 % | 81 % | 25 % | in progress |
+| 11 | System modules | 10 % | 71 % | 81 % | 50 % | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 0 % | not started |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
@@ -110,7 +110,7 @@ Overall: 73.5 %   [###############.....]   Current phase: Phase 11 at 25 % (the 
 
 ### Phase 11: System modules
 - [x] 25 %: sampler on Linux and Windows within budget
-- [ ] 50 %: Performance Overview, Processes, HUD, System Monitor panel
+- [x] 50 %: Performance Overview, Processes, HUD, System Monitor panel
 - [ ] 75 %: Boost, Game mode, Alerts & rules, Startup apps, pkexec helper
 - [ ] 100 %: System Settings in full, workspace sets with mlua tests
 
@@ -143,6 +143,38 @@ Overall: 73.5 %   [###############.....]   Current phase: Phase 11 at 25 % (the 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
 
+### 2026-11-28, Phase 11 at 50 %: the Performance window, the HUD and the System Monitor (overall 76.0 %; 77.25 % with the open checks)
+
+Same branch and container as the 25 % note below.
+
+**Done** (D75, D76): `lum_ui::system`. **Performance** (`system/perf`): the window (sidebar, mini numbers, Options & HUD at
+the bottom) and the same pages as the overlay's Performance page and dashboard box; the module keeps the 900-sample history
+(`data::History`, Python's keys) and `performance.json` merged over Python's defaults (unknown keys kept). **Overview**: all ten
+widget types with every element, ring gauges, graphs (filled / line / bars, history length, size), core bars, drives, top apps and
+VRAM apps with icons, 1 to 4 columns, + Add widget (a submenu per GPU when there are several), Arrange (◀ ▶ ✕), the ⋯ / right-click
+menu (edit, move, wider, narrower, duplicate, remove), double-click to edit, the widget editor (title, graphics card, sort and how
+many, what it shows, graph, history, size, width, colour), Layout ▾ (columns, back to the standard widgets with a confirm).
+**Processes**: grouped by app with open / close, every column, Columns ▾, sort by any heading, search (name, PID, command line,
+program), Only mine, tinted cells, summary line, End task with the confirm, and the right-click menu: End task, Force quit,
+Priority, CPU cores… (a dialog with every core), Always give … priority (saves a rule), Game mode (saves to the auto / lower /
+close lists), Open file location, Copy command line, Copy PID. **Options & HUD**: measure interval, CPU % of an app, the HUD's
+items, corner, layout, text size, background and click-through. **The HUD**: an always-on-top, click-through window in its corner.
+**System Monitor** (`system/sysmon.rs`): the panel with its five rows and a minute of history, `sysmon.json` for where it is, the
+page and box. Both modules ask `Perf` for numbers only while something is on screen (`Perf::wanted` in the tests says so).
+`lum_platform::apps::process_icon` finds a process's icon the way the Python icon finder does. `lum_perf::Perf::offline` and
+`publish` feed made-up samples to tests. `--smoke` opens the window, the HUD and the panel, waits for a real sample and draws both
+pages. Tests: `lum-ui/tests/system.rs` (10: pictures of the Overview in Dark and Light, Processes, the HUD with the System Monitor,
+the System Monitor in Light; sorting, grouping and searching; the editor; what is asked of the sampler; every side page; every
+character in the fonts). The full suite: 744 passed.
+
+**Left for 75 %**: Boost, Game mode, Alerts & rules (and applying the rules), Startup apps (they say "not in this build yet" on
+their side page), the pkexec helper (ending another user's process as administrator, root tweaks), and the Game mode hotkey and
+action.
+
+**Next: Phase 11, checkpoint 75 %** (Boost, Game mode, Alerts & rules, Startup apps, the pkexec helper with its allow-list; read
+`core/perftweaks.py`, `modules/performance.py`'s alerts, rules and Game mode, and `ui/performance_ui.py`'s Boost, Game, Alerts and
+Startup pages first).
+
 ### 2026-11-28, Phase 11 at 25 %: the sampler (overall 73.5 %; 74.75 % with the open checks)
 
 Branch `claude/phase-11-system-modules-eubj1f` (on top of "Plan: phase 10 done"), a cloud container (lavapipe, MinGW).
@@ -166,8 +198,7 @@ readable; as a normal user most are refused once and skipped. NVML's cost is not
 **Not tried on a real machine**: Windows (the code only passes clippy for `x86_64-pc-windows-gnu`), NVML, AMD / Intel DRM files.
 The commands are in the check list at the end of this file.
 
-**Next: Phase 11, checkpoint 50 %** (Performance Overview with every widget type and the editor, Processes, the HUD, the System
-Monitor panel; the module keeps the 900-sample history as `modules/performance.py` does).
+**Next** was checkpoint 50 %, done above.
 
 ### 2026-11-28, Phase 10 done: every node runs, and the editor (overall 69.75 %; 71 % with the open checks)
 
@@ -1209,6 +1240,17 @@ start phase 1.
 ## Waiting on the user
 
 Manual checks on real desktops that a session asked for and is waiting on.
+
+* **Phase 11, the Performance window, HUD and System Monitor on a real desktop (does not block the next checkpoint):** quit the
+  Python app first, build with `cd luminescent-rs && cargo build --release -p luminescent`, copy your data
+  (`mkdir -p /tmp/lumhome/data && cp ~/.local/share/Luminescent/data/performance.json ~/.local/share/Luminescent/data/sysmon.json /tmp/lumhome/data/`;
+  Windows: from `%LOCALAPPDATA%\Luminescent\data`) and run `LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent`. Palette:
+  "Performance", then every side page; on Overview, + Add widget, Arrange, ⋯ → Edit… (change what it shows, the colour, the width),
+  Layout ▾ → 2 columns; on Processes, sort by Memory, search for a program, open a group, right-click → Priority → Below normal on
+  something of yours, CPU cores…, Copy command line, Open file location; End task on a throw-away program (`sleep 600` in a terminal).
+  Then "Gaming HUD on / off" (it must sit in its corner over a game or a full-screen window and let clicks through), "System
+  monitor". Check that icons show for your apps, that `top` shows Luminescent near 0 % when every window is closed, and say what looks
+  or behaves wrong next to the Python version. Do not end system processes for this.
 
 * **Phase 11, the sampler on real machines (does not block the next checkpoint):** nothing here changes the system. Linux
   (Hyprland, with your GPU): `cd luminescent-rs && cargo run --release -p lum-perf --example measure -- 400 20`; it starts `sleep`

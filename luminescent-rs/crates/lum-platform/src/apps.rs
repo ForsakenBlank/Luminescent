@@ -36,6 +36,19 @@ pub fn icon_for(target: &str, kind: Kind, size: u16) -> Option<IconSource> {
     imp::icon_for(t, kind, size)
 }
 
+/// The icon of a running process: its `.desktop` entry's icon on Linux (by the program, its window class or its
+/// Flatpak id), the program's own icon on Windows. `None` when nothing fits (the row draws a letter instead).
+pub fn process_icon(
+    name: &str,
+    proc_name: &str,
+    exe: &str,
+    cmd0: &str,
+    pid: u32,
+    size: u16,
+) -> Option<IconSource> {
+    imp::process_icon(name, proc_name, exe, cmd0, pid, size)
+}
+
 #[cfg(target_os = "linux")]
 pub use imp::{apps, read_entry};
 
@@ -134,6 +147,100 @@ mod imp {
             }
             index
         })
+    }
+
+    /// Keys a process can be known by (desktop id, window class, program, the last part of a reverse-DNS id)
+    /// to icon names, as the Performance page's icon finder builds them. Built once.
+    fn process_index() -> &'static HashMap<String, String> {
+        static INDEX: OnceLock<HashMap<String, String>> = OnceLock::new();
+        INDEX.get_or_init(|| {
+            let mut index = HashMap::new();
+            for dir in desktop_dirs() {
+                let mut stack = vec![dir];
+                while let Some(dir) = stack.pop() {
+                    let Ok(list) = std::fs::read_dir(&dir) else { continue };
+                    for entry in list.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            stack.push(path);
+                            continue;
+                        }
+                        let n = entry.file_name().to_string_lossy().into_owned();
+                        let Some(id) = n.strip_suffix(".desktop") else { continue };
+                        let e = read_entry(&path);
+                        let Some(icon) = e.get("Icon").filter(|i| !i.is_empty()) else { continue };
+                        let mut keys = vec![id.to_lowercase()];
+                        if let Some(class) = e.get("StartupWMClass").filter(|c| !c.is_empty()) {
+                            keys.push(class.to_lowercase());
+                        }
+                        let exec = e.get("Exec").map(String::as_str).unwrap_or("").replace('"', "");
+                        let mut tokens: Vec<&str> =
+                            exec.split_whitespace().filter(|t| !t.contains('=')).collect();
+                        let first = tokens
+                            .first()
+                            .and_then(|t| Path::new(t).file_name())
+                            .map(|b| b.to_string_lossy());
+                        if matches!(first.as_deref(), Some("flatpak" | "env")) && tokens.len() > 1 {
+                            tokens = tokens[1..]
+                                .iter()
+                                .copied()
+                                .filter(|t| !t.starts_with('-') && *t != "run")
+                                .collect();
+                        }
+                        if let Some(prog) = tokens.first().and_then(|t| Path::new(t).file_name()) {
+                            keys.push(prog.to_string_lossy().to_lowercase());
+                        }
+                        for k in keys {
+                            let last = k.rsplit('.').next().unwrap_or(&k).to_owned();
+                            index.entry(k).or_insert_with(|| icon.clone());
+                            index.entry(last).or_insert_with(|| icon.clone());
+                        }
+                    }
+                }
+            }
+            index
+        })
+    }
+
+    pub fn process_icon(
+        name: &str,
+        proc_name: &str,
+        exe: &str,
+        cmd0: &str,
+        pid: u32,
+        size: u16,
+    ) -> Option<IconSource> {
+        let mut cands: Vec<String> = Vec::new();
+        let flatpak = std::fs::read_to_string(format!("/proc/{pid}/root/.flatpak-info")).unwrap_or_default();
+        cands
+            .extend(flatpak.lines().filter_map(|l| l.strip_prefix("name=")).map(|n| n.trim().to_lowercase()));
+        let base = name.split(" · ").next().unwrap_or(name);
+        let file = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_owned();
+        for c in [file(exe), proc_name.to_owned(), base.to_owned(), file(cmd0)] {
+            let c = c.to_lowercase();
+            if c.is_empty() {
+                continue;
+            }
+            let stripped = [
+                c.strip_suffix(".exe").unwrap_or(&c).to_owned(),
+                c.strip_suffix("-bin").unwrap_or(&c).to_owned(),
+                c.split('-').next().unwrap_or(&c).to_owned(),
+            ];
+            cands.push(c.clone());
+            cands.extend(stripped);
+        }
+        let index = process_index();
+        cands
+            .iter()
+            .find_map(|c| themed(index.get(c)?, size))
+            .or_else(|| cands.iter().find_map(|c| themed(c, size)))
+            .or_else(|| name.contains(" · ").then(|| themed("text-x-script", size)).flatten())
+            .or_else(|| {
+                base.to_lowercase()
+                    .ends_with(".exe")
+                    .then(|| themed("wine", size).or_else(|| themed("application-x-ms-dos-executable", size)))
+                    .flatten()
+            })
     }
 
     fn theme() -> &'static str {
@@ -291,6 +398,17 @@ mod imp {
             .map_err(|e| e.to_string())
     }
 
+    pub fn process_icon(
+        _name: &str,
+        _proc: &str,
+        exe: &str,
+        _cmd0: &str,
+        _pid: u32,
+        size: u16,
+    ) -> Option<IconSource> {
+        (!exe.is_empty()).then(|| icon_for(exe, Kind::Program, size)).flatten()
+    }
+
     pub fn icon_for(t: &str, kind: Kind, _size: u16) -> Option<IconSource> {
         let path = match kind {
             Kind::Url => return None,
@@ -393,6 +511,10 @@ mod imp {
     }
 
     pub fn icon_for(_t: &str, _kind: Kind, _size: u16) -> Option<IconSource> {
+        None
+    }
+
+    pub fn process_icon(_n: &str, _p: &str, _e: &str, _c: &str, _pid: u32, _size: u16) -> Option<IconSource> {
         None
     }
 }

@@ -2601,6 +2601,7 @@ dependencies = [
  "lum-calc",
  "lum-core",
  "lum-fixtures",
+ "lum-perf",
  "lum-platform",
  "lum-screen",
  "lum-theme",

@@ -55,6 +55,8 @@ struct State {
     quit: bool,
     uses_nvml: Option<bool>,
     idle_exit: Option<Duration>,
+    /// Tests and the widget gallery: demands are kept but nothing is measured; samples come from `publish`.
+    offline: bool,
 }
 
 impl State {
@@ -111,6 +113,35 @@ impl Perf {
         perf
     }
 
+    /// A handle that never measures: what is wanted is only remembered, and samples come from
+    /// [`Perf::publish`]. For tests and the widget gallery.
+    pub fn offline() -> Perf {
+        let perf = Perf::new();
+        perf.shared.lock().offline = true;
+        perf
+    }
+
+    /// Hands out a sample as if the thread had taken it (an offline handle's only source of numbers).
+    pub fn publish(&self, sample: Sample) {
+        let wakers: Vec<Waker> = {
+            let mut st = self.shared.lock();
+            st.latest = Some((Arc::new(sample), Instant::now()));
+            st.seq += 1;
+            self.shared.cv.notify_all();
+            st.demands.values().filter_map(|d| d.waker.clone()).collect()
+        };
+        for wake in wakers {
+            wake();
+        }
+    }
+
+    /// What is wanted now, all demands together (`None`: nothing).
+    pub fn wanted(&self) -> Option<Want> {
+        let mut st = self.shared.lock();
+        st.prune(Instant::now());
+        st.combined()
+    }
+
     /// Says what `who` wants from now on (`None`: nothing). A waker is called after every sample.
     pub fn want(&self, who: &'static str, want: Option<Want>, waker: Option<Waker>) {
         self.set(who, want.map(|want| Demand { want, until: None, waker }));
@@ -139,7 +170,7 @@ impl Perf {
             st.kick = true;
             self.shared.cv.notify_all();
         }
-        if after.is_some() && !st.running {
+        if after.is_some() && !st.running && !st.offline {
             st.running = true;
             st.kick = false;
             let shared = self.shared.clone();
@@ -334,5 +365,18 @@ mod tests {
         st.prune(Instant::now() + Duration::from_millis(1));
         assert_eq!(st.combined().map(|w| w.every), Some(Duration::from_secs(1)));
         assert_eq!(Want::every(0.1).every, Duration::from_millis(500));
+    }
+
+    #[test]
+    fn offline_handles_only_remember() {
+        let perf = Perf::offline();
+        perf.want("page", Some(Want::every(1.0).with_procs(true)), None);
+        assert!(!perf.is_running());
+        assert_eq!(perf.wanted(), Some(Want { every: Duration::from_secs(1), procs: true }));
+        perf.publish(Sample::default());
+        assert_eq!(perf.seq(), 1);
+        assert!(perf.latest().is_some());
+        perf.want("page", None, None);
+        assert_eq!(perf.wanted(), None);
     }
 }

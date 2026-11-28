@@ -16,6 +16,7 @@ pub mod palette;
 pub mod panel;
 pub mod picker;
 pub mod settings;
+pub mod system;
 pub mod text;
 pub mod theme;
 pub mod themes;

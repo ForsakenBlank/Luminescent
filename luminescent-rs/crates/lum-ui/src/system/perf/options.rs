@@ -1,0 +1,134 @@
+//! Options & HUD: how often it measures, how an app's CPU is counted, and the gaming HUD.
+
+use egui::{Align, Layout, Rect, Ui, UiBuilder, vec2};
+use serde_json::{Value, json};
+
+use super::data::{CPU_MODES, HUD_ITEMS, INTERVALS};
+use crate::text::Text;
+use crate::theme::Tone;
+use crate::widgets::{Button, Checkbox, Combo, Slider, SpinBox};
+
+/// The nine places, as Settings names them.
+pub const ANCHORS: &[(&str, &str)] = &[
+    ("tl", "Top left"),
+    ("tc", "Top centre"),
+    ("tr", "Top right"),
+    ("ml", "Middle left"),
+    ("mc", "Centre of screen"),
+    ("mr", "Middle right"),
+    ("bl", "Bottom left"),
+    ("bc", "Bottom centre"),
+    ("br", "Bottom right"),
+];
+const LAYOUTS: &[(&str, &str)] = &[("column", "One under the other"), ("row", "In a row")];
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Act {
+    /// A top-level value changed (`interval`, `cpu_mode`).
+    Put(&'static str, Value),
+    /// A HUD value changed.
+    Hud(&'static str, Value),
+    ToggleHud,
+}
+
+fn index_of<T: PartialEq>(list: &[(T, &str)], value: &T) -> usize {
+    list.iter().position(|(v, _)| v == value).unwrap_or(0)
+}
+
+pub fn page(ui: &mut Ui, rect: Rect, data: &Value) -> Vec<Act> {
+    let mut acts = Vec::new();
+    let inner = rect.shrink2(vec2(20.0, 16.0));
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
+    ui.spacing_mut().item_spacing.y = 10.0;
+    ui.add(Text::new("Options").px(18.0).semibold());
+    ui.add(Text::new("How often it measures, and the gaming HUD.").px(12.0).tone(Tone::Muted));
+    egui::Grid::new("perf-options").num_columns(2).spacing(vec2(12.0, 8.0)).show(&mut ui, |ui| {
+        let mut at = index_of(INTERVALS, &data["interval"].as_f64().unwrap_or(1.0));
+        let labels: Vec<&str> = INTERVALS.iter().map(|i| i.1).collect();
+        ui.add(Text::new("Measure").px(13.0));
+        if ui.add(Combo::new(ui.scope_id().with("perf-interval"), &mut at, &labels).width(300.0)).changed() {
+            acts.push(Act::Put("interval", json!(INTERVALS[at].0)));
+        }
+        ui.end_row();
+        let mut at = index_of(CPU_MODES, &data["cpu_mode"].as_str().unwrap_or("total"));
+        let labels: Vec<&str> = CPU_MODES.iter().map(|i| i.1).collect();
+        ui.add(Text::new("CPU % of an app").px(13.0));
+        if ui.add(Combo::new(ui.scope_id().with("perf-cpu-mode"), &mut at, &labels).width(300.0)).changed() {
+            acts.push(Act::Put("cpu_mode", json!(CPU_MODES[at].0)));
+        }
+        ui.end_row();
+    });
+    ui.add(
+        Text::new("It only measures while a Performance page or the HUD is on screen, or while alerts, rules or automatic Game mode need it.")
+            .px(12.0)
+            .tone(Tone::Muted)
+            .wrap(),
+    );
+    ui.add_space(4.0);
+    ui.add(Text::new("GAMING HUD").px(9.5).semibold().mono().spacing(0.14).tone(Tone::Muted));
+    let hud = &data["hud"];
+    ui.horizontal(|ui| {
+        ui.add(
+            Text::new("A small readout that stays on top of games in a corner of the screen. Give it a key in Settings → Performance.")
+                .px(12.0)
+                .tone(Tone::Muted)
+                .wrap(),
+        );
+    });
+    if ui.add(Button::primary("Show / hide the HUD")).clicked() {
+        acts.push(Act::ToggleHud);
+    }
+    let on: Vec<&str> = hud["elements"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    egui::Grid::new("perf-hud-items").num_columns(3).spacing(vec2(16.0, 4.0)).show(&mut ui, |ui| {
+        for (i, (key, label)) in HUD_ITEMS.iter().enumerate() {
+            let mut checked = on.contains(key);
+            if ui.add(Checkbox::new(&mut checked, *label)).changed() {
+                // kept in the order of the list, as Python sorts them
+                let next: Vec<&str> = HUD_ITEMS
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .filter(|k| if k == key { checked } else { on.contains(k) })
+                    .collect();
+                acts.push(Act::Hud("elements", json!(next)));
+            }
+            if i % 3 == 2 {
+                ui.end_row();
+            }
+        }
+    });
+    egui::Grid::new("perf-hud-form").num_columns(2).spacing(vec2(12.0, 8.0)).show(&mut ui, |ui| {
+        let mut at = index_of(ANCHORS, &hud["anchor"].as_str().unwrap_or("tl"));
+        let labels: Vec<&str> = ANCHORS.iter().map(|a| a.1).collect();
+        ui.add(Text::new("Where").px(13.0));
+        if ui.add(Combo::new(ui.scope_id().with("perf-hud-anchor"), &mut at, &labels).width(200.0)).changed()
+        {
+            acts.push(Act::Hud("anchor", json!(ANCHORS[at].0)));
+        }
+        ui.end_row();
+        let mut at = index_of(LAYOUTS, &hud["layout"].as_str().unwrap_or("column"));
+        let labels: Vec<&str> = LAYOUTS.iter().map(|a| a.1).collect();
+        ui.add(Text::new("Layout").px(13.0));
+        if ui.add(Combo::new(ui.scope_id().with("perf-hud-layout"), &mut at, &labels).width(200.0)).changed()
+        {
+            acts.push(Act::Hud("layout", json!(LAYOUTS[at].0)));
+        }
+        ui.end_row();
+        let mut size = hud["size"].as_f64().unwrap_or(11.0);
+        ui.add(Text::new("Text size").px(13.0));
+        if ui.add(SpinBox::new(&mut size, 8.0..=28.0).suffix(" px").width(90.0)).changed() {
+            acts.push(Act::Hud("size", json!(size.round() as i64)));
+        }
+        ui.end_row();
+        let mut opacity = hud["opacity"].as_f64().unwrap_or(0.78) * 100.0;
+        ui.add(Text::new("Background").px(13.0));
+        if ui.add(Slider::new(&mut opacity, 0.0..=100.0).step(1.0).width(200.0)).changed() {
+            acts.push(Act::Hud("opacity", json!(opacity.round() / 100.0)));
+        }
+        ui.end_row();
+    });
+    let mut through = hud["click_through"].as_bool().unwrap_or(true);
+    if ui.add(Checkbox::new(&mut through, "Clicks go through it (to the game underneath)")).changed() {
+        acts.push(Act::Hud("click_through", json!(through)));
+    }
+    acts
+}

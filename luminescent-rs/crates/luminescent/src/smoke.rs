@@ -32,6 +32,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("screen tools: frozen screens, picker, ruler, text grab, doodle", screen_tools),
     ("automation: the engine, an event trigger, the hotkeys", automation),
     ("performance sampler, and a threshold trigger reading it", perf_sampler),
+    ("system modules: Performance window, HUD, System Monitor and their pages", system_modules),
 ];
 
 pub fn run(app: &mut App) -> u8 {
@@ -655,4 +656,50 @@ fn perf_sampler(app: &mut App) -> Result<(), String> {
         Ok(v) if v > 0.0 && v <= 100.0 => Ok(()),
         _ => Err(format!("the threshold trigger did not fire with the memory reading (got {got:?})")),
     }
+}
+
+/// Performance's window, the HUD and the System Monitor panel open from their actions, get numbers from the
+/// sampler and draw; their overlay pages draw too; closing them stops asking for numbers.
+fn system_modules(app: &mut App) -> Result<(), String> {
+    for module in ["performance", "sysmon"] {
+        if !app.host.is_running(module) {
+            return Err(format!("{module} is not running"));
+        }
+    }
+    let ctx = headless_context();
+    let painted = |app: &mut App| -> usize {
+        let output = lum_ui::headless_pass(&ctx, input(&[]), |ui| app.show_modules(ui.ctx()));
+        ctx.tessellate(output.shapes, output.pixels_per_point).len()
+    };
+    let before = (0..3).map(|_| painted(app)).last().unwrap_or(0);
+    let seq = app.perf.seq();
+    for action in ["performance:toggle", "performance:hud", "sysmon:toggle"] {
+        let answer = app.run_action(action);
+        if answer != "ok" {
+            return Err(format!("{action}: {answer}"));
+        }
+    }
+    painted(app);
+    if app.perf.wait_newer(seq, Duration::from_secs(10)).is_none() {
+        return Err("the open windows got no numbers within 10 s".into());
+    }
+    let after = (0..3).map(|_| painted(app)).last().unwrap_or(0);
+    if after <= before {
+        return Err(format!("the windows drew nothing ({before} meshes before, {after} after)"));
+    }
+    for page in ["performance", "sysmon"] {
+        app.open_overlay(page);
+        if (0..3).map(|_| painted(app)).last().unwrap_or(0) == 0 {
+            return Err(format!("the {page} page drew nothing"));
+        }
+        app.hide_overlay();
+        painted(app);
+    }
+    for action in ["performance:toggle", "performance:hud", "sysmon:toggle"] {
+        app.run_action(action);
+    }
+    (0..12).for_each(|_| {
+        painted(app);
+    });
+    Ok(())
 }

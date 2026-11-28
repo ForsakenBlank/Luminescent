@@ -293,12 +293,12 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 
 | Done | Feature | Phase | Spec |
 |---|---|---|---|
-| [ ] | System Monitor panel: CPU, RAM, GPU, network with a minute of history | 11 | `modules/sysmon.py` |
-| [ ] | Performance Overview widgets, all editable, 1 to 4 columns | 11 | `ui/performance_ui.py` |
-| [ ] | Processes: icons, CPU, memory, GPU, VRAM, disk, threads, priority, user; grouped, searchable, sortable; end, force quit, priority, cores, rules, game mode | 11 | `ui/performance_ui.py` |
+| [x] | System Monitor panel: CPU, RAM, GPU, network with a minute of history *(phase 11: panel, page and box, from the shared sampler; `sysmon.json` keeps where it is)* | 11 | `modules/sysmon.py` |
+| [x] | Performance Overview widgets, all editable, 1 to 4 columns *(phase 11: all ten types, the editor, add / move / widen / duplicate / remove, Layout, `performance.json`)* | 11 | `ui/performance_ui.py` |
+| [ ] | Processes: icons, CPU, memory, GPU, VRAM, disk, threads, priority, user; grouped, searchable, sortable; end, force quit, priority, cores, rules, game mode *(phase 11 at 50 %: the page and every menu entry; rules and Game mode lists are saved but act from 75 %, and ending another user's process as administrator waits for the pkexec helper)* | 11 | `ui/performance_ui.py` |
 | [ ] | Boost: power mode, governor, EPP, boost, top speed, swappiness, cache pressure, THP, NVIDIA power, AMD level, Hyprland effects, free memory, clean temp (Windows equivalents) | 11 | `core/perftweaks.py` |
 | [ ] | Game mode (switch or key, auto when a game runs, puts everything back) | 11 | `modules/performance.py` |
-| [ ] | Alerts & rules; Startup apps; gaming HUD | 11 | `modules/performance.py` |
+| [ ] | Alerts & rules; Startup apps; gaming HUD *(phase 11 at 50 %: the HUD with its options, click-through and corner)* | 11 | `modules/performance.py` |
 | [ ] | GPUs: NVIDIA, AMD and Intel on Linux; any GPU on Windows; per-app GPU and VRAM *(phase 11 at 25 %: `lum-perf` reads them (NVML, DRM sysfs and fdinfo, PDH) with CPU, memory, disks, network, sensors, battery and every process; the pages that show them come at 50 %; Windows and NVIDIA wait for a real machine)* | 11 | `core/perfstats.py` |
 | [ ] | System Settings: displays (drag, resolution, refresh, scale, rotation, main, VRR, mirror, off, Identify, 15 s revert, Copy as config) | 11 | `core/syscontrol.py` |
 | [ ] | Brightness (DDC/CI, laptop backlight) and night light | 11 | `core/syscontrol.py` |

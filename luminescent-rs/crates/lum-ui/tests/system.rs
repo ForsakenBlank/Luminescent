@@ -1,0 +1,434 @@
+//! Performance and the System Monitor fed with made-up samples: pictures of the Overview, Processes, the HUD and
+//! the System Monitor panel in Dark and Light, the widget editor, sorting and grouping, what the module asks the
+//! sampler for, and every character the pages draw. Pictures are compared on Linux only.
+
+#![allow(clippy::unwrap_used)]
+
+use std::path::Path;
+use std::sync::Arc;
+
+use egui_kittest::kittest::Queryable;
+use egui_kittest::{Harness, SnapshotOptions};
+use lum_core::Paths;
+use lum_core::events::EventBus;
+use lum_core::module::{LogNotifier, Module, ModuleCx};
+use lum_core::settings::Settings;
+use lum_perf::sample::{GIB, MIB};
+use lum_perf::{
+    Battery, Cpu, Disk, Drive, Gpu, Memory, Net, Perf, Priority, Proc, ProcMeta, Sample, Sensor, System,
+};
+use lum_ui::system::perf::PerformanceModule;
+use lum_ui::system::sysmon::SysmonModule;
+use lum_ui::{Services, Tokens, UiCx, UiModule};
+
+fn proc(pid: u32, name: &str, exe: &str, cpu: f64, mem_mb: u64, gpu: f64, vram_mb: u64) -> Proc {
+    Proc {
+        pid,
+        ppid: 1,
+        meta: Arc::new(ProcMeta {
+            name: name.into(),
+            proc: name.split(" · ").next().unwrap_or(name).into(),
+            exe: exe.into(),
+            cmd: vec![exe.into()],
+            user: "ann".into(),
+        }),
+        cpu,
+        mem: mem_mb * MIB,
+        threads: 4 + pid % 7,
+        priority: Some(Priority::Normal),
+        nice: Some(0),
+        status: "sleeping",
+        disk: Some(f64::from(pid % 5) * 40_000.0),
+        gpu,
+        vram: vram_mb * MIB,
+    }
+}
+
+/// The `i`-th of a run of samples: the same every time, so pictures can be compared.
+fn sample(i: usize) -> Sample {
+    let wave = |k: f64, base: f64, span: f64| base + span * ((i as f64 * k).sin() * 0.5 + 0.5);
+    let cores: Vec<f64> = (0..16).map(|c| wave(0.3 + c as f64 * 0.07, 5.0, 70.0)).collect();
+    let usage = cores.iter().sum::<f64>() / cores.len() as f64;
+    Sample {
+        time: 1_800_000_000.0 + i as f64,
+        dt: 1.0,
+        cpu: Cpu {
+            usage,
+            cores,
+            freq: Some(4321.0),
+            freq_max: Some(5400.0),
+            temp: Some(wave(0.2, 48.0, 30.0)),
+            load_avg: Some([1.25, 0.98, 0.75]),
+            logical: 16,
+            physical: Some(8),
+            name: Arc::from("AMD Ryzen 7 7700X 8-Core Processor"),
+            ctx_switches: Some(1000),
+        },
+        mem: Memory {
+            used: (wave(0.1, 9.0, 4.0) * GIB as f64) as u64,
+            total: 32 * GIB,
+            available: 20 * GIB,
+            cached: 6 * GIB,
+            percent: wave(0.1, 28.0, 12.0),
+            swap_used: GIB / 2,
+            swap_total: 8 * GIB,
+        },
+        gpus: vec![
+            Gpu {
+                id: "nv:0".into(),
+                index: Some(0),
+                pci: "0000:01:00.0".into(),
+                driver: "nvidia".into(),
+                vendor: "NVIDIA".into(),
+                name: "NVIDIA GeForce RTX 4070".into(),
+                load: Some(wave(0.25, 10.0, 80.0)),
+                vram_used: Some((wave(0.05, 3.0, 4.0) * GIB as f64) as u64),
+                vram_total: Some(12 * GIB),
+                temp: Some(wave(0.2, 45.0, 40.0)),
+                power: Some(wave(0.25, 30.0, 150.0)),
+                power_limit: Some(200.0),
+                clock: Some(2505.0),
+                mem_clock: Some(10501.0),
+                fan: Some(38.0),
+                encoder: Some(0.0),
+                ..Gpu::default()
+            },
+            Gpu {
+                id: "drm:0000:0e:00.0".into(),
+                pci: "0000:0e:00.0".into(),
+                driver: "amdgpu".into(),
+                vendor: "AMD".into(),
+                name: "Raphael [Radeon 610M]".into(),
+                load: Some(3.0),
+                vram_used: Some(200 * MIB),
+                vram_total: Some(512 * MIB),
+                temp: Some(41.0),
+                integrated: true,
+                card: "card1".into(),
+                ..Gpu::default()
+            },
+        ],
+        disk: Disk {
+            read: wave(0.4, 0.0, 30.0 * MIB as f64),
+            write: wave(0.3, 0.0, 12.0 * MIB as f64),
+            drives: Arc::new(vec![
+                Drive {
+                    mount: "/".into(),
+                    device: "/dev/nvme0n1p2".into(),
+                    fs: "btrfs".into(),
+                    used: 700 * GIB,
+                    total: 1000 * GIB,
+                    percent: 70.0,
+                },
+                Drive {
+                    mount: "/mnt/games".into(),
+                    device: "/dev/sda1".into(),
+                    fs: "ext4".into(),
+                    used: 1850 * GIB,
+                    total: 2000 * GIB,
+                    percent: 92.5,
+                },
+            ]),
+        },
+        net: Net {
+            down: wave(0.5, 1000.0, 3.0 * MIB as f64),
+            up: wave(0.45, 500.0, 200_000.0),
+            recv: 3 * GIB,
+            sent: 250 * MIB,
+        },
+        battery: Some(Battery { percent: 64.0, plugged: false, secs_left: Some(9000.0) }),
+        sensors: Arc::new(vec![
+            Sensor { group: "k10temp".into(), label: "Tctl".into(), temp: 62.0 },
+            Sensor { group: "nvme".into(), label: "Composite".into(), temp: 44.0 },
+            Sensor { group: "nvme".into(), label: "Sensor 1".into(), temp: 51.0 },
+            Sensor { group: "spd5118".into(), label: "spd5118".into(), temp: 39.0 },
+        ]),
+        system: System { uptime: Some(200_000.0), procs: Some(412), threads: Some(3120) },
+        procs: Some(vec![
+            proc(1201, "firefox", "/usr/lib/firefox/firefox", 22.0, 900, 4.0, 310),
+            proc(1202, "firefox", "/usr/lib/firefox/firefox", 8.5, 420, 0.0, 0),
+            proc(1203, "firefox", "/usr/lib/firefox/firefox", 3.0, 300, 0.0, 0),
+            proc(2210, "game.exe", "C:\\Games\\game.exe", 160.0, 5200, 72.0, 6100),
+            proc(3301, "python · bot.py", "/usr/bin/python3.12", 12.0, 140, 0.0, 0),
+            proc(4400, "Hyprland", "/usr/bin/Hyprland", 4.0, 260, 6.0, 180),
+            proc(4500, "kitty", "/usr/bin/kitty", 0.6, 120, 0.5, 40),
+            proc(4600, "Discord", "/opt/discord/Discord", 1.5, 650, 0.0, 90),
+            proc(4700, "pipewire", "/usr/bin/pipewire", 0.9, 30, 0.0, 0),
+            proc(4800, "luminescent", "/usr/bin/luminescent", 0.3, 40, 0.0, 20),
+        ]),
+    }
+}
+
+struct State {
+    perf_module: PerformanceModule,
+    sysmon: SysmonModule,
+    perf: Perf,
+    settings: Settings,
+    light: bool,
+    ready: bool,
+    /// Draw the overlay page of this module instead of only the windows.
+    page: Option<&'static str>,
+}
+
+fn make(dir: &Path, light: bool, performance_json: Option<&str>) -> State {
+    let paths = Paths::custom(dir);
+    paths.create_dirs().unwrap();
+    if let Some(text) = performance_json {
+        std::fs::write(paths.data_file("performance.json"), text).unwrap();
+    }
+    std::fs::write(paths.data_file("sysmon.json"), r#"{"x": 300, "y": 20, "w": 280, "h": 330}"#).unwrap();
+    let mut settings = Settings::load(&paths);
+    let services = Services::detached(paths.data.clone());
+    let perf = Perf::offline();
+    let mut perf_module = PerformanceModule::new(&services, perf.clone());
+    let mut sysmon = SysmonModule::new(&services, perf.clone());
+    let events = EventBus::new();
+    let mut cx =
+        ModuleCx { settings: &mut settings, events: &events, notifier: &LogNotifier, safe_mode: false };
+    perf_module.start(&mut cx).unwrap();
+    sysmon.start(&mut cx).unwrap();
+    State { perf_module, sysmon, perf, settings, light, ready: false, page: None }
+}
+
+fn harness(state: State, size: [f32; 2], render: bool) -> Harness<'static, State> {
+    let builder = Harness::builder().with_size(size).with_pixels_per_point(1.0);
+    let builder = if render && cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+    builder.build_ui_state(
+        |ui, state: &mut State| {
+            if !state.ready {
+                lum_ui::fonts::install(ui.ctx());
+                lum_ui::Motion::off().install(ui.ctx());
+                if state.light { Tokens::light() } else { Tokens::dark() }.install(ui.ctx());
+                state.ready = true;
+            }
+            let ctx = ui.ctx().clone();
+            let mut cx = UiCx::new(&ctx, &state.settings);
+            let rect = ui.max_rect();
+            // the overlay's backdrop is behind the pages in the app
+            ui.painter().rect_filled(rect, 0.0, Tokens::of(&ctx).p.bg_base);
+            match state.page {
+                Some("performance") => {
+                    state.perf_module.page(ui, rect, &mut cx);
+                }
+                Some("sysmon") => {
+                    state.sysmon.page(ui, rect, &mut cx);
+                }
+                _ => {}
+            }
+            state.perf_module.show(&mut cx);
+            state.sysmon.show(&mut cx);
+        },
+        state,
+    )
+}
+
+/// Feeds `n` samples, a step between each so every module takes each one.
+fn feed(h: &mut Harness<'_, State>, n: usize) {
+    for i in 0..n {
+        let s = sample(i);
+        h.state().perf.publish(s);
+        h.step();
+    }
+}
+
+fn photograph(h: &mut Harness<'_, State>, name: &str) {
+    for _ in 0..3 {
+        h.step();
+    }
+    if cfg!(target_os = "linux") {
+        let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(400);
+        h.snapshot_options(name, &options);
+    }
+}
+
+fn overview(light: bool, name: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), light, None);
+    state.page = Some("performance");
+    let mut h = harness(state, [1280.0, 900.0], true);
+    h.step();
+    feed(&mut h, 90);
+    photograph(&mut h, name);
+}
+
+#[test]
+fn overview_dark() {
+    overview(false, "perf_overview_dark");
+}
+
+#[test]
+fn overview_light() {
+    overview(true, "perf_overview_light");
+}
+
+fn click_label(h: &mut Harness<'_, State>, label: &str) {
+    h.get_by_label(label).click();
+    h.step();
+    h.step();
+}
+
+#[test]
+fn processes_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(
+        dir.path(),
+        false,
+        Some(r#"{"proc_columns": ["pid", "cpu", "mem", "gpu", "vram", "threads", "priority", "user"]}"#),
+    );
+    state.page = Some("performance");
+    let mut h = harness(state, [1280.0, 760.0], true);
+    h.step();
+    click_label(&mut h, "☰  Processes");
+    feed(&mut h, 3);
+    // the busiest app first, firefox's three processes as one group
+    assert!(h.query_by_label("game.exe").is_some());
+    assert!(h.query_by_label("firefox  (3)").is_some() || h.query_by_label("firefox").is_some());
+    let wanted = h.state().perf.wanted().unwrap();
+    assert!(wanted.procs, "the Processes page needs processes");
+    photograph(&mut h, "perf_processes_dark");
+}
+
+#[test]
+fn sorting_grouping_and_searching() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, None);
+    state.page = Some("performance");
+    let mut h = harness(state, [1280.0, 760.0], false);
+    h.step();
+    click_label(&mut h, "☰  Processes");
+    feed(&mut h, 2);
+    let y = |h: &Harness<'_, State>, label: &str| h.get_by_label(label).rect().min.y;
+    assert!(y(&h, "game.exe") < y(&h, "kitty"), "by CPU, busiest first");
+    click_label(&mut h, "Name");
+    assert!(y(&h, "Discord") < y(&h, "game.exe"), "by name, A first");
+    // open the firefox group
+    h.get_by_label("Open group").click();
+    h.step();
+    h.step();
+    assert!(h.query_all_by_label("firefox").count() >= 3);
+    // Group by app off: one row per process, and the choice is kept in performance.json
+    h.get_by_label("Group by app").click();
+    h.step();
+    h.step();
+    assert_eq!(h.state().perf_module.data()["group_apps"], false);
+    assert!(h.query_all_by_label("firefox").count() >= 3, "one row per process");
+}
+
+#[test]
+fn the_widget_editor_saves_what_python_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = r#"{"widgets": [{"id": "w0", "type": "cpu", "span": 1}, {"id": "w1", "type": "battery", "span": 1}], "columns": 2}"#;
+    let mut state = make(dir.path(), false, Some(saved));
+    state.page = Some("performance");
+    let mut h = harness(state, [1280.0, 800.0], false);
+    h.step();
+    feed(&mut h, 2);
+    h.ctx.options_mut(|o| o.input_options.max_double_click_delay = 5.0);
+    let at = h.get_all_by_label("BATTERY").next().unwrap().rect().center();
+    for _ in 0..2 {
+        h.hover_at(at);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.step();
+    }
+    h.step();
+    assert!(h.query_by_label("Edit Battery").is_some(), "double-click opens the editor");
+    click_label(&mut h, "Time left");
+    click_label(&mut h, "Save");
+    h.step();
+    let data = h.state().perf_module.data().clone();
+    assert_eq!(data["widgets"][1]["elements"], serde_json::json!(["percent", "bar"]));
+    assert_eq!(data["widgets"][1]["history"], 60);
+    assert_eq!(data["columns"], 2);
+}
+
+#[test]
+fn asks_for_numbers_only_while_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = make(dir.path(), false, Some(r#"{"widgets": [{"id": "w0", "type": "cpu"}]}"#));
+    let mut h = harness(state, [1200.0, 800.0], false);
+    h.step();
+    assert_eq!(h.state().perf.wanted(), None, "nothing on screen, nothing measured");
+    h.state_mut().perf_module.bind_pressed("toggle");
+    h.step();
+    h.step();
+    let w = h.state().perf.wanted().unwrap();
+    assert!(!w.procs, "an Overview without app widgets needs no processes");
+    h.state_mut().perf_module.bind_pressed("toggle");
+    h.step();
+    h.step();
+    assert_eq!(h.state().perf.wanted(), None);
+    h.state_mut().sysmon.bind_pressed("toggle");
+    h.step();
+    assert!(h.state().perf.wanted().is_some_and(|w| w.every.as_secs_f64() == 1.0));
+}
+
+#[test]
+fn hud_and_sysmon_dark() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = make(dir.path(), false, None);
+    let mut h = harness(state, [900.0, 520.0], true);
+    h.state_mut().perf_module.bind_pressed("hud");
+    h.state_mut().sysmon.bind_pressed("toggle");
+    h.step();
+    feed(&mut h, 70);
+    assert!(h.state().perf_module.hud_on());
+    let texts = h.state().sysmon.texts();
+    assert!(texts[2].contains("GiB"), "{texts:?}");
+    photograph(&mut h, "perf_hud_sysmon_dark");
+}
+
+#[test]
+fn sysmon_light() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = make(dir.path(), true, None);
+    let mut h = harness(state, [620.0, 380.0], true);
+    h.state_mut().sysmon.bind_pressed("toggle");
+    h.step();
+    feed(&mut h, 70);
+    photograph(&mut h, "sysmon_light");
+}
+
+#[test]
+fn every_page_of_the_side_draws() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, None);
+    state.page = Some("performance");
+    let mut h = harness(state, [1200.0, 760.0], false);
+    h.step();
+    feed(&mut h, 2);
+    for (_, label) in lum_ui::system::perf::PAGES.iter().chain([&("options", "⚙  Options & HUD")]) {
+        click_label(&mut h, label);
+    }
+    assert!(h.query_by_label("Clicks go through it (to the game underneath)").is_some(), "Options & HUD is up");
+    click_label(&mut h, "Show / hide the HUD");
+    assert!(h.state().perf_module.hud_on());
+}
+
+#[test]
+fn every_character_the_pages_draw_is_in_the_fonts() {
+    let ctx = egui::Context::default();
+    lum_ui::fonts::install(&ctx);
+    Tokens::dark().install(&ctx);
+    lum_ui::headless_pass(&ctx, egui::RawInput::default(), |_| {});
+    let tokens = Tokens::of(&ctx);
+    let mut text = String::new();
+    for (_, label) in lum_ui::system::perf::PAGES {
+        text.push_str(label);
+    }
+    text.push_str("⚙ ◀ ▶ ✕ ⋯ ▾ ▴ ↓ ↑ ° · … – ⚠ ◆ ▸ ▦ ☰ ⚡ 🎮 🔔");
+    for mono in [false, true] {
+        let font = tokens.font(12.0, lum_ui::fonts::Weight::Regular, mono);
+        let missing: String = text
+            .chars()
+            .filter(|c| !c.is_whitespace() && !ctx.fonts_mut(|f| f.has_glyph(&font, *c)))
+            .collect();
+        assert!(missing.is_empty(), "missing in the {} font: {missing}", if mono { "mono" } else { "text" });
+    }
+}

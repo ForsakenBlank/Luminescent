@@ -21,7 +21,7 @@ adding a crate, check it is maintained, works on both Linux and Windows (or sits
 | cryptography | vault, Atlas | `aes-gcm`, `pbkdf2`, `sha2`, `hmac`, `zeroize`, `rand` / `getrandom` | 13 |
 | segno | QR codes | `qrcode` (PNG and SVG output) | 8 |
 | requests / urllib | currency, link previews, updates, webhooks | `ureq` inside `spawn_blocking` (picked in phase 1, see D16) | 8 |
-| psutil | processes, CPU, disks, network, sensors | `sysinfo`; `procfs` for Linux extras | 11 |
+| psutil | processes, CPU, disks, network, sensors | hand-written `/proc` readers (Linux) and `NtQuerySystemInformation` + PDH (Windows) in `lum-perf`, see D72 | 11 |
 | pulsectl | volumes, sinks | `libpulse-binding` (works with pipewire-pulse) or `pipewire` | 11, 12 |
 | keyboard (Windows) | global hook | `windows` crate: `SetWindowsHookExW(WH_KEYBOARD_LL)` on its own thread | 3 |
 | pycaw / comtypes | Core Audio | `windows` crate (`IAudioEndpointVolume`, `ISimpleAudioVolume`, `IAudioMeterInformation`), `wasapi` for loopback | 12 |

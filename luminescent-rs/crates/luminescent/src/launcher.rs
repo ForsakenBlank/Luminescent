@@ -349,6 +349,8 @@ pub struct App {
     shut_down: bool,
     /// The engine behind the Automation page, on a thread of its own.
     automation: Option<lum_automation::Automation>,
+    /// The performance sampler, running only while something wants its numbers.
+    pub perf: lum_perf::Perf,
     /// Whether keep awake is on, for the Keep awake node's value port.
     auto_keep_awake: Arc<std::sync::atomic::AtomicBool>,
     /// Settings → Dashboard & Scripts → Terminal, for commands an automation shows in a terminal.
@@ -466,6 +468,7 @@ impl App {
             flush_at: None,
             shut_down: false,
             automation: None,
+            perf: lum_perf::Perf::new(),
             auto_keep_awake: Arc::default(),
             auto_terminal: Arc::default(),
             auto_dialogs: Vec::new(),
@@ -1777,6 +1780,7 @@ impl App {
         }
         tracing::info!("shutting down");
         self.stop_automation();
+        self.perf.shutdown();
         self.usage.flush();
         self.themes.flush();
         self.dashboard_flush();

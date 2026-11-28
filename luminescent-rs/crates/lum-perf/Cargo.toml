@@ -1,21 +1,43 @@
 [package]
 name = "lum-perf"
-description = "System sampling and tweaks (phase 11)."
+description = "System sampling and tweaks: CPU, memory, GPUs, disks, network, sensors and processes."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
 
 [dependencies]
-lum-core = { path = "../lum-core" }
+lum-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# loads libnvidia-ml / nvml.dll at run time, so machines without an NVIDIA driver are fine
+nvml-wrapper = "0.13"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 windows-sys = { version = "0.61", features = [
+    "Wdk_System_SystemInformation",
+    "Wdk_System_Threading",
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Performance",
     "Win32_System_Power",
     "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
 ] }
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

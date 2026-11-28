@@ -247,7 +247,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Round flow ports, diamond value ports, ◆ pins on fields | 10 | `ui/automation.py` |
 | [x] | Pulses run along wires as glowing dots with a peek at what they carry | 10 | `ui/automation.py` |
 | [x] | Add nodes by right-click, double-click, or dropping a wire on open space (filtered) | 10 | `ui/automation.py` |
-| [x] | 13 triggers, 30 actions, 10 logic nodes, 11 values, the note (65 types) *(phase 10: all run; Set wallpaper says "not available yet" until phase 14's wallpaper backends, the temperature and GPU thresholds until phase 11's sampler, and Volume on Windows until the sound settings)* | 10 | `core/automation.py` |
+| [x] | 13 triggers, 30 actions, 10 logic nodes, 11 values, the note (65 types) *(phase 10: all run; Set wallpaper says "not available yet" until phase 14's wallpaper backends, and Volume on Windows until the sound settings; phase 11 gave the thresholds the sampler, so CPU temperature, GPU load and GPU temperature work)* | 10 | `core/automation.py` |
 | [x] | Tokens: `{input}`, `{var:name}`, `{date}`, `{time}`, `{now}`, `{clipboard}`, `{newline}` *(phase 10 at 25 %: in lum-automation, every expansion fixture passes)* | 10 | `core/automation.py` |
 | [x] | Runs in the background, overlay open or not *(phase 10: the launcher starts it with `automation.json`, Settings → Automation and the event bus; asleep while nothing is due)* | 10 | `core/automation.py` |
 | [x] | Workspaces with on / off switches; export / import `.lumflow` | 10 | `core/automation.py` |
@@ -299,7 +299,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [ ] | Boost: power mode, governor, EPP, boost, top speed, swappiness, cache pressure, THP, NVIDIA power, AMD level, Hyprland effects, free memory, clean temp (Windows equivalents) | 11 | `core/perftweaks.py` |
 | [ ] | Game mode (switch or key, auto when a game runs, puts everything back) | 11 | `modules/performance.py` |
 | [ ] | Alerts & rules; Startup apps; gaming HUD | 11 | `modules/performance.py` |
-| [ ] | GPUs: NVIDIA, AMD and Intel on Linux; any GPU on Windows; per-app GPU and VRAM | 11 | `core/perfstats.py` |
+| [ ] | GPUs: NVIDIA, AMD and Intel on Linux; any GPU on Windows; per-app GPU and VRAM *(phase 11 at 25 %: `lum-perf` reads them (NVML, DRM sysfs and fdinfo, PDH) with CPU, memory, disks, network, sensors, battery and every process; the pages that show them come at 50 %; Windows and NVIDIA wait for a real machine)* | 11 | `core/perfstats.py` |
 | [ ] | System Settings: displays (drag, resolution, refresh, scale, rotation, main, VRR, mirror, off, Identify, 15 s revert, Copy as config) | 11 | `core/syscontrol.py` |
 | [ ] | Brightness (DDC/CI, laptop backlight) and night light | 11 | `core/syscontrol.py` |
 | [ ] | Mouse, touchpad, keyboard; windows & desktop (Hyprland); Explorer & taskbar (Windows); appearance; power; sound; This computer | 11 | `core/syscontrol.py` |

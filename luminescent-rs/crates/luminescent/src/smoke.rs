@@ -31,6 +31,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("everyday tools: panels, pages, palette", everyday_tools),
     ("screen tools: frozen screens, picker, ruler, text grab, doodle", screen_tools),
     ("automation: the engine, an event trigger, the hotkeys", automation),
+    ("performance sampler, and a threshold trigger reading it", perf_sampler),
 ];
 
 pub fn run(app: &mut App) -> u8 {
@@ -603,4 +604,55 @@ fn automation(app: &mut App) -> Result<(), String> {
     });
     app.poll();
     Ok(())
+}
+
+/// The sampler runs only while wanted and finds this process; a threshold trigger reads it through the engine's
+/// host (memory above 0 % fires at once) and lets it stop again.
+fn perf_sampler(app: &mut App) -> Result<(), String> {
+    use lum_perf::Want;
+    use serde_json::json;
+    let perf = app.perf.clone();
+    let seq = perf.seq();
+    perf.want("smoke", Some(Want::every(0.5).with_procs(true)), None);
+    let sample = perf.wait_newer(seq, Duration::from_secs(10));
+    perf.want("smoke", None, None);
+    let sample = sample.ok_or("no sample within 10 s")?;
+    if sample.mem.total == 0 || sample.cpu.cores.is_empty() {
+        return Err("the sample has no memory or cores".into());
+    }
+    let procs = sample.procs.as_ref().ok_or("processes were asked for but not read")?;
+    if !procs.iter().any(|p| p.pid == std::process::id()) {
+        return Err(format!("this process is not among the {} found", procs.len()));
+    }
+    let auto = app.automation().ok_or("the engine did not start")?;
+    let wid = auto.with(|e| {
+        let wid = e.add_workspace("Smoke levels", None);
+        if let Some(ws) = lum_automation::doc::workspace_mut(e.doc_mut(), &wid) {
+            ws["nodes"] = json!([
+                {"id": "lv", "type": "threshold", "fields": {"metric": "ram", "op": "above", "value": 0, "for_s": 0}},
+                {"id": "set", "type": "var_set", "fields": {"name": "smoke_ram", "value": "{input}"}}
+            ]);
+            ws["wires"] = json!([{"id": "w1", "src": ["lv", "out:crossed"], "dst": ["set", "in:run"]}]);
+        }
+        e.replaced(&wid);
+        wid
+    });
+    let mut got = String::new();
+    for _ in 0..1000 {
+        got = auto.read(|e| e.get_var("smoke_ram"));
+        if !got.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    auto.with(|e| {
+        e.set_enabled(&wid, false);
+        e.delete_workspace(&wid);
+        e.delete_var("smoke_ram");
+    });
+    app.poll();
+    match got.parse::<f64>() {
+        Ok(v) if v > 0.0 && v <= 100.0 => Ok(()),
+        _ => Err(format!("the threshold trigger did not fire with the memory reading (got {got:?})")),
+    }
 }

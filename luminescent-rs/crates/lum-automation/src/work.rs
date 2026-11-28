@@ -39,7 +39,7 @@ pub enum Level {
     Value(f64),
     /// This computer has none (no battery, no sensor).
     Missing,
-    /// Luminescent can not read it yet (the sampler comes in a later version).
+    /// The host can not read it (yet).
     NotYet,
 }
 

@@ -20,12 +20,16 @@ use super::{App, AppMsg, Mailbox};
 /// How long a "the internet is there" answer is trusted (the trigger's help says every 10 seconds).
 const ONLINE_EVERY: Duration = Duration::from_secs(10);
 
+/// The threshold trigger reads every two seconds; its lease on the sampler outlives a round or two, so the
+/// sampler stops soon after the last threshold trigger does.
+const LEVELS_LEASE: Duration = Duration::from_secs(6);
+
 /// The engine's way into the app and the desktop. `send` only posts to the main thread; the readings run on the
 /// engine's worker threads, never the UI thread.
 pub(super) struct AppHost {
     mailbox: Mailbox,
     idle: Mutex<lum_platform::system::IdleClock>,
-    cpu: Mutex<lum_perf::levels::CpuMeter>,
+    perf: lum_perf::Perf,
     online: Mutex<(Option<bool>, Option<Instant>)>,
     keep_awake: Arc<AtomicBool>,
     /// Settings → Dashboard & Scripts → Terminal, for commands shown in a terminal.
@@ -82,12 +86,18 @@ impl Host for AppHost {
     }
 
     fn level(&self, metric: &str) -> Level {
+        self.perf.lease("automation", lum_perf::Want::every(2.0), LEVELS_LEASE);
+        let Some(s) = self.perf.fresh(Duration::from_secs(3), Duration::from_millis(2500)) else {
+            return Level::Missing;
+        };
         let read = match metric {
-            "cpu" => self.cpu.lock().ok().and_then(|mut m| m.percent()),
-            "ram" => lum_perf::levels::ram_percent(),
-            "battery" => lum_perf::levels::battery_percent(),
-            // temperatures and GPU load come with the sampler (phase 11)
-            _ => return Level::NotYet,
+            "cpu" => Some(s.cpu.usage),
+            "ram" => Some(s.mem.percent),
+            "battery" => s.battery.map(|b| b.percent),
+            "cpu_temp" => s.cpu.temp,
+            "gpu" => s.main_gpu().and_then(|g| g.load),
+            "gpu_temp" => s.main_gpu().and_then(|g| g.temp),
+            _ => None,
         };
         read.map_or(Level::Missing, Level::Value)
     }
@@ -135,7 +145,7 @@ impl App {
         let host = Arc::new(AppHost {
             mailbox,
             idle: Mutex::new(lum_platform::system::IdleClock::new()),
-            cpu: Mutex::new(lum_perf::levels::CpuMeter::new()),
+            perf: self.perf.clone(),
             online: Mutex::new((None, None)),
             keep_awake: self.auto_keep_awake.clone(),
             terminal: self.auto_terminal.clone(),

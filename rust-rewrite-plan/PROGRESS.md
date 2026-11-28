@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 69.75 %   [##############......]   Current phase: Phase 10 at 100 % (automation done; next Phase 11) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 71 % with them)
+Overall: 73.5 %   [###############.....]   Current phase: Phase 11 at 25 % (the sampler; next the Performance window) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 74.75 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -25,7 +25,7 @@ Overall: 69.75 %   [##############......]   Current phase: Phase 10 at 100 % (au
 | 8 | Everyday tools | 10 % | 47 % | 57 % | 90 % (100 % built, waiting on the Daily-drivable alpha check) | in progress |
 | 9 | Screen tools | 5 % | 57 % | 62 % | 75 % (100 % built, waiting on the two-monitor check) | in progress |
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
-| 11 | System modules | 10 % | 71 % | 81 % | 0 % | not started |
+| 11 | System modules | 10 % | 71 % | 81 % | 25 % | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 0 % | not started |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
@@ -109,7 +109,7 @@ Overall: 69.75 %   [##############......]   Current phase: Phase 10 at 100 % (au
 - [x] 100 %: pulse animation, undo / redo, clipboard, workspaces and `.lumflow`, perf check
 
 ### Phase 11: System modules
-- [ ] 25 %: sampler on Linux and Windows within budget
+- [x] 25 %: sampler on Linux and Windows within budget
 - [ ] 50 %: Performance Overview, Processes, HUD, System Monitor panel
 - [ ] 75 %: Boost, Game mode, Alerts & rules, Startup apps, pkexec helper
 - [ ] 100 %: System Settings in full, workspace sets with mlua tests
@@ -142,6 +142,32 @@ Overall: 69.75 %   [##############......]   Current phase: Phase 10 at 100 % (au
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-11-28, Phase 11 at 25 %: the sampler (overall 73.5 %; 74.75 % with the open checks)
+
+Branch `claude/phase-11-system-modules-eubj1f` (on top of "Plan: phase 10 done"), a cloud container (lavapipe, MinGW).
+
+**Done** (D72 to D74): `lum-perf` is the whole of `core/perfstats.py`. `Sampler::sample(procs, proc_gpu)` gives a `Sample`: CPU
+(every core, clock, temperature from the sensors, load average, cores, name), memory and swap, GPUs (NVML for NVIDIA with
+`nvidia-smi` only when NVML can not be loaded; `/sys/class/drm` + hwmon + each process's DRM fdinfo for AMD and Intel; PDH
+`\GPU Engine`, `\GPU Process Memory`, `\GPU Adapter Memory` and the registry's adapters on Windows), disks (rates and drives),
+network, sensors (every 3 s), battery, uptime and processes (display names like `python · bot.py` and Wine programs, CPU, memory,
+threads, priority, user, parent, disk, GPU, VRAM). Linux reads `/proc` by hand with reused buffers; Windows reads every process
+with one `NtQuerySystemInformation` call. `lum_perf::actions`: priority, cores (read and set), end / force quit (no root yet: the
+helper is checkpoint 75 %). `lum_perf::Perf` runs it on a thread only while something wants it (`want` / `lease`; the thread ends
+10 s after the last demand). `lum_perf::names::matches` is the rules / Game mode matcher. The app owns a `Perf`; the automation
+threshold trigger reads it through a lease, so CPU temperature, GPU load and GPU temperature work, and `lum_perf::levels` is gone.
+`--smoke` checks a sample with this process in it and a threshold trigger firing on the memory reading.
+
+**Measured** (`cargo run --release -p lum-perf --example measure -- 400 20`, this container, no GPU): 400 processes once a second,
+0.55 % of one core (budget 1 %), 6.0 ms a sample on average, p95 12.6 ms. Run as root here, so every `/proc/<pid>/io` was
+readable; as a normal user most are refused once and skipped. NVML's cost is not in that number (no NVIDIA card here).
+
+**Not tried on a real machine**: Windows (the code only passes clippy for `x86_64-pc-windows-gnu`), NVML, AMD / Intel DRM files.
+The commands are in the check list at the end of this file.
+
+**Next: Phase 11, checkpoint 50 %** (Performance Overview with every widget type and the editor, Processes, the HUD, the System
+Monitor panel; the module keeps the 900-sample history as `modules/performance.py` does).
 
 ### 2026-11-28, Phase 10 done: every node runs, and the editor (overall 69.75 %; 71 % with the open checks)
 
@@ -1183,6 +1209,16 @@ start phase 1.
 ## Waiting on the user
 
 Manual checks on real desktops that a session asked for and is waiting on.
+
+* **Phase 11, the sampler on real machines (does not block the next checkpoint):** nothing here changes the system. Linux
+  (Hyprland, with your GPU): `cd luminescent-rs && cargo run --release -p lum-perf --example measure -- 400 20`; it starts `sleep`
+  processes up to 400, samples once a second for 20 s and prints the CPU it used (budget 1 % of one core), how many GPUs it found and
+  whether NVML was used. With an NVIDIA card, run `pgrep -c nvidia-smi` in another terminal while it runs (it must stay 0). Windows 11
+  (PowerShell, in `luminescent-rs`): `cargo run --release -p lum-perf --example measure -- 400 20` (it uses `powershell Start-Sleep` as
+  the extra processes, so it takes a while to start them). Then the automation side: with a copied data folder (see the phase 10 check)
+  make a workspace with "CPU / GPU / temperature / battery" set to CPU temperature (and one to GPU load) above 0 for 0 s, wired to
+  "Show a notification"; switch it on and see the status line show the number. Paste the measure output and say whether the
+  temperature and GPU nodes show numbers.
 
 * **Phase 10, automation on a real desktop (does not block phase 11):** quit the Python app first. Build with
   `cd luminescent-rs && cargo build --release -p luminescent`, copy your `data/automation.json` into a throw-away home

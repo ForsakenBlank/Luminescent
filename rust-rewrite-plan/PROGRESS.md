@@ -165,7 +165,10 @@ page and box. Both modules ask `Perf` for numbers only while something is on scr
 `publish` feed made-up samples to tests. `--smoke` opens the window, the HUD and the panel, waits for a real sample and draws both
 pages. Tests: `lum-ui/tests/system.rs` (10: pictures of the Overview in Dark and Light, Processes, the HUD with the System Monitor,
 the System Monitor in Light; sorting, grouping and searching; the editor; what is asked of the sampler; every side page; every
-character in the fonts). The full suite: 744 passed.
+character in the fonts). The full suite: 744 passed, clippy clean on Linux and `x86_64-pc-windows-gnu`, `cargo deny` ok, `--smoke`
+OK, `--idle-check` OK (0.8 wake-ups a second, 13 threads: no sampler thread while nothing shows numbers). Once, with the whole
+workspace testing in parallel, `lum-automation`'s `a_thousand_pulses_a_second_cost_little` went over its time limit; it passes alone
+and on the next full run (its code is unchanged).
 
 **Left for 75 %**: Boost, Game mode, Alerts & rules (and applying the rules), Startup apps (they say "not in this build yet" on
 their side page), the pkexec helper (ending another user's process as administrator, root tweaks), and the Game mode hotkey and

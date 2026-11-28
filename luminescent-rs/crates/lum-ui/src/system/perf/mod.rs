@@ -453,7 +453,11 @@ impl PerformanceModule {
                 }
             }
             other => {
-                let title = PAGES.iter().find(|p| p.0 == other).and_then(|p| p.1.split_once("  ")).map_or(other, |(_, t)| t);
+                let title = PAGES
+                    .iter()
+                    .find(|p| p.0 == other)
+                    .and_then(|p| p.1.split_once("  "))
+                    .map_or(other, |(_, t)| t);
                 let ui = ui.new_child(UiBuilder::new().max_rect(content));
                 let galley = ui.painter().layout(
                     format!("{title} is not in this build yet."),

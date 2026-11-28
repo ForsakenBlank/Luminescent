@@ -406,7 +406,10 @@ fn every_page_of_the_side_draws() {
     for (_, label) in lum_ui::system::perf::PAGES.iter().chain([&("options", "⚙  Options & HUD")]) {
         click_label(&mut h, label);
     }
-    assert!(h.query_by_label("Clicks go through it (to the game underneath)").is_some(), "Options & HUD is up");
+    assert!(
+        h.query_by_label("Clicks go through it (to the game underneath)").is_some(),
+        "Options & HUD is up"
+    );
     click_label(&mut h, "Show / hide the HUD");
     assert!(h.state().perf_module.hud_on());
 }

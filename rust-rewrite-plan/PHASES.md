@@ -1372,55 +1372,71 @@ when NVML is available; display changes always revert after 15 s without a confi
 
 ```text
 We are rewriting Luminescent (a Python + PyQt6 tray app in this repo) as a native Rust app. Read
-rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 11 section), rust-rewrite-plan/PROGRESS.md,
-rust-rewrite-plan/ARCHITECTURE.md (threads and data flow, the decision log, D66 to D71 above all), rust-rewrite-plan/PLATFORM_MATRIX.md,
-rust-rewrite-plan/CRATES.md, rust-rewrite-plan/PERFORMANCE.md and luminescent-rs/CLAUDE.md first. If PROGRESS.md shows Phase 11 already
-started, continue from its handoff note and take the next checkpoint in order.
+rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 11 section), rust-rewrite-plan/PROGRESS.md (the newest handoff
+notes first), rust-rewrite-plan/ARCHITECTURE.md (threads and data flow, the decision log, D72 to D76 above all),
+rust-rewrite-plan/PLATFORM_MATRIX.md, rust-rewrite-plan/CRATES.md, rust-rewrite-plan/PERFORMANCE.md and luminescent-rs/CLAUDE.md first.
+PROGRESS.md shows Phase 11 at 50 %: continue from its handoff note and take the next checkpoint in order (75 %, then 100 %).
 
-Before anything else check the branch: `git log --oneline -3` must show "Plan: phase 10 done" and "Automation: pulses, undo,
-workspaces...". If PROGRESS.md says less than "Phase 10 at 100 %", the branch is main without the later work: it is on
-origin/claude/phase-10-automation (or whichever branch the handoff note names), so fast-forward onto it
+Before anything else check the branch: `git log --oneline -3` must show "Plan: phase 11 at 50 %" and "Performance: the window with
+Overview, Processes and Options...". If PROGRESS.md says less than "Phase 11 at 50 %", the branch is main without the later work: it
+is on origin/claude/phase-11-system-modules-eubj1f (or whichever branch the handoff note names), so fast-forward onto it
 (`git merge --ff-only origin/<branch>`) and say so. If your checkout has uncommitted work of the user's on another branch, leave it
 alone and work in a git worktree on a new branch cut from origin/main.
 
-This session is Phase 11: the system modules. The spec is modules/sysmon.py, modules/performance.py, core/perfstats.py,
-core/perftweaks.py, ui/performance_ui.py, modules/syscontrol.py, core/syscontrol.py, core/workspaces.py, tests/test_workspaces.py and
+This session continues Phase 11: the system modules. The spec is modules/performance.py, core/perftweaks.py, ui/performance_ui.py
+(Boost, Game, Alerts and Startup pages), modules/syscontrol.py, core/syscontrol.py, core/workspaces.py, tests/test_workspaces.py and
 tests/test_system_1_8_3.py. Read the ones for the checkpoint you are on before writing code.
 
-Build everything in the Phase 11 Deliverables list, in checkpoint order: the lum-perf sampler (NVML first, nvidia-smi only as a
-fallback, DRM fdinfo, PDH on Windows) that only runs while something needs it; the Performance window, HUD and System Monitor panel;
-the tweaks with one pkexec helper that has an allow-list; System Settings; workspace sets with the Lua tests ported to mlua.
+Build what is left of the Phase 11 Deliverables, in checkpoint order. 75 %: the tweaks of `perftweaks.py` on Linux and Windows
+(power profiles over D-Bus, governor, energy preference, boost, top speed, swappiness, cache pressure, huge pages, NVIDIA power limit
+and persistence (NVML can set the limit), AMD level, Hyprland effects; powercfg / registry / Game Mode keys on Windows), one small
+pkexec helper binary with an allow-list for every root write (never a free-form root shell), the Boost page (options grouped as
+Python groups them, free memory, clean temporary files), Game mode (switch, key and action, start by itself when a listed game runs,
+lower priority and close lists, do not disturb, the HUD, `game_saved` put back after a crash), Alerts & rules (the alerts with their
+texts, rules applied to new processes, "End as administrator" through the helper), Startup apps (autostart folder and Run keys,
+StartupApproved). 100 %: System Settings in full and workspace sets with the Lua tests ported to mlua.
 
-What phase 10 left for you:
-- `lum_perf::levels` (CPU between two readings, memory, battery on Linux and Windows) is the stand-in the automation threshold trigger
-  reads through the app's `AppHost::level` (`luminescent/src/launcher/automation.rs`). When the sampler exists, let the trigger read it
-  (start the sampler only while a threshold trigger runs: the engine's `Watch::Levels` subscribers say when) and give it `cpu_temp`,
-  `gpu` and `gpu_temp` (they answer `Level::NotYet`, "not available yet", today). Keep the texts of `core/automation.py`.
-- `lum_platform::control` has the volume (wpctl / pactl on Linux; Windows says "not available yet" until the endpoint COM interface
-  comes) and power actions; System Settings' sound devices and volume should reuse and extend it, and then the Volume node works on
-  Windows too.
-- The app answers automation requests in `launcher/automation.rs`; a module is a `UiModule` in `modules()` (launcher.rs); commands
-  reach it through its `Inbox<Cmd>`, requests go back through `Services::send`; copy the shape of `crates/lum-ui/src/tools/` and
-  `crates/lum-ui/src/automation/` (an egui layer with a transform when something must zoom with real widgets inside).
-- What phases 3 to 10 left: the Hello tray, Looks right, Dashboard, Settings, Daily-drivable alpha, two-monitor and automation desktop
-  checks may still be open; leave them on the waiting list and do not ask again unless the user brings them up.
+What the first half left for you:
+- `lum_perf::Perf` is the only sampler. `want(name, Some(Want::every(secs).with_procs(bool)), waker)` while something needs
+  numbers, `lease` for pollers, `latest` / `seq` / `wait_newer` / `fresh`. Background needs (alerts, rules, automatic Game mode, Game
+  mode on) are `modules/performance.py`'s `_background_needs`: interval at least 2 s, processes for rules, automatic Game mode,
+  app CPU alerts and Game mode's lower list; add them in `PerformanceModule::refresh_wants` and handle each new sample in
+  `take_sample` (it already runs on every wake). `Perf::offline()` + `publish(sample)` feed tests; `Perf::wanted()` says what is
+  asked.
+- `lum_ui::system::perf`: the window and the overlay page each have a `View` (page, overview and processes state); Boost, Game
+  mode, Alerts & rules and Startup apps are placeholders in `PerformanceModule::body`. The Processes menu already saves rules
+  (`{"match", "priority", "cores"}`) and the Game mode lists (`game.auto` / `lower` / `close`); nothing acts on them yet.
+  `lum_perf::actions` sets priority and cores and ends processes without root; `lum_perf::names::matches` is Python's `_matches`.
+- `lum_platform::control` has the volume (wpctl / pactl on Linux; Windows says "not available yet" until the endpoint COM
+  interface comes) and power actions; System Settings' sound devices and volume should reuse and extend it, and then the automation
+  Volume node works on Windows too.
+- What phases 3 to 10 and this phase left: the Hello tray, Looks right, Dashboard, Settings, Daily-drivable alpha, two-monitor,
+  automation, sampler and Performance desktop checks may still be open; leave them on the waiting list and do not ask again unless
+  the user brings them up.
 
 Gotchas: `Settings::get` takes `section.key` only; `ctx.data_mut` must not call other `ctx` methods inside; `IdTypeMap::remove_temp`
 needs `Default`, use `remove::<T>(id)`; egui 0.37 has no `raw_scroll_delta` (read `Event::MouseWheel`, which has `phase` and `source`),
-uses `egui::Role` (not `WidgetType`), `Context::egui_wants_keyboard_input`, `Ui::scope_id`, `Id::unique((salt, ...))`; `f32::clamp`
-panics when its bounds cross; give painted widgets and text `response.widget_info(...)`; fonts lack `＋`, `⧉`, `⌗` and `⏲`, probe new
-characters with `MissingGlyphPolicy::Panic`; kittest's `run()` lets timers fire, use `step()`; it steps a quarter of a second a frame
-(raise `max_double_click_delay` for double clicks); one harness per test when taking pictures; worker threads need a wait loop with a
-generous limit; a popup opened by a click sees that click in the same frame. `jiff` 1.x calls it `ZonedDateTime`. In a cloud
-container: `apt-get update`, then `apt-get install -y libasound2-dev pkg-config libxkbcommon-x11-0 mesa-vulkan-drivers xvfb
-gcc-mingw-w64-x86-64`, `cargo install cargo-deny --locked`, and `rustup target add x86_64-pc-windows-gnu` inside luminescent-rs/. On
-the user's own desktop install nothing system-wide: run tests with `HYPRLAND_INSTANCE_SIGNATURE` unset, expect the eight screen tool
-pictures to differ without lavapipe, and if `x86_64-w64-mingw32-gcc` is missing run the Windows clippy only for crates without ureq.
+uses `egui::Role` (not `WidgetType`), `Context::egui_wants_keyboard_input`, `Ui::scope_id` (not `Ui::id`), `Id::unique((salt, ...))`
+(`Id::new` is deprecated); give widgets that a window and an overlay page can both draw in one pass ids from `ui.scope_id().with(...)`,
+or egui panics that the id changed layer; `f32::clamp` panics when its bounds cross; give painted widgets and text
+`response.widget_info(...)`; fonts lack `＋`, `⧉`, `⌗`, `⏲` and `⏻` (🎮 and 🔔 are there), probe new characters with
+`ctx.fonts_mut(|f| f.has_glyph(&font, c))` after `lum_ui::headless_pass` (as `lum-ui/tests/system.rs` does); kittest's `run()` lets
+timers fire, use `step()`; it steps a quarter of a second a frame (raise `max_double_click_delay` and send the two clicks by hand for
+double clicks); one harness per test when taking pictures, and paint the theme's background behind a page (the harness is white);
+worker threads need a wait loop with a generous limit; a popup opened by a click sees that click in the same frame; a viewport drawn
+with embedded viewports (tests, `--smoke`) needs its size allocated or an `Area`; `--smoke` counts tessellated meshes, not shapes, so
+compare before and after; `jiff` 1.x calls it `ZonedDateTime`; `lum-automation`'s throughput test can fail once when the whole
+workspace tests in parallel on a loaded machine (it passes alone). In a cloud container: `apt-get update`, then `apt-get install -y
+libasound2-dev pkg-config libxkbcommon-x11-0 mesa-vulkan-drivers xvfb gcc-mingw-w64-x86-64`, `cargo install cargo-deny --locked`, and
+`rustup target add x86_64-pc-windows-gnu` inside luminescent-rs/; run the tests under `xvfb-run -a`. On the user's own desktop install
+nothing system-wide: run tests with `HYPRLAND_INSTANCE_SIGNATURE` unset, expect the screen tool pictures to differ without lavapipe,
+and if `x86_64-w64-mingw32-gcc` is missing run the Windows clippy only for crates without ureq.
 
-Measure the sampler with 400 processes and compare it with PERFORMANCE.md. Anything that changes system settings must be reversible
-the same way the Python code makes it reversible; display changes must revert by themselves after 15 seconds. Give the user commands
-to verify on Hyprland and Windows 11 (there is no real desktop in a cloud session, and on the user's desktop do not change their
-displays or run root helpers without asking first).
+Anything that changes system settings must be reversible the same way the Python code makes it reversible (Game mode's
+`game_saved`, the Boost values it read first); display changes must revert by themselves after 15 seconds. The helper only accepts
+the writes on its allow-list (sysfs files and values, sysctl names, `drop_caches`, renice / taskset / kill of a PID); test the
+allow-list without root. Give the user commands to verify on Hyprland and Windows 11 (there is no real desktop in a cloud session,
+and on the user's desktop do not change their displays or run root helpers without asking first).
 
 Rules: follow luminescent-rs/CLAUDE.md. Same labels as the Python app. Never use em dashes anywhere. Code should read like a careful
 human wrote it. Commit after each checkpoint.

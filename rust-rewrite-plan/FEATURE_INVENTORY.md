@@ -2,7 +2,7 @@
 
 Everything Luminescent 1.9.21 does, grouped by area, with the phase that rebuilds it and the Python file that is
 the spec. Tick a box when the Rust app does it as well as the Python app. Phase 0 checks this list against the
-code and adds anything missing; phase 15 goes through it line by line before 2.0 ships.
+code and adds anything missing; phase 16 goes through it line by line before 2.0 ships.
 
 Sizes for scale (counted in phase 0): about 55 000 lines of Python, 22 modules, 27 settings sections with 269
 stored settings (273 fields counting the button-only ones), 65 automation node types, 30+ data files.
@@ -11,7 +11,7 @@ Phase 0 checked every line below against the code, README.md and CHANGELOG.md (1
 marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixture in `luminescent-rs/fixtures/`
 (see its README).
 
-## Base app (phases 1, 3, 15)
+## Base app (phases 1, 3, 16)
 
 | Done | Feature | Phase | Spec |
 |---|---|---|---|
@@ -28,7 +28,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [ ] | Usage stats (`usage.json`) and today's activity log (`activity.jsonl`) | 1 | `core/usage.py` |
 | [ ] | Export / import backup zip; weekly automatic backup keeping the last 5; vault never included | 1, 7 | `core/backup.py` |
 | [ ] | Old files are migrated on load: settings (nav bar, panel placement, animations, tray items, show on start), themes.json (first run from the old Appearance section, pre-redesign built-ins, theme pack), dashboard layouts 1 and 2, automation defaults *(added in phase 0)* | 1, 4, 6, 10 | `core/settings.py`, `core/themes.py`, `ui/dashboard.py`, `core/automation.py` |
-| [ ] | First start of a downloaded build copies settings and data from the source folder it was built from *(added in phase 0)* | 15 | `core/__init__.py` (`_first_frozen_run`) |
+| [ ] | First start of a downloaded build copies settings and data from the source folder it was built from *(added in phase 0)* | 16 | `core/__init__.py` (`_first_frozen_run`) |
 | [ ] | `--smoke` self-test; `--strip-metadata <paths>` | 1, 13 | `Launcher.py` |
 | [ ] | Tray icon: the sparkle in the accent colour; click opens the overlay; menu editable (Settings → General → Tray menu) | 3, 7 | `Launcher.py` |
 | [x] | Tray tooltip shows running timers (ticks only while a timer runs) | 3, 8 | `Launcher.py` |
@@ -36,7 +36,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [ ] | Keep awake (tray, palette, hotkey) | 3 | `core/keepawake.py` |
 | [ ] | Reset stuck keys (tray; also automatic) | 3 | `core/hotkeys*.py` |
 | [ ] | Quit everything hotkey with confirm | 3, 7 | `Launcher.py` |
-| [ ] | Update check once a day; Tray → Update now (download + swap + restart, or `git pull` from source); "what is new" after restart | 15 | `core/updates.py` |
+| [ ] | Update check once a day; Tray → Update now (download + swap + restart, or `git pull` from source); "what is new" after restart | 16 | `core/updates.py` |
 | [ ] | Launcher entry and icon on Linux; Dolphin service menu; Explorer context menu | 3, 13 | `core/desktop*.py` |
 | [ ] | Sounds for timers and reminders: none, chime, alarm, a custom file (pw-play / paplay, else Qt; Windows system sounds and winsound) *(added in phase 0)* | 3 | `core/sounds.py` |
 
@@ -318,3 +318,17 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [ ] | Wallpaper backends: Caelestia, Noctalia, swww, hyprpaper, swaybg, mpvpaper, linux-wallpaperengine, Windows; custom command | 14 | `core/wallpaper*.py` |
 | [ ] | Your own terminal follows the theme (kitty include line, Windows Terminal profiles, Caelestia fish sequences) | 14 | `core/terminal.py` |
 | [ ] | Start-up text in fish and the fastfetch info box per theme | 14 | `core/terminal.py` |
+
+## New in 2.0 (phase 15, not in the Python app)
+
+| Done | Feature | Phase | Spec |
+|---|---|---|---|
+| [ ] | Keep clear of Caelestia's screen border: header, panels, cards, HUD and dashboard boxes sit inside it (Settings → Overlay, with Extra space) | 15 | PHASES.md, Phase 15 A |
+| [ ] | Dashboard rows can show an icon instead of the text tag: from the program, a file, an emoji or the site; Row tags setting | 15 | PHASES.md, Phase 15 B |
+| [ ] | Text grab, colour picker and ruler cover every monitor exactly and work on all of them; no glitch at the top | 15 | PHASES.md, Phase 15 C |
+| [ ] | Apps page: every installed app, Update, Update all (`pacman -Syu` in the background with a card when done) and Uninstall, each with a confirmation; password only when needed | 15 | PHASES.md, Phase 15 D |
+| [ ] | Apps on Windows through the registry and winget; Flatpak and AUR on Linux | 15 | PHASES.md, Phase 15 D |
+| [ ] | Performance level Off / Speed / Max / Ultra (replaces the single Performance mode; the old switch still agrees) | 15 | PHASES.md, Phase 15 E |
+| [ ] | Ultra: slow, pause or stop chosen background programs and services, reviewed first, everything put back (also after a crash) | 15 | PHASES.md, Phase 15 E |
+| [ ] | Zoom with Ctrl + Alt + wheel on Hyprland and Windows, live, bars included; Reset zoom everywhere | 15 | PHASES.md, Phase 15 F |
+| [ ] | Zoom out past the screen with a chosen colour around it (optional, picture-based, only if the user says yes) | 15 | PHASES.md, Phase 15 F |

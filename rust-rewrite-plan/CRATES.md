@@ -26,14 +26,14 @@ adding a crate, check it is maintained, works on both Linux and Windows (or sits
 | keyboard (Windows) | global hook | `windows` crate: `SetWindowsHookExW(WH_KEYBOARD_LL)` on its own thread | 3 |
 | pycaw / comtypes | Core Audio | `windows` crate (`IAudioEndpointVolume`, `ISimpleAudioVolume`, `IAudioMeterInformation`), `wasapi` for loopback | 12 |
 | winrt-* | media sessions, OCR | `windows` crate (`Windows.Media.Control`, `Windows.Media.Ocr`) | 9, 12 |
-| PyInstaller | packaging | plain `cargo build --release`; `embed-resource` or `winresource` for the Windows icon and version | 15 |
+| PyInstaller | packaging | plain `cargo build --release`; `embed-resource` or `winresource` for the Windows icon and version | 16 |
 | json | storage | `serde`, `serde_json` | 1 |
 | logging | logs | `tracing`, `tracing-subscriber`, `tracing-appender` | 1 |
 | threading / QTimer | background work | `tokio` (services), `crossbeam-channel` (to the UI), `rayon` (thumbnails, OCR) | 1 |
 | ast-walking evaluator | calculator | hand-written Pratt parser in `lum-calc` | 8 |
 | datetime | dates and times | `jiff` (chrono is flagged unmaintained by RustSec, see D7) | 1 |
 | uuid | ids | `uuid` (v4, cut to 10 hex chars like the Python ids) | 1 |
-| zipfile / tarfile | backups, updates | `zip`, `tar`, `flate2` | 1, 15 |
+| zipfile / tarfile | backups, updates | `zip`, `tar`, `flate2` | 1, 16 |
 | shlex | command lines | `shlex` | 3 |
 | re | everywhere | `regex` | 1 |
 | difflib-like fuzzy score | palette | `nucleo-matcher` | 5 |
@@ -64,10 +64,13 @@ adding a crate, check it is maintained, works on both Linux and Windows (or sits
 | Battery | `battery` (starship-battery fork if the original is stale) | |
 | Windows registry | `winreg` | Run key, Explorer settings, menus |
 | Power profiles, logind, inhibit | `zbus` | power-profiles-daemon, systemd-logind inhibit for keep awake |
-| X11 fallbacks | `x11rb` | key grabs and window moves on X11 (phase 16) |
-| Portals | `ashpd` | GlobalShortcuts and screenshots on KDE / GNOME (phase 16) |
-| Layer-shell surfaces | `smithay-client-toolkit` | native Wayland overlays (phase 16) |
-| OCR without Tesseract | `ocrs` + `rten` | optional, phase 16 |
+| X11 fallbacks | `x11rb` | key grabs and window moves on X11 (phase 17) |
+| Portals | `ashpd` | GlobalShortcuts and screenshots on KDE / GNOME (phase 17) |
+| Layer-shell surfaces | `smithay-client-toolkit` | native Wayland overlays (phase 17) |
+| OCR without Tesseract | `ocrs` + `rten` | optional, phase 17 |
+| Installed apps (phase 15) | new crate `lum-apps`: pacman's local database read by hand, `checkupdates`, `flatpak` and `winget` as child processes with their output parsed from fixtures, `winreg` for the Uninstall keys | no new libraries; nothing runs unless the Apps page is open or a check is asked for | 15 |
+| Zoom (phase 15) | `lum-hypr` (`cursor:zoom_factor`) and the `windows` crate's `Win32_UI_Magnification` | a `Zoom` trait in `lum-platform`; no screenshot | 15 |
+| Icons from a program (phase 15) | `windows` (`SHGetFileInfoW`, `ExtractIconExW`) on Windows; `lum_platform::apps` icon lookup on Linux; `image` for the 64 px copy | | 15 |
 | UI tests and snapshots | `egui_kittest` | replaces `tools/shots.py` |
 | Other tests | `insta` (snapshots of text output), `proptest` (parsers), `criterion` (benchmarks), `tempfile` | |
 | Profiling | `puffin` + `puffin_egui` (frame profiler), `tracy-client` (optional), `dhat` (heap) | dev only |
@@ -91,9 +94,9 @@ adding a crate, check it is maintained, works on both Linux and Windows (or sits
 | `gsettings` | GNOME / GTK settings | kept (simple, rare) or `zbus` to dconf |
 | `xrandr` | X11 displays | kept on X11 |
 | `paplay` / `pw-play` | sounds | **replaced** by `rodio` |
-| `tesseract` | OCR on Linux | **kept** for parity; `ocrs` optional in phase 16 |
+| `tesseract` | OCR on Linux | **kept** for parity; `ocrs` optional in phase 17 |
 | `ffmpeg` / `ffprobe` | video metadata and stripping, video thumbnails | **kept** (optional, as today) |
-| `wtype` / `ydotool` | typing text on Wayland | kept; virtual-keyboard protocol in phase 16 |
+| `wtype` / `ydotool` | typing text on Wayland | kept; virtual-keyboard protocol in phase 17 |
 | `swww`, `hyprpaper`, `swaybg`, `mpvpaper`, `linux-wallpaperengine`, `caelestia` | wallpapers, shell | **kept**: they are the wallpaper programs themselves |
 | `hyprsunset`, `gammastep`, `wlsunset` | night light | kept |
 | `pkexec` | root tweaks | kept, through one small helper binary with an allow-list |

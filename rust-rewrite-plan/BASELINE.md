@@ -18,7 +18,7 @@ Hyprland, so no hotkeys), a fresh data folder. Python 3.13.18, PyQt6 6.12.1 on Q
 | Idle memory (RSS) after 60 s | **114 MB** | ≤ 60 MB, 100 MB hard limit | Before the overlay has ever been opened |
 | Threads / child processes while idle | 2 / 0 | n/a | |
 | `--smoke` (builds every page and pop-up once) | **16.4 s** | n/a | Mostly the smoke test's own waits; a check that nothing breaks, not a speed number |
-| Program folder size | PyQt6 alone is 273 MB in the venv | ≤ 30 MB | The PyInstaller build is the number to compare in phase 15 |
+| Program folder size | PyQt6 alone is 273 MB in the venv | ≤ 30 MB | The PyInstaller build is the number to compare in phase 16 |
 | Fixture generator (`make_fixtures.py`) | 3.9 s | n/a | |
 
 ### The Rust app, phase 1 (headless core, no UI yet)

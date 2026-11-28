@@ -1,12 +1,45 @@
 # New features (beyond parity)
 
 Ideas for after 2.0 reaches parity, in the same tick-list style as IDEAS.md: put an `x` in the box of each one you
-want (`- [x]`) and phase 16 builds only the ticked ones, one at a time, each behind a Settings toggle. Anything not
-ticked is left alone. Ideas you already said no to (laser pen, Pomodoro / presets, clipboard history, quiet hours,
+want (`- [x]`) and phase 17 builds only the ticked ones, one at a time, each behind a Settings toggle. Anything not
+ticked is left alone (the six ticked ones in the first section are built in phase 15, before the release, and are
+skipped by phase 17). Ideas you already said no to (laser pen, Pomodoro / presets, clipboard history, quiet hours,
 activation key, a built-in auto clicker) are not in here.
 
 Each line ends with its size (S = one session, M = two or three, L = four or more) and the model and effort to
 use. Progress for this track = ticked features done ÷ ticked features.
+
+## Already decided: built in phase 15, before the 2.0 release
+
+These are not ticked by choice, they are in the plan. The full description of each is in
+[PHASES.md](PHASES.md) (Phase 15). They do not count towards this track's progress; they count towards the overall
+bar. Same line format, so the sizes and models are all in one place.
+
+- [x] **Keep clear of Caelestia's screen border**: the overlay's header, panels, cards and HUD sit inside the border
+  and the bar, never under them. (S · Sonnet 5.5 high)
+- [x] **Icons on dashboard rows**: replace the small text tag (CMD, URL, APP...) with the program's icon, one from a
+  file, an emoji or the site's icon. (S to M · Sonnet 5.5 high)
+- [x] **Text grab (and the colour picker and ruler) on every monitor**, with the frozen picture covering each screen
+  exactly, no glitch at the top. (M · Opus 5.5 high)
+- [x] **Apps page**: every installed app, with Update, Update all (on Arch: `pacman -Syu` in the background, a card
+  when it finishes, a password only if needed) and Uninstall, each with a confirmation; Flatpak and AUR on Linux,
+  winget and the registry on Windows. (M to L · Opus 5.5 high)
+- [x] **Performance levels** Speed, Max and Ultra in place of the single Performance mode; Ultra also slows, pauses
+  or stops chosen background programs and services outside Luminescent, and puts everything back. (L · Opus 5.5
+  high)
+- [x] **Zoom with Ctrl + Alt + the mouse wheel**, live and including the bars and taskbar (Hyprland's own zoom, the
+  Windows magnifier), with a reset that always works; zooming out past the screen is optional and picture-based.
+  (L · Opus 5.5 high)
+
+## Later ideas that came with them (not built in phase 15, tick to build in phase 17)
+
+- [ ] **Apps page for other distributions**: apt (Debian, Ubuntu), dnf (Fedora) and zypper (openSUSE), with the same
+  Update, Update all and Uninstall. (M · Sonnet 5.5 high)
+- [ ] **AUR updates in the background** with a build log and a review of the PKGBUILD diff first. (M · Opus 5.5 high)
+- [ ] **Zoom on KDE and GNOME** through their own zoom or magnifier, if the phase 15 spike shows they can be driven.
+  (S · Sonnet 5.5 medium)
+- [ ] **A Windows "Ultra" service list the user can edit** with a safe preset per Windows version. (S · Sonnet 5.5
+  medium)
 
 ## Things Rust makes cheap
 

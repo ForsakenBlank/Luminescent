@@ -16,7 +16,7 @@ rules that keep them compatible, the crypto parameters that must match exactly, 
 
 Note that `settings.json` sits one level above `data/`.
 
-## Compatibility rules (until phase 15, and ideally for good)
+## Compatibility rules (until phase 16, and ideally for good)
 
 1. **Same file names, same JSON shapes.** Every serde model mirrors the Python dicts.
 2. **Keep what you do not understand.** Every model has a `#[serde(flatten)] extra` map so fields from a newer or
@@ -27,6 +27,10 @@ Note that `settings.json` sits one level above `data/`.
 6. **New Rust-only data goes in new keys or new files**, never by changing the meaning of an old key.
 7. **Python drops unknown settings keys when it saves.** That is fine during the transition: Rust-only settings
    are lost if the user goes back to 1.9.21, nothing else is.
+   Phase 15 adds exactly these Rust-only things: the settings `ui.performance_level` (with `ui.performance_mode`
+   kept as on for any level but Off, so 1.9.x still agrees), the `apps` and `zoom` sections, an `icon` key on
+   dashboard rows with copies in `data/icons/`, and the files `perf_saved.json` and `zoom_saved.json`. Old files
+   without them load as they always did.
 8. **Tests**: every file in `luminescent-rs/fixtures/sample_home/` must load and save back unchanged (after
    normalising whitespace and key order where the Python side does not sort).
 
@@ -141,7 +145,7 @@ import 1.9.x backups.
 
 Real and decoy vaults are completely independent. Rust uses `aes-gcm`, `pbkdf2`, `sha2` and `zeroize`.
 
-Later (phase 16) new vaults may use Argon2id and chunked encryption for big files, but **existing vaults must
+Later (phase 17) new vaults may use Argon2id and chunked encryption for big files, but **existing vaults must
 always open**, and the format version must be recorded so the Python app is never handed a vault it can not read
 without a warning.
 
@@ -161,7 +165,7 @@ without a warning.
 Port `tests/test_atlas_sync.py` and test against the phase 0 frames. The Atlas app (`ForsakenBlank/Atlas`,
 `sync/SyncWire.kt`) is the other side and must keep working without changes.
 
-## Moving users to 2.0 (phase 15)
+## Moving users to 2.0 (phase 16)
 
 1. **Same place, same files.** 2.0 uses the same data folder as the 1.9.x downloads.
 2. **Safety backup first.** Before its first write, 2.0 zips the whole data folder and `settings.json` into

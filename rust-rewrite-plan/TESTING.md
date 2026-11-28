@@ -66,7 +66,7 @@ Runs on `ubuntu-22.04` and `windows-latest` for changes under `luminescent-rs/`:
   held against llvmpipe, D24)
 * `cargo deny check`
 
-The Python `check.yml` keeps running until phase 15 retires it.
+The Python `check.yml` keeps running until phase 16 retires it.
 
 ## Manual checks (the cloud session has no display)
 
@@ -80,7 +80,7 @@ written into PROGRESS.md by the session, for example:
 * Phase 9: colour picker, ruler and text grab on two monitors with different scales.
 * Phase 11: display change reverts by itself after 15 seconds; game mode puts everything back after a forced quit.
 * Phase 13: open a copy of a real vault; edit a copy of a real Hyprland config and see the backup.
-* Phase 15: update a real 1.9.21 install to the 2.0 build on both systems.
+* Phase 16: update a real 1.9.21 install to the 2.0 build on both systems.
 
 The session waits for the user's results before ticking a checkpoint that depends on them.
 

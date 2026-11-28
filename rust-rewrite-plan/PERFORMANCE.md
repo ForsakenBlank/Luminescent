@@ -25,13 +25,13 @@ unless the miss is written up with a reason in PROGRESS.md.
 
 | What | How it is measured | Rust budget | Phase |
 |---|---|---|---|
-| Start to tray ready | process start → "ready" log line, warm disk cache | **≤ 250 ms** (cold cache ≤ 700 ms) | 1, 3, 15 |
+| Start to tray ready | process start → "ready" log line, warm disk cache | **≤ 250 ms** (cold cache ≤ 700 ms) | 1, 3, 16 |
 | Overlay open | hotkey → first frame of the overlay on screen | **≤ 50 ms**, one frame once prewarmed | 5 |
 | Page switch | click → new page fully drawn | ≤ 16 ms (one frame) | 5 |
 | Theme switch | apply → everything restyled | ≤ 16 ms | 4 |
 | Hotkey dispatch | bind fired / hook event → callback starts | ≤ 5 ms p99 | 3 |
 | Idle CPU, overlay hidden | average over 60 s, no timers running | **0.0 %**, under 1 wake-up a second | every phase |
-| Idle memory, overlay hidden | RSS after 60 s | **≤ 60 MB** target, 100 MB hard limit | 2, 15 |
+| Idle memory, overlay hidden | RSS after 60 s | **≤ 60 MB** target, 100 MB hard limit | 2, 16 |
 | Memory, overlay open on two monitors | RSS | ≤ 150 MB | 5 |
 | Palette search | keystroke → results with 2 000 entries | ≤ 5 ms | 5 |
 | Dashboard drag | 30 boxes, 300 items | 60 fps, no frame over 16 ms | 6 |
@@ -41,7 +41,10 @@ unless the miss is written up with a reason in PROGRESS.md.
 | Automation | pulses per second without a UI hitch | ≥ 1 000 | 10 |
 | Doodle | 500 strokes on screen, drawing | 60 fps | 9 |
 | Screen picker | hotkey → frozen screen shown | ≤ 150 ms | 9 |
-| Release binary | size of the program folder | ≤ 30 MB | 15 |
+| Apps page | open → list drawn (pacman local database, 1 500 packages) | ≤ 150 ms off the UI thread, 0 frames dropped | 15 |
+| Zoom | Ctrl + Alt + wheel → the zoom changes; idle while still | ≤ 1 frame; 0 % CPU and 0 wake-ups when not moving | 15 |
+| Performance levels | switching a level → ledger written and changes applied | ≤ 500 ms for Speed and Max; Ultra off the UI thread; everything back after a kill | 15 |
+| Release binary | size of the program folder | ≤ 30 MB | 16 |
 
 ## Rules that keep it fast
 
@@ -69,7 +72,7 @@ unless the miss is written up with a reason in PROGRESS.md.
 * A debug overlay (phase 2, dev builds only, toggled from the palette) shows frame time, repaint reason and
   service queue lengths.
 * `luminescent-rs/tools/measure.sh` and `measure.ps1` (phase 0 makes the Python versions) produce the same table
-  for both apps, so BASELINE.md and the phase 15 report compare like with like.
+  for both apps, so BASELINE.md and the phase 16 report compare like with like.
 
 ## Release profile
 
@@ -82,4 +85,4 @@ strip = "symbols"
 ```
 
 Keep `panic = "unwind"`: fault isolation depends on it. Check `opt-level = 3` against `"s"` for size once in
-phase 15.
+phase 16.

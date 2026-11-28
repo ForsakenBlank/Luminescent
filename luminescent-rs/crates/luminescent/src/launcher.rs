@@ -1809,7 +1809,7 @@ impl App {
 }
 
 /// The palette's own entries (`lum:` ids), with the Python labels. Check for updates and Update now come with
-/// the updater in phase 15.
+/// the updater in phase 16.
 const LUMINESCENT_ENTRIES: &[&str] = &[
     "Next theme",
     "Previous theme",

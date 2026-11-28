@@ -57,13 +57,18 @@ the overall bar sits once that phase is finished. Sessions are rough counts of f
 | 9 | Screen tools: Doodle, Colour picker, Text grab, Ruler, Snapper | 5 % | **62 %** | Opus 5.5 | high | 3 to 4 |
 | 10 | Automation engine + node editor | 9 % | **71 %** | Opus 5.5 | xhigh | 4 to 6 |
 | 11 | System Monitor, Performance, System Settings, Workspace sets | 10 % | **81 %** | Opus 5.5 then Sonnet 5.5 | high | 5 to 7 |
-| 12 | Hearing Guard, Media controls, sounds, speech | 5 % | **86 %** | Opus 5.5 | high | 3 to 4 |
-| 13 | Ghost Vault, Metadata Stripper, Atlas Sync, Prompt Log, Keybinds | 6 % | **92 %** | Opus 5.5 | xhigh | 3 to 4 |
-| 14 | Desktop integration: Caelestia, Glass, borders, terminal, wallpapers | 4 % | **96 %** | Sonnet 5.5 | high | 2 to 3 |
-| 15 | Migration, packaging, updater, parity audit, release 2.0 | 4 % | **100 %** | Opus 5.5 | high | 2 to 4 |
-| 16 | Beyond parity: new in-depth features (its own track) | own track | own 0 to 100 % | Sonnet 5.5 / Opus 5.5 | medium to high | ongoing |
+| 12 | Hearing Guard, Media controls, sounds, speech | 3 % | **84 %** | Opus 5.5 | high | 3 to 4 |
+| 13 | Ghost Vault, Metadata Stripper, Atlas Sync, Prompt Log, Keybinds | 3 % | **87 %** | Opus 5.5 | xhigh | 3 to 4 |
+| 14 | Desktop integration: Caelestia, Glass, borders, terminal, wallpapers | 2 % | **89 %** | Sonnet 5.5 | high | 2 to 3 |
+| 15 | New features, Rust only, before the release: Caelestia-safe overlay, dashboard row icons, text grab on every monitor, Apps page (update / update all / uninstall), performance levels (Speed / Max / Ultra), zoom | 8 % | **97 %** | Opus 5.5 / Sonnet 5.5 | high | 10 to 14 |
+| 16 | Migration, packaging, updater, parity audit, **release 2.0** | 3 % | **100 %** | Opus 5.5 | high | 3 to 5 |
+| 17 | Beyond parity, after the release: more ideas from NEW_FEATURES.md (its own track) | own track | own 0 to 100 % | Sonnet 5.5 / Opus 5.5 | medium to high | ongoing |
 
-Roughly 50 to 70 sessions in total for phases 0 to 15.
+Roughly 60 to 85 sessions in total for phases 0 to 16.
+
+The shares of phases 12 to 16 were re-split on 2026-11-28 when phase 15 (the new features) was added before the
+release: phases 0 to 11 keep the numbers they were recorded with (81 % at the end of phase 11), and the last 19 %
+is shared out by sessions.
 
 ### Milestones
 
@@ -72,8 +77,9 @@ Roughly 50 to 70 sessions in total for phases 0 to 15.
 | 23 % | **Hello tray** | The Rust app sits in the tray, a hotkey opens an empty overlay on every screen |
 | 37 % | **Looks right** | Overlay, page switcher, palette, cheat sheet and notifications look like Luminescent, in any theme |
 | 57 % | **Daily-drivable alpha** | Dashboard, Settings, Themes, Notes, Timers, Calculator, Reminders and Clipboard all work |
-| 96 % | **Feature-complete beta** | Everything the Python app does, the Rust app does |
-| 100 % | **2.0 release** | Packaged downloads, one-click update from 1.9.x, Python version retired |
+| 89 % | **Feature-complete beta** | Everything the Python app does, the Rust app does |
+| 97 % | **New features in** | Phase 15's six additions work, and the user has tried them on both systems |
+| 100 % | **2.0 release** | The finished Rust version published: packaged downloads, one-click update from 1.9.x, Python version retired |
 
 ## How to run a phase
 
@@ -101,7 +107,8 @@ These are repeated in [CLAUDE-for-rust-project.md](CLAUDE-for-rust-project.md), 
 
 * **The Python app is the spec.** When the plan and the Python code disagree about behaviour, the Python code
   wins unless the phase says the behaviour changes on purpose.
-* **Parity first, new features later.** No new features before phase 16 unless a phase lists them.
+* **Parity first, then the planned new features, then the release.** No new features before phase 15, and phase 15's
+  list is the only exception: other ideas wait in NEW_FEATURES.md for phase 17, after 2.0 is out.
 * **Never break user data.** Read the existing data files, write the same formats back, keep unknown fields.
   Develop against a copied data folder (`LUMINESCENT_HOME=/tmp/lumhome`), never the real one.
 * **Write code like a careful human Rust developer.** No banner comments, no comments that restate the code, no
@@ -117,6 +124,6 @@ These are repeated in [CLAUDE-for-rust-project.md](CLAUDE-for-rust-project.md), 
 ## Where the code goes
 
 The Rust project lives in `luminescent-rs/` at the root of this repo (a Cargo workspace), next to the Python
-app, so every session can read the reference code and the golden-fixture generator can import it. Phase 15
+app, so every session can read the reference code and the golden-fixture generator can import it. Phase 16
 moves the release workflow over to the Rust build. Develop phases on branches off `main` and merge each one
 when its "done when" list passes.

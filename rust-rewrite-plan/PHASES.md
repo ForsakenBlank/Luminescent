@@ -29,11 +29,12 @@ Quick table:
 | 9 | Screen tools | 5 % | 62 % | Opus 5.5 | high |
 | 10 | Automation | 9 % | 71 % | Opus 5.5 | xhigh |
 | 11 | System modules | 10 % | 81 % | Opus 5.5 then Sonnet 5.5 | high |
-| 12 | Audio + media | 5 % | 86 % | Opus 5.5 | high |
-| 13 | Privacy, sync, keybinds | 6 % | 92 % | Opus 5.5 | xhigh |
-| 14 | Desktop integration | 4 % | 96 % | Sonnet 5.5 | high |
-| 15 | Migration, packaging, release | 4 % | 100 % | Opus 5.5 | high |
-| 16 | Beyond parity (own track) | own track | own 0 to 100 % | varies | varies |
+| 12 | Audio + media | 3 % | 84 % | Opus 5.5 | high |
+| 13 | Privacy, sync, keybinds | 3 % | 87 % | Opus 5.5 | xhigh |
+| 14 | Desktop integration | 2 % | 89 % | Sonnet 5.5 | high |
+| 15 | New features (Rust only, before the release) | 8 % | 97 % | Opus 5.5 / Sonnet 5.5 | high |
+| 16 | Migration, packaging, release 2.0 | 3 % | 100 % | Opus 5.5 | high |
+| 17 | Beyond parity, after the release (own track) | own track | own 0 to 100 % | varies | varies |
 
 ---
 
@@ -1466,7 +1467,7 @@ every phase hands over the next one and keeps this permission.
 
 | Share | Progress when done | Model | Effort | Sessions | Helpers |
 |---|---|---|---|---|---|
-| 5 % | **86 %** | Opus 5.5 | high | 3 to 4 | none |
+| 3 % | **84 %** | Opus 5.5 | high | 3 to 4 | none |
 
 **Goal.** Real-time audio done natively: Hearing Guard's dB estimate, limiter, cap, dose and history on PipeWire /
 PulseAudio and Windows, plus Media controls on MPRIS and Windows media sessions.
@@ -1496,10 +1497,10 @@ PulseAudio and Windows, plus Media controls on MPRIS and Windows media sessions.
 
 | In phase | Overall | What is done |
 |---|---|---|
-| 25 % | 82.25 % | Capture on both systems and the DSP with its accuracy fixtures |
-| 50 % | 83.5 % | Limiter, cap, dose, history, APPS levels and volumes |
-| 75 % | 84.75 % | Hearing Guard UI with calibration |
-| 100 % | 86 % | Media controls on both systems, speech |
+| 25 % | 81.75 % | Capture on both systems and the DSP with its accuracy fixtures |
+| 50 % | 82.5 % | Limiter, cap, dose, history, APPS levels and volumes |
+| 75 % | 83.25 % | Hearing Guard UI with calibration |
+| 100 % | 84 % | Media controls on both systems, speech |
 
 **Done when.** The dB estimate matches the Python app within 1 dB on the same audio; Hearing Guard uses under 0.5 %
 CPU while music plays and nothing while silent; the limiter never leaves the volume dipped after the app quits.
@@ -1541,7 +1542,7 @@ Include this same last paragraph at the end of the prompt you give me, so every 
 
 | Share | Progress when done | Model | Effort | Sessions | Helpers |
 |---|---|---|---|---|---|
-| 6 % | **92 %** | Opus 5.5 | xhigh | 3 to 4 | none |
+| 3 % | **87 %** | Opus 5.5 | xhigh | 3 to 4 | none |
 
 **Goal.** The parts where a mistake costs data: the encrypted vault (must open every existing vault), metadata
 stripping, the Atlas phone sync protocol, shell history editing and Hyprland config editing.
@@ -1582,10 +1583,10 @@ stripping, the Atlas phone sync protocol, shell history editing and Hyprland con
 
 | In phase | Overall | What is done |
 |---|---|---|
-| 25 % | 87.5 % | lum-vault with cross-compatibility tests both ways, and the vault UI |
-| 50 % | 89 % | Metadata Stripper, the CLI and the file manager menus |
-| 75 % | 90.5 % | Atlas host passing its fixtures, the UI and the calendar feed |
-| 100 % | 92 % | Prompt Log and Keybinds, with config edits verified on a copy of a real config |
+| 25 % | 84.75 % | lum-vault with cross-compatibility tests both ways, and the vault UI |
+| 50 % | 85.5 % | Metadata Stripper, the CLI and the file manager menus |
+| 75 % | 86.25 % | Atlas host passing its fixtures, the UI and the calendar feed |
+| 100 % | 87 % | Prompt Log and Keybinds, with config edits verified on a copy of a real config |
 
 **Done when.** The fixture vault made by Python opens in Rust and a vault made by Rust opens in Python; Atlas
 frames match the fixtures byte for byte (given the same nonce); every hyprbinds fixture passes; no test writes
@@ -1630,7 +1631,7 @@ Include this same last paragraph at the end of the prompt you give me, so every 
 
 | Share | Progress when done | Model | Effort | Sessions | Helpers |
 |---|---|---|---|---|---|
-| 4 % | **96 %** | Sonnet 5.5 | high | 2 to 3 | Haiku 5.5 (low): the Caelestia colour names and groups tables |
+| 2 % | **89 %** | Sonnet 5.5 | high | 2 to 3 | Haiku 5.5 (low): the Caelestia colour names and groups tables |
 
 **Goal.** Everything a theme changes outside Luminescent: the Caelestia shell (colours, look, extras), glass
 windows, window borders, the terminal (kitty, Windows Terminal, fish, fastfetch) and the wallpaper. Ends with the
@@ -1659,15 +1660,18 @@ glass rule), the matching README sections.
 * **Window borders** per theme (active colour or two-colour gradient, inactive colour; put back after a reload).
 * The theme editor's desktop pages filled in (Caelestia look, Glass, Window borders, Terminal) and the Caelestia
   quick tools.
+* **A reader for Caelestia's screen edges** (`edges(monitor)`: the border thickness and rounding from `shell.json`,
+  the bar's side and size, and Hyprland's `reserved` for that monitor), so phase 15's "keep clear of Caelestia's
+  border" fix has one place to ask. Nothing uses it yet in this phase.
 
 **Checkpoints.**
 
 | In phase | Overall | What is done |
 |---|---|---|
-| 25 % | 93 % | Wallpaper backends wired into theme apply and the automation node |
-| 50 % | 94 % | Terminal, fish and fastfetch output passing fixtures |
-| 75 % | 95 % | Caelestia module, look and extras |
-| 100 % | 96 % | Glass, borders and the theme editor's desktop pages; **Feature-complete beta** |
+| 25 % | 87.5 % | Wallpaper backends wired into theme apply and the automation node |
+| 50 % | 88 % | Terminal, fish and fastfetch output passing fixtures |
+| 75 % | 88.5 % | Caelestia module, look and extras |
+| 100 % | 89 % | Glass, borders and the theme editor's desktop pages; **Feature-complete beta** |
 
 **Done when.** Every file written outside Luminescent's data folder is backed up first and put back when the theme
 stops using it, exactly as the Python app does; terminal fixtures pass; the user has switched themes on their real
@@ -1706,67 +1710,382 @@ Include this same last paragraph at the end of the prompt you give me, so every 
 
 ---
 
-## Phase 15: Migration, packaging, updater, parity audit, release 2.0
+## Phase 15: New features (Rust only, built before the release)
 
 | Share | Progress when done | Model | Effort | Sessions | Helpers |
 |---|---|---|---|---|---|
-| 4 % | **100 %** | Opus 5.5 | high | 2 to 4 | Haiku 5.5 (low): CHANGELOG and README wording drafts |
+| 8 % | **97 %** | Opus 5.5 for the text grab fix, the apps page, performance levels and zoom; Sonnet 5.5 for the dashboard icons and the Caelestia border | high | 10 to 14 | Haiku 5.5 (low): the list of known background programs, winget / pacman output fixtures |
 
-**Goal.** Users of 1.9.x move to 2.0 with one click and lose nothing; the release workflow builds the Rust app;
-every feature is checked off; the numbers beat the baseline; the Python app retires.
+**Goal.** Six things the Python app never had, built once everything it did is in (the Feature-complete beta), and
+**before** release 2.0 so the first public Rust version already has them. The Python version is not touched. Parity is
+done, so the rule "no new features" is lifted for exactly this list and nothing else: any other idea goes into
+[NEW_FEATURES.md](NEW_FEATURES.md) as an unticked line and waits for phase 17.
 
-**Read first.** `core/updates.py`, `build.py`, `.github/workflows/release.yml`, `core/__init__.py`
-(`_first_frozen_run`), `core/backup.py`, DATA_AND_MIGRATION.md, PERFORMANCE.md, BASELINE.md.
+Every feature here gets its own Settings section, costs nothing while it is off, and keeps the same plain British
+English wording as the rest of the app. The three bug fixes (Caelestia border, text grab) are on by default; the
+four features (icons, Apps, levels, zoom) are off or opt-in until you switch them on.
 
-**Deliverables.**
+**Read first.** `modules/textgrab.py` and `luminescent-rs/crates/lum-ui/src/tools/frozen.rs` (the frozen screens the
+colour picker, ruler and text grab share), `ui/dashboard.py` (`badge_for`, `icon_of`, `ItemRow`) and
+`crates/lum-ui/src/dashboard/`, `core/perftweaks.py`, `modules/performance.py` (Game mode and its `game_saved`) and
+`crates/lum-perf` (`tweaks`, `game`, `watch`, `root`) with `crates/lum-helper`, `core/anim.py` (performance mode),
+`modules/caelestia_look.py` (`border.thickness`) and the overlay's `chrome.rs`, `core/updates.py` for how the app
+already runs a slow job and reports back, D75 to D79 in ARCHITECTURE.md.
 
-* **First run of 2.0**: find the existing data (the data folder; or ask for a source-run folder, like
-  `_first_frozen_run`), make `data/backups/before-2.0-<date>.zip` of everything before the first write, check every
-  file loads, show a short "what is new in 2.0" message and how to go back.
-* **Packaging**: `.github/workflows/release.yml` builds the Rust app. Keep the archive names
-  (`Luminescent-windows.zip`, `Luminescent-linux.tar.gz`) and the executable path (`Luminescent.exe`,
-  `Luminescent/Luminescent`) so the 1.9.x updater can install 2.0 by itself. Windows icon and version info
-  embedded; Linux built on Ubuntu 22.04 for the glibc 2.35 baseline; the release text still comes from
-  CHANGELOG.md.
-* **Updater**: the daily check and one-click update from `core/updates.py`, rebuilt in Rust; tested from a real
-  1.9.21 build to 2.0 on both systems.
-* **Parity audit**: every line of FEATURE_INVENTORY.md ticked or written up as a known gap with a reason; every
-  fixture passing; PERFORMANCE.md numbers measured and compared with BASELINE.md in a short report.
-* **Docs**: README.md, UI_OVERVIEW.md and CHANGELOG.md (2.0) rewritten for the Rust app; the Python app tagged
-  `v1.9.21-final` and moved to `legacy-python/` (or removed, the user decides); the Python CI retired.
+### A. Keep clear of Caelestia's screen border (S)
+
+Caelestia draws a border (and its bar) around the screen. The overlay's header (the page switcher, the clock) and the
+panels are placed from the monitor's rectangle, so they can sit under or over that border. Fix it at the root:
+
+* Phase 14's Caelestia reader exposes `edges(monitor)`: the border thickness and rounding from `shell.json`, the
+  bar's side and size, and what Hyprland reports as `reserved` for that monitor. Take the larger of the two (the safe
+  one) on each side.
+* `lum_ui::window::Screen` gains `inset` (top, right, bottom, left). The overlay's header, switcher, edit-mode bar,
+  floating panels, notification cards, the gaming HUD's corner and the dashboard's boxes keep inside it. The dim and
+  the dots still cover the whole monitor, so nothing shows through.
+* Settings → Overlay → **Keep clear of Caelestia's border** (on, and only does anything while Caelestia is the
+  shell) and **Extra space** (0 to 80 px, for a border drawn some other way). Windows and other Linux desktops are
+  not touched.
+* Check: the header's top edge sits below the border's inner edge at 100 % and at 150 % scale, with the border at 10
+  and at 40 px, on the monitor with the bar and on the one without it. Tests use a made-up `shell.json` and a fake
+  `reserved`; pictures in Dark and Light. Give the user `hyprctl layers -j`, `hyprctl monitors -j` and
+  `cat ~/.config/caelestia/shell.json` to paste if it still overlaps on their machine.
+
+### B. Icons on dashboard rows (S to M)
+
+Each row shows a small text tag in front of it (APP, DIR, URL, CMD, FILE, PY, SH, GRP, TOOL: Python's `badge_for`).
+New: any row can show an icon in its place.
+
+* Edit… gets an **Icon** line: **Automatic** (today's tag, or the program's own icon where one is found, as now),
+  **From the program** (the icon inside the `.exe` or `.lnk` on Windows, the desktop entry's or the file type's icon
+  on Linux, the Windows resource index like `app.exe,3` accepted), **From a file…** (png, jpg, webp, svg, ico),
+  **Emoji or letters** (up to two characters), and **Remove**. Rows with a URL can also use **The site's icon**, which
+  is the only choice that goes online and only when you press it; the result is cached.
+* A chosen file is copied once to `data/icons/<hash>.png` at 64 px, so moving the original never breaks the row, and
+  the row keeps just the name in a new `icon` key of `dashboard.json` (unknown keys are kept as always; check that
+  1.9.x keeps it when it saves, and say so in the release notes if it does not).
+* Settings → Dashboard → **Row tags**: Icon when there is one, with the tag as the fallback (default) / Tag only
+  (today) / Both. Icons load on the one icon worker thread (D75), so no frame ever waits for one; a tag stands in
+  until it arrives.
+* Done when: a script, an `.exe`, a URL and a folder each show a chosen icon; a deleted icon file falls back to the
+  tag; the dashboard still draws 100 rows inside its frame budget; the tests save `dashboard.json` back byte for
+  byte when no row has an icon.
+
+### C. Text grab (and the other frozen-screen tools) that works on every monitor (M)
+
+The Rust build freezes each monitor into its own full-size window (`tools/frozen.rs`). The reports: text grab only
+worked on one monitor, and the top of the screen showed glitches because the frozen picture did not cover the whole
+screen. The colour picker and the ruler use the same base, so this is fixed once, there, and all three are checked.
+
+* **Find the cause first, with numbers, before changing anything.** Add `luminescent ctl debug frozen` (and a log
+  line at every grab): each monitor's name, rectangle, scale, work area, the captured picture's size, and each frozen
+  window's real rectangle from `hyprctl clients -j` (title prefix `Luminescent text grab`). Compare them. The likely
+  causes, in order: the window is opened inside the work area (under a bar or Caelestia's border) instead of the
+  whole monitor; the cover rule matches only one monitor's title, so the other monitors' windows open somewhere else
+  or not at all; a fractional scale makes the picture a pixel or two smaller than its window; the grab includes
+  Luminescent's own overlay. Write what was found in the handoff note.
+* **Fix it at the base.** Every frozen window gets exactly its monitor's rectangle (not the work area), is
+  borderless, square, unshadowed, unanimated and above bars; its picture is drawn at the monitor's real pixels with
+  nothing left over at any edge. If the cover rule cannot do that on Hyprland, place the window with the socket
+  (`movewindowpixel`, `resizewindowpixel`) after it opens, and if that is still not enough use a layer-shell surface
+  for these windows (the L item in NEW_FEATURES.md, built here only for the frozen screens). Windows: per-monitor DPI
+  and monitors with negative coordinates (left of or above the main one).
+* **Text grab on every monitor.** The drag can start on any monitor and stays on that one (a box across two
+  monitors is cut at the edge, with a hint); the crop for OCR comes from that monitor's own picture at real pixels;
+  Esc, right-click and a finished grab close every window together; the hint shows on the monitor with the mouse.
+* Tests: a fake desktop with two and three monitors (different scales, a reserved bar on one, one to the left of
+  and above the origin), checking each window's rectangle against its monitor and each crop's pixels against the
+  right picture; pictures in Dark and Light. The user checks it on two real monitors (commands in the check list).
+
+### D. Installed apps page: see, update, update all, uninstall (M to L)
+
+A new **Apps** page (overlay page, window and dashboard box, like Performance), module `lum_ui::apps`, with the
+platform work in a new crate `lum-apps` (no UI code in it). Settings → Apps has its own section.
+
+* **The list**: every installed app with its icon, name, version, where it came from (Pacman, AUR, Flatpak, Winget,
+  Microsoft Store, Other), size and install date, and **Update available** with the new version. Search, sort, and
+  filters: Updates available, by source, and **Apps only / All packages** (apps only is the default, so libraries do
+  not drown the list). It loads on a worker when the page opens and never polls.
+* **Per app**: **Update** (only when one exists), **Uninstall**, and the same in the right-click menu with Show in the
+  file manager, Copy name, Open website. At the top: **Check for updates** and **Update all**.
+* **Confirmations.** Uninstall and Update all always ask, naming the app (or the number of apps and the source). The
+  Uninstall box also lists what goes with it (pacman's `-Rs` list) and has "Remove its settings too" (off). Updating
+  one app asks unless Settings → Apps → **Ask before updating one app** is switched off. Anything the system needs
+  (`base` packages, the kernel, `pacman`, `systemd`, Luminescent itself) can not be uninstalled from here; pacman's
+  own dependency check stays on and `-dd` is never passed.
+* **Linux, Arch (pacman, the main target).** The installed list is read straight from `/var/lib/pacman/local` (no
+  root, no `pacman` process); updates come from `checkupdates` (pacman-contrib: no root, a private copy of the
+  databases), or `pacman -Qu` with a note that it may be out of date when `checkupdates` is not installed.
+  **Update all runs `pacman -Syu` in the background**, never a bare `-Sy`: it shows a progress strip with the
+  live output (a "Show log" link), and when it ends a card says "Updated 23 apps" (or what failed, with the last
+  lines and Show log). If the kernel changed ("the running kernel differs from `/usr/lib/modules`") the card also
+  says a restart is needed. If pacman stops on a question (conflicts, a key to trust) the run ends safely, because
+  it uses `--noconfirm`, and the card offers **Open in a terminal** to run the same command by hand.
+* **The password.** Luminescent tries, in order: no password at all when `sudo -n` allows it (passwordless sudo or a
+  fresh sudo ticket); the pkexec helper (D77), which brings up the desktop's own password window, when a polkit
+  agent is running; otherwise Luminescent's own small password dialog, which feeds `sudo -S` for this one command
+  and then wipes the password from memory. The password is never stored, never logged, and never goes anywhere but
+  that one process. Only fixed commands can run as root: `luminescent-helper` gains `pacman-upgrade` and
+  `pacman-remove <name>` (the name must be an installed package) and nothing free-form.
+* **Other Linux sources.** Flatpak (`flatpak list`, `update`, `uninstall`; no root for user installs) is in the list,
+  and in Update all when Settings → Apps → **Also update Flatpak apps** is on (off). AUR packages (anything pacman
+  lists as foreign) show with their update from `paru -Qua` or `yay -Qua` when one is installed, but update in a
+  terminal ("Open in a terminal"), because building a package is not something to do unseen in the background. Other
+  distributions' managers (apt, dnf, zypper) are later items in NEW_FEATURES.md.
+* **Windows.** The list comes from the registry's Uninstall keys (machine, user and 32-bit), skipping system
+  components, plus Store apps. Updates come from `winget upgrade` (its table parsed from recorded outputs in the
+  tests); Update one runs `winget upgrade --id <id> --silent`, Update all runs `winget upgrade --all --silent`, both
+  with the usual agreements accepted and Windows' own UAC prompt when an installer needs it. Uninstall uses
+  `winget uninstall --id` for what winget knows and the registry's quiet uninstall command for the rest.
+* **Settings**: Check for updates in the background (Off / Daily; off; a card "12 updates are ready" and no more),
+  Apps only, Ask before updating one app, Also update Flatpak apps, Show AUR packages.
+* Tests: pacman's `desc` files from a made-up database, recorded `checkupdates`, `flatpak` and `winget` outputs
+  as fixtures, a fake runner that records the commands (no test ever runs a real package manager as root or
+  changes the machine), the helper's allow-list refusing anything else, the password path with a fake `sudo`. The user
+  checks the real thing with commands that only read, then with one throw-away package.
+
+### E. Performance levels: Speed, Max and Ultra (L)
+
+Today **Performance mode** (Settings → Overlay & Interface) is one switch that drops Luminescent's glow, animations
+and background pictures. It becomes a level, and the top level reaches outside Luminescent.
+
+* The setting is `ui.performance_level`: **Off, Speed, Max, Ultra**. `ui.performance_mode` stays in the file and is
+  written as on whenever the level is not Off, so 1.9.x and the old switch still agree; an old `true` reads as Speed.
+  The level is also in the tray and the palette ("Performance: Off / Speed / Max / Ultra"), and can have a hotkey.
+* **Speed** (Luminescent only, changes nothing outside it): everything the old mode did, plus no repainting except
+  for input, no pulses, smaller thumbnails and icon caches.
+* **Max** (Speed, plus the machine's quick wins Luminescent already knows): the fastest power mode or plan, the CPU
+  governor and energy preference, boost clocks, Hyprland's animations, blur and shadows (Windows: transparency and
+  animations) off, Luminescent's own background work slowed (the shared polls from 2 s to 10 s, the pre-warmed overlay
+  dropped, caches trimmed) and the optional do not disturb. It reuses Boost's tweaks and Game mode's machinery.
+* **Ultra** (Max, plus things that are not Luminescent's): background programs and services that are not what you are
+  doing are slowed, paused or stopped until you step down.
+  * *Lowered*: CPU priority and I/O priority (Windows: Efficiency mode) of the programs on the **Ultra list**.
+  * *Paused*: programs on the list are suspended (`SIGSTOP`, resumed with `SIGCONT`; Windows: suspended through the
+    process API) rather than closed, so nothing is lost.
+  * *Services*: a fixed list of safe ones, such as file indexers (baloo, tracker, localsearch), package-cache and
+    man-page timers, and on Windows SysMain and Windows Search. Stopped through the helper and started again after.
+  * *Machine*: free cached memory, a low swappiness, and the GPU at its highest power level (existing Boost items).
+  * The list starts with suggestions (indexers, updaters, cloud-sync clients, crash reporters) shown **unticked**;
+    the first time, **Review Ultra** opens a window listing exactly what will happen to which program, with a box
+    for each, **Pick a program…** from what is running, and Start. After that it remembers your choices and shows
+    the same list again whenever something new would be touched.
+  * **Never touched** (a fixed list, checked in the app and again in the helper): PID 1 and kernel threads, the
+    session and compositor (Hyprland, Xwayland, explorer, dwm), audio and network services (PipeWire, WirePlumber,
+    PulseAudio, NetworkManager), polkit, D-Bus, login and security services (Windows Security, Defender, lsass,
+    winlogon), the terminal Luminescent was started from, and Luminescent. A program on the list that is also on this
+    one is shown greyed with the reason.
+* **Everything comes back.** One ledger (`perf_saved`, in the shape of Game mode's `game_saved`) records the old
+  value of every change before it is made. A level is undone when you step down, when Luminescent quits, on the
+  next start after a crash or power loss, after a time you can set (default: never), and optionally when the
+  battery runs low. **Undo everything** is a button on the page, the tray and `luminescent ctl performance off`.
+  Programs that were paused are resumed first, always.
+* **The page.** The Performance window gets a **Levels** page first: four big cards for the levels with a line on
+  what each changes, the active one marked, a before and after line (free memory, CPU use, programs running,
+  from the sampler) and, for Ultra, the list. Game mode gets "Level while playing" (default Max), and Ultra is never
+  started by itself unless that is set.
+* **Safety rules for the build**: every root change is a new verb in `lum-helper`'s allow-list with its own tests
+  that run without root; the pause and service lists are fixed names, not strings passed in; a dry-run mode
+  (`luminescent ctl performance ultra --dry-run`) prints what would change; tests use a made-up `/sys`, a fake
+  process table and a clock, including a crash in the middle of Ultra, which must leave a ledger that puts it all
+  back at the next start.
+
+### F. Zoom with Ctrl + Alt + the mouse wheel (L, starts with a research spike)
+
+What the research found (to be confirmed on the user's machines by the spike below):
+
+* **Hyprland** has a built-in live zoom: `cursor:zoom_factor` magnifies the whole compositor output around the
+  cursor, so Caelestia's bar and border, every layer-shell surface and the Luminescent overlay all zoom with the
+  windows, and it is not a screenshot. Pyprland's magnify plugin and the hypr-zoom tool already drive it from a
+  script. It is set per monitor and resets when the cursor goes to another one (a maintainer's explanation), and the
+  smallest factor is 1 (no zoom), which has to be confirmed.
+* **Windows** has the Magnification API: `MagSetFullscreenTransform(factor, xOffset, yOffset)` takes a factor from 1.0
+  to 4096.0 and magnifies everything on screen, taskbar included, with no filter list; the system puts things back
+  when the process ends. UIAccess is needed only for pen and touch input mapping (`MagSetInputTransform`), so the
+  mouse works without it. How it behaves on several monitors has to be confirmed.
+* **KDE** has a Zoom effect that can be driven through `kglobalaccel`'s `invokeShortcut` (`view_zoom_in`, from a
+  forum post, not verified) and **GNOME** has a magnifier in `org.gnome.desktop.a11y.magnifier` (not checked yet).
+  Sway and other wlroots compositors have no built-in zoom.
+* So the zoom itself is **live and covers the taskbars and bars**, with no screenshot involved, on the two systems
+  Luminescent is built for. Zooming **out past the screen** (the screen shrinking with empty space around it) is not
+  something either system can do: both stop at 1. That part would have to show a picture of the desktop in a window,
+  which is the screenshot approach, so it is **optional, last, and the user decides** (see "Beyond the screen").
+
+Build, after the spike:
+
+* **Spike first (half a session, nothing is shipped).** Commands the user runs on their Hyprland machine (`hyprctl
+  keyword cursor:zoom_factor 2`, then 0.5, then 1; with the bar and border showing; with two monitors; moving the
+  mouse between them) and a 40-line Rust example for Windows 11 (`cargo run -p lum-platform --example magnify`). They
+  report: does the bar zoom, does 0.5 clamp, what happens on the second monitor, whether clicks land where they
+  look. The answers are written into ARCHITECTURE.md as the zoom's decision before any zoom code goes in.
+* **The tool.** Hold **Ctrl + Alt** and scroll: up zooms in, down zooms out, around the cursor. A step is 10 to 50 %
+  (default 25 %) and the factor glides between steps (about 120 ms, driven only while it moves; nothing runs while the
+  zoom is still). The zoom stays until you zoom back to 1× or press Esc or the **Reset zoom** hotkey; Settings →
+  Zoom → **Go back to normal when I let go of Ctrl + Alt** (off) changes that. The cursor can leave the zoomed
+  monitor: on Hyprland the zoom follows the `focusedmon` event (no polling) and the old monitor goes back to 1×.
+* **Backends** behind one `Zoom` trait in `lum-platform`: Hyprland through `lum-hypr` (`Hypr::set_option`), Windows
+  through the Magnification API, and (only if the spike shows they work) KDE and GNOME. Where there is nothing, the
+  page says "Zoom is not available on this desktop" with the reason, as other tools do.
+* **Wheel binds.** The hotkey layer learns wheel up and down as keys: Hyprland binds on `mouse_down` / `mouse_up`
+  through the runtime Lua binds; Windows through the low-level mouse hook, which swallows the wheel only while
+  Ctrl + Alt are held. They are set in Settings → Zoom like any hotkey and show up in the clash warnings.
+* **Never stuck.** The factor is written to `data/zoom_saved.json` before it is changed; a quit, a crash recovery at
+  the next start, `luminescent ctl zoom reset`, the tray's **Reset zoom** and the palette entry all put it back to 1×
+  (Windows does it by itself when the process ends). The Settings page shows the one-line manual fix
+  (`hyprctl keyword cursor:zoom_factor 1`) in case nothing else works.
+* **Settings → Zoom** (off by default): turn it on, the modifier keys (Ctrl + Alt), step size, the largest zoom (2×
+  to 10×, default 6×), glide on or off, go back when I let go, Reset hotkey.
+* **Beyond the screen (optional, the user decides).** A switch **Allow zooming out past the screen** with a colour
+  (default black): below 1× a Luminescent window per monitor shows the desktop as a picture, shrunk, on that colour.
+  Because the compositor will not do this itself it is a picture, taken when you cross below 1× (live capture on
+  Windows through Windows Graphics Capture, a still on Linux), and the page says so in plain words. Build it only if
+  the user answers yes after the spike; otherwise tick it off in NEW_FEATURES.md and move on.
 
 **Checkpoints.**
 
 | In phase | Overall | What is done |
 |---|---|---|
-| 25 % | 97 % | First-run migration, the safety backup, load checks |
-| 50 % | 98 % | Release workflow and the 1.9.x → 2.0 update path tested on both systems |
-| 75 % | 99 % | Parity audit complete, gaps fixed or written up |
-| 100 % | 100 % | Performance report, docs, release 2.0 |
+| 25 % | 91 % | A (Caelestia-safe overlay), B (dashboard row icons) and C (text grab and the other frozen screens on every monitor) |
+| 50 % | 93 % | D: the Apps page, the pacman and Flatpak backends, the password paths, winget on Windows |
+| 75 % | 95 % | E: Speed, Max and Ultra with the ledger, the helper's new verbs and the Levels page |
+| 100 % | 97 % | F: the zoom spike answered, the zoom tool on Hyprland and Windows, Reset zoom everywhere |
+
+C is a bug fix in finished code, so it may be pulled forward into its own short session at any time (before phases
+12 to 14) if the user wants the frozen screens fixed sooner; tick it here when it is done either way.
+
+**Done when.** Every item above works with its Settings off and on; nothing new runs while its feature is off
+(`--idle-check` unchanged); A, B and C are checked by the user on real desktops; D has installed, updated and
+removed a throw-away package on Arch and a throw-away app on Windows 11 through the page; E's Ultra has been
+started and stepped down on the user's machine with every changed thing back as it was (and once with Luminescent
+killed in the middle); F's zoom works on Hyprland and Windows 11 and `Reset zoom` always gets out of it.
+
+**Prompt.**
+
+```text
+We are rewriting Luminescent (a Python + PyQt6 tray app in this repo) as a native Rust app, and the phases that
+give it everything the Python app does are done. Read rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md
+(Phase 15 section), rust-rewrite-plan/PROGRESS.md (the newest handoff notes first),
+rust-rewrite-plan/ARCHITECTURE.md (the decision log, D72 to D79 and anything newer), rust-rewrite-plan/PLATFORM_MATRIX.md,
+rust-rewrite-plan/CRATES.md, rust-rewrite-plan/PERFORMANCE.md, rust-rewrite-plan/NEW_FEATURES.md and
+luminescent-rs/CLAUDE.md first. If PROGRESS.md shows Phase 15 already started, continue from its handoff note and
+take the next checkpoint in order.
+
+This session is Phase 15: the new features, which come before the 2.0 release. Work through the checkpoints in the
+order the phase gives (A, B and C; then D; then E; then F), and build what the Phase 15 section says for each one.
+Phase 15 lifts the "parity first" rule for exactly these six features; do not add anything else (put other ideas in
+NEW_FEATURES.md as unticked lines).
+
+Per feature: write down, at the top of the session's work, which crates change, the Settings it needs, how it
+stays off when switched off and how it is tested, then build it. The ones that change the user's machine (Apps, the
+performance levels, zoom) must be reversible by the rules in the section, and tests must never run a real package
+manager, never touch real processes or services, and never change a real screen: use fakes and made-up trees. The
+helper's allow-list grows only by fixed verbs with tests that run without root.
+
+Do the text grab diagnosis (C) with numbers before changing code, and write what you found in the handoff note. For
+the zoom (F), do the spike first and wait for my answers before writing the backend; ask me the "Beyond the screen"
+question at that point.
+
+This container has no display. Give me exact commands to check each feature on Hyprland (with Caelestia and two
+monitors) and on Windows 11, and wait for my results before ticking a checkpoint that needs a real desktop. On my
+own desktop do not change my displays, services, processes or packages, and do not run the helper as root, without
+asking first.
+
+Rules: follow luminescent-rs/CLAUDE.md. Same labels and plain British English as the rest of the app. Never use em
+dashes anywhere. Code should read like a careful human wrote it. Commit after each checkpoint.
+
+Finish each session: fmt, clippy -D warnings (and the Windows target), tests, --smoke, --idle-check, cargo deny
+check. Update rust-rewrite-plan/PROGRESS.md (checkpoints, percentages, handoff note naming the next checkpoint),
+FEATURE_INVENTORY.md (the "New in 2.0" section) and CHANGELOG.md (a line for each feature, for the release notes).
+Stop at a checkpoint boundary if you run low on room.
+
+Last, give me the prompt for the next phase (from rust-rewrite-plan/PHASES.md, updated with anything you learned in
+this phase), say which model and effort level to set, and tell me if the branch needs merging first. Include this
+same last paragraph at the end of the prompt you give me, so every phase hands over the next one.
+```
+
+---
+
+## Phase 16: Migration, packaging, updater, parity audit, release 2.0
+
+| Share | Progress when done | Model | Effort | Sessions | Helpers |
+|---|---|---|---|---|---|
+| 3 % | **100 %** | Opus 5.5 | high | 3 to 5 | Haiku 5.5 (low): CHANGELOG and README wording drafts |
+
+**Goal.** The finished Rust version is released: users of 1.9.x move to 2.0 with one click and lose nothing; the
+release workflow builds the Rust app; every feature (the Python app's and phase 15's) is checked off; the numbers
+beat the baseline; the Python app retires. **Nothing here starts until phases 12 to 15 are at 100 %.**
+
+**Read first.** `core/updates.py`, `build.py`, `.github/workflows/release.yml`, `core/__init__.py`
+(`_first_frozen_run`), `core/backup.py`, DATA_AND_MIGRATION.md, PERFORMANCE.md, BASELINE.md.
+
+**Release gate (checked first, written into PROGRESS.md).**
+
+* Phases 0 to 15 are at 100 %, and every item under "Waiting on the user" in PROGRESS.md is either confirmed by the
+  user or written down by the user as accepted for 2.0 (the Hello tray, Looks right, Dashboard, Settings,
+  Daily-drivable alpha, two-monitor, automation, performance and sampler checks, and phase 12 to 15's own).
+* Every item of phase 15 has been tried by the user on Hyprland and Windows 11.
+* No open failing test, no clippy warning on either target, `cargo deny` clean.
+
+**Deliverables.**
+
+* **First run of 2.0**: find the existing data (the data folder; or ask for a source-run folder, like
+  `_first_frozen_run`), make `data/backups/before-2.0-<date>.zip` of everything before the first write, check every
+  file loads, show a short "what is new in 2.0" message (it lists phase 15's six features) and how to go back.
+* **Packaging**: `.github/workflows/release.yml` builds the Rust app. Keep the archive names
+  (`Luminescent-windows.zip`, `Luminescent-linux.tar.gz`) and the executable path (`Luminescent.exe`,
+  `Luminescent/Luminescent`) so the 1.9.x updater can install 2.0 by itself; `luminescent-helper` ships beside the
+  app. Windows icon and version info embedded; Linux built on Ubuntu 22.04 for the glibc 2.35 baseline; the release
+  text still comes from CHANGELOG.md.
+* **Updater**: the daily check and one-click update from `core/updates.py`, rebuilt in Rust; tested from a real
+  1.9.21 build to 2.0 on both systems.
+* **Parity audit**: every line of FEATURE_INVENTORY.md ticked or written up as a known gap with a reason, including
+  the "New in 2.0" section; every fixture passing; PERFORMANCE.md numbers measured and compared with BASELINE.md in a
+  short report.
+* **Docs**: README.md, UI_OVERVIEW.md and CHANGELOG.md (2.0) rewritten for the Rust app; the Python app tagged
+  `v1.9.21-final` and moved to `legacy-python/` (or removed, the user decides); the Python CI retired.
+* **The release itself, in three steps, each one asked first.** (1) `v2.0.0-rc1` as a GitHub **pre-release**: the
+  1.9.x updater reads `releases/latest`, which never returns a pre-release, so nobody is moved by it; the user
+  installs the archives by hand on both systems and tries the update path against it. (2) Fix what that finds, as
+  `rc2` and so on. (3) When the user says go, tag `v2.0.0` as a normal release with the CHANGELOG text and both
+  archives, check that a real 1.9.21 install offers and takes it, and write the final note in PROGRESS.md.
+
+**Checkpoints.**
+
+| In phase | Overall | What is done |
+|---|---|---|
+| 25 % | 97.75 % | The release gate passed, first-run migration, the safety backup, load checks |
+| 50 % | 98.5 % | Release workflow, `v2.0.0-rc1` as a pre-release, the 1.9.x → 2.0 update path tested on both systems |
+| 75 % | 99.25 % | Parity audit complete, gaps fixed or written up, rc fixes in |
+| 100 % | 100 % | Performance report, docs, **release 2.0** published |
 
 **Done when.** A 1.9.21 install on Windows and on Linux updates itself to 2.0 and everything is still there; the
-inventory is complete; every budget in PERFORMANCE.md is met or explained.
+inventory is complete; every budget in PERFORMANCE.md is met or explained; the release is public.
 
 **Prompt.**
 
 ```text
 We are rewriting Luminescent (a Python + PyQt6 tray app in this repo) as a native Rust app, and this is the last
-phase. Read rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 15 section),
+phase: the release. Read rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 16 section),
 rust-rewrite-plan/PROGRESS.md, rust-rewrite-plan/DATA_AND_MIGRATION.md, rust-rewrite-plan/PERFORMANCE.md,
 rust-rewrite-plan/BASELINE.md, rust-rewrite-plan/FEATURE_INVENTORY.md and luminescent-rs/CLAUDE.md first. If
-PROGRESS.md shows Phase 15 already started, continue from its handoff note.
+PROGRESS.md shows Phase 16 already started, continue from its handoff note.
 
-This session is Phase 15: migration, packaging, the updater, the parity audit and the 2.0 release. The spec is
+Before anything else do the release gate in the Phase 16 section: phases 0 to 15 at 100 %, every "Waiting on the
+user" item confirmed or accepted by me in writing, phase 15's features tried by me on both systems. If the gate is
+not met, stop and list what is missing; do not start on the release.
+
+This session is Phase 16: migration, packaging, the updater, the parity audit and the 2.0 release. The spec is
 core/updates.py, build.py, .github/workflows/release.yml, core/__init__.py (_first_frozen_run) and
 core/backup.py.
 
-Build everything in the Phase 15 Deliverables list. The release archives must keep their names and executable
-paths so the 1.9.x updater can install 2.0 by itself. The first run of 2.0 must back up everything before it
-writes anything. Then go through FEATURE_INVENTORY.md line by line: tick what works, fix what does not, and write
-up any gap with a reason. Measure every number in PERFORMANCE.md and write a short comparison with BASELINE.md.
+Build everything in the Phase 16 Deliverables list. The release archives must keep their names and executable
+paths so the 1.9.x updater can install 2.0 by itself, and must include luminescent-helper. The first run of 2.0 must
+back up everything before it writes anything. Then go through FEATURE_INVENTORY.md line by line: tick what works,
+fix what does not, and write up any gap with a reason. Measure every number in PERFORMANCE.md and write a short
+comparison with BASELINE.md.
 
 Ask me before deleting or moving the Python app, before changing the release workflow on main, and before
-publishing a release.
+each of the three release steps (the rc1 pre-release, each later rc, and the final v2.0.0).
 
 Rules: follow luminescent-rs/CLAUDE.md. Never use em dashes anywhere. Code and docs should read like a careful
 human wrote them. Commit after each checkpoint.
@@ -1777,15 +2096,15 @@ rust-rewrite-plan/PROGRESS.md to 100 % with a final note.
 
 ---
 
-## Phase 16: Beyond parity (its own track)
+## Phase 17: Beyond parity (after the release, its own track)
 
 | Share | Progress | Model | Effort | Sessions |
 |---|---|---|---|---|
 | own track | measured in [NEW_FEATURES.md](NEW_FEATURES.md) by ticked items done | per feature (listed there) | per feature | ongoing |
 
-Once 2.0 ships, pick features from [NEW_FEATURES.md](NEW_FEATURES.md) by ticking their boxes. Each one is a small
-phase of its own with the model and effort listed next to it. Progress for this track is "ticked features done ÷
-ticked features". Use this prompt for each feature:
+Once 2.0 ships, pick more features from [NEW_FEATURES.md](NEW_FEATURES.md) by ticking their boxes (the six built in
+phase 15 are not part of this track). Each one is a small phase of its own with the model and effort listed next to
+it. Progress for this track is "ticked features done ÷ ticked features". Use this prompt for each feature:
 
 ```text
 Luminescent is now a Rust app in luminescent-rs/. Read rust-rewrite-plan/NEW_FEATURES.md,
@@ -1799,6 +2118,6 @@ say otherwise. Keep idle cost at zero when the feature is off. Same plain Britis
 the app.
 
 Rules: follow luminescent-rs/CLAUDE.md. Never use em dashes anywhere. Code should read like a careful human wrote
-it. Commit when done; tick the feature in NEW_FEATURES.md, add it to CHANGELOG.md, and update the Phase 16 line
+it. Commit when done; tick the feature in NEW_FEATURES.md, add it to CHANGELOG.md, and update the Phase 17 line
 in rust-rewrite-plan/PROGRESS.md.
 ```

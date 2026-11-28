@@ -21,7 +21,7 @@ pub const PYTHON_TABLE: &str = "LUMI";
 /// What our Lua is called inside Hyprland and where it reports back.
 ///
 /// The Python app keeps its slots, rules and FIFO path in the global `LUMI`. Both apps may run at once until
-/// phase 15, and sharing the table would let each one's bootstrap switch off the other's binds and point the
+/// phase 16, and sharing the table would let each one's bootstrap switch off the other's binds and point the
 /// other's binds at its own FIFO, so the Rust app uses its own table and FIFO (D27).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Names {

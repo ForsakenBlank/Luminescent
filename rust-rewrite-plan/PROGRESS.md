@@ -26,19 +26,21 @@ Overall: 78.5 %   [###############.....]   Current phase: Phase 11 at 75 % (Boos
 | 9 | Screen tools | 5 % | 57 % | 62 % | 75 % (100 % built, waiting on the two-monitor check) | in progress |
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
 | 11 | System modules | 10 % | 71 % | 81 % | 75 % | in progress |
-| 12 | Audio + media | 5 % | 81 % | 86 % | 0 % | not started |
-| 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
-| 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
-| 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
-| 16 | Beyond parity (own track) | n/a | n/a | n/a | 0 of 0 ticked features | waiting for 2.0 |
+| 12 | Audio + media | 3 % | 81 % | 84 % | 0 % | not started |
+| 13 | Privacy, sync, keybinds | 3 % | 84 % | 87 % | 0 % | not started |
+| 14 | Desktop integration | 2 % | 87 % | 89 % | 0 % | not started |
+| 15 | New features (Rust only, before the release) | 8 % | 89 % | 97 % | 0 % | not started |
+| 16 | Migration, packaging, release 2.0 | 3 % | 97 % | 100 % | 0 % | not started |
+| 17 | Beyond parity (own track, after the release) | n/a | n/a | n/a | 0 of 0 ticked features | waiting for 2.0 |
 
 ## Milestones
 
 - [ ] 23 %: **Hello tray** (tray icon, hotkey opens the empty overlay on every monitor)
 - [ ] 37 %: **Looks right** (overlay, palette, cheat sheet, notifications in Luminescent's look)
 - [ ] 57 %: **Daily-drivable alpha** (dashboard, settings, themes, notes, timers, calculator, reminders, clipboard)
-- [ ] 96 %: **Feature-complete beta** (everything 1.9.21 does)
-- [ ] 100 %: **2.0 release**
+- [ ] 89 %: **Feature-complete beta** (everything 1.9.21 does)
+- [ ] 97 %: **New features in** (phase 15's six additions, tried by the user on both systems)
+- [ ] 100 %: **2.0 release** (the finished Rust version published)
 
 ## Checkpoints
 
@@ -132,16 +134,58 @@ Overall: 78.5 %   [###############.....]   Current phase: Phase 11 at 75 % (Boos
 - [ ] 75 %: Caelestia module, look and extras
 - [ ] 100 %: Glass, borders, theme editor desktop pages, Feature-complete beta
 
-### Phase 15: Migration, packaging, release
-- [ ] 25 %: first-run migration, safety backup, load checks
-- [ ] 50 %: release workflow, 1.9.x → 2.0 update tested on both systems
-- [ ] 75 %: parity audit complete
-- [ ] 100 %: performance report, docs, release 2.0
+### Phase 15: New features (Rust only, before the release)
+- [ ] 25 %: Caelestia-safe overlay, dashboard row icons, text grab and the other frozen screens on every monitor
+- [ ] 50 %: Apps page (pacman, Flatpak, winget, the password paths, update / update all / uninstall with confirmations)
+- [ ] 75 %: performance levels Speed, Max and Ultra with the ledger, the helper's new verbs and the Levels page
+- [ ] 100 %: zoom spike answered, the zoom tool on Hyprland and Windows, Reset zoom everywhere
+
+### Phase 16: Migration, packaging, release 2.0
+- [ ] 25 %: release gate passed, first-run migration, safety backup, load checks
+- [ ] 50 %: release workflow, `v2.0.0-rc1` pre-release, 1.9.x → 2.0 update tested on both systems
+- [ ] 75 %: parity audit complete, rc fixes in
+- [ ] 100 %: performance report, docs, release 2.0 published
 
 ## Handoff notes
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-11-28, Plan change: new features before the release (no code changed; overall stays 78.5 %)
+
+Branch `claude/tender-turing-w7nsn1`, a cloud container, planning only. The user asked for six things the Python app
+never had, to be built in Rust **before** the 2.0 release, and for the release to come after everything.
+
+**What changed in the plan.**
+* New **Phase 15: New features** (8 %, 97 % when done) in PHASES.md: A the overlay keeps clear of Caelestia's border,
+  B icons on dashboard rows, C text grab (and the colour picker and ruler) working and filling the screen on every
+  monitor, D the Apps page (every installed app, Update, Update all as `pacman -Syu` in the background with a card
+  when it ends and a password only if needed, Uninstall, all with confirmations), E performance levels Speed / Max /
+  Ultra (Ultra reaches outside Luminescent, reversibly), F zoom with Ctrl + Alt + the wheel (live, bars and taskbar
+  included, from a research spike). The full text, the checkpoints and the prompt are in PHASES.md.
+* The release is now **Phase 16** (3 %): it starts with a release gate (everything at 100 %, every waiting check
+  confirmed or accepted by the user), cuts `v2.0.0-rc1` as a GitHub pre-release first (the 1.9.x updater reads
+  `releases/latest`, so a pre-release moves nobody), then the final `v2.0.0`. The old "Beyond parity" track is
+  **Phase 17**. Older handoff notes below still say phase 15 for the release and phase 16 for beyond parity; read them
+  as 16 and 17. Plan files and three code comments were renumbered the same way.
+* **The percentages for phases 12 to 16 moved** so the bar never goes backwards: phases 0 to 11 keep what was
+  recorded (81 % at the end of phase 11, 78.5 % now), and the last 19 % is split 12: 3 %, 13: 3 %, 14: 2 % (Feature-
+  complete beta at 89 %), 15: 8 %, 16: 3 %. The current phase and its checkpoints (Phase 11 at 100 % = 81 %) are
+  unchanged.
+* Phase 14 gains one deliverable: a reader for Caelestia's screen edges (`edges(monitor)`), which phase 15 A uses.
+* Decisions D80 to D86 (ARCHITECTURE.md), risks R21 to R24, crates, platform matrix rows, performance budgets, the
+  "New in 2.0" section of FEATURE_INVENTORY.md and a first section of NEW_FEATURES.md were added.
+
+**Research behind the zoom** (confirmed or not on the user's machines by phase 15 F's spike): Hyprland's
+`cursor:zoom_factor` zooms the whole output live around the cursor (per monitor), used by Pyprland's magnify and the
+hypr-zoom tool; Windows' `MagSetFullscreenTransform` takes 1.0 to 4096.0 and magnifies everything on screen with no
+filter list (UIAccess is only for pen and touch input); neither goes below 1×, so "zoom out past the screen" can only
+be a picture-based extra, which the user decides on after the spike. KDE's zoom through `kglobalaccel` and GNOME's
+magnifier were not verified.
+
+**Next: unchanged, Phase 11, checkpoint 100 %** (System Settings in full). The phase 11 prompt still applies as it is.
+Phase 12's prompt, when its turn comes, needs nothing changed except that the "next phase" after Phase 14 is now the
+new Phase 15, not the release.
 
 ### 2026-11-28, Phase 11 at 75 %: Boost, Game mode, Alerts & rules, Startup apps and the root helper (overall 78.5 %; 79.75 % with the open checks)
 
@@ -1294,6 +1338,11 @@ start phase 1.
 ## Waiting on the user
 
 Manual checks on real desktops that a session asked for and is waiting on.
+
+* **Text grab on more than one monitor (reported 2026-11-28, now Phase 15 C):** the user says text grab only works on one
+  monitor and that the top of the screen shows glitches because the frozen picture does not cover it. It goes with the
+  Phase 9 two-monitor check below. When that check is next run, paste `launcher.log` and `hyprctl monitors -j` with it;
+  phase 15 C starts by measuring, not guessing.
 
 * **Phase 11, Boost, Game mode, Alerts & rules, Startup apps (does not block the next checkpoint; these change real settings,
   each one is put back by the app or by hand as said):** build with `cd luminescent-rs && cargo build --release -p luminescent`

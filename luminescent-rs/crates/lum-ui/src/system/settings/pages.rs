@@ -99,7 +99,13 @@ pub fn screen(ui: &mut Ui, data: &ScreenData<'_>, acts: &mut Vec<Act>) {
         }
         Some([]) => {
             let more =
-                if cfg!(windows) { "" } else { ", and the i2c-dev module loaded (sudo modprobe i2c-dev)" };
+                // We talk DDC/CI ourselves, but /dev/i2c-* is root's unless a udev rule hands it to you;
+                // ddcutil's package ships that rule, which is why Python's hint asked for ddcutil.
+                if cfg!(windows) {
+                    ""
+                } else {
+                    ", the i2c-dev module loaded (sudo modprobe i2c-dev) and ddcutil installed, which lets you use /dev/i2c-*"
+                };
             hint(
                 ui,
                 &format!(

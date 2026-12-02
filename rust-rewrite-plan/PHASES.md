@@ -1364,96 +1364,102 @@ night light, input, desktop, appearance, power, sound, about) and workspace sets
 | 25 % | 73.5 % | Sampler on Linux and Windows inside its CPU budget |
 | 50 % | 76 % | Performance Overview, Processes, HUD, System Monitor panel |
 | 75 % | 78.5 % | Boost, Game mode, Alerts & rules, Startup apps, the pkexec helper |
-| 85 % | 79.5 % | System Settings part A: the module, its window and page, Displays, the Workspaces page |
-| 92 % | 80.2 % | System Settings part B: Brightness, Night light, mouse / touchpad / keyboard, windows & desktop, Explorer & taskbar, appearance |
-| 100 % | 81 % | System Settings part C: power & sleep, date & time, network & system, sound, This computer, keep / back to my config |
+| 100 % | 81 % | System Settings in full; workspace sets with the mlua tests passing |
 
 **Done when.** Sampling once a second with 400 processes stays under 1 % CPU; no `nvidia-smi` process is spawned
 when NVML is available; display changes always revert after 15 s without a confirm; the workspace Lua tests pass.
 
-### System Settings in three parts
-
-The last checkpoint was too much for one session, so it is split. Each part is one session with the same short
-prompt below; the session does the first part PROGRESS.md does not tick, then stops.
-
-* **Part A (85 %, Opus 5.5 high).** `lum_ui::system::settings` beside `system::perf` (a window and an overlay page
-  with a `View` each, D75) with its side bar. **Displays** in full: `MonitorMap` (drag with snapping, `place`,
-  `normalise`, `side_by_side`), resolution, refresh, scale, rotation, main display, variable refresh, mirroring,
-  off, Identify, Apply with the 15 s keep-or-revert (`KeepDialog`) that reverts by itself without a confirm, Copy
-  as config writing `monitors.lua` lines. **Workspaces page** drawing `lum_hypr::workspaces::layout` and calling
-  `apply` / `turn_off` on a worker, at start and after every Hyprland config reload too (as Python's module does).
-* **Part B (92 %, Sonnet 5.5 high).** Brightness (DDC/CI through `ddc-hi`, the laptop backlight through logind's
-  SetBrightness over D-Bus), night light (hyprsunset / gammastep / wlsunset, the gamma ramp on Windows), mouse /
-  touchpad / keyboard, windows & desktop (Hyprland), Explorer & taskbar (Windows), appearance (with the cursor
-  theme list, which phase 14's cursor-per-theme reuses).
-* **Part C (100 %, Sonnet 5.5 high).** Power & sleep (Caelestia idle, hypridle, GNOME, powercfg), date & time,
-  network & system, sound devices and volume (extend `lum_platform::control`; `IAudioEndpointVolume` on Windows,
-  so the automation Volume node works there too), This computer with Copy all, Keep my changes after a Hyprland
-  reload (reapply on `configreloaded`), Back to my Hyprland config.
-
-**What earlier sessions left.** `lum_hypr::workspaces` is the whole workspace sets engine with its mlua tests (12
-pass); nothing calls `apply` yet. `lum_perf::tweaks` has `Val`, `Kind`, `Tweak`, `hypr_read` / `hypr_set`, and on
-Windows the registry and `SystemParametersInfo` helpers in `tweaks/win.rs` (make them `pub(crate)` or move them to a
-shared module, do not copy). `lum_perf::power` has the power modes and plans and `powercfg_value`. Model options the
-same way (read all on a worker, set one on a worker, read again when refused); platform code goes in lum-platform
-or lum-perf, never lum-ui. `lum_ui::system::perf::pages` has the page scaffold (`scroll_page`, `hint`, `heading`,
-`wide_card`, `split_row`) and `perf/boost.rs` the option rows (switch, list, slider that waits 600 ms). Root
-writes only through `luminescent-helper` (D77): add to `lum-helper`'s allow-list with tests that run without root,
-never a free-form path or command. Waiting on the user (do not ask again unless they bring them up): Hello tray,
-Looks right, Dashboard, Settings, Daily-drivable alpha, two-monitor, automation, sampler, Performance window, and
-the Boost / Game mode / Alerts / Startup checks.
-
-**Gotchas.** `Settings::get` takes `section.key` only; `ctx.data_mut` must not call other `ctx` methods inside;
-`IdTypeMap::remove_temp` needs `Default`, use `remove::<T>(id)`; egui 0.37 has no `raw_scroll_delta` (read
-`Event::MouseWheel`), uses `egui::Role` (not `WidgetType`), `Context::egui_wants_keyboard_input`, `Ui::scope_id`
-(not `Ui::id`), `Id::unique((salt, ...))` (`Id::new` is deprecated); give widgets that a window and an overlay page
-can both draw in one pass ids from `ui.scope_id().with(...)`, or egui panics that the id changed layer;
-`f32::clamp` panics when its bounds cross; give painted widgets and text `response.widget_info(...)`; fonts lack
-`＋`, `⧉`, `⌗`, `⏲`, `⏻` and `🧹` (🎮, 🔔, ⚡, ▦, ▤, ◆, ✦ and ✧ are there), probe new characters with
-`ctx.fonts_mut(|f| f.has_glyph(&font, c))` after `lum_ui::headless_pass`; kittest's `run()` lets timers fire, use
-`step()`; it steps a quarter of a second a frame; one harness per test when taking pictures, and paint the theme's
-background behind a page; worker threads need a wait loop with a generous limit (`wait_for` in
-`tests/system.rs`); `AskDialog::ask_text`'s typed text is `window.dialog.text()`, read it before the window is
-dropped; a popup opened by a click sees that click in the same frame; a viewport drawn with embedded viewports
-(tests, `--smoke`) needs its size allocated or an `Area`; `--smoke` counts tessellated meshes, so compare before
-and after, and it must never change a real desktop's settings (no Apply, no Game mode, no night light there);
-`luminescent` has two binaries (`default-run` keeps `cargo run -p luminescent` working); `git stash` leaves new
-files behind; `lum-automation`'s throughput test can fail once when the whole workspace tests in parallel (it
-passes alone). In a cloud container: `apt-get update`, then `apt-get install -y libasound2-dev pkg-config
-libxkbcommon-x11-0 mesa-vulkan-drivers xvfb gcc-mingw-w64-x86-64`, `cargo install cargo-deny --locked`, `rustup
-target add x86_64-pc-windows-gnu` inside luminescent-rs/, tests under `xvfb-run -a`; if the disk allowance fills,
-delete `target/x86_64-pc-windows-gnu` and `target/debug/incremental`. On the user's own desktop install nothing
-system-wide: run tests with `HYPRLAND_INSTANCE_SIGNATURE` unset, expect the screen tool pictures to differ without
-lavapipe, and if `x86_64-w64-mingw32-gcc` is missing run the Windows clippy only for crates without ureq or mlua.
-
-**Prompt.** (the same for parts A, B and C)
+**Prompt.**
 
 ```text
 We are rewriting Luminescent (a Python + PyQt6 tray app in this repo) as a native Rust app. Read
-rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (the Phase 11 section, with "System Settings in three
-parts", "What earlier sessions left" and "Gotchas"), rust-rewrite-plan/PROGRESS.md (newest handoff note first),
-rust-rewrite-plan/ARCHITECTURE.md (decision log, D72 to D79) and luminescent-rs/CLAUDE.md first.
+rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 11 section), rust-rewrite-plan/PROGRESS.md (the newest handoff
+notes first), rust-rewrite-plan/ARCHITECTURE.md (threads and data flow, the decision log, D72 to D79 above all),
+rust-rewrite-plan/PLATFORM_MATRIX.md, rust-rewrite-plan/CRATES.md, rust-rewrite-plan/PERFORMANCE.md and luminescent-rs/CLAUDE.md first.
+PROGRESS.md shows Phase 11 at 75 %: continue from its handoff note and take the last checkpoint (100 %).
 
-Check the branch: `git log --oneline -5` must include "Plan: phase 11 at 75 %, the rest of phase 11". If it does
-not, fast-forward onto the branch the newest handoff note names (`git merge --ff-only origin/<branch>`) and say so.
+Before anything else check the branch: `git log --oneline -3` must show "Plan: the fix track and the 2026-12-02 asks",
+"Plan: phase 11 at 75 %, the rest of phase 11" and "Workspace sets: the Lua generated as Python does...". If the first is missing,
+the plan update is on origin/claude/wonderful-mendel-ja7ksn (or whichever branch the newest handoff note names), so fast-forward
+onto it (`git merge --ff-only origin/<branch>`) and say so. If your checkout has
+uncommitted work of the user's on another branch, leave it alone and work in a git worktree on a new branch cut from origin/main.
 
-Do only the first System Settings part (A, B or C) that PROGRESS.md does not tick, then stop. Read just the
-Python code that part needs from modules/syscontrol.py, core/syscontrol.py and tests/test_system_1_8_3.py.
+This session finishes Phase 11: System Settings. The spec is modules/syscontrol.py (the module, `SystemPanel`, `DisplaysPage` with
+`MonitorMap`, `place`, `normalise`, `side_by_side`, Identify and `KeepDialog`, `OptionsPage`, `ScreenPage`, `SoundPage`,
+`WorkspacesPage`, `AboutPage`), core/syscontrol.py (monitors on Hyprland / xrandr / Windows, `config_text`, the Hyprland, GNOME and
+Windows options, cursor themes, idle and power (Caelestia, hypridle, GNOME, powercfg), date and time, network and system,
+brightness, `NightLight`, the gamma ramp, sound devices, `about`, `settings_uri`) and tests/test_system_1_8_3.py. Read them before
+writing code.
 
-Never change a real desktop: test display changes with a fake Hyprland and a made-up clock, and --smoke must not
-apply anything. Give me commands to check the part on Hyprland and Windows 11 myself.
+Build System Settings in full, as a `lum_ui::system::settings` module beside `system::perf` (a window and an overlay page with a
+`View` each, D75): displays (drag with snapping, resolution, refresh, scale, rotation, main display, variable refresh, mirroring,
+off, Identify, Apply with the 15 s keep-or-revert that reverts by itself without a confirm, Copy as config writing `monitors.lua`
+lines), brightness (DDC/CI through `ddc-hi`, the laptop backlight through logind's SetBrightness over D-Bus), night light
+(hyprsunset / gammastep / wlsunset, the gamma ramp on Windows), mouse / touchpad / keyboard, windows & desktop (Hyprland), Explorer
+& taskbar (Windows), appearance, power & sleep, date & time, network & system, sound devices and volume, This computer with Copy
+all; Keep my changes after a Hyprland reload (reapply on `configreloaded`); Back to my Hyprland config. The Workspaces page draws
+`lum_hypr::workspaces::layout` and calls `workspaces::apply` / `turn_off` (on a worker; at start and after every Hyprland config
+reload too, as Python's module does).
 
-Rules: follow luminescent-rs/CLAUDE.md. Same labels as the Python app. Never use em dashes anywhere. Code should
-read like a careful human wrote it. Commit when the part is done.
+What earlier sessions left for you:
+- `lum_hypr::workspaces` is the whole engine of workspace sets with its mlua tests (12 pass); nothing calls `apply` yet.
+- `lum_perf::tweaks` has the pieces System Settings shares with Boost: `Val`, `Kind`, `Tweak` (group, key, label, kind, help, value
+  read now), `hypr_read` / `hypr_set` (`Hypr::option` / `set_option` in lum-hypr: `j/getoption` and `hl.config`), and on Windows the
+  registry and `SystemParametersInfo` helpers in `tweaks/win.rs` (make them `pub(crate)` or move them into a shared module rather
+  than copying). `lum_perf::power` has the power modes and plans (D-Bus, powercfg) and `powercfg_value`. Model System Settings'
+  options the same way (read all on a worker, set one on a worker, read again when refused); put platform code in lum-platform or
+  lum-perf, never in lum-ui.
+- `lum_ui::system::perf::pages` has the page scaffold (`scroll_page`, `hint`, `heading`, `wide_card`, `split_row`) and
+  `perf/boost.rs` has the option rows (switch, list, slider that waits 600 ms); reuse them (move them to `system/` if that reads
+  better).
+- Any write that needs root goes through `luminescent-helper` (D77): add it to `lum-helper`'s allow-list with tests that run
+  without root, and never pass a free-form path or command.
+- `lum_platform::control` has the volume (wpctl / pactl on Linux; Windows says "not available yet" until `IAudioEndpointVolume`
+  comes) and power actions; System Settings' sound devices and volume should extend it, and then the automation Volume node works
+  on Windows too.
+- Waiting on the user (leave them on the list, do not ask again unless the user brings them up): the Hello tray, Looks right,
+  Dashboard, Settings, Daily-drivable alpha, two-monitor, automation, sampler, Performance window, and the Boost / Game mode /
+  Alerts / Startup checks.
 
-Finish: fmt, clippy -D warnings (and the Windows target), tests, --smoke, --idle-check, cargo deny check. Update
-PROGRESS.md (tick the part, percentages, a short handoff note) and FEATURE_INVENTORY.md.
+Gotchas: `Settings::get` takes `section.key` only; `ctx.data_mut` must not call other `ctx` methods inside; `IdTypeMap::remove_temp`
+needs `Default`, use `remove::<T>(id)`; egui 0.37 has no `raw_scroll_delta` (read `Event::MouseWheel`), uses `egui::Role` (not
+`WidgetType`), `Context::egui_wants_keyboard_input`, `Ui::scope_id` (not `Ui::id`), `Id::unique((salt, ...))` (`Id::new` is
+deprecated); give widgets that a window and an overlay page can both draw in one pass ids from `ui.scope_id().with(...)`, or egui
+panics that the id changed layer; `f32::clamp` panics when its bounds cross; give painted widgets and text
+`response.widget_info(...)`; fonts lack `＋`, `⧉`, `⌗`, `⏲`, `⏻` and `🧹` (🎮, 🔔, ⚡, ▦, ▤, ◆, ✦ and ✧ are there), probe new
+characters with `ctx.fonts_mut(|f| f.has_glyph(&font, c))` after `lum_ui::headless_pass` (as `lum-ui/tests/system.rs` does); kittest's
+`run()` lets timers fire, use `step()`; it steps a quarter of a second a frame; one harness per test when taking pictures, and paint
+the theme's background behind a page; worker threads need a wait loop with a generous limit (`wait_for` in `tests/system.rs`);
+`AskDialog::ask_text`'s typed text is `window.dialog.text()`, read it before the window is dropped; a popup opened by a click sees
+that click in the same frame; a viewport drawn with embedded viewports (tests, `--smoke`) needs its size allocated or an `Area`;
+`--smoke` counts tessellated meshes, so compare before and after, and it must never change a real desktop's settings (no Apply, no
+Game mode, no night light there); `luminescent` has two binaries now (`default-run` keeps `cargo run -p luminescent` working);
+`git stash` leaves new files behind, so do not use it to compare builds; `lum-automation`'s throughput test can fail once when the
+whole workspace tests in parallel on a loaded machine (it passes alone). In a cloud container: `apt-get update`, then `apt-get
+install -y libasound2-dev pkg-config libxkbcommon-x11-0 mesa-vulkan-drivers xvfb gcc-mingw-w64-x86-64`, `cargo install cargo-deny
+--locked`, and `rustup target add x86_64-pc-windows-gnu` inside luminescent-rs/; run the tests under `xvfb-run -a`. On the user's own
+desktop install nothing system-wide: run tests with `HYPRLAND_INSTANCE_SIGNATURE` unset, expect the screen tool pictures to differ
+without lavapipe, and if `x86_64-w64-mingw32-gcc` is missing run the Windows clippy only for crates without ureq or mlua.
 
-Last, give me the prompt for the next session (the next System Settings part, or once Phase 11 is done, the next
-step in PHASES.md's order, which is the fix track's F1) in the same short style, and say which model and effort
-level to set. You have my permission to merge: once the work is committed, every check passes and your branch is
-a fast-forward of main, push it to main yourself (`git push origin HEAD:main`) and tell me you did; if it is not a
-fast-forward, stop and ask me. Include this same last paragraph at the end of the prompt you give me.
+Anything that changes system settings must be reversible the way the Python code makes it reversible; display changes must revert by
+themselves after 15 seconds unless kept (test that with a fake Hyprland and a made-up clock, never on a real screen). Give the user
+commands to verify on Hyprland and Windows 11 (there is no real desktop in a cloud session, and on the user's desktop do not change
+their displays, brightness or night light, or run root helpers, without asking first).
+
+Rules: follow luminescent-rs/CLAUDE.md. Same labels as the Python app. Never use em dashes anywhere. Code should read like a careful
+human wrote it. Commit after the checkpoint.
+
+Finish the session: fmt, clippy -D warnings (and the Windows target), tests, --smoke, --idle-check, cargo deny check. Update
+rust-rewrite-plan/PROGRESS.md (checkpoints, percentages, handoff note naming the next checkpoint) and FEATURE_INVENTORY.md. When
+Phase 11 is at 100 %, the next step is the fix track (PHASES.md, "Fix track", item F1), then Phase 12 (Hearing Guard, Media
+controls, sounds, speech): update the fix track's and Phase 12's prompts in PHASES.md with what this phase learned. Stop at a
+checkpoint boundary if you run low on room.
+
+Last, give me the prompt for the next step (the fix track's F1 once Phase 11 is done, from rust-rewrite-plan/PHASES.md, updated
+with anything you learned in this phase, as full and detailed as this one) and say which model and effort level to set. You have my permission to merge: once the session's work is committed,
+every check passes and your branch is a fast-forward of main, push it to main yourself (`git push origin HEAD:main`) and tell me
+you did; if it is not a fast-forward, stop and ask me. Include this same last paragraph at the end of the prompt you give me, so
+every phase hands over the next one and keeps this permission.
 ```
 
 ---
@@ -1556,25 +1562,62 @@ drawing mode, idle cost is unchanged, and the user has checked it on their own t
 
 ```text
 We are rewriting Luminescent (a Python + PyQt6 tray app in this repo) as a native Rust app. Read
-rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (the "Fix track" section), rust-rewrite-plan/PROGRESS.md
-(newest handoff note first), rust-rewrite-plan/ARCHITECTURE.md (decision log) and luminescent-rs/CLAUDE.md first.
+rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (the "Fix track" section, and the Phase 11 section's gotchas),
+rust-rewrite-plan/PROGRESS.md (the newest handoff notes first), rust-rewrite-plan/ARCHITECTURE.md (threads and data flow, the
+"Windows on screen" section, the decision log with D3, D18, D19, D26 and D80), rust-rewrite-plan/SPIKE_RESULTS.md (the Hyprland
+click-through findings), rust-rewrite-plan/PLATFORM_MATRIX.md, rust-rewrite-plan/PERFORMANCE.md and luminescent-rs/CLAUDE.md first.
 
-Do only the first fix track item (F1, F2 or F3) that PROGRESS.md does not tick, then stop. Start with a short plan
-(what changes, the setting it adds, how it is tested) and go ahead without waiting unless something in it needs
-my answer. For F2 and F3, never change my real desktop without asking; give me commands to check on Hyprland
-myself.
+Before anything else check the branch: `git log --oneline -5` must show Phase 11 at 100 % (or a fix track item after it). If
+PROGRESS.md says less, fast-forward onto the branch the newest handoff note names (`git merge --ff-only origin/<branch>`) and say
+so. If your checkout has uncommitted work of the user's on another branch, leave it alone and work in a git worktree on a new branch
+cut from origin/main.
 
-Rules: follow luminescent-rs/CLAUDE.md. Plain British English labels in the app's voice. Never use em dashes
-anywhere. Code should read like a careful human wrote it. Commit when the item is done.
+This session does the first fix track item (F1, F2 or F3) that PROGRESS.md does not tick. These were asked for by the user on
+2026-12-02 and are not in the Python app, so PHASES.md, not the Python code, is the spec for what changes; the Python code is still
+the spec for everything around it.
 
-Finish: fmt, clippy -D warnings (and the Windows target), tests, --smoke, --idle-check, cargo deny check. Update
-PROGRESS.md (tick the item, a short handoff note) and CHANGELOG.md.
+- F1 (theme and dialog fixes): smarter shades in lum-theme (derive the shade roles in OKLCH with `lum_theme::tones`, keeping the
+  hue and most of the chroma, moving only the tone, text contrast at least 4.5 : 1, the old path kept for the Python parity
+  fixtures), Enter saves and closes in the dialog kit (Esc unchanged, Ctrl+Enter in multi-line text), and the GIF speed setting
+  for every GIF the app plays (0.25x to 4x and Pause, a per-box override on dashboard picture boxes, a 20 ms frame floor). Snapshot
+  pictures before and after for blue, green, red, purple, grey and near-black backgrounds in dark and light themes.
+- F2 (overlay rework spike): first the quick click fix (after every hit-test change, repaint that window so the input region
+  commits; check doodle, the dims and the HUD), then a spike of layer-shell surfaces in the order PHASES.md gives (our own
+  smithay-client-toolkit host with egui_glow or egui-wgpu, then `wayapp`), measuring everything the F2 list names. Record
+  decision D80 in ARCHITECTURE.md, update R1 in RISKS.md and SPIKE_RESULTS.md, and write F3's plan into PHASES.md.
+- F3 (overlay rework build): what D80 says, one kind of window per commit, each with today's windows as the fallback where
+  layer-shell is missing; Windows, X11 and GNOME keep their windows.
 
-Last, give me the prompt for the next session (the next fix track item, or once F3 is done, Phase 12 from
-PHASES.md) in the same short style, and say which model and effort level to set. You have my permission to merge:
-once the work is committed, every check passes and your branch is a fast-forward of main, push it to main yourself
-(`git push origin HEAD:main`) and tell me you did; if it is not a fast-forward, stop and ask me. Include this same
-last paragraph at the end of the prompt you give me.
+Start by writing a short plan (which crates change, the setting each change adds and its label, how it stays off when switched off,
+how it is tested) and go ahead without waiting unless something in it needs my answer. Every behaviour change gets a Settings
+toggle, on by default for these because I asked for them. Keep idle cost at zero when a feature is off.
+
+Never change my real desktop without asking: no overlay windows left on screen, nothing written to ~/.config. Test with embedded
+drawing (tests, --smoke) and, for F2 and F3, give me commands to check on Hyprland with two monitors myself (SUPER + left and right
+drag on the overlay, doodle then click outside drawing mode, typing into a note, idle wake-ups). Windows 11 commands too where
+something changes there.
+
+The gotchas list in the Phase 11 section applies (egui 0.37 names, ids from `ui.scope_id()`, kittest `step()`, fonts lacking some
+characters, `--smoke` never changing a real desktop). In a cloud container: `apt-get update`, then `apt-get install -y
+libasound2-dev pkg-config libxkbcommon-x11-0 mesa-vulkan-drivers xvfb gcc-mingw-w64-x86-64`, `cargo install cargo-deny --locked`,
+and `rustup target add x86_64-pc-windows-gnu` inside luminescent-rs/; run the tests under `xvfb-run -a` (there is no Wayland
+compositor there, so F2's layer-shell checks are the user's to run). On the user's own desktop install nothing system-wide.
+
+Rules: follow luminescent-rs/CLAUDE.md. Plain British English labels in the app's voice. Never use em dashes anywhere. Code should
+read like a careful human wrote it. Commit after the item.
+
+Finish the session: fmt, clippy -D warnings (and the Windows target), tests, --smoke, --idle-check, cargo deny check. Update
+rust-rewrite-plan/PROGRESS.md (tick the item, handoff note naming the next item), CHANGELOG.md and FEATURE_INVENTORY.md where a
+feature changed. When F3 is done, the next phase is Phase 12 (Hearing Guard, Media controls, sounds, speech): update its prompt in
+PHASES.md with what the fix track learned (above all, which windows are layer surfaces now). Stop at a clean point if you run low
+on room.
+
+Last, give me the prompt for the next step (the next fix track item, or once F3 is done, Phase 12 from
+rust-rewrite-plan/PHASES.md, updated with anything you learned, as full and detailed as this one) and say which model and effort
+level to set. You have my permission to merge: once the session's work is committed, every check passes and your branch is a
+fast-forward of main, push it to main yourself (`git push origin HEAD:main`) and tell me you did; if it is not a fast-forward, stop
+and ask me. Include this same last paragraph at the end of the prompt you give me, so every phase hands over the next one and
+keeps this permission.
 ```
 
 ---
@@ -1782,8 +1825,8 @@ backed up and put back like everything else here; most are Hyprland + Caelestia 
 
 * **Cursor per theme**: a cursor theme, size and optional colour for each Luminescent theme (theme editor →
   Desktop → Cursor). Hyprland: `hyprctl setcursor <theme> <size>`, the XCursor variables for XWayland apps and the
-  GTK `cursor-theme` key, with the old values remembered and put back. Style is the cursor theme (the list Phase 11
-  part B builds); colour is a tinted copy of an SVG-based theme (hyprcursor or Bibata-style sources) written once
+  GTK `cursor-theme` key, with the old values remembered and put back. Style is the cursor theme (the list Phase 11's
+  appearance page builds); colour is a tinted copy of an SVG-based theme (hyprcursor or Bibata-style sources) written once
   per colour to `~/.local/share/icons/luminescent-<name>/`, so it is cached, not rebuilt on every switch. Windows:
   a cursor scheme per theme through `HKCU\Control Panel\Cursors` and `SystemParametersInfoW(SPI_SETCURSORS)`;
   colour by writing tinted `.cur` files the same way.

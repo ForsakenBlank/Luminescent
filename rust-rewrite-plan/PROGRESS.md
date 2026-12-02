@@ -113,9 +113,7 @@ Overall: 78.5 %   [###############.....]   Current phase: Phase 11 at 75 % (Boos
 - [x] 25 %: sampler on Linux and Windows within budget
 - [x] 50 %: Performance Overview, Processes, HUD, System Monitor panel
 - [x] 75 %: Boost, Game mode, Alerts & rules, Startup apps, pkexec helper
-- [ ] 85 %: System Settings part A: the module, window and page, Displays, the Workspaces page (the workspace sets' Lua and its mlua tests are done)
-- [ ] 92 %: System Settings part B: Brightness, Night light, mouse / touchpad / keyboard, windows & desktop, Explorer & taskbar, appearance
-- [ ] 100 %: System Settings part C: power & sleep, date & time, network & system, sound, This computer, keep / back to my config
+- [ ] 100 %: System Settings in full, workspace sets with mlua tests (the workspace sets' Lua and its mlua tests are done; System Settings is left)
 
 ### Fix track (asked for 2026-12-02; after Phase 11, before Phase 12)
 - [ ] F1: smarter shades (OKLCH, keep the hue), Enter saves and closes, GIF speed inside the app
@@ -151,17 +149,16 @@ Overall: 78.5 %   [###############.....]   Current phase: Phase 11 at 75 % (Boos
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
 
-### 2026-12-02, plan update: System Settings split in three, the fix track, new asks for Phase 14
+### 2026-12-02, plan update: the fix track and new asks for Phase 14
 
-No code changed. Phase 11's last checkpoint is now three parts (A 85 %, B 92 %, C 100 %), one short session each,
-with one shared prompt in PHASES.md; the gotchas and "what earlier sessions left" moved out of the prompt into the
-Phase 11 section. The user's asks of 2026-12-02 are planned: the **fix track** (F1 smarter shades, Enter saves and
+No code changed. Phase 11's prompt is unchanged except its branch check and its last step (the fix track's F1
+comes next, before Phase 12). The user's asks of 2026-12-02 are planned: the **fix track** (F1 smarter shades, Enter saves and
 closes, GIF speed in the app; F2 overlay rework spike; F3 overlay rework build) runs after Phase 11 and before
 Phase 12, and **Phase 14** gains cursor per theme, cava and cmatrix colours, glow on Caelestia and GIF speed
 outside the app. The overlay findings (SUPER + drag moves our windows because they are normal Hyprland windows;
 doodles block clicks because winit does not commit the input region) are in the fix track's F2 section.
 
-**Next: Phase 11, System Settings part A** (the prompt in PHASES.md, Opus 5.5 high).
+**Next: Phase 11, checkpoint 100 %** (System Settings in full; the prompt in PHASES.md, Opus 5.5 high).
 
 ### 2026-11-28, Phase 11 at 75 %: Boost, Game mode, Alerts & rules, Startup apps and the root helper (overall 78.5 %; 79.75 % with the open checks)
 

@@ -59,7 +59,7 @@ adding a crate, check it is maintained, works on both Linux and Windows (or sits
 | Open with the default app | `open` | files, folders, URLs |
 | Speech | `tts` | speech-dispatcher on Linux, WinRT on Windows |
 | MPRIS | `mpris` or `zbus` directly | replaces `playerctl` |
-| DDC/CI brightness | `ddc-hi` | Linux (i2c-dev) and Windows; replaces `ddcutil` |
+| DDC/CI brightness | none: two packets by hand (D80) | `/dev/i2c-N` on Linux, dxva2 on Windows; replaces `ddcutil`. `ddc-hi` needs libudev to build and pulls in yaml-rust and winapi |
 | NVIDIA stats | `nvml-wrapper` | replaces spawning `nvidia-smi` every second |
 | Battery | `battery` (starship-battery fork if the original is stale) | |
 | Windows registry | `winreg` | Run key, Explorer settings, menus |
@@ -81,7 +81,7 @@ adding a crate, check it is maintained, works on both Linux and Windows (or sits
 | `pactl` | sinks, volumes | **replaced** by libpulse / PipeWire |
 | `parec` | the monitor recording | **replaced** by libpulse / PipeWire capture |
 | `playerctl` | media | **replaced** by MPRIS over D-Bus |
-| `ddcutil` | monitor brightness | **replaced** by `ddc-hi` |
+| `ddcutil` | monitor brightness | **replaced** by DDC/CI written in `lum-perf` (D80) |
 | `brightnessctl` | laptop backlight | **replaced** by `/sys/class/backlight` (through logind's SetBrightness, so no root) |
 | `grim` | screenshots | **replaced** by `xcap` / screencopy; kept as a fallback |
 | `wl-copy` / `wl-paste` | clipboard | **replaced** by `wl-clipboard-rs` / `arboard` |

@@ -300,13 +300,13 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Game mode (switch or key, auto when a game runs, puts everything back) *(phase 11 at 75 %: `game_saved` in Python's shape, put back at start after a crash and at once when the module stops; lower and close lists, do not disturb, the HUD)* | 11 | `modules/performance.py` |
 | [x] | Alerts & rules; Startup apps; gaming HUD *(phase 11 at 75 %: the alerts with Python's texts as cards, rules once per new process, the autostart folders and the Run keys with StartupApproved)* | 11 | `modules/performance.py` |
 | [ ] | GPUs: NVIDIA, AMD and Intel on Linux; any GPU on Windows; per-app GPU and VRAM *(phase 11 at 25 %: `lum-perf` reads them (NVML, DRM sysfs and fdinfo, PDH) with CPU, memory, disks, network, sensors, battery and every process; the pages that show them come at 50 %; Windows and NVIDIA wait for a real machine)* | 11 | `core/perfstats.py` |
-| [ ] | System Settings: displays (drag, resolution, refresh, scale, rotation, main, VRR, mirror, off, Identify, 15 s revert, Copy as config) | 11 | `core/syscontrol.py` |
-| [ ] | Brightness (DDC/CI, laptop backlight) and night light | 11 | `core/syscontrol.py` |
-| [ ] | Mouse, touchpad, keyboard; windows & desktop (Hyprland); Explorer & taskbar (Windows); appearance; power; sound; This computer | 11 | `core/syscontrol.py` |
-| [ ] | Power & sleep: login screen, screen off and sleep times (Caelestia idle, hypridle, GNOME), lock on sleep, stay awake while playing or plugged in; Windows hibernate and password after sleep *(added in phase 0)* | 11 | `core/syscontrol.py` |
-| [ ] | Keep my changes after a Hyprland reload; Back to my Hyprland config | 11 | `modules/syscontrol.py` |
-| [ ] | Workspace sets: per-monitor sets, slide the way you pressed, named workspaces in the round, wrap modes, Ctrl+Super+1…9, move keys, scroll, persistent, Caelestia bar, first monitor | 11 | `core/workspaces.py` |
-| [ ] | Workspace sets, 1.9.x details: at the end of a set go round / carry on / stop; switching looks like slide the way you pressed / fade / none / Hyprland's own; Up and Down slide vertically; turning sets on leaves windows on their screen (renumbered); monitors plugged in or out re-work the sets; old settings carried over *(added in phase 0)* | 11 | `core/workspaces.py` |
+| [x] | System Settings: displays (drag, resolution, refresh, scale, rotation, main, VRR, mirror, off, Identify, 15 s revert, Copy as config) *(phase 11: Hyprland, xrandr and Windows; the revert counts on the module's clock and goes back with nobody answering)* | 11 | `core/syscontrol.py` |
+| [x] | Brightness (DDC/CI, laptop backlight) and night light *(phase 11: DDC/CI by hand on /dev/i2c-N and dxva2, the backlight through logind, WMI on Windows; hyprsunset / gammastep / wlsunset, the gamma ramp on Windows)* | 11 | `core/syscontrol.py` |
+| [x] | Mouse, touchpad, keyboard; windows & desktop (Hyprland); Explorer & taskbar (Windows); appearance; power; sound; This computer | 11 | `core/syscontrol.py` |
+| [x] | Power & sleep: login screen, screen off and sleep times (Caelestia idle, hypridle, GNOME), lock on sleep, stay awake while playing or plugged in; Windows hibernate and password after sleep *(added in phase 0)* | 11 | `core/syscontrol.py` |
+| [x] | Keep my changes after a Hyprland reload; Back to my Hyprland config *(phase 11: put back after start and on `configreloaded`)* | 11 | `modules/syscontrol.py` |
+| [x] | Workspace sets: per-monitor sets, slide the way you pressed, named workspaces in the round, wrap modes, Ctrl+Super+1…9, move keys, scroll, persistent, Caelestia bar, first monitor | 11 | `core/workspaces.py` |
+| [x] | Workspace sets, 1.9.x details: at the end of a set go round / carry on / stop; switching looks like slide the way you pressed / fade / none / Hyprland's own; Up and Down slide vertically; turning sets on leaves windows on their screen (renumbered); monitors plugged in or out re-work the sets; old settings carried over *(added in phase 0)* | 11 | `core/workspaces.py` |
 
 ## Sync and desktop (phases 13, 14)
 

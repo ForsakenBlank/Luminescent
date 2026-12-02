@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 78.5 %   [###############.....]   Current phase: Phase 11 at 75 % (Boost, Game mode, Alerts & rules, Startup apps, the root helper; next System Settings and workspace sets) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 79.75 % with them)
+Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System Settings, workspace sets on Hyprland; next the fix track's F1, then Phase 12) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 82.25 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -25,7 +25,7 @@ Overall: 78.5 %   [###############.....]   Current phase: Phase 11 at 75 % (Boos
 | 8 | Everyday tools | 10 % | 47 % | 57 % | 90 % (100 % built, waiting on the Daily-drivable alpha check) | in progress |
 | 9 | Screen tools | 5 % | 57 % | 62 % | 75 % (100 % built, waiting on the two-monitor check) | in progress |
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
-| 11 | System modules | 10 % | 71 % | 81 % | 75 % | in progress |
+| 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
 | F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 0 of 3 items | not started |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 0 % | not started |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
@@ -113,11 +113,11 @@ Overall: 78.5 %   [###############.....]   Current phase: Phase 11 at 75 % (Boos
 - [x] 25 %: sampler on Linux and Windows within budget
 - [x] 50 %: Performance Overview, Processes, HUD, System Monitor panel
 - [x] 75 %: Boost, Game mode, Alerts & rules, Startup apps, pkexec helper
-- [ ] 100 %: System Settings in full, workspace sets with mlua tests (the workspace sets' Lua and its mlua tests are done; System Settings is left)
+- [x] 100 %: System Settings in full, workspace sets with mlua tests
 
 ### Fix track (asked for 2026-12-02; after Phase 11, before Phase 12)
 - [ ] F1: smarter shades (OKLCH, keep the hue), Enter saves and closes, GIF speed inside the app
-- [ ] F2: overlay rework spike (layer-shell), the doodle click fix, decision D80
+- [ ] F2: overlay rework spike (layer-shell), the doodle click fix, decision D83
 - [ ] F3: overlay rework built (no SUPER + drag on overlay windows, doodles never block clicks)
 
 ### Phase 12: Audio + media
@@ -149,6 +149,68 @@ Overall: 78.5 %   [###############.....]   Current phase: Phase 11 at 75 % (Boos
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
 
+### 2026-12-02, Phase 11 at 100 %: System Settings (overall 81.0 %; 82.25 % with the open checks)
+
+Branch `claude/quirky-hypatia-cwnmv2` (on top of "Plan: the Phase 11 branch check looks four commits back"), a cloud container
+(lavapipe, MinGW).
+
+**Where the code came from.** System Settings had already been built on 2026-11-28 on
+`claude/luminescent-phase-11-settings-b2tz1j` ("System Settings: displays, brightness, ..." and its plan commit), which was never
+merged, so the 2026-12-02 plan still showed Phase 11 at 75 %. This session cherry-picked that code commit (it applied cleanly on the
+newer plan), reviewed it against `modules/syscontrol.py`, `core/syscontrol.py` and `tests/test_system_1_8_3.py` (every label of the
+Python pages is there; `place`, `normalise`, `side_by_side`, `resize` and `config_text` match), ran every check again and carried
+its plan changes over (D80 to D82, CRATES, PLATFORM_MATRIX, FEATURE_INVENTORY). The fix track's open decision moved from D80 to D83.
+The old branch can be deleted once this is on main.
+
+**Done** (D80 to D82). **`lum_perf::settings`**: the platform side of `core/syscontrol.py`, as Boost's `Tweak`s (now with `Float`,
+`Text` and a `keep` flag; `Val::Float`), read all at once with `read_all(desk)`, changed one at a time with `set(desk, key, value)`
+and read again with `read(desk, key)` when refused. A `Desk` says which desktop it is (Hyprland with its `Hypr`, X11, GNOME,
+Windows) so tests hand in a pretend Hyprland. `displays`: the monitor model, `layout_size`, `place` (snapping), `normalise`,
+`side_by_side`, `resize`, `config_text` (Python's `hl.monitor` lines for monitors.lua, an xrandr line on X11), Hyprland's
+`j/monitors all` and one `hl.monitor` Lua call with the switched-on screens first, xrandr parse and arguments, Windows through
+`EnumDisplaySettingsExW` / `ChangeDisplaySettingsExW` with the main screen at 0, 0. `options`: every Hyprland option of Python's
+table (0 / 1 switches get numbers), the cursor (`setcursor` and gsettings), GNOME input and GTK appearance through gsettings.
+`idle`: power mode, then Caelestia's shell.json (when its background layer is on screen), hypridle.conf (restarted to read it) or
+GNOME; Windows' powercfg timeouts, buttons and the screen-saver login. `system`: timedatectl, nmcli, bluetoothctl, hostnamectl;
+tzutil and the International registry on Windows. `brightness`: the backlight through logind's `SetBrightness` (no root) and
+DDC/CI written by hand (D80: `ddc-hi` needs libudev to build and pulls in unmaintained crates) on `/dev/i2c-N` per DRM connector,
+dxva2 and WMI on Windows. `night`: hyprsunset / gammastep / wlsunset kept running, the gamma ramp on Windows. `about`: This
+computer with Copy all. The shared Windows registry, SPI and powercfg helpers moved to `lum_perf::winset` (Boost uses them too).
+**`lum_platform::sound`**: outputs and inputs (pactl JSON; the audio endpoints and IPolicyConfig on Windows) and the speakers'
+volume through `IAudioEndpointVolume`, so `control::volume` / `set_volume` and the automation Volume node now work on Windows.
+**`lum_ui::system::settings`**: the module (key `syscontrol`, the three hotkeys, the actions with Power mode per profile, the tray
+entries), its window and overlay page with a `View` each, Displays (the map with drag and snap, the form, Identify as a big number
+per screen, Copy as config, Undo, Apply with the 15 s keep-or-revert that counts on the module's clock in every frame, whatever is
+open, and goes back by itself, D81; stopping the module puts them back on the spot), Brightness & night light, Sound, Workspaces
+(`lum_hypr::workspaces::layout` drawn, `apply` 450 ms after a change, `turn_off` when switched off), every options group with Back
+to my Hyprland config, This computer. Keep my changes: what Hyprland forgets is saved in `syscontrol.saved` / `syscontrol.monitors`
+and put back 1.5 s after start and 400 ms after Hyprland's `configreloaded`; workspace sets go back 1.8 s after start, 600 ms after a
+reload and 1.2 s after a monitor comes or goes (D82: `UiModule::desktop_event`). The page scaffold moved to `system::pages` and the
+option row to `system::rows` (Boost uses it too). Nothing needs root, so the helper's list is unchanged. ⓘ is not in the fonts:
+This computer has ℹ; 🗂, 🕒 and 📶 became ▤, ◷ and ◉. **This session added**: the Brightness page's "no screen answers" hint
+names ddcutil again (we talk DDC/CI ourselves, but `/dev/i2c-*` is root's without the udev rule ddcutil's package ships), and
+`pin-project-lite` 0.2.18 was yanked upstream, so `cargo update -p pin-project-lite` (0.2.19) keeps `cargo deny` green.
+
+Tests: `lum-perf` (+22: monitors, snapping, config lines, xrandr, hypridle and Caelestia as `tests/test_system_1_8_3.py`,
+gsettings values, DDC packets and replies, EDID names, kelvin ramp, about; `tests/settings.rs` with a pretend Hyprland),
+`lum-platform` (pactl devices), `lum-ui` (`tests/syssettings.rs`, 8: new display settings go back after 15 s on a made-up clock
+with nobody answering, kept ones are remembered, Keep my changes after a reload and off, workspace sets after a reload, every page
+draws, the side bar's characters, a picture of Displays (Dark)). `--smoke` opens System Settings and its page and applies nothing.
+The full suite: 821 passed; clippy clean on Linux and `x86_64-pc-windows-gnu`; `cargo deny` ok; `--smoke` OK.
+
+**`--idle-check 20` is OVER BUDGET in this container, and it is not this phase**: 7.1 wake-ups a second and 2 painted passes here;
+main without System Settings (3af2085, built in a worktree with its own target dir) gives 6.8 and the same 2 painted passes in the
+same container. The old branch measured 3.4 a second over 40 s with the same 2 passes, so it is one burst at the start of the
+window (the overlay's open-and-hide and the prewarm on this slow software renderer), not a steady rate; containers before Phase 11's
+75 % measured 0.7. Check it on a real desktop (`cargo run --release -p luminescent -- --idle-check 20`); if it is over there too,
+start measuring after the prewarm has painted (the fix track's F2 touches the overlay anyway).
+
+**Not tried on a real machine**: everything that changes the system (monitors, options, brightness, night light, sound devices,
+the Windows volume). The check is in "Waiting on the user".
+
+**Next: the fix track, item F1** (smarter shades, Enter saves and closes, GIF speed inside the app; the prompt in PHASES.md, "Fix
+track", Sonnet 5.5 high), then F2 and F3, then Phase 12.
+
 ### 2026-12-02, plan update: the fix track and new asks for Phase 14
 
 No code changed. Phase 11's prompt is unchanged except its branch check and its last step (the fix track's F1
@@ -158,7 +220,7 @@ Phase 12, and **Phase 14** gains cursor per theme, cava and cmatrix colours, glo
 outside the app. The overlay findings (SUPER + drag moves our windows because they are normal Hyprland windows;
 doodles block clicks because winit does not commit the input region) are in the fix track's F2 section.
 
-**Next: Phase 11, checkpoint 100 %** (System Settings in full; the prompt in PHASES.md, Opus 5.5 high).
+**Next: Phase 11, checkpoint 100 %** (System Settings in full; the prompt in PHASES.md, Opus 5.5 high). Done in the note above.
 
 ### 2026-11-28, Phase 11 at 75 %: Boost, Game mode, Alerts & rules, Startup apps and the root helper (overall 78.5 %; 79.75 % with the open checks)
 
@@ -1311,6 +1373,21 @@ start phase 1.
 ## Waiting on the user
 
 Manual checks on real desktops that a session asked for and is waiting on.
+
+* **Phase 11, System Settings (does not block the fix track or the next phase; Apply and the options change real settings, each
+  says how it goes back):** quit the Python app first. Build with `cd luminescent-rs && cargo build --release -p luminescent` and run
+  `LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent`, then palette → "Display settings". **Hyprland**: the map shows your
+  screens where they are; Identify shows a big number on each; drag one away and let go (it snaps back beside the other), Undo; pick
+  a different refresh rate, Apply: "Keep these display settings?" counts down from 15, answer nothing and check it goes back by
+  itself; do it again and press Keep them, then `hyprctl reload` and check it comes back after a moment (Keep my changes); Forget my
+  display changes, then `hyprctl reload` brings your config's back. Copy as config and compare the lines with your monitors.lua.
+  Windows & desktop: move Rounded corners, check `hyprctl getoption decoration:rounding`, Back to my Hyprland config puts it back.
+  Brightness & night light: move a monitor's slider (DDC/CI needs `sudo modprobe i2c-dev` and access to `/dev/i2c-*`, which
+  ddcutil's udev rule gives) and the laptop's; tick night light, try Evening and Candle, untick. Sound: switch the output and back.
+  Workspaces: tick Use workspace sets, try Ctrl+Super+arrows, then untick (your own keys come back). This computer: Copy all. Also
+  `cargo run --release -p luminescent -- --idle-check 20` (it changes nothing) and paste the result. **Windows 11**: the same with
+  Apply (keep, and let it go back), Explorer & taskbar (Show file extensions), Power & sleep against `powercfg /query`, Sound (switch
+  the output; the automation Volume node now works too), night light. Say what was wrong or different from the Python app.
 
 * **Phase 11, Boost, Game mode, Alerts & rules, Startup apps (does not block the next checkpoint; these change real settings,
   each one is put back by the app or by hand as said):** build with `cd luminescent-rs && cargo build --release -p luminescent`

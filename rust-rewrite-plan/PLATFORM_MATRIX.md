@@ -52,7 +52,7 @@ the Rust app does it; **bold** marks something 1.9.21 can not do today that the 
 | Game mode | All of the above + Hyprland effects off + do not disturb | Partly (no Hyprland effects) | Power plan, Game Mode, notifications off |
 | Startup apps | autostart folder entries | Same | Run keys + Startup folder |
 | Displays | Hyprland `monitor` keyword through the socket; Copy as config writes `monitors.lua` lines | X11: `xrandr`; Wayland others: not available (KDE `kscreen-doctor` in phase 16) | `ChangeDisplaySettingsExW`, `SetDisplayConfig` |
-| Brightness | DDC/CI (`ddc-hi`), backlight via logind | Same | DDC/CI (`ddc-hi`), WMI for laptops |
+| Brightness | DDC/CI on `/dev/i2c-N` (D80), backlight via logind | Same | DDC/CI through dxva2, WMI for laptops |
 | Night light | hyprsunset / gammastep / wlsunset | gammastep / wlsunset; X11 redshift | Gamma ramp |
 | Mouse, keyboard, desktop options | Hyprland options through the socket | gsettings on GNOME; others limited | `SystemParametersInfoW`, registry |
 | Keep my changes after a reload | Reapply on the `configreloaded` event | n/a | n/a (Windows keeps changes) |

@@ -1378,7 +1378,7 @@ notes first), rust-rewrite-plan/ARCHITECTURE.md (threads and data flow, the deci
 rust-rewrite-plan/PLATFORM_MATRIX.md, rust-rewrite-plan/CRATES.md, rust-rewrite-plan/PERFORMANCE.md and luminescent-rs/CLAUDE.md first.
 PROGRESS.md shows Phase 11 at 75 %: continue from its handoff note and take the last checkpoint (100 %).
 
-Before anything else check the branch: `git log --oneline -3` must show "Plan: the fix track and the 2026-12-02 asks",
+Before anything else check the branch: `git log --oneline -4` must show "Plan: the fix track and the 2026-12-02 asks",
 "Plan: phase 11 at 75 %, the rest of phase 11" and "Workspace sets: the Lua generated as Python does...". If the first is missing,
 the plan update is on origin/claude/wonderful-mendel-ja7ksn (or whichever branch the newest handoff note names), so fast-forward
 onto it (`git merge --ff-only origin/<branch>`) and say so. If your checkout has

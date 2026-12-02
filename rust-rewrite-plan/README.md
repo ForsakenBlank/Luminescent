@@ -57,6 +57,7 @@ the overall bar sits once that phase is finished. Sessions are rough counts of f
 | 9 | Screen tools: Doodle, Colour picker, Text grab, Ruler, Snapper | 5 % | **62 %** | Opus 5.5 | high | 3 to 4 |
 | 10 | Automation engine + node editor | 9 % | **71 %** | Opus 5.5 | xhigh | 4 to 6 |
 | 11 | System Monitor, Performance, System Settings, Workspace sets | 10 % | **81 %** | Opus 5.5 then Sonnet 5.5 | high | 5 to 7 |
+| F | Fix track: smarter shades, Enter saves, GIF speed, the overlay rework (asked for 2026-12-02, runs before 12) | own track | own | Sonnet 5.5 / Opus 5.5 | high / xhigh | 4 to 6 |
 | 12 | Hearing Guard, Media controls, sounds, speech | 5 % | **86 %** | Opus 5.5 | high | 3 to 4 |
 | 13 | Ghost Vault, Metadata Stripper, Atlas Sync, Prompt Log, Keybinds | 6 % | **92 %** | Opus 5.5 | xhigh | 3 to 4 |
 | 14 | Desktop integration: Caelestia, Glass, borders, terminal, wallpapers | 4 % | **96 %** | Sonnet 5.5 | high | 2 to 3 |

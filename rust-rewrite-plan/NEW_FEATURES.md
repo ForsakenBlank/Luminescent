@@ -8,13 +8,31 @@ activation key, a built-in auto clicker) are not in here.
 Each line ends with its size (S = one session, M = two or three, L = four or more) and the model and effort to
 use. Progress for this track = ticked features done ÷ ticked features.
 
+## Asked for on 2026-12-02 (already scheduled)
+
+Ticked because the user asked for them. They are planned in PHASES.md, not in phase 16: the fix track runs after
+Phase 11, the rest is in Phase 14. Most are for Hyprland + Caelestia; the Windows side is in PLATFORM_MATRIX.md.
+
+- [x] **Smarter shades**: changing a main colour gives darker / lighter shades of that colour, not grey. (fix
+  track F1 · Sonnet 5.5 high)
+- [x] **Enter saves and closes** the theme editor and every edit dialog, instead of asking to save. (F1)
+- [x] **GIF speed** in Settings for every GIF the app plays (F1), and for wallpapers and Caelestia's pictures
+  (Phase 14).
+- [x] **Overlay rework**: overlay windows as layer-shell surfaces, so SUPER + drag can not move or resize them and
+  doodles never block clicks. (F2 spike, F3 build · Opus 5.5 xhigh)
+- [x] **Cursor per theme**: a cursor style, size and colour for each theme. (Phase 14)
+- [x] **cava and cmatrix colours per theme**. (Phase 14; cmatrix only knows 8 named colours, see PHASES.md)
+- [x] **Glow on Caelestia** (bar, panels, launcher, notifications) from the theme's glow settings, through the
+  patched Caelestia copy. (Phase 14)
+
 ## Things Rust makes cheap
 
 ### Works on more desktops
 - [ ] **Hotkeys on KDE and GNOME** through the GlobalShortcuts portal, and on X11 through key grabs, so global
   hotkeys are not Hyprland-only any more. (M · Opus 5.5 high)
-- [ ] **Native Wayland overlays** (layer-shell surfaces) for the overlay, doodle, HUD and notifications: no window
-  rules needed, works on Sway, river and KDE too. (L · Opus 5.5 xhigh)
+- [x] **Native Wayland overlays** (layer-shell surfaces) for the overlay, doodle, HUD and notifications: no window
+  rules needed, works on Sway, river and KDE too. (L · Opus 5.5 xhigh) *Pulled forward into the fix track (F2,
+  F3) on 2026-12-02, because SUPER + drag moves our windows and doodles block clicks.*
 - [ ] **Screenshots through the portal** on KDE and GNOME, so the colour picker, ruler and text grab work there.
   (S · Sonnet 5.5 high)
 - [ ] **Typing text without wtype / ydotool** through the virtual-keyboard protocol. (M · Opus 5.5 high)

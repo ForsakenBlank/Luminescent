@@ -11,9 +11,10 @@ the Rust app does it; **bold** marks something 1.9.21 can not do today that the 
 | Global hotkeys | Runtime binds through LUMI Lua, callbacks through a FIFO | **`luminescent ctl` from your own binds (phase 3)**; **X11 key grabs, the GlobalShortcuts portal on KDE / GNOME (phase 16)**; none otherwise (tray works) | One `WH_KEYBOARD_LL` hook on its own thread |
 | Hold keys (Doodle's Alt) | Press + release binds, non-consuming, 100 ms "still down?" check | X11 grabs (phase 16); otherwise not available | Hook + 100 ms watchdog with `GetAsyncKeyState` |
 | Mouse-button binds | Hyprland mouse binds | X11 grabs (phase 16) | Low-level mouse hook |
-| Window placement | Socket `movewindowpixel` after open, title markers, LUMI rules | X11: native; Wayland: compositor decides; **layer-shell surfaces for overlays (phase 16)** | Native positions |
+| Window placement | Socket `movewindowpixel` after open, title markers, LUMI rules | X11: native; Wayland: compositor decides; **layer-shell surfaces for overlays (fix track F2 / F3)** | Native positions |
 | No focus stealing | Rules from title markers | X11: `_NET_WM` hints; Wayland: varies | `WS_EX_NOACTIVATE` |
-| Click-through | Empty input region (winit `set_cursor_hittest(false)`) | Same | `WS_EX_TRANSPARENT` + layered |
+| Click-through | Empty input region (winit `set_cursor_hittest(false)`, then a repaint so it commits); **set and committed by our layer-shell host (fix track)** | Same | `WS_EX_TRANSPARENT` + layered |
+| SUPER + drag can not move overlay windows | **Layer-shell surfaces (fix track F3)** | Same on Sway, river, KDE, niri; GNOME keeps windows | Not an issue (no such binds) |
 | Always on top / pinned | Pin rule; NO_PIN for the overlay backdrops | X11 hint; Wayland: varies | `HWND_TOPMOST` |
 | Frosted background | BLUR / GLASS markers → Hyprland blur rule | KWin blur hint on KDE (phase 16) | DWM acrylic / mica (`DwmSetWindowAttribute`) |
 | Tray | StatusNotifierItem (`ksni`): needs a tray host such as Caelestia's bar or waybar | Same; GNOME needs the AppIndicator extension | `tray-icon` |
@@ -61,6 +62,11 @@ the Rust app does it; **bold** marks something 1.9.21 can not do today that the 
 | Window borders, glass | Hyprland options and rules | not available | not available (DWM border colour in phase 16) |
 | Caelestia integration | full | if Caelestia runs | n/a |
 | Terminal theming | kitty include, fish sequences, fastfetch | Same | Windows Terminal fragment |
+| **Cursor per theme (phase 14)** | `hyprctl setcursor`, XCursor variables, GTK key; tinted copy of an SVG cursor theme | GTK key / XCursor; KDE via its config | Cursor scheme in `HKCU\Control Panel\Cursors` + `SPI_SETCURSORS`, tinted `.cur` files |
+| **cava colours (phase 14)** | `[color]` in `~/.config/cava/config`, `pkill -USR2 cava` | Same | Only if cava is installed |
+| **cmatrix colours (phase 14)** | Nearest of 8 named colours; exact in kitty through `kitty @ set-colors` | Same | n/a |
+| **Glow on Caelestia (phase 14)** | `MultiEffect` in the patched Caelestia QML | If Caelestia runs | n/a |
+| **GIF speed** | In the app (F1); wallpapers through a re-timed copy, mpvpaper `--speed`, Caelestia `AnimatedImage.speed` (phase 14) | Same, where the backend plays GIFs | In the app; Windows' wallpaper does not play GIFs |
 
 ## Audio and media
 

@@ -157,8 +157,11 @@ pub trait Module {
     rules from the LUMI Lua table for no-focus, no-activate, pinning, blur and glass.
   * **Windows**: native positions, `WS_EX_NOACTIVATE`, `WS_EX_TRANSPARENT` for click-through, `WS_EX_TOOLWINDOW`
     to stay off the taskbar.
-  * **Other Linux**: X11 positions work natively; other Wayland compositors get best effort (phase 16 adds
-    layer-shell surfaces, see NEW_FEATURES.md).
+  * **Other Linux**: X11 positions work natively; other Wayland compositors get best effort.
+  * **Changing (fix track F2 / F3, decision D80)**: on Wayland compositors with wlr-layer-shell (Hyprland first)
+    the overlay windows become layer surfaces through a small host of our own, because as normal windows
+    Hyprland's SUPER + drag binds move and resize them, and winit does not commit input region changes (doodles
+    block clicks). See PHASES.md, "Fix track".
 * Windows that are not on screen do not exist or are hidden and not repainted. Nothing ticks for them.
 
 ## Persistence
@@ -310,3 +313,4 @@ Add a row whenever a phase makes or changes a decision.
 | D77 | Every root write goes through `luminescent-helper` (a second binary of the `luminescent` package, so it is built and shipped next to the app) under pkexec. `lum-helper` is its allow-list as a library: sysfs files matched against fixed patterns with only CPU or card numbers free, each with its own values; the two sysctls with their ranges; `drop-caches`; renice / taskset / kill of a PID above 1; the NVIDIA power limit and persistence through `nvidia-smi`. Every argument is checked before anything is written, and the app builds the arguments with the same library. All the writes of one change go in one call, so one password prompt covers every CPU | Python ran `pkexec sh -c` with a script it put together; a fixed list can not be talked into anything else, and it can be tested without root |
 | D78 | Boost's settings are `lum_perf::tweaks::Tweak`s (group, key, label, kind, help and the value read now) read in one go on a worker thread; a change is `tweaks::set(key, value)` on another worker, and a refused one is read again so the control shows the truth. Linux reads /sys and /proc through a root that tests point at a made-up tree; the writes always name the real paths. Power modes go to power-profiles-daemon over D-Bus (the UPower name first, then hadess's), not `powerprofilesctl`. Hyprland options are read with `j/getoption` and set with `hl.config` through `lum-hypr` | No closures to keep alive across threads; the same keys serve Boost, Game mode and `game_saved`; one process fewer per read |
 | D79 | Alerts, rules and automatic Game mode are `lum_perf::watch` (pure, with the time passed in) and run on every new sample in `PerformanceModule::take_sample`, whatever is on screen; the module asks the sampler for numbers in the background exactly as Python's `_background_needs` says. Game mode's changes run on a worker and come back as what was changed; if Game mode was stopped before they came back, they are put back at once. Stopping the module puts things back on the spot rather than on a thread that may not finish. Alerts are cards that always show (Python's `toast`) | Testable with made-up samples; nothing is left changed by a quit |
+| D80 | *Open: decided by the fix track's F2 spike.* Which host draws the overlay windows as layer-shell surfaces (our own smithay-client-toolkit host with egui_glow or egui-wgpu, `wayapp`, or winit with a repaint after each hit-test change only), which windows move, and what stays on eframe | SUPER + drag moves and resizes our windows on Hyprland; doodles keep catching clicks after drawing mode ends | F |

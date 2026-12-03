@@ -1555,14 +1555,62 @@ decision **D83** in ARCHITECTURE.md (which option, which windows move, what stay
 RISKS.md. Windows is not affected by either bug (no SUPER + drag; `WS_EX_TRANSPARENT` applies at once) and keeps
 its windows. X11 and GNOME keep today's windows.
 
+**Done (2026-12-03), what it learned.** The quick fix is `lum_ui::window::click_through(ctx, key, through)`: it remembers each
+window's last state and asks for one more pass when it changes, because eframe sends the hit-test change after that viewport's
+frame is swapped, so the region only commits with the next frame (doodle, dims and HUD use it). The spike chose option (a),
+drawn inside eframe's pass: decision D83, the results and the user's commands in SPIKE_RESULTS.md ("Layer-shell overlay"). Two
+spikes stay in the binary as references for F3: `crates/luminescent/src/spike/layer.rs` (standalone host: layer surfaces,
+outputs, pointer, keyboard through xkbcommon-dl, data device drops, fractional scale, virtual-pointer self test) and
+`layer_shared.rs` (the D83 design: winit's connection, the `eframe::external` hook, the reader thread and the queue waker). Things
+to know: hide by destroying the layer surface (a null buffer kills the connection on wlroots); keep `wl_surface.commit` right
+after `set_input_region`; never wake egui on `ReadEventsGuard::read`'s count (EGL's `delete_id` makes it repaint for ever), use
+`EventQueue::poll_dispatch_pending` with a waker; eframe drops repaint requests for viewport ids it has no window for, so forward
+`repaint_delay` to the parent with `request_repaint_after_for`; the hook only exists for glow. A headless Sway in the container
+(below, in the F3 prompt) runs the spikes, with `LUM_SPIKE_DRIVE=1` clicking through a virtual pointer and `wtype` typing.
+
 ### F3: Overlay rework, build (2 to 3 sessions, Opus 5.5 xhigh)
 
-Build what D83 says: the layer-shell host, then move over the overlay backdrops, doodle, the frozen-screen
-pickers (colour picker, ruler, text grab), notification cards, the HUD and the panels, one kind per commit, each
-with a fallback to today's windows where layer-shell is missing. Remove the window rules and title markers those
-windows no longer need (keep them for the rest). `--smoke` and the tests keep working with embedded drawing.
-Done when: on Hyprland SUPER + drag does nothing to any overlay window, doodles never block clicks outside
-drawing mode, idle cost is unchanged, and the user has checked it on their own two-monitor setup.
+Build what D83 says. One kind of window per commit, each behind the new setting and with today's windows as the fallback
+(no layer-shell global, no Wayland display, the wgpu renderer, or the setting off). Windows, X11 and GNOME keep their windows.
+
+* **The setting**: `ui.layer_surfaces` in `rust_only.json`, shown with the overlay's settings as "Draw the overlay as a desktop
+  layer" (on). Help: "On Hyprland and other Wayland desktops that allow it, the overlay, doodles, the HUD and notifications are
+  drawn as a layer of the desktop instead of as windows, so SUPER + drag can not move them and clicks go exactly where they
+  should. Turn it off to use normal windows as before." It takes effect the next time a window opens; off, the host is never
+  made and nothing runs.
+* **The host** (checkpoint F3.1): a new crate `lum-layer` (Linux only; add it to CLAUDE.md's list of crates that may hold
+  platform code and to the map), grown from `spike/layer_shared.rs`. It implements `eframe::external::ExternalViewports` and is
+  installed by `shell` when the renderer is glow, the display is Wayland, `zwlr_layer_shell_v1` is there and the setting is on.
+  lum-ui stays platform-free: it describes a viewport's layer with a small call in `lum_ui::window` (for example
+  `window::layer(ctx, viewport_id, LayerSpec { screen, layer, zone, keyboard, input })`, where input is through, whole, or a
+  list of rects in points), and the host claims exactly the viewports that have one this pass. The host must add what the
+  spikes left out: key repeat (`wl_keyboard.repeat_info`, a timer only while a key is held), the clipboard for copy and paste
+  in notes (egui's `copied_text` and `Event::Paste`; reuse lum-platform's clipboard), cursor shapes (`wp_cursor_shape_v1` when
+  present), scroll with `v120`, screens coming and going (`new_output`, `output_destroyed`), scale changes, and egui's viewport
+  commands that make sense (close, focus). Window rules and title markers stay for the fallback; the placer skips claimed
+  viewports.
+* **Backdrop** (`overlay/mod.rs`): one surface per screen, layer `top`, exclusive zone 0 (bars keep their room, as the Python
+  overlay leaves them visible; switch to -1 if the user's Caelestia check says the bar must be covered), keyboard `exclusive`
+  while open, input whole. The chrome insets become 0 there because the surface already leaves the bar's room.
+* **Doodle** (`tools/doodle`): layer `top`, zone 0 (or -1 to draw over the bar, the user's call), input region the tool strip
+  while not drawing and the whole screen while drawing or typing text, keyboard `on_demand` (the text tool types).
+* **Dims and the HUD** (`widgets/dim.rs`, `system/perf/hud.rs`): keyboard `none`, input none when click-through.
+* **Frozen-screen pickers** (`tools/frozen.rs`: colour picker, ruler, text grab): layer `overlay`, zone -1 (the frozen
+  picture covers everything), keyboard `exclusive`.
+* **Notification cards, toasts, alerts and reminder pop-ups** (`toast.rs`, `alert.rs`, `tools/reminders/popup.rs`): small
+  surfaces anchored at their corner, placed with margins, keyboard `none` (`on_demand` for a pop-up with a text box).
+* **Panels and the anchor bar** (`panel.rs`, `tools/edit.rs`), **palette and cheat sheet** (`palette.rs`, `cheatsheet.rs`): small
+  surfaces anchored top-left and moved by margins (dragging a title bar sets the margins and commits), keyboard `on_demand`.
+* **System Settings** (`system/settings/mod.rs`): Identify numbers on `overlay` with keyboard `none` and no input; "Keep these
+  display settings?" on `overlay`, `on_demand`, centred, so it shows above everything while a screen is being changed.
+* **Checkpoints**: F3.1 is the host, the setting, backdrop, doodle, dims and HUD (the two bugs the user asked about); F3.2 is
+  every other kind, the cleanup and the user's two-monitor check.
+
+Tests: the layer spec each kind asks for (layer, zone, keyboard, input rects) as plain unit tests in lum-ui; the host's pure
+parts (key translation, margins for a panel position, the fallback choice) in `lum-layer`; `--smoke` and the snapshots keep
+using embedded drawing and must not change. On a headless Sway in the container: every kind shows, click-through is exact, idle
+is zero. Done when: on Hyprland SUPER + drag does nothing to any overlay window, doodles never block clicks outside drawing
+mode, idle cost is unchanged, and the user has checked it on their own two-monitor setup.
 
 **Prompt.** (the same for F1, F2 and F3)
 
@@ -1574,8 +1622,9 @@ rust-rewrite-plan/PROGRESS.md (the newest handoff notes first), rust-rewrite-pla
 Hyprland click-through findings), rust-rewrite-plan/PLATFORM_MATRIX.md, rust-rewrite-plan/PERFORMANCE.md and luminescent-rs/CLAUDE.md
 first.
 
-Before anything else check the branch: PROGRESS.md must say "Phase 11 done" (or tick a fix track item after it) and `git log
---oneline -5` must show "Plan: phase 11 at 100 %, the fix track's prompt" near the top. If it says less, fast-forward onto the branch
+Before anything else check the branch: PROGRESS.md must say "Phase 11 done" and tick every fix track item before this one, and
+`git log --oneline -5` must show the commit of the item before this one near the top (for F3: "Plan: fix track F2 done, D83 and
+F3's plan"). If it says less, fast-forward onto the branch
 the newest handoff note names (`git merge --ff-only origin/<branch>`) and say so. Also run `git fetch` and look at the origin
 branches newer than main (`git for-each-ref --sort=-committerdate refs/remotes/origin | head`): Phase 11's System Settings was built
 twice because a finished branch was never merged, so if one holds this item's work already, build on it (cherry-pick its code
@@ -1613,9 +1662,13 @@ the spec for everything around it.
   decision D83 in ARCHITECTURE.md (D80 to D82 are System Settings'), update R1 in RISKS.md and SPIKE_RESULTS.md, and write F3's
   plan into PHASES.md. Build and `cargo deny check` any new crate here before adopting it (Phase 11 dropped `ddc-hi` because it
   needed libudev at build time and pulled in unmaintained crates).
-- F3 (overlay rework build): what D83 says, one kind of window per commit, each with today's windows as the fallback where
-  layer-shell is missing; Windows, X11 and GNOME keep their windows. System Settings' Identify numbers and "Keep these display
-  settings?" dialog are overlay-like windows too (`system/settings/mod.rs`): move them with the rest or say why not.
+- F3 (overlay rework build): what D83 says and the F3 plan in PHASES.md, one kind of window per commit, each with today's
+  windows as the fallback where layer-shell is missing (and with the wgpu renderer or the setting off); Windows, X11 and GNOME
+  keep their windows. Do the first unticked checkpoint: F3.1 (the `lum-layer` host grown from `spike/layer_shared.rs`, the
+  setting, backdrop, doodle, dims and HUD) or F3.2 (pickers, notification cards, toasts, alerts, reminder pop-ups, panels, the
+  anchor bar, palette, cheat sheet, System Settings' Identify numbers and "Keep these display settings?", then the cleanup). Read
+  the user's Hyprland results in PROGRESS.md first if they are there: they decide the backdrop's exclusive zone and layer. If
+  they are not, build with D83's defaults and keep both easy to change.
 
 Start by writing a short plan (which crates change, the setting each change adds and its label, how it stays off when switched off,
 how it is tested) and go ahead without waiting unless something in it needs my answer. Every behaviour change gets a Settings
@@ -1632,7 +1685,12 @@ What earlier sessions left for you:
   changes a dialog's text while it shows.
 - The `--idle-check` result in a cloud container: read the newest handoff note (it says whether the two painted passes come from
   the start-up prewarm or from a module); a real desktop measures the budget.
-- Waiting on the user (leave them on the list, do not ask again unless the user brings them up): the Hello tray, Looks right,
+- F2 (fix track): `lum_ui::window::click_through` (one more pass when a window's click-through changes, because eframe sends
+  the hit-test change after the frame); D83; the vendored eframe with the `eframe::external` hook (`luminescent-rs/vendor/README.md`);
+  `--spike layer` and `--spike layer-shared` (`crates/luminescent/src/spike/`) with the variants in SPIKE_RESULTS.md. Move the
+  spike code into `lum-layer` rather than writing it again, and leave the spikes working (or delete them once F3.2 is done and
+  say so).
+- Waiting on the user (leave them on the list, do not ask again unless the user brings them up): the F1 and F2 checks, the Hello tray, Looks right,
   Dashboard, Settings, Daily-drivable alpha, two-monitor, automation, sampler, Performance window, Boost / Game mode / Alerts /
   Startup, and System Settings checks.
 
@@ -1656,7 +1714,12 @@ yanked between sessions and fail `cargo deny check`: `cargo update -p <that crat
 test can fail once when the whole workspace tests in parallel on a loaded machine (it passes alone). In a cloud container: `apt-get
 update`, then `apt-get install -y libasound2-dev pkg-config libxkbcommon-x11-0 mesa-vulkan-drivers xvfb gcc-mingw-w64-x86-64`,
 `cargo install cargo-deny --locked`, and `rustup target add x86_64-pc-windows-gnu` inside luminescent-rs/; run the tests under
-`xvfb-run -a` (there is no Wayland compositor there, so F2's layer-shell checks are the user's to run). On the user's own desktop
+`xvfb-run -a`. For layer-shell work run a headless Sway: `apt-get install -y sway grim wtype wayland-utils libwayland-dev
+libxkbcommon-dev`, a config with `output HEADLESS-1 mode 1280x800 scale 1`, `output HEADLESS-2 mode 1024x768 position 1280,0
+scale 1.5` and `floating_modifier Mod4 normal`, then `WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=2 WLR_RENDERER=pixman
+WLR_LIBINPUT_NO_DEVICES=1 sway -c <config>` in the background with its own `XDG_RUNTIME_DIR`, and run the app with that
+`XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY=wayland-1`, `DISPLAY` unset and `LIBGL_ALWAYS_SOFTWARE=1`; `grim` takes pictures, `wtype`
+types, `LUM_SPIKE_DRIVE=1` makes the spikes click through a virtual pointer. Stop Sway before the session ends. On the user's own desktop
 install nothing system-wide: run tests with `HYPRLAND_INSTANCE_SIGNATURE` unset, expect the screen tool pictures to differ without
 lavapipe, and if `x86_64-w64-mingw32-gcc` is missing run the Windows clippy only for crates without ureq or mlua.
 

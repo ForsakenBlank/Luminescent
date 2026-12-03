@@ -11,6 +11,9 @@
 * **GIF speed** for every GIF the app plays itself, from 0.25x to 4x, or Pause (**Settings → Appearance → GIF speed**).
   A picture box can have its own speed in its options. GIFs behind the overlay and behind themes now play too; Pause
   keeps them still.
+* **Doodles no longer block your clicks.** After drawing, clicks outside drawing mode could keep landing on the
+  doodle canvas on Hyprland until every doodle was deleted. They now go through to what is below the moment drawing
+  ends. The dims and the Performance HUD got the same fix when click-through is switched.
 
 ## 1.9.21
 

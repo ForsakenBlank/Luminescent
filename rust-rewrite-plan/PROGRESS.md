@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System Settings, workspace sets on Hyprland); fix track F1 done, next F2, then F3 and Phase 12) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 82.25 % with them)
+Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System Settings, workspace sets on Hyprland); fix track F1 and F2 done, next F3, then Phase 12) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 82.25 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -26,7 +26,7 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 | 9 | Screen tools | 5 % | 57 % | 62 % | 75 % (100 % built, waiting on the two-monitor check) | in progress |
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
-| F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 1 of 3 items | in progress |
+| F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 2 of 3 items | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 0 % | not started |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
@@ -117,8 +117,9 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 
 ### Fix track (asked for 2026-12-02; after Phase 11, before Phase 12)
 - [x] F1: smarter shades (OKLCH, keep the hue), Enter saves and closes, GIF speed inside the app
-- [ ] F2: overlay rework spike (layer-shell), the doodle click fix, decision D83
-- [ ] F3: overlay rework built (no SUPER + drag on overlay windows, doodles never block clicks)
+- [x] F2: overlay rework spike (layer-shell), the doodle click fix, decision D83
+- [ ] F3.1: the layer-shell host, its setting, backdrop, doodle, dims and HUD as layer surfaces
+- [ ] F3.2: every other overlay kind, cleanup, the user's two-monitor check (F3 done: no SUPER + drag on overlay windows, doodles never block clicks)
 
 ### Phase 12: Audio + media
 - [ ] 25 %: capture on both systems, DSP with accuracy fixtures
@@ -148,6 +149,44 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-03, fix track F2 done: the doodle click fix, the layer-shell spike, decision D83 (overall unchanged at 81.0 %)
+
+**The quick fix** (commit "Doodle: clicks go through the moment drawing ends"). The real cause, read in eframe 0.37: an immediate
+viewport's builder is patched while it is drawn, but the `ViewportCommand`s that come out of it (the hit-test change among them)
+are sent to winit after that viewport's frame was swapped, and winit's `set_cursor_hittest` sets the input region without a
+commit. So the region only applied with the next frame, which with repaint-on-change might never come. `lum_ui::window::
+click_through(ctx, key, through)` remembers each window's last state and asks for one more pass when it changes; the doodle
+canvas, the dims and the HUD use it (the dims had their own copy of this, now gone). It is a bug fix that D26 already asked for,
+so it has no setting. Tested with a headless pass that counts repaint requests.
+
+**The spike** (D83 in ARCHITECTURE.md, the numbers in SPIKE_RESULTS.md, "Layer-shell overlay"). There is a Wayland compositor in
+the container after all: Sway 1.9 runs headless (`WLR_BACKENDS=headless`, two outputs, one at scale 1.5) and `grim` takes
+pictures, `wtype` types, and the spikes click by themselves through a wlr virtual pointer (`LUM_SPIKE_DRIVE=1`). Two spikes:
+`--spike layer` (a standalone host) and `--spike layer-shared` (the chosen design). In both, click-through is exact the instant it
+switches, typing reaches a note on either screen, fractional scaling is sharp, a show takes 44 ms the first time and 28 ms after,
+and idle is 0.00 % CPU, 0.1 wake-ups a second, 0 frames. Layer surfaces are not in the window tree, so window binds have nothing to
+move; Hyprland must confirm that. **The choice**: our own host on winit's Wayland connection, drawn inside eframe's own pass
+through a small hook in a vendored eframe (`luminescent-rs/vendor/eframe`, `[patch.crates-io]`, every change marked
+`Luminescent:` and described in `vendor/README.md`), so modules keep D19's plain `&mut` state and one set of textures. `wayapp`
+was not tried (its own connection and loop, wgpu only, a second smithay-client-toolkit). No new crates: everything the spikes use
+was already in Cargo.lock through eframe and winit; `cargo deny check` is clean with the vendored eframe.
+
+**Surprises**: hiding a layer surface by attaching no buffer kills the connection on wlroots (destroy and make it again); waking
+egui on `ReadEventsGuard::read`'s count repainted for ever because libwayland counts EGL's `delete_id` (use the queue's waker,
+`poll_dispatch_pending`); eframe drops repaint requests for a viewport id it has no window for (forward them to the parent);
+egui removes child viewports not opened with `show_viewport_*` each pass, which is why the host has to sit inside eframe rather
+than run its own `run_ui` for our ids.
+
+**Idle check**: `--idle-check 20` is still OVER BUDGET in this container: 2 painted passes and 6.9 to 8.6 wake-ups a second over three
+runs, against 2 painted passes and 6.5 to 6.7 on main before F2 (63ce4af, built in a worktree with its own target dir). The same
+prewarm burst as before; the spikes and the hook do nothing unless a `--spike layer*` runs, and claim no viewport otherwise.
+
+**Not tried on a real machine**: Hyprland itself (SUPER + drag, the exclusive-keyboard pointer problem, blur by a layer rule,
+Caelestia's bar, file drops) and the quick fix on Hyprland and Windows 11. The commands are in "Waiting on the user"; F3.1 can
+start without them, F3 is not done until they are in.
+
+**Next: the fix track, item F3** (overlay rework build, checkpoint F3.1 first; the plan in PHASES.md, "Fix track", Opus 5.5 xhigh), then Phase 12.
 
 ### 2026-12-03, fix track F1 done: smarter shades, Enter saves and closes, GIF speed (overall unchanged at 81.0 %)
 
@@ -1419,6 +1458,24 @@ start phase 1.
 ## Waiting on the user
 
 Manual checks on real desktops that a session asked for and is waiting on.
+
+* **Fix track F2, the doodle click fix and the layer-shell spike (does not block F3.1; F3 is not done without it; nothing
+  here changes your desktop, the spikes' surfaces go when they end):** build with `cd luminescent-rs && cargo build --release -p
+  luminescent`. **Hyprland, two monitors**: run `export LUMINESCENT_HOME=$(mktemp -d); for s in layer layer-shared; do
+  ./target/release/luminescent --spike $s --secs 90 2>&1 | tee -a ~/layer-spike.txt; done`. In each: keep the mouse still for the
+  idle part it names, then SUPER + left drag and SUPER + right drag on the dim and the note (nothing may move or resize), click
+  outside the toolbar while click-through is on (it must reach the window below), click into the note and type (on both screens
+  in `layer-shared`), drop a file from the file manager on the note (`layer`), and see whether Caelestia's bar is above the dim
+  or under it. While one runs, `hyprctl layers | grep -B2 -A6 luminescent` in a second terminal. Then the variants, watching the
+  bar and the keyboard: `for v in LUM_SPIKE_LAYER=overlay LUM_SPIKE_ZONE=0 LUM_SPIKE_KEYBOARD=exclusive; do env $v
+  ./target/release/luminescent --spike layer --secs 60 2>&1 | tee -a ~/layer-spike.txt; done`. Blur: add a layer rule for the
+  namespace `luminescent-overlay` with blur on in your config's form (for example `layerrule = blur, luminescent-overlay`), run
+  `--spike layer`, check the dim blurs what is behind, and take the rule out again. The quick fix: run `LUMINESCENT_HOME=/tmp/lumhome
+  ./target/release/luminescent`, draw a doodle on each screen, leave drawing mode and click on a window below the doodle (it must
+  get the click), then `LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent ctl quit` and `./target/release/luminescent
+  --idle-check 20`. Paste `~/layer-spike.txt` and say
+  what you saw. **Windows 11**: only the quick fix; the same doodle check (`cargo build --release -p luminescent`, then
+  `$env:LUMINESCENT_HOME="$env:TEMP\lumhome"; .\target\release\luminescent.exe`) and `--idle-check 20`.
 
 * **Fix track F1, theme and dialog fixes (does not block F2):** build with `cd luminescent-rs && cargo build --release -p luminescent`
   and run `LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent`. Shades: Themes → edit a theme → Main colours, set

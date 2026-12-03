@@ -130,3 +130,87 @@ Not reported yet: overlay, no focus, file drop, idle, form, wires, note, `--idle
 ## Windows 11
 
 _Not run yet. The remaining checks are folded into the Hello tray verification at the end of phase 3 (D26)._
+
+## Layer-shell overlay (fix track F2), headless Sway, 2026-12-03
+
+Two spikes, both Linux only, both ending with a `| ... |` row:
+
+* `--spike layer`: a standalone host (smithay-client-toolkit, its own egui context, egui_glow over EGL, no eframe):
+  a dim layer surface on every screen with a small toolbar, a note to type into, a file drop target, click-through
+  switched every 4 s, then hidden and shown again five times, then 8 s of idle measuring.
+* `--spike layer-shared`: the design D83 picked. The same surfaces made on winit's own Wayland connection and drawn
+  inside eframe's pass through the vendored hook (`eframe::external`), one note shared by both screens.
+
+`LUM_SPIKE_LAYER` (`top` or `overlay`), `LUM_SPIKE_ZONE` (`-1` or `0`) and `LUM_SPIKE_KEYBOARD` (`on_demand` or
+`exclusive`) try the variants. `LUM_SPIKE_DRIVE=1` makes the spike click by itself through a wlr virtual pointer
+(each click lands in the same instant as the switch, the hardest case), which is how this container ran them.
+
+Measured here: Sway 1.9 headless with two outputs (1280x800 at scale 1, 1024x768 at scale 1.5), llvmpipe, release
+build, typing sent with `wtype`.
+
+| Spike | Variant | Click-through | First show | Show again | Idle CPU / wake-ups / frames | RSS (private) | Typing |
+|---|---|---|---|---|---|---|---|
+| layer | top, zone -1, on_demand | exact, 0 leaked | 44 ms | 28 ms median, 40 ms worst | 0.00 % / 0.1 / 0 | 146 MB (53 MB) | reached the note |
+| layer | overlay, zone -1, on_demand | exact, 0 leaked | 60 ms | 26 ms median, 34 ms worst | 0.00 % / 0.1 / 0 | 146 MB | reached the note |
+| layer | top, zone 0, on_demand | exact, 0 leaked | 44 ms | 26 ms median, 33 ms worst | 0.00 % / 0.1 / 0 | 146 MB | reached the note |
+| layer | top, zone -1, exclusive | exact, 0 leaked | 56 ms | 24 ms median, 32 ms worst | 0.00 % / 0.1 / 0 | 142 MB | reached the note |
+| layer-shared | top, zone -1, on_demand | exact, 0 leaked | | | 0.00 % / 0.1 / 0 | 142 MB (45 MB) | 12 characters, either screen |
+
+What the spikes found:
+
+* **Click-through is exact.** The input region is set and the surface committed in the same call, so a click sent
+  in the same instant as the switch already goes the new way. Today's windows need a repaint for that (winit does
+  not commit), which the quick fix now asks for (`lum_ui::window::click_through`).
+* **Layer surfaces are not windows.** `swaymsg -t get_tree` lists none of them, so window binds (`movewindow`,
+  `resizewindow`), tiling and window rules have nothing to act on. Hyprland must still confirm SUPER + drag.
+* **Fractional scaling is sharp**: `wp_fractional_scale_v1` gives 1.5, the buffer is drawn at one and a half times the size and
+  `wp_viewport` maps it to 1024x768 (pictures checked with `grim`).
+* **Hiding means destroying.** Attaching no buffer to hide a layer surface races wlroots' configure ("A configure
+  is sent to an uninitialized wlr_layer_surface_v1") and ends the connection. Destroying the layer surface and
+  making it again costs 24 to 28 ms median, under the 50 ms budget.
+* **Sharing winit's connection needs care.** winit only reads the socket for its own queue and never wakes egui
+  for ours, so a thread joins in the reading. Waking egui on `read`'s count repainted for ever: libwayland counts
+  `wl_display.delete_id`, and EGL makes one with every swap. wayland-client's queue waker (`poll_dispatch_pending`)
+  fires only for events of ours.
+* **Memory** is llvmpipe's: about 90 MB of the RSS is the software renderer's libraries, as in the earlier Xvfb runs.
+  The private part (45 to 53 MB) is the number to compare, and it is under the overlay-open budget of 150 MB RSS.
+* **Not measurable here**: file drops (no file manager to drag from), blur through a Hyprland layer rule,
+  Caelestia's bar above or below, SUPER + drag on Hyprland, the exclusive-keyboard pointer problem of Hyprland
+  discussion 14136. Those are the user's checks below.
+* **`wayapp` was not tried**: it opens its own Wayland connection and loop, draws with wgpu only, brings a second
+  smithay-client-toolkit (0.21) and declares its licence only as a file. It could not share module state with the
+  rest of the app (D19) any better than the standalone spike.
+
+### The user's check (Hyprland, two monitors)
+
+Nothing here changes the desktop: the spikes' surfaces go when they end, and nothing is written to `~/.config`.
+
+```bash
+cd luminescent-rs && cargo build --release -p luminescent
+```
+
+```bash
+export LUMINESCENT_HOME=$(mktemp -d); for s in layer layer-shared; do ./target/release/luminescent --spike $s --secs 90 2>&1 | tee -a ~/layer-spike.txt; done
+```
+
+While each runs: keep the mouse still for the idle part it names, then SUPER + left drag and SUPER + right drag on
+the dim and on the note (nothing may move or resize), click outside the toolbar while click-through is on (it must
+reach the window below), click into the note and type, drop a file from the file manager onto the note (`layer`),
+and look at where Caelestia's bar is: above the dim or under it. In a second terminal, while one runs:
+
+```bash
+hyprctl layers | grep -B2 -A6 luminescent
+```
+
+Then the variants, one at a time, watching the bar and the keyboard:
+
+```bash
+for v in LUM_SPIKE_LAYER=overlay LUM_SPIKE_ZONE=0 LUM_SPIKE_KEYBOARD=exclusive; do env $v ./target/release/luminescent --spike layer --secs 60 2>&1 | tee -a ~/layer-spike.txt; done
+```
+
+For blur, add a layer rule for the namespace `luminescent-overlay` with blur on to your Hyprland config in the
+form it uses (for example `layerrule = blur, luminescent-overlay`; take it out again after), run `--spike layer`
+and check the dim blurs what is behind it. Paste `~/layer-spike.txt` back.
+
+Windows 11 is not affected (no SUPER + drag, `WS_EX_TRANSPARENT` applies at once) and keeps its windows; the quick
+fix is the only change there. Check that a doodle does not block clicks once drawing ends (below, in PROGRESS.md).

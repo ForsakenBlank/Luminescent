@@ -23,7 +23,7 @@ use lum_screen::IRect;
 use lum_screen::doodle::compose::{self, Layer};
 use lum_screen::doodle::{Effect, History, Hold, Mark, Settings, Tool};
 
-use crate::window::{self, Screen};
+use crate::window::{self, Keyboard, LayerSpec, Screen};
 use crate::{Bind, FixedBind, HoldEvent, Inbox, Request, Services, UiCx, UiModule};
 use overlay::{Act, Look, Overlay};
 
@@ -32,6 +32,18 @@ use overlay::{Act, Look, Overlay};
 pub const COVER_PREFIX: &str = "Luminescent doodle";
 
 const TITLE: &str = "Screen Doodle";
+
+/// The canvas's layer and exclusive zone where it is a layer of the desktop (D83): above windows, below the bars
+/// as its window is. Zone -1 would let you draw over the bars; the user's call.
+pub const LAYER: window::Layer = window::Layer::Top;
+pub const ZONE: i32 = 0;
+
+/// What one screen's canvas asks of the layer-shell host: the mouse and the keys (for the text tool) while you
+/// draw or type, and nothing at all otherwise, so a doodle left on screen never blocks a click.
+pub fn layer_spec(screen: &Screen, taking: bool) -> LayerSpec {
+    let spec = LayerSpec::cover(screen, LAYER, ZONE);
+    if taking { spec.keyboard(Keyboard::OnDemand).input(window::Input::Whole) } else { spec }
+}
 
 enum Cmd {
     Toggle,
@@ -466,6 +478,11 @@ fn show_overlay(ctx: &Context, o: &mut Overlay, look: &Look<'_>, embedded: bool,
     // Clicks must reach the desktop the moment drawing ends, or the canvas blocks them until the last doodle goes
     let through =
         window::click_through(ctx, ("lum-doodle", &o.screen.name), !(look.active || o.text.is_some()));
+    let id = ViewportId::from_hash_of(("lum-doodle", &o.screen.name));
+    let spec = layer_spec(&o.screen, !through);
+    // a layer that leaves the bars their room starts below them: the canvas is drawn from above it
+    let origin = spec.origin(&o.screen);
+    let layered = window::layer(ctx, id, spec);
     let builder = ViewportBuilder::default()
         .with_title(title.clone())
         .with_app_id(APP_ID)
@@ -478,17 +495,19 @@ fn show_overlay(ctx: &Context, o: &mut Overlay, look: &Look<'_>, embedded: bool,
         .with_mouse_passthrough(through)
         .with_position(rect.min)
         .with_inner_size(rect.size());
-    ctx.show_viewport_immediate(
-        ViewportId::from_hash_of(("lum-doodle", &o.screen.name)),
-        builder,
-        |ui, _| {
-            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, ui.ctx().content_rect().size());
-            o.frame(ui, area, look, acts);
-        },
-    );
-    window::shown(ctx, &title, None, false);
-    let r = rect;
-    window::placer(ctx).cover(&title, (r.min.x as i32, r.min.y as i32, r.width() as i32, r.height() as i32));
+    ctx.show_viewport_immediate(id, builder, |ui, _| {
+        let area = if layered {
+            egui::Rect::from_min_size(origin, rect.size())
+        } else {
+            egui::Rect::from_min_size(egui::Pos2::ZERO, ui.ctx().content_rect().size())
+        };
+        o.frame(ui, area, look, acts);
+    });
+    if !layered {
+        window::shown(ctx, &title, None, false);
+        let r = rect;
+        window::placer(ctx).cover(&title, (r.min.x as i32, r.min.y as i32, r.width() as i32, r.height() as i32));
+    }
 }
 
 impl Module for DoodleModule {
@@ -631,5 +650,23 @@ impl UiModule for DoodleModule {
             }
         }
         self.draw(&ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Rect, pos2, vec2};
+
+    #[test]
+    fn the_canvas_as_a_layer_never_blocks_clicks_while_idle() {
+        let mut screen = Screen::new("DP-2", Rect::from_min_size(pos2(1920.0, 0.0), vec2(2560.0, 1440.0)));
+        screen.work.min.y = 36.0;
+        let drawing = layer_spec(&screen, true);
+        assert_eq!((drawing.layer, drawing.zone), (window::Layer::Top, 0));
+        assert_eq!((drawing.keyboard, &drawing.input), (Keyboard::OnDemand, &window::Input::Whole));
+        let idle = layer_spec(&screen, false);
+        assert_eq!((idle.keyboard, &idle.input), (Keyboard::None, &window::Input::Through));
+        assert_eq!(idle.origin(&screen), pos2(0.0, -36.0), "marks keep their place on the screen");
     }
 }

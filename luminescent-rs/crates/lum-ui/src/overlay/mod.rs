@@ -747,11 +747,11 @@ mod tests {
         screen.work.min.y = 40.0;
         let host = layer_spec(&screen, true, false);
         assert_eq!((host.layer, host.zone, host.keyboard), (Layer::Top, 0, Keyboard::Exclusive));
-        assert_eq!((host.input, host.place), (window::Input::Whole, window::Place::Cover));
+        assert_eq!((&host.input, host.place), (&window::Input::Whole, window::Place::Cover));
         assert_eq!(host.origin(&screen), pos2(0.0, -40.0), "drawn from above the bar's room");
         assert_eq!(layer_spec(&screen, false, false).keyboard, Keyboard::None, "the other screens");
         let closing = layer_spec(&screen, true, true);
-        assert_eq!((closing.keyboard, closing.input), (Keyboard::None, window::Input::Whole));
+        assert_eq!((closing.keyboard, &closing.input), (Keyboard::None, &window::Input::Whole));
     }
 
     #[test]

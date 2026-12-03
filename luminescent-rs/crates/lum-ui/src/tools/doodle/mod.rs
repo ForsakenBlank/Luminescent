@@ -506,7 +506,8 @@ fn show_overlay(ctx: &Context, o: &mut Overlay, look: &Look<'_>, embedded: bool,
     if !layered {
         window::shown(ctx, &title, None, false);
         let r = rect;
-        window::placer(ctx).cover(&title, (r.min.x as i32, r.min.y as i32, r.width() as i32, r.height() as i32));
+        window::placer(ctx)
+            .cover(&title, (r.min.x as i32, r.min.y as i32, r.width() as i32, r.height() as i32));
     }
 }
 

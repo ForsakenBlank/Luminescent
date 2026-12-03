@@ -15,9 +15,22 @@ use std::sync::Arc;
 use crate::paint;
 use crate::text::Text;
 use crate::theme::{Role, Tokens, Tone, alpha};
-use crate::window::Screen;
+use crate::window::{Input, Keyboard, Layer, LayerSpec, Screen};
 
 pub const COVER_PREFIX: &str = "Luminescent hotkeys";
+
+/// The cheat sheet's layer and exclusive zone where it is a layer of the desktop (D83): as the overlay's backdrop,
+/// over the windows and leaving the bars their room.
+pub const LAYER: Layer = Layer::Top;
+pub const ZONE: i32 = 0;
+
+/// What the cheat sheet asks of the layer-shell host on a screen: all of it, the mouse everywhere (a click closes
+/// it in toggle mode), and the keys only on the first screen in toggle mode, where Esc closes it. In hold mode it
+/// never takes the keyboard from the app you are in.
+pub fn layer_spec(screen: &Screen, keys: bool) -> LayerSpec {
+    let keyboard = if keys { Keyboard::OnDemand } else { Keyboard::None };
+    LayerSpec::cover(screen, LAYER, ZONE).keyboard(keyboard).input(Input::Whole)
+}
 
 /// One card: the module's name, whether it is on, and its hotkeys as (label, keys as they are written).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,15 +120,20 @@ impl CheatSheet {
                     .with_active(self.toggle_mode && primary)
                     .with_position(screen.rect.min)
                     .with_inner_size(screen.rect.size());
-                ctx.show_viewport_immediate(
-                    ViewportId::from_hash_of(("lum-cheatsheet", &screen.name)),
-                    builder,
-                    |ui, _| {
-                        let rect = ui.max_rect();
-                        let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-                        close |= self.draw(&mut child, primary);
-                    },
-                );
+                let viewport = ViewportId::from_hash_of(("lum-cheatsheet", &screen.name));
+                let layered =
+                    crate::window::layer(ctx, viewport, layer_spec(&screen, self.toggle_mode && primary));
+                ctx.show_viewport_immediate(viewport, builder, |ui, _| {
+                    let rect = ui.max_rect();
+                    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+                    close |= self.draw(&mut child, primary);
+                });
+                if layered {
+                    if focus_now && primary {
+                        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+                    }
+                    continue;
+                }
                 crate::window::shown(ctx, &title, None, self.toggle_mode && primary);
                 if focus_now && primary {
                     crate::window::placer(ctx).focus(&title);
@@ -257,6 +275,15 @@ fn paint_card(ui: &Ui, tokens: &Tokens, rect: Rect, card: LaidCard) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cheat_sheet_as_a_layer_only_takes_the_keys_in_toggle_mode() {
+        let screen = Screen::new("DP-1", Rect::from_min_size(pos2(0.0, 0.0), vec2(2560.0, 1440.0)));
+        let spec = layer_spec(&screen, true);
+        assert_eq!((spec.layer, spec.zone, spec.place), (Layer::Top, 0, crate::window::Place::Cover));
+        assert_eq!((spec.keyboard, spec.input), (Keyboard::OnDemand, Input::Whole));
+        assert_eq!(layer_spec(&screen, false).keyboard, Keyboard::None, "hold mode, and the other screens");
+    }
 
     #[test]
     fn toggle_mode_takes_the_keyboard_and_hold_mode_does_not() {

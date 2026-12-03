@@ -25,6 +25,17 @@ use crate::paint;
 use crate::text::Text;
 use crate::theme::{DANGER, Gradient, GradientKind, Role, Tokens, WARNING, alpha};
 use crate::widgets::IconButton;
+use crate::window::{Keyboard, Layer, LayerSpec, Screen};
+
+/// A card's layer where it is a layer of the desktop (D83): with the bars, under full-screen apps, as a window of
+/// its own sits today.
+pub const LAYER: Layer = Layer::Top;
+
+/// What a card asks of the layer-shell host: a small surface where its window would be, the mouse on all of it
+/// (hover keeps it up, and it has buttons), never the keys.
+pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
+    LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::None).input(crate::window::Input::Whole)
+}
 
 const GAP: f32 = 10.0;
 const MARGIN: f32 = 16.0;
@@ -333,16 +344,18 @@ impl Toasts {
                     .with_active(false)
                     .with_position(at)
                     .with_inner_size(size);
-                ctx.show_viewport_immediate(
-                    ViewportId::from_hash_of(("lum-toast", card.serial)),
-                    builder,
-                    |ui, _| {
-                        let rect = ui.max_rect();
-                        let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-                        drawn = draw_card(&mut child, card, &tokens, look, screen.height(), fade);
-                    },
-                );
-                crate::window::shown(ctx, &title, Some(at), false);
+                let id = ViewportId::from_hash_of(("lum-toast", card.serial));
+                let layered = crate::window::layer_with(ctx, id, || {
+                    crate::window::layer_screen(at).map(|s| layer_spec(&s, Rect::from_min_size(at, size)))
+                });
+                ctx.show_viewport_immediate(id, builder, |ui, _| {
+                    let rect = ui.max_rect();
+                    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+                    drawn = draw_card(&mut child, card, &tokens, look, screen.height(), fade);
+                });
+                if !layered {
+                    crate::window::shown(ctx, &title, Some(at), false);
+                }
             }
             card.height = drawn.height;
             if drawn.hovered {
@@ -535,6 +548,19 @@ fn draw_card(ui: &mut Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_as_a_layer_sits_where_its_window_would() {
+        let screen = Screen::new("DP-1", Rect::from_min_size(pos2(1920.0, 0.0), vec2(2560.0, 1440.0)));
+        let card = Rect::from_min_size(pos2(4100.0, 16.0), vec2(360.0, 64.0));
+        let spec = layer_spec(&screen, card);
+        assert_eq!((spec.layer, spec.zone, spec.keyboard), (Layer::Top, -1, Keyboard::None));
+        assert_eq!(spec.input, crate::window::Input::Whole);
+        assert_eq!(
+            spec.place,
+            crate::window::Place::At(Rect::from_min_size(pos2(2180.0, 16.0), vec2(360.0, 64.0)))
+        );
+    }
 
     #[test]
     fn levels_come_from_the_title() {

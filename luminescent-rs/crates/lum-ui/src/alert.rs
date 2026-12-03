@@ -16,6 +16,7 @@ use crate::fonts::Weight;
 use crate::paint;
 use crate::text::Text;
 use crate::theme::{DANGER, OK, Role, Tokens, Tone};
+use crate::window::{Input, Keyboard, Layer, LayerSpec, Screen};
 
 pub const LEVELS: &[(&str, &str)] = &[
     ("warning", "Warning (amber)"),
@@ -23,6 +24,16 @@ pub const LEVELS: &[(&str, &str)] = &[
     ("info", "Info (theme colour)"),
     ("ok", "Good news (green)"),
 ];
+
+/// A warning's layer where it is a layer of the desktop (D83): above everything, full-screen apps included, as
+/// the warning is meant to be seen.
+pub const LAYER: Layer = Layer::Overlay;
+
+/// What a warning asks of the layer-shell host: its box, the mouse on all of it, and the keys once it is clicked
+/// or opens (Enter, Esc and Space close it, as they do in its window).
+pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
+    LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::OnDemand).input(Input::Whole)
+}
 
 const AMBER: Color32 = Color32::from_rgb(0xF2, 0xB7, 0x05);
 
@@ -111,7 +122,8 @@ impl Alerts {
                 alert.closes_at = Some(now + alert.seconds);
             }
             let id = base_id().with(alert.serial);
-            let height = ctx.data(|d| d.get_temp::<f32>(id.with("height"))).unwrap_or(260.0);
+            let last_height = ctx.data(|d| d.get_temp::<f32>(id.with("height")));
+            let height = last_height.unwrap_or(260.0);
             let at =
                 pos2((screen.center().x - width / 2.0).round(), (screen.center().y - height / 2.0).round());
             let mut done = false;
@@ -141,13 +153,28 @@ impl Alerts {
                     .with_active(true)
                     .with_position(at)
                     .with_inner_size(vec2(width, height));
-                ctx.show_viewport_immediate(ViewportId::from_hash_of(id), builder, |ui, _| {
+                let viewport = ViewportId::from_hash_of(id);
+                let rect = Rect::from_min_size(at, vec2(width, height));
+                let layered = crate::window::layer_with(ctx, viewport, || {
+                    crate::window::layer_screen(rect.center()).map(|s| layer_spec(&s, rect))
+                });
+                ctx.show_viewport_immediate(viewport, builder, |ui, _| {
                     let rect = ui.max_rect();
                     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
                     (done, measured) = draw(&mut child, alert, &tokens, now, screen.height());
                 });
-                crate::window::shown(ctx, &title, Some(at), true);
-                if (measured - height).abs() > 0.5 {
+                if layered {
+                    if last_height.is_none() {
+                        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+                    }
+                    // a layer is resized by asking for a new rect, which the next pass does
+                    if (measured - height).abs() > 0.5 {
+                        ctx.request_repaint();
+                    }
+                } else {
+                    crate::window::shown(ctx, &title, Some(at), true);
+                }
+                if !layered && (measured - height).abs() > 0.5 {
                     ctx.send_viewport_cmd_to(
                         ViewportId::from_hash_of(id),
                         egui::ViewportCommand::InnerSize(vec2(width, measured)),
@@ -246,6 +273,15 @@ fn draw(ui: &mut Ui, alert: &Alert, tokens: &Tokens, now: f64, screen_h: f32) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_warning_as_a_layer_is_above_everything_and_takes_its_keys() {
+        let screen = Screen::new("DP-1", egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(2560.0, 1440.0)));
+        let rect = egui::Rect::from_min_size(pos2(960.0, 590.0), vec2(640.0, 260.0));
+        let spec = layer_spec(&screen, rect);
+        assert_eq!((spec.layer, spec.zone, spec.keyboard), (Layer::Overlay, -1, Keyboard::OnDemand));
+        assert_eq!((spec.place, spec.input), (crate::window::Place::At(rect), Input::Whole));
+    }
 
     #[test]
     fn a_warning_with_the_same_title_replaces_the_old_one() {

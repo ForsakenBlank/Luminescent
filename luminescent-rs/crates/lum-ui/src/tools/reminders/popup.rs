@@ -16,9 +16,19 @@ use crate::text::Text;
 use crate::theme::{Tokens, Tone, alpha};
 use crate::toast::paint_card;
 use crate::widgets::{Button, IconButton, Variant, menu};
+use crate::window::{Input, Keyboard, Layer, LayerSpec, Screen};
 use lum_calc::reminder::{SNOOZE_CHOICES, describe};
 
 pub const WIDTH: f32 = 380.0;
+
+/// The pop-up's layer where it is a layer of the desktop (D83), with the notification cards.
+pub const LAYER: Layer = Layer::Top;
+
+/// What a pop-up asks of the layer-shell host: its card, the mouse on all of it, and never the keyboard (it has
+/// no text box, and it must not take the keys from what you are typing in).
+pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
+    LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::None).input(Input::Whole)
+}
 const RISE: f32 = 16.0;
 
 /// What a click on the pop-up asked for.
@@ -143,16 +153,19 @@ impl Popup {
                 .with_active(false)
                 .with_position(at)
                 .with_inner_size(size);
-            ctx.show_viewport_immediate(
-                ViewportId::from_hash_of(("lum-reminder", self.serial)),
-                builder,
-                |ui, _| {
-                    let area = ui.max_rect();
-                    let mut child = ui.new_child(UiBuilder::new().max_rect(area));
-                    draw(&mut child, self, &mut answer, &mut height);
-                },
-            );
-            crate::window::shown(ctx, &title, Some(at), false);
+            let viewport = ViewportId::from_hash_of(("lum-reminder", self.serial));
+            let rect = Rect::from_min_size(at, size);
+            let layered = crate::window::layer_with(ctx, viewport, || {
+                crate::window::layer_screen(self.screen.center()).map(|s| layer_spec(&s, rect))
+            });
+            ctx.show_viewport_immediate(viewport, builder, |ui, _| {
+                let area = ui.max_rect();
+                let mut child = ui.new_child(UiBuilder::new().max_rect(area));
+                draw(&mut child, self, &mut answer, &mut height);
+            });
+            if !layered {
+                crate::window::shown(ctx, &title, Some(at), false);
+            }
         }
         self.height = height;
         if self.left().is_some_and(|l| l <= 0.0) && answer.is_none() {
@@ -251,4 +264,18 @@ fn content(
     });
     ui.add_space(4.0);
     (ui.min_rect().max.y - card.min.y + 12.0).max(80.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_popup_as_a_layer_never_takes_the_keys() {
+        let screen = Screen::new("DP-1", Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0)));
+        let rect = Rect::from_min_size(pos2(1524.0, 898.0), vec2(WIDTH, 166.0));
+        let spec = layer_spec(&screen, rect);
+        assert_eq!((spec.layer, spec.zone, spec.keyboard), (Layer::Top, -1, Keyboard::None));
+        assert_eq!((spec.place, spec.input), (crate::window::Place::At(rect), Input::Whole));
+    }
 }

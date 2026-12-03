@@ -24,8 +24,14 @@ use smithay_client_toolkit::shell::wlr_layer::{self, Anchor, KeyboardInteractivi
 
 use crate::host::{Globals, State};
 
-/// Every surface of ours has this namespace, for the desktop's layer rules (blur on Hyprland, for one).
+/// Every surface of ours has this namespace, for the desktop's layer rules.
 pub const NAMESPACE: &str = "luminescent-overlay";
+
+/// The namespace of a surface that asks for blur: a namespace is all a layer rule can match, and blurring every
+/// surface would frost the panels and cards too, which their windows never were.
+fn namespace(blur: bool) -> &'static str {
+    if blur { lum_platform::desktop::BLUR_NAMESPACE } else { NAMESPACE }
+}
 
 pub struct Surface {
     /// The EGL surface goes before the wl_surface it draws on (see `Drop`).
@@ -78,7 +84,7 @@ impl Surface {
             qh,
             wl_surface,
             layer_of(spec.layer),
-            Some(NAMESPACE),
+            Some(namespace(spec.blur)),
             output.as_ref(),
         );
         let surface = Surface {
@@ -111,9 +117,9 @@ impl Surface {
         surface
     }
 
-    /// Whether `spec` needs a new surface rather than a change to this one (another screen or layer).
+    /// Whether `spec` needs a new surface rather than a change to this one (another screen, layer or namespace).
     pub fn needs_new(&self, spec: &LayerSpec, output: Option<&WlOutput>) -> bool {
-        self.spec.layer != spec.layer || self.output.as_ref() != output
+        self.spec.layer != spec.layer || self.spec.blur != spec.blur || self.output.as_ref() != output
     }
 
     /// Makes the surface what `spec` asks now. Every change is committed at once, so a new input region holds
@@ -183,9 +189,11 @@ impl Surface {
         }
     }
 
-    /// The surface's size in egui points.
+    /// The surface's size in egui points. Until the compositor has said, a placed surface is the size it asked
+    /// for: cards and warnings measure their height in the width they are given, and 1 point wide wraps every
+    /// word onto a line of its own.
     pub fn points(&self, zoom: f32) -> egui::Vec2 {
-        egui::vec2(self.size[0].max(1) as f32, self.size[1].max(1) as f32) / zoom
+        points(self.configured.then_some(self.size), self.spec.place, zoom)
     }
 
     pub fn is(&self, surface: &ObjectId) -> bool {
@@ -286,6 +294,17 @@ pub fn placement(place: Place, zoom: f32) -> (Anchor, [u32; 2], [i32; 4]) {
     }
 }
 
+/// The size in points for a surface `size` pixels big (None before its first configure).
+pub fn points(size: Option<[u32; 2]>, place: Place, zoom: f32) -> egui::Vec2 {
+    match (size, place) {
+        (None, Place::At(rect)) => rect.size(),
+        (size, _) => {
+            let [w, h] = size.unwrap_or([0, 0]);
+            egui::vec2(w.max(1) as f32, h.max(1) as f32) / zoom
+        }
+    }
+}
+
 /// The input region as rects (x, y, width, height) in surface pixels, grown to whole pixels; None takes the mouse
 /// everywhere, an empty list nowhere.
 pub fn region_rects(input: &Input, zoom: f32) -> Option<Vec<[i32; 4]>> {
@@ -326,6 +345,15 @@ mod tests {
         assert_eq!((size, margin), ([181, 64], [20, 0, 0, 12]));
         let (_, size, margin) = placement(hud, 2.0);
         assert_eq!((size, margin), ([361, 128], [40, 0, 0, 24]), "points times egui's zoom");
+    }
+
+    #[test]
+    fn a_placed_surface_is_its_own_size_until_configured() {
+        let card = Place::At(Rect::from_min_size(pos2(40.0, 16.0), vec2(360.0, 64.0)));
+        assert_eq!(points(None, card, 1.5), vec2(360.0, 64.0));
+        assert_eq!(points(Some([540, 96]), card, 1.5), vec2(360.0, 64.0));
+        assert_eq!(points(Some([720, 120]), card, 1.5), vec2(480.0, 80.0), "what the compositor gave");
+        assert_eq!(points(None, Place::Cover, 1.0), vec2(1.0, 1.0), "a cover surface waits for its size");
     }
 
     #[test]

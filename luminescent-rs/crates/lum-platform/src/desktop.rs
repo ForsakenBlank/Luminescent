@@ -15,6 +15,9 @@ pub mod marker {
     pub use lum_hypr::marker::*;
 }
 
+/// The namespace of the overlay's layers of the desktop that blur what is behind them.
+pub use lum_hypr::lua::BLUR_NAMESPACE;
+
 /// The unseen main window's title. It is a transparent pixel; on Hyprland a rule keeps it small, unfocused and
 /// in a corner.
 pub const ROOT_TITLE: &str = "Luminescent root";
@@ -200,6 +203,17 @@ impl Desktop {
         let _ = addr;
     }
 
+    /// Blurs what is behind the overlay's layers of the desktop that ask for it (Hyprland only: a layer has no title
+    /// for the blur marker, so a layer rule does it). Put back after every config reload; off takes it out.
+    pub fn set_layer_blur(&self, on: bool) {
+        #[cfg(target_os = "linux")]
+        if let Some(session) = &self.hyprland {
+            session.set_layer_blur(on);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = on;
+    }
+
     /// Our binds go quiet; call it on the way out.
     pub fn shutdown(&self) {
         #[cfg(target_os = "linux")]
@@ -219,12 +233,15 @@ mod hyprland {
     use lum_hypr::sync::WindowSync;
     use lum_hypr::{Hypr, fifo};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     pub struct Session {
         pub hypr: Hypr,
         sync: WindowSync,
         placer: Arc<HyprPlacer>,
         covers: Arc<Vec<String>>,
+        /// The layer blur rule is wanted (a reload throws it away with the other runtime rules).
+        layer_blur: Arc<AtomicBool>,
     }
 
     impl Session {
@@ -237,10 +254,27 @@ mod hyprland {
                 tracing::warn!("could not install the Hyprland helpers: {e}");
             }
             let covers: Arc<Vec<String>> = Arc::new(cover_prefixes.iter().map(|p| (*p).to_owned()).collect());
-            install_extras(&hypr, &covers);
+            let layer_blur = Arc::new(AtomicBool::new(false));
+            install_extras(&hypr, &covers, &layer_blur);
             let (sync, _thread) = WindowSync::start(hypr.clone());
             let placer = Arc::new(HyprPlacer::new(sync.clone()));
-            Some(Session { hypr, sync, placer, covers })
+            Some(Session { hypr, sync, placer, covers, layer_blur })
+        }
+
+        /// The socket can be slow to answer, so the rule goes in on a thread of its own, and only on a change.
+        pub fn set_layer_blur(&self, on: bool) {
+            if self.layer_blur.swap(on, Ordering::Relaxed) == on {
+                return;
+            }
+            let hypr = self.hypr.clone();
+            let spawned = std::thread::Builder::new().name("layer-blur".into()).spawn(move || {
+                if let Err(e) = hypr.layer_blur(on) {
+                    tracing::warn!("could not set the blur rule for the overlay's layers: {e}");
+                }
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("could not set the blur rule: {e}");
+            }
         }
 
         pub fn placer(&self) -> Arc<dyn WindowPlacer> {
@@ -258,6 +292,7 @@ mod hyprland {
         ) {
             let (hypr, sync, placer, covers) =
                 (self.hypr.clone(), self.sync.clone(), self.placer.clone(), self.covers.clone());
+            let layer_blur = self.layer_blur.clone();
             let app_id = hypr.names().app_id.clone();
             let to_app = sink.clone();
             let again = hypr.clone();
@@ -269,11 +304,11 @@ mod hyprland {
                     }
                     Event::CloseWindow { .. } => placer.forget_all(),
                     Event::MonitorsChanged => {
-                        install_extras(&again, &covers);
+                        install_extras(&again, &covers, &layer_blur);
                         to_app(DesktopEvent::MonitorsChanged);
                     }
                     Event::ConfigReloaded => {
-                        install_extras(&again, &covers);
+                        install_extras(&again, &covers, &layer_blur);
                         to_app(DesktopEvent::Reloaded);
                     }
                     _ => {}
@@ -294,14 +329,22 @@ mod hyprland {
         pub fn shutdown(&self) {
             self.sync.stop();
             self.hypr.shutdown();
+            if self.layer_blur.load(Ordering::Relaxed) {
+                let _ = self.hypr.layer_blur(false);
+            }
         }
     }
 
     /// The rules the Python app does not have: the hidden main window's, and a cover rule per prefix and
     /// monitor. They go after the bootstrap and again whenever monitors change or the config reloads.
-    fn install_extras(hypr: &Hypr, prefixes: &[String]) {
+    fn install_extras(hypr: &Hypr, prefixes: &[String], layer_blur: &AtomicBool) {
         if let Err(e) = hypr.root_rule(ROOT_TITLE) {
             tracing::warn!("could not set the main window's rule: {e}");
+        }
+        if layer_blur.load(Ordering::Relaxed)
+            && let Err(e) = hypr.layer_blur(true)
+        {
+            tracing::warn!("could not set the blur rule for the overlay's layers: {e}");
         }
         let covers: Vec<Cover> = hypr
             .monitors()

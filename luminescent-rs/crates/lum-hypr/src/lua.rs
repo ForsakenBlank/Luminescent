@@ -283,6 +283,27 @@ pub fn glass_rule(names: &Names, rounding: i32) -> String {
     ))
 }
 
+/// The namespace of our layers of the desktop that blur what is behind them (fix track F3, D83). The others are
+/// `luminescent-overlay`; a layer has no title to carry the blur marker, so blur needs a namespace of its own.
+pub const BLUR_NAMESPACE: &str = "luminescent-overlay-blur";
+
+/// The layer rule that blurs what is behind [`BLUR_NAMESPACE`], as the backdrop's window rule does for its window:
+/// fully see-through pixels are left alone (`ignore_alpha = 0`), so only what is drawn is frosted. `on` false only
+/// takes it out again.
+pub fn layer_blur_rule(names: &Names, on: bool) -> String {
+    let mut code =
+        "LUMI = LUMI or {} if LUMI.layer_blur then pcall(function() LUMI.layer_blur:set_enabled(false) end) \
+                    LUMI.layer_blur = nil end"
+            .to_owned();
+    if on {
+        code += &format!(
+            " LUMI.layer_blur = hl.layer_rule({{ match = {{ namespace = {} }}, blur = true, ignore_alpha = 0 }})",
+            lstr(&format!("^{BLUR_NAMESPACE}$"))
+        );
+    }
+    names.own(code)
+}
+
 /// A window to open full size at the top-left of one monitor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cover {
@@ -371,6 +392,19 @@ mod tests {
         let all = sent.as_array().expect("a list of commands");
         assert_eq!(all.len(), 1, "one command each");
         all[0].as_str().expect("text").strip_prefix("eval ").expect("an eval").to_owned()
+    }
+
+    #[test]
+    fn the_layer_blur_rule_is_ours_and_comes_out_again() {
+        let names = Names::app("/run/user/1000");
+        let on = layer_blur_rule(&names, true);
+        assert!(on.starts_with("LUMRS = LUMRS or {} if LUMRS.layer_blur then"), "{on}");
+        assert!(on.ends_with(
+            "LUMRS.layer_blur = hl.layer_rule({ match = { namespace = \"^luminescent-overlay-blur$\" }, \
+             blur = true, ignore_alpha = 0 })"
+        ));
+        let off = layer_blur_rule(&names, false);
+        assert!(off.contains("set_enabled(false)") && !off.contains("hl.layer_rule"), "{off}");
     }
 
     #[test]

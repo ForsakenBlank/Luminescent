@@ -50,10 +50,11 @@ pub const ZONE: i32 = 0;
 
 /// What one screen's backdrop asks of the layer-shell host. The screen it opens on takes every key while it is
 /// open, as its window does; the others never do (their windows do not activate). Closing, the keys go back at
-/// once while it fades.
-pub fn layer_spec(screen: &Screen, host: bool, closing: bool) -> LayerSpec {
+/// once while it fades. With "Frosted (blurred) background" on, what is behind it is blurred, as its window's
+/// title marker asks.
+pub fn layer_spec(screen: &Screen, host: bool, closing: bool, blur: bool) -> LayerSpec {
     let keyboard = if host && !closing { Keyboard::Exclusive } else { Keyboard::None };
-    LayerSpec::cover(screen, LAYER, ZONE).keyboard(keyboard).input(window::Input::Whole)
+    LayerSpec::cover(screen, LAYER, ZONE).keyboard(keyboard).input(window::Input::Whole).blur(blur)
 }
 
 /// What the overlay takes from the settings. The app makes a new one whenever the settings change.
@@ -439,7 +440,7 @@ impl MainOverlay {
                     .with_position(screen.rect.min)
                     .with_inner_size(screen.rect.size());
                 let id = ViewportId::from_hash_of(("lum-overlay", &screen.name));
-                let spec = layer_spec(&screen, host, self.state == State::Closing);
+                let spec = layer_spec(&screen, host, self.state == State::Closing, config.blur);
                 // a layer that leaves the bars their room starts below them: the screen is drawn from above it
                 let origin = spec.origin(&screen);
                 let layered = window::layer(ctx, id, spec);
@@ -745,12 +746,13 @@ mod tests {
     fn the_backdrop_as_a_layer() {
         let mut screen = Screen::new("DP-1", Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0)));
         screen.work.min.y = 40.0;
-        let host = layer_spec(&screen, true, false);
+        let host = layer_spec(&screen, true, false, false);
         assert_eq!((host.layer, host.zone, host.keyboard), (Layer::Top, 0, Keyboard::Exclusive));
+        assert!(!host.blur && layer_spec(&screen, true, false, true).blur, "blur as the setting says");
         assert_eq!((&host.input, host.place), (&window::Input::Whole, window::Place::Cover));
         assert_eq!(host.origin(&screen), pos2(0.0, -40.0), "drawn from above the bar's room");
-        assert_eq!(layer_spec(&screen, false, false).keyboard, Keyboard::None, "the other screens");
-        let closing = layer_spec(&screen, true, true);
+        assert_eq!(layer_spec(&screen, false, false, false).keyboard, Keyboard::None, "the other screens");
+        let closing = layer_spec(&screen, true, true, false);
         assert_eq!((closing.keyboard, &closing.input), (Keyboard::None, &window::Input::Whole));
     }
 

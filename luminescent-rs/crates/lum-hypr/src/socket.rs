@@ -201,6 +201,11 @@ impl Hypr {
         self.lua(&lua::cover_rules(&self.names, covers))
     }
 
+    /// Puts in or takes out the layer rule that blurs behind our blurred layers.
+    pub fn layer_blur(&self, on: bool) -> Result<(), String> {
+        self.lua(&lua::layer_blur_rule(&self.names, on))
+    }
+
     pub fn root_rule(&self, title: &str) -> Result<(), String> {
         self.lua(&lua::root_rule(&self.names, title))
     }

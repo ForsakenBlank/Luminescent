@@ -111,6 +111,8 @@ pub struct LayerSpec {
     pub keyboard: Keyboard,
     pub input: Input,
     pub place: Place,
+    /// Blur what is behind it, where the desktop can (a Hyprland layer rule matches these by namespace).
+    pub blur: bool,
 }
 
 impl LayerSpec {
@@ -123,6 +125,7 @@ impl LayerSpec {
             keyboard: Keyboard::None,
             input: Input::Through,
             place: Place::Cover,
+            blur: false,
         }
     }
 
@@ -143,6 +146,11 @@ impl LayerSpec {
 
     pub fn input(mut self, input: Input) -> LayerSpec {
         self.input = input;
+        self
+    }
+
+    pub fn blur(mut self, blur: bool) -> LayerSpec {
+        self.blur = blur;
         self
     }
 
@@ -197,16 +205,33 @@ pub fn layers_on(ctx: &Context) -> bool {
 /// The answer stays the same for as long as the viewport keeps showing, so turning the host on takes effect the
 /// next time a window opens: eframe would otherwise keep a window it made for it on screen, frozen.
 pub fn layer(ctx: &Context, id: egui::ViewportId, spec: LayerSpec) -> bool {
+    layer_with(ctx, id, || Some(spec))
+}
+
+/// [`layer`] for a kind whose spec costs something to work out (looking the screens up): `spec` is only called
+/// when the viewport is to be a layer, and None makes it a window for the rest of its life.
+pub fn layer_with(ctx: &Context, id: egui::ViewportId, spec: impl FnOnce() -> Option<LayerSpec>) -> bool {
     let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let on = layers_on(ctx);
-    ctx.data_mut(|d| {
+    let latched = ctx.data_mut(|d| {
         let claims = d.get_temp_mut_or_default::<Claims>(claims_id());
         // a viewport that missed a pass was closed; egui forgets it too
         claims.0.retain(|_, c| c.pass + 1 >= pass);
-        let layered = claims.0.get(&id).map_or(on, |c| c.layered);
-        claims.0.insert(id, Claim { layered, pass, spec: layered.then_some(spec) });
-        layered
-    })
+        claims.0.get(&id).map(|c| c.layered)
+    });
+    let spec = if latched.unwrap_or(on) { spec() } else { None };
+    let layered = spec.is_some();
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Claims>(claims_id()).0.insert(id, Claim { layered, pass, spec });
+    });
+    layered
+}
+
+/// The screen a small layer surface at `at` (desktop coordinates) goes on: the one it is on, or the first.
+pub fn layer_screen(at: egui::Pos2) -> Option<Screen> {
+    let screens = screens();
+    let i = screens.iter().position(|s| s.rect.contains(at)).or((!screens.is_empty()).then_some(0))?;
+    screens.into_iter().nth(i)
 }
 
 /// What the viewport `id` asked for this pass, if it is to be a layer surface (for the host).
@@ -385,6 +410,31 @@ mod tests {
         assert_eq!(pass(true), Some((true, Some(spec.clone()))));
         install_layers(&ctx, false);
         assert_eq!(pass(true), Some((false, None)), "the host went: a window at once");
+    }
+
+    #[test]
+    fn a_spec_is_only_worked_out_for_a_layer() {
+        let ctx = Context::default();
+        let id = egui::ViewportId::from_hash_of("toast");
+        let asked = std::cell::Cell::new(0);
+        let pass = |spec: Option<LayerSpec>| {
+            let mut got = false;
+            crate::headless_pass(&ctx, egui::RawInput::default(), |ui| {
+                got = layer_with(ui.ctx(), id, || {
+                    asked.set(asked.get() + 1);
+                    spec.clone()
+                });
+            });
+            got
+        };
+        assert!(!pass(None));
+        assert_eq!(asked.get(), 0, "no host: nothing looked up");
+        install_layers(&ctx, true);
+        assert!(!pass(Some(LayerSpec::cover(&one_screen(), Layer::Top, -1))), "still the window it was");
+        let other = egui::ViewportId::from_hash_of("card");
+        crate::headless_pass(&ctx, egui::RawInput::default(), |ui| {
+            assert!(!layer_with(ui.ctx(), other, || None), "no screen for it: a window");
+        });
     }
 
     #[test]

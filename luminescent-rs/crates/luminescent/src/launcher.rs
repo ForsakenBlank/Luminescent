@@ -600,6 +600,8 @@ impl App {
             self.settings.get_str("general.notify_style").unwrap_or("luminescent") == "luminescent";
         self.themes.set_keep_shades(self.settings.get_bool("appearance.keep_shades", true));
         self.layer_surfaces = self.settings.get_bool("ui.layer_surfaces", true);
+        // a layer has no title for the blur marker: Hyprland blurs behind it by a layer rule instead
+        self.desktop.set_layer_blur(self.layer_surfaces && self.overlay_config.blur);
         self.settings_ui.mark_stale();
     }
 

@@ -1625,6 +1625,24 @@ in egui and change the `Place::At` rect each frame instead; an alert resizes its
 nothing to a layer). On a headless Sway, `wtype -s 1000` gives the virtual keyboard time to exist, `swaymsg seat seat0 cursor set
 X Y` and `cursor press button1` click, and the Sway IPC socket path must be short (an `XDG_RUNTIME_DIR` like `/tmp/lx`).
 
+**F3.2 done (2026-12-03), what it learned.** Every overlay window is a layer surface where the desktop allows it (D85): the
+backdrop, doodle, dims, HUD, frozen-screen pickers, toasts and cards, alerts, reminder pop-ups, panels and the anchor bar, the
+palette, the cheat sheet, dialog windows and System Settings' Identify numbers; the spikes are deleted. A new kind asks the same
+way: a `LAYER` constant (and `ZONE` for a cover) and a `layer_spec(screen, ...)` next to its code with a unit test, then
+`window::layer(ctx, id, spec)` or `window::layer_with(ctx, id, || ...)` (the closure only runs when it is to be a layer; None
+makes it a window for life) right before `show_viewport_immediate`, `window::layer_screen(at)` for the screen a small surface goes
+on, and when it gets true: no `window::shown`, no placer, and `window::focus_layer(ctx, id)` instead of the placer's `focus`.
+Viewport commands never reach the host (egui hands every immediate viewport's commands to the root pass), so a layer resizes by
+giving a new `Place::At` rect and closes by no longer showing. Keyboard: `Exclusive` for anything short and modal (the palette,
+dialog windows, the toggle-mode cheat sheet, pickers, the open overlay), `OnDemand` plus a focus kick for panels and alerts,
+`None` for the rest; Sway 1.9 gives the keys back to the window when a kicked surface goes back to `on_demand` (Hyprland keeps
+them) and puts the newest surface of a layer at the bottom, so anything that must sit over the overlay goes in `Layer::Overlay`.
+Panels drag in egui and add up the relative pointer's movement (egui's `pointer.motion()`), as Sway measures a held mouse from
+where the surface was at the press. Blur is the namespace `luminescent-overlay-blur` with a runtime `hl.layer_rule` in the LUMRS
+table (the API is modelled on `hl.window_rule`; the user's check confirms it). On a headless Sway the seat has no keyboard until a
+virtual one exists and wtype drops the first keys when it swaps keymaps: use a long-lived virtual pointer and keyboard of your
+own (zwlr_virtual_pointer_v1, zwp_virtual_keyboard_v1 with a keymap from `xkbcomp`) fed from a FIFO, and grim with `-s 1`.
+
 **Prompt.** (the same for F1, F2 and F3)
 
 ```text
@@ -1810,12 +1828,14 @@ CPU while music plays and nothing while silent; the limiter never leaves the vol
 ```text
 We are rewriting Luminescent (a Python + PyQt6 tray app in this repo) as a native Rust app. Read
 rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 12 section), rust-rewrite-plan/PROGRESS.md (the newest handoff
-notes first), rust-rewrite-plan/ARCHITECTURE.md (threads and data flow, the decision log, D72 to D83 above all, and whatever the fix track decided about layer-shell windows),
+notes first), rust-rewrite-plan/ARCHITECTURE.md (threads and data flow, the "Windows on screen" section, the decision log, D72 to
+D85 above all: D83 to D85 are the overlay's layer surfaces),
 rust-rewrite-plan/PLATFORM_MATRIX.md, rust-rewrite-plan/CRATES.md, rust-rewrite-plan/PERFORMANCE.md and luminescent-rs/CLAUDE.md first.
 If PROGRESS.md shows Phase 12 already started, continue from its handoff note.
 
-Before anything else check the branch: PROGRESS.md must say "Phase 11 done" and tick F1, F2 and F3 of the fix track, and `git
-log --oneline -5` must show the fix track's last plan commit near the top. If it says less, fast-forward onto the branch the newest
+Before anything else check the branch: PROGRESS.md must say "Phase 11 done" and tick F1, F2, F3.1 and F3.2 of the fix track
+(F3 as a whole waits only on the user's two-monitor check, which does not block Phase 12), and `git log --oneline -5` must show
+"Plan: fix track F3.2 done, D85 and the Phase 12 prompt" near the top. If it says less, fast-forward onto the branch the newest
 handoff note names (`git merge --ff-only origin/<branch>`) and say so; if the fix track is not finished, do its next item first
 (its prompt is in PHASES.md, "Fix track"). Also look at the origin branches newer than main (`git for-each-ref
 --sort=-committerdate refs/remotes/origin | head`): if one holds finished Phase 12 work that was never merged, build on it instead
@@ -1844,12 +1864,19 @@ What earlier sessions left for you:
   `side_button`). `UiModule::desktop_event` tells modules about Hyprland reloads and monitors coming and going (D82).
 - Settings a module stores quietly go through `Request::SetSetting` (`hearing.calibration` and the like); keep a snapshot in the
   module, as `SystemModule` does with `Saved`.
-- Waiting on the user (leave them on the list, do not ask again unless the user brings them up): the Hello tray, Looks right,
-  Dashboard, Settings, Daily-drivable alpha, two-monitor, automation, sampler, Performance window, Boost / Game mode / Alerts /
-  Startup, and System Settings checks.
+- Every overlay window is a layer surface of the desktop on Wayland when "Draw the overlay as a desktop layer"
+  (`ui.layer_surfaces`) is on, drawn by the host in `lum-layer` (D83 to D85); windows elsewhere. Hearing Guard's and Media's
+  panels are `FloatingPanel`s and dashboard boxes, so they need nothing new. A new kind of pop-up (a calibration window, say) asks
+  for a layer the way the others do: a `LAYER` constant and a `layer_spec` with a unit test next to its code, then
+  `lum_ui::window::layer` or `layer_with` right before `show_viewport_immediate`; when it gets true it skips `window::shown` and
+  the placer, and asks for the keyboard with `window::focus_layer` (viewport commands never reach the host). Short modal things
+  take `Keyboard::Exclusive`, things above the overlay go in `Layer::Overlay` (see the F3.2 note under "Fix track").
+- Waiting on the user (leave them on the list, do not ask again unless the user brings them up): the F1, F2 and F3 checks of the
+  fix track, the Hello tray, Looks right, Dashboard, Settings, Daily-drivable alpha, two-monitor, automation, sampler, Performance
+  window, Boost / Game mode / Alerts / Startup, and System Settings checks.
 
-Gotchas: if the fix track moved the overlay windows to layer-shell surfaces (D83), Hearing Guard's panel and any pop-up follow
-the same host; read F3's handoff note. Before adopting a crate, build it here and run `cargo deny check`: `ddc-hi` needed libudev at build time and pulled in
+Gotchas: a layer surface has no window, so `ViewportCommand`s (`InnerSize`, `Focus`, `StartDrag`, `Close`) do nothing to it; test
+a pop-up with the setting on and off. Before adopting a crate, build it here and run `cargo deny check`: `ddc-hi` needed libudev at build time and pulled in
 unmaintained crates, so it was dropped (D80); a crate can be yanked between sessions and fail `cargo deny check`: `cargo update -p <that
 crate>` and nothing wider; `libpulse-binding` needs `libpulse-dev` (apt) in a cloud container and the library at
 run time, so load it at run time or keep a pactl fallback when it is missing. `Settings::get` takes `section.key` only;

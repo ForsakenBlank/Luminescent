@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System Settings, workspace sets on Hyprland); fix track F1, F2 and F3.1 done, next F3.2, then Phase 12) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 82.25 % with them)
+Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System Settings, workspace sets on Hyprland); fix track F1, F2 and F3 built, F3 waits on the two-monitor check; next Phase 12) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 82.25 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -26,7 +26,7 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 | 9 | Screen tools | 5 % | 57 % | 62 % | 75 % (100 % built, waiting on the two-monitor check) | in progress |
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
-| F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 2 of 3 items (F3 half built) | in progress |
+| F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 3 of 3 items built (F3 waits on the user's check) | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 0 % | not started |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
@@ -119,7 +119,7 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 - [x] F1: smarter shades (OKLCH, keep the hue), Enter saves and closes, GIF speed inside the app
 - [x] F2: overlay rework spike (layer-shell), the doodle click fix, decision D83
 - [x] F3.1: the layer-shell host, its setting, backdrop, doodle, dims and HUD as layer surfaces
-- [ ] F3.2: every other overlay kind, cleanup, the user's two-monitor check (F3 done: no SUPER + drag on overlay windows, doodles never block clicks)
+- [x] F3.2: every other overlay kind, cleanup (F3 is done once the user's two-monitor check is in: no SUPER + drag on overlay windows, doodles never block clicks)
 
 ### Phase 12: Audio + media
 - [ ] 25 %: capture on both systems, DSP with accuracy fixtures
@@ -149,6 +149,54 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-03, fix track F3.2 done: every overlay window is a layer of the desktop (overall unchanged at 81.0 %)
+
+**What is built** (one commit per kind, then the fixes the headless Sway check found): the frozen-screen pickers (colour picker,
+ruler, text grab), toasts and notification cards, alerts, reminder pop-ups, panels and the anchor bar, the palette, the cheat
+sheet, dialog windows and System Settings' Identify numbers ask the host for layer surfaces, each with today's window as the
+fallback (setting off, wgpu, X11, GNOME, Windows, no layer-shell). Blur: with "Frosted (blurred) background" and the layer setting
+on, the backdrop uses the namespace `luminescent-overlay-blur` and lum-hypr adds `hl.layer_rule` for it to the LUMRS table at
+run time (`Hypr::layer_blur`, `Desktop::set_layer_blur`; put back after a reload or a monitor change, removed when either setting
+goes off and at quit; nothing written to `~/.config`). `--spike layer` and `--spike layer-shared` are deleted (their code lives in
+`lum-layer`); SPIKE_RESULTS.md says so. No new settings: everything is under `ui.layer_surfaces`.
+
+**How a kind asks** (D85, and the F3.2 note in PHASES.md, "Fix track"): a `LAYER` constant and `layer_spec` next to its code with a
+unit test; `window::layer` or the new `window::layer_with` (the spec closure only runs when it is to be a layer, so screens are
+only looked up then; None makes it a window for life) right before `show_viewport_immediate`; `window::layer_screen(at)` picks the
+screen of a small surface; when layered, no `window::shown`, no placer, and `window::focus_layer` for the keyboard. Panels drag
+and resize in egui: the `Place::At` rect follows the mouse each pass, the panel keeps the screen it started on, and the saved
+position keeps the same JSON shape.
+
+**Found on the way** (all fixed): (1) `ViewportCommand::Focus` and `Close` never reached the host, F3.1's included: egui hands
+every immediate viewport's commands to the root pass, which eframe answers. The kick now goes through `window::focus_layer`, and
+counts its 150 ms from the surface's first frame (llvmpipe's first frame took longer than the kick). (2) Even then Sway 1.9 takes
+the keys back when a surface goes from `exclusive` to `on_demand` (Hyprland keeps them), so the palette, dialog windows and the
+toggle-mode cheat sheet hold the keyboard `Exclusive` while open, as Wayland launchers do; panels and alerts keep the kick (on Sway
+they get the keys when clicked). (3) Sway 1.9 puts the newest surface of a layer at the bottom: the palette went under an open
+panel. The palette and dialog windows are in the `overlay` layer now (`DialogWindow::above_everything` is gone, every dialog is
+above everything). (4) A held panel ran away: while a button is held Sway reports the mouse from where the surface was at the
+press. The host passes on `zwp_relative_pointer_v1` as egui's `MouseMoved` and the panel adds that up (with the place on the
+surface as the fallback without the protocol). (5) The palette's `fresh` flag was taken by its own pass before the code that
+focuses it ran, so it never asked for focus, as a window either; it is read before the pass now.
+
+**Tested here**: unit tests for every kind's spec, `layer_with`, `focus_layer`, the held panel's movement (`Hold::step`, Sway's
+and the other way of reporting), `held_to`, the blur rule's Lua, the host's placed size before configure. On headless Sway (two
+screens, one at 1.5; a virtual pointer and keyboard of my own, as wtype drops keys): toasts, an alert, the Notes panel, the
+palette, the cheat sheet and the colour picker show and none is in `swaymsg -t get_tree` (only the hidden root window); the Notes
+panel dragged by 280 x 140 points lands exactly there (`notes.json` 380, 240 from 100, 100); the alert's button and the backdrop's
+tabs take clicks; the palette takes typing right after it opens and Esc closes it, likewise the cheat sheet and the picker; with
+the setting off the panels and toasts are windows again. Not tried here: Identify (needs Hyprland's monitor list), blur (needs
+Hyprland), the doodle (unchanged since F3.1's check). `--smoke` and the snapshots are unchanged.
+
+**Idle check**: on headless Sway with the host: 2 painted passes, 4.0 wake-ups a second, 0.08 % CPU, 133 MB (F3.1: 2, 4.2 to 4.5,
+0.17 to 0.21 %, 143 MB), still OVER BUDGET from the same prewarm burst as on main.
+
+**Not tried on a real machine**: everything. The check is under "Waiting on the user" (F3); the blur rule's Lua is modelled on
+`hl.window_rule` and needs that check most.
+
+**Next: Phase 12** (Hearing Guard, Media controls, sounds, speech; the prompt in PHASES.md, Opus 5.5 high). F3 is done once the
+user's two-monitor check is in; it does not block Phase 12.
 
 ### 2026-12-03, fix track F3.1 done: the layer-shell host, the backdrop, doodle, dims and HUD as layers (overall unchanged at 81.0 %)
 
@@ -1519,6 +1567,27 @@ start phase 1.
 
 Manual checks on real desktops that a session asked for and is waiting on.
 
+* **Fix track F3, every overlay window as a layer of the desktop (does not block Phase 12; F3 is done when this is in; it
+  covers the F3.1 check below, so this one is enough; nothing is left on screen and nothing is written to `~/.config`):** build
+  with `cd luminescent-rs && cargo build --release -p luminescent` and run `LUMINESCENT_HOME=/tmp/lumhome
+  ./target/release/luminescent` on Hyprland with both monitors. In a second terminal, while each thing below is open, `hyprctl
+  layers | grep -B1 -A5 luminescent` (it must be listed) and `hyprctl clients | grep -i luminescent` (only the hidden main window,
+  nothing else). Open and try on each screen: the overlay; the doodle; a note panel (Alt+N); a toast (`LUMINESCENT_HOME=/tmp/lumhome
+  ./target/release/luminescent ctl notify Hello "a toast"`); an alert (`... ctl alert Disk "an alert"`); a reminder pop-up (a
+  reminder in a minute); the palette (`... ctl palette`), typing into it straight away without clicking, Esc closes it; the cheat
+  sheet (Ctrl+Alt+/); the colour picker (Ctrl+Alt+C) and the ruler (Ctrl+Alt+R), moving the mouse to the other screen; the
+  Dashboard's edit mode and its anchor bar; System Settings → Displays → Identify (the numbers, clicks go through them) and a change
+  that asks "Keep these display settings?" (it shows above everything, Enter keeps). On each: SUPER + left drag and SUPER + right
+  drag (nothing moves or resizes). Drag the note panel by its header and resize it by an edge (it follows the mouse exactly, on
+  either screen, and is where you left it after a restart); try to drag a toast and an alert (nothing moves). Open a note panel,
+  then the overlay, then the palette: which is on top? (the palette must be; say whether the panel is above or under the dim).
+  Blur: Settings → Overlay & Interface → "Frosted (blurred) background" on, open the overlay (what is behind it blurs, toasts and
+  panels stay sharp); `hyprctl layers` shows the backdrop as `luminescent-overlay-blur`; turn blur off (no blur on the next open).
+  If blur never shows, paste the lines with `blur` from `/tmp/lumhome/data/launcher.log` and from `hyprctl
+  layers`. Turn "Draw the overlay as a desktop layer" off: everything is a window again, as before.
+  Then `LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent ctl quit` and `./target/release/luminescent --idle-check 20`.
+  **Windows 11**: nothing changes; open the overlay, a note, a toast, the palette and the picker once and `--idle-check 20`.
+
 * **Fix track F3.1, the overlay as layers of the desktop (does not block F3.2; F3 is not done without it; nothing is left on
   screen and nothing is written to `~/.config`):** build with `cd luminescent-rs && cargo build --release -p luminescent` and run
   `LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent` on Hyprland with both monitors. Open the overlay with its hotkey, then
@@ -1535,21 +1604,12 @@ Manual checks on real desktops that a session asked for and is waiting on.
   changes; open the overlay, doodle and the HUD once to see they are as before.
 
 * **Fix track F2, the doodle click fix and the layer-shell spike (does not block F3.1; F3 is not done without it; nothing
-  here changes your desktop, the spikes' surfaces go when they end):** build with `cd luminescent-rs && cargo build --release -p
-  luminescent`. **Hyprland, two monitors**: run `export LUMINESCENT_HOME=$(mktemp -d); for s in layer layer-shared; do
-  ./target/release/luminescent --spike $s --secs 90 2>&1 | tee -a ~/layer-spike.txt; done`. In each: keep the mouse still for the
-  idle part it names, then SUPER + left drag and SUPER + right drag on the dim and the note (nothing may move or resize), click
-  outside the toolbar while click-through is on (it must reach the window below), click into the note and type (on both screens
-  in `layer-shared`), drop a file from the file manager on the note (`layer`), and see whether Caelestia's bar is above the dim
-  or under it. While one runs, `hyprctl layers | grep -B2 -A6 luminescent` in a second terminal. Then the variants, watching the
-  bar and the keyboard: `for v in LUM_SPIKE_LAYER=overlay LUM_SPIKE_ZONE=0 LUM_SPIKE_KEYBOARD=exclusive; do env $v
-  ./target/release/luminescent --spike layer --secs 60 2>&1 | tee -a ~/layer-spike.txt; done`. Blur: add a layer rule for the
-  namespace `luminescent-overlay` with blur on in your config's form (for example `layerrule = blur, luminescent-overlay`), run
-  `--spike layer`, check the dim blurs what is behind, and take the rule out again. The quick fix: run `LUMINESCENT_HOME=/tmp/lumhome
+  here changes your desktop):** build with `cd luminescent-rs && cargo build --release -p
+  luminescent`. **Hyprland, two monitors**: the spikes are gone since F3.2, so their part of this check is now the F3 check
+  above (the same questions asked of the app). The quick fix: run `LUMINESCENT_HOME=/tmp/lumhome
   ./target/release/luminescent`, draw a doodle on each screen, leave drawing mode and click on a window below the doodle (it must
   get the click), then `LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent ctl quit` and `./target/release/luminescent
-  --idle-check 20`. Paste `~/layer-spike.txt` and say
-  what you saw. **Windows 11**: only the quick fix; the same doodle check (`cargo build --release -p luminescent`, then
+  --idle-check 20`. Say what you saw. **Windows 11**: only the quick fix; the same doodle check (`cargo build --release -p luminescent`, then
   `$env:LUMINESCENT_HOME="$env:TEMP\lumhome"; .\target\release\luminescent.exe`) and `--idle-check 20`.
 
 * **Fix track F1, theme and dialog fixes (does not block F2):** build with `cd luminescent-rs && cargo build --release -p luminescent`

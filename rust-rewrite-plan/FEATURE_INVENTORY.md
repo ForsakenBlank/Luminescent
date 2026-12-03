@@ -78,7 +78,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Frosted background (Hyprland blur / Windows acrylic) *(Hyprland blur; Windows has no acrylic in Python either, see D38)* | 5 | `ui/overlay.py` |
 | [x] | Text size 85 % to 150 % everywhere | 2, 5 | `core/theme.py` |
 | [x] | Performance mode drops glow, animations, background images | 2, 5 | `core/anim.py` |
-| [ ] | The overlay's windows as layers of the desktop on Wayland with wlr-layer-shell: SUPER + drag can not move them, exact click-through (setting Draw the overlay as a desktop layer) *(fix track F3, new in Rust; F3.1: backdrop, doodle, dims, HUD; F3.2: the rest)* | F3 | `lum-layer`, D83, D84 |
+| [x] | The overlay's windows as layers of the desktop on Wayland with wlr-layer-shell: SUPER + drag can not move them, exact click-through, blur by a runtime layer rule (setting Draw the overlay as a desktop layer) *(fix track F3, new in Rust; F3.1: backdrop, doodle, dims, HUD; F3.2: every other overlay window; the user's two-monitor check is open)* | F3 | `lum-layer`, D83, D84, D85 |
 | [x] | Type on the Dashboard or Themes page to open the palette with what you typed | 5 | `ui/overlay.py` |
 | [x] | Chrome layer: logo, sparkle, title, clock, time, date, status chips, running timers; edit mode to drag, add, freeze, duplicate, resize, move to screen, remove, reset | 5 | `ui/chrome.py` |
 | [ ] | Status chips: running timers, Hearing Guard level, next reminder *(phase 5: the chips are drawn from `ChromeData`; running timers are in since phase 8, the rest come with phases 8 (reminder), 11, 12)* | 5 | `ui/chrome.py` |

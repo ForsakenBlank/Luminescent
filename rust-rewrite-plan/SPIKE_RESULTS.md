@@ -133,6 +133,12 @@ _Not run yet. The remaining checks are folded into the Hello tray verification a
 
 ## Layer-shell overlay (fix track F2), headless Sway, 2026-12-03
 
+**The two spikes below are gone since F3.2 (2026-12-03).** Their code lives on in `crates/lum-layer` (the host:
+surfaces, outputs, pointer, keyboard through xkbcommon, fractional scale, the reader thread and the queue waker),
+and every overlay window of the app is a layer surface where the desktop allows it, so the app itself is the test
+now: the user's check is in PROGRESS.md, "Waiting on the user" (F3). The numbers stay here as the record of the
+decision (D83).
+
 Two spikes, both Linux only, both ending with a `| ... |` row:
 
 * `--spike layer`: a standalone host (smithay-client-toolkit, its own egui context, egui_glow over EGL, no eframe):
@@ -183,34 +189,8 @@ What the spikes found:
 
 ### The user's check (Hyprland, two monitors)
 
-Nothing here changes the desktop: the spikes' surfaces go when they end, and nothing is written to `~/.config`.
-
-```bash
-cd luminescent-rs && cargo build --release -p luminescent
-```
-
-```bash
-export LUMINESCENT_HOME=$(mktemp -d); for s in layer layer-shared; do ./target/release/luminescent --spike $s --secs 90 2>&1 | tee -a ~/layer-spike.txt; done
-```
-
-While each runs: keep the mouse still for the idle part it names, then SUPER + left drag and SUPER + right drag on
-the dim and on the note (nothing may move or resize), click outside the toolbar while click-through is on (it must
-reach the window below), click into the note and type, drop a file from the file manager onto the note (`layer`),
-and look at where Caelestia's bar is: above the dim or under it. In a second terminal, while one runs:
-
-```bash
-hyprctl layers | grep -B2 -A6 luminescent
-```
-
-Then the variants, one at a time, watching the bar and the keyboard:
-
-```bash
-for v in LUM_SPIKE_LAYER=overlay LUM_SPIKE_ZONE=0 LUM_SPIKE_KEYBOARD=exclusive; do env $v ./target/release/luminescent --spike layer --secs 60 2>&1 | tee -a ~/layer-spike.txt; done
-```
-
-For blur, add a layer rule for the namespace `luminescent-overlay` with blur on to your Hyprland config in the
-form it uses (for example `layerrule = blur, luminescent-overlay`; take it out again after), run `--spike layer`
-and check the dim blurs what is behind it. Paste `~/layer-spike.txt` back.
+The spikes this check ran are gone (F3.2); the same check now runs on the app itself, with every overlay window as
+a layer. The commands are in PROGRESS.md, "Waiting on the user" (fix track F3).
 
 Windows 11 is not affected (no SUPER + drag, `WS_EX_TRANSPARENT` applies at once) and keeps its windows; the quick
 fix is the only change there. Check that a doodle does not block clicks once drawing ends (below, in PROGRESS.md).

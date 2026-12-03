@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System Settings, workspace sets on Hyprland); fix track F1 and F2 done, next F3, then Phase 12) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 82.25 % with them)
+Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System Settings, workspace sets on Hyprland); fix track F1, F2 and F3.1 done, next F3.2, then Phase 12) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 82.25 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -26,7 +26,7 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 | 9 | Screen tools | 5 % | 57 % | 62 % | 75 % (100 % built, waiting on the two-monitor check) | in progress |
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
-| F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 2 of 3 items | in progress |
+| F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 2 of 3 items (F3 half built) | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 0 % | not started |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
@@ -118,7 +118,7 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 ### Fix track (asked for 2026-12-02; after Phase 11, before Phase 12)
 - [x] F1: smarter shades (OKLCH, keep the hue), Enter saves and closes, GIF speed inside the app
 - [x] F2: overlay rework spike (layer-shell), the doodle click fix, decision D83
-- [ ] F3.1: the layer-shell host, its setting, backdrop, doodle, dims and HUD as layer surfaces
+- [x] F3.1: the layer-shell host, its setting, backdrop, doodle, dims and HUD as layer surfaces
 - [ ] F3.2: every other overlay kind, cleanup, the user's two-monitor check (F3 done: no SUPER + drag on overlay windows, doodles never block clicks)
 
 ### Phase 12: Audio + media
@@ -149,6 +149,66 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-03, fix track F3.1 done: the layer-shell host, the backdrop, doodle, dims and HUD as layers (overall unchanged at 81.0 %)
+
+**What is built** (one commit per kind): the new crate `lum-layer` (Linux only; empty elsewhere) grown from `spike/layer_shared.rs`
+and the spike's `Keys`; Settings → Overlay & Interface → "Draw the overlay as a desktop layer" (`ui.layer_surfaces` in
+`rust_only.json`, on); the overlay backdrop, the doodle canvas, the dims and the HUD ask for layer surfaces. The spikes are untouched
+and still run (`--spike layer`, `--spike layer-shared`); F3.2 can delete them with the cleanup.
+
+**How it fits together.** A viewport asks with `lum_ui::window::layer(ctx, id, LayerSpec)` just before `show_viewport_immediate`;
+true means the host draws it, and the kind then skips the placer, the cover rule and focus calls. `LayerSpec` is the screen's
+name, `Layer::Top` or `Overlay`, the exclusive zone, `Keyboard::None / OnDemand / Exclusive`, `Input::Through / Whole / Rects`
+and `Place::Cover` or `Place::At(rect)` (screen-local points; the host anchors top-left and moves it with margins, which F3.2's
+panels, cards and toasts need). The answer is latched for a viewport's life, so the setting changes the next time a window opens
+(eframe would leave a window it made frozen on screen); turning the setting off drops the host and forgets every claim at once.
+`lum_ui::window::layer_request` is what the host reads in `claims` and `render`. The shell (`luminescent/src/layers.rs`) makes the
+host when the setting is on, the renderer glow and the display Wayland, and logs once why not otherwise (`lum_layer::choose`);
+`Host::begin_pass` / `end_pass` go round the root pass, and a surface not drawn in a pass is destroyed at its end. A cover surface
+with zone 0 starts below a top bar, so `LayerSpec::origin` says where the screen's corner is and the kinds draw from there (marks
+and the doodle strip keep their places). The host adds what the spikes left out: key repeat (`lum_layer::repeat`, a repaint when the
+next repeat is due, only while a key is held), Ctrl+C / X / V and the Insert / Delete forms as egui's Copy / Cut / Paste (the
+clipboard is read and written on a worker thread), cursor shapes (`wp_cursor_shape_v1`), its own `wl_pointer` with
+`axis_value120` and `axis_discrete` (smithay-client-toolkit's pointer drops value120), screens coming and going, integer and
+fractional scale changes, `ViewportCommand::Close` (the viewport's next pass sees a close, as does a surface the compositor closed)
+and `ViewportCommand::Focus` (an on-demand surface holds the keyboard exclusively for 150 ms). Modifiers go to egui as
+`Event::ModifiersChanged` (0.37's `RawInput` has no modifiers field).
+
+**Decisions made here** (D84 in ARCHITECTURE.md): the backdrop is `top`, zone 0, the host screen `Exclusive` while open and the other
+screens `None` (their windows never activated either), `None` while it fades out; the doodle is `top`, zone 0, `OnDemand` and the
+whole screen while drawing or typing and nothing at all otherwise (the strip only shows while drawing, so "the strip while not
+drawing" never comes up); dims are `top`, zone 0, `None`; **the HUD is on `overlay`**, not `top` as D83 said, because a full-screen
+game covers the top layer. All of these are constants next to each kind's `layer_spec` (`overlay::LAYER` / `ZONE`, `doodle::LAYER`
+/ `ZONE`, `hud::LAYER`). Without Hyprland nothing listed the screens (desktop::monitors() is Hyprland only), so the host hands its
+outputs to `lum_ui::window::screens()` (`set_host_screens`, used only when the system list is empty): Sway, river and KDE now get
+the overlay on every screen.
+
+**Found on the way**: on Sway the app could not start its windows at all: the hidden main window was 1 x 1 and not resizable, and
+winit's smallest Wayland window is 2 x 1, so it asked for a maximum below its minimum and Sway ended the connection. It is 2 x 1 now
+(no setting: a bug fix). wtype's virtual keyboard only exists once wtype runs, so on a headless Sway use `wtype -s 1000 -k Escape`
+(the key otherwise goes before the seat has a keyboard).
+
+**Tested here**: unit tests for every kind's spec (`overlay`, `doodle`, `dim`, `hud`), the latch and the request's pass
+(`window`), and the host's pure parts (`lum-layer`: the fallback choice, key repeat, keysyms, clipboard shortcuts, wheel steps,
+cursor shapes, margins, input region rects). On headless Sway (two screens, one at 1.5): the overlay opens as two layer surfaces and
+none of them is in `swaymsg -t get_tree`, both screens drawn (the 1.5 one sharp), Esc closes it through the exclusive keyboard;
+the doodle blackboard covers both screens and a click on a window below it reaches that window (Sway's seat cursor); the HUD sits
+at its corner over a window. `--smoke` and the snapshots are unchanged (they draw embedded, where no host exists).
+
+**Idle check**: `--idle-check 20` is still OVER BUDGET, the same prewarm burst as on main. Under xvfb (no host, X11):
+2 painted passes, 6.5 to 6.9 wake-ups a second, 0.06 to 0.07 % CPU, 134 MB. On headless Sway with the host made (two
+screens): 2 painted passes, 4.2 to 4.5 wake-ups a second, 0.17 to 0.21 % CPU, 143 MB. The host's reader thread sleeps in
+`poll` and wakes egui only when the compositor sends something; with no overlay shown it owns no surface.
+
+**Not done here, for F3.2**: the other kinds (frozen-screen pickers, notification cards, toasts, alerts, reminder pop-ups, panels
+and the anchor bar, palette, cheat sheet, System Settings' Identify numbers and "Keep these display settings?"), the cleanup
+(the spikes, title markers that only the fallback needs), and blur: "Frosted (blurred) background" puts a marker in a window's
+title for a Hyprland window rule, which a layer surface does not have; it needs a layer rule for the namespace
+`luminescent-overlay` written by lum-hypr's LUMI rules (`layerrule = blur, luminescent-overlay` and `ignorezero`), once the user's
+check says blur works on a layer. Not tried on a real machine: everything. The check is under "Waiting on the user".
+
+**Next: the fix track, checkpoint F3.2** (the rest of the overlay rework; the plan in PHASES.md, "Fix track", Opus 5.5 xhigh), then Phase 12.
 
 ### 2026-12-03, fix track F2 done: the doodle click fix, the layer-shell spike, decision D83 (overall unchanged at 81.0 %)
 
@@ -1458,6 +1518,21 @@ start phase 1.
 ## Waiting on the user
 
 Manual checks on real desktops that a session asked for and is waiting on.
+
+* **Fix track F3.1, the overlay as layers of the desktop (does not block F3.2; F3 is not done without it; nothing is left on
+  screen and nothing is written to `~/.config`):** build with `cd luminescent-rs && cargo build --release -p luminescent` and run
+  `LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent` on Hyprland with both monitors. Open the overlay with its hotkey, then
+  in a second terminal `hyprctl layers | grep -B2 -A6 luminescent` (one `luminescent-overlay` surface per screen) and `hyprctl
+  clients | grep -i luminescent` (no overlay window). On the overlay: SUPER + left drag and SUPER + right drag (nothing moves or
+  resizes), type into a note on the Dashboard and in the search box, Ctrl+C / Ctrl+V in a note, hold a letter key (it repeats), scroll
+  a long list with the wheel, and see whether Caelestia's bar stays visible above the dimmed screen (it should with zone 0; say if
+  you would rather the dim covered it). Doodle: draw on each screen, leave drawing mode, click a window under a doodle (it gets the
+  click), SUPER + drag on the doodle (nothing moves), the text tool (type into it). The HUD (Performance → its hotkey or the palette's
+  "Gaming HUD on / off"): it sits in its corner, a click on it goes through, and it shows over a full-screen game. Edit mode's dim
+  (Dashboard → edit): SUPER + drag does nothing. Turn Settings → Overlay & Interface → "Draw the overlay as a desktop layer" off,
+  close and open the overlay: windows again, as before. Then `LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent ctl quit`
+  and `./target/release/luminescent --idle-check 20`, and once with the overlay opened and closed first. **Windows 11**: nothing
+  changes; open the overlay, doodle and the HUD once to see they are as before.
 
 * **Fix track F2, the doodle click fix and the layer-shell spike (does not block F3.1; F3 is not done without it; nothing
   here changes your desktop, the spikes' surfaces go when they end):** build with `cd luminescent-rs && cargo build --release -p

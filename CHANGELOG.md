@@ -14,6 +14,12 @@
 * **Doodles no longer block your clicks.** After drawing, clicks outside drawing mode could keep landing on the
   doodle canvas on Hyprland until every doodle was deleted. They now go through to what is below the moment drawing
   ends. The dims and the Performance HUD got the same fix when click-through is switched.
+* **SUPER + drag no longer moves the overlay** on Hyprland and other Wayland desktops that allow it (Sway, river,
+  KDE). The overlay, the doodle canvas, the screen dims and the gaming HUD are now drawn as a layer of the desktop
+  instead of as windows, so window binds can not move or shrink them and clicks go exactly where they should. The
+  HUD shows over full-screen games. Turn it off with **Settings → Overlay & Interface → Draw the overlay as a desktop
+  layer**. Notifications, panels and the pickers follow next.
+* On Sway and other desktops without Hyprland the overlay now opens on every screen.
 
 ## 1.9.21
 

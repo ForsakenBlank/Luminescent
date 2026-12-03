@@ -1612,6 +1612,19 @@ using embedded drawing and must not change. On a headless Sway in the container:
 is zero. Done when: on Hyprland SUPER + drag does nothing to any overlay window, doodles never block clicks outside drawing
 mode, idle cost is unchanged, and the user has checked it on their own two-monitor setup.
 
+**F3.1 done (2026-12-03), what it learned.** The host is `lum-layer` (`Host`, installed by `luminescent/src/layers.rs`); a kind
+asks with `lum_ui::window::layer(ctx, id, LayerSpec)` right before `show_viewport_immediate` and, when it gets true, skips
+`window::shown`, the placer's `cover` and `focus`. `LayerSpec::cover(screen, layer, zone)` and `LayerSpec::at(screen, rect, layer)`
+(a rect in desktop coordinates; the host anchors it top-left and moves it with margins, zone -1) cover every kind F3.2 needs; a
+cover surface with zone 0 starts below a top bar, so draw from `spec.origin(screen)`. Each kind keeps its layer and zone as
+constants next to a `layer_spec` function with a unit test (see `overlay::layer_spec`, `doodle::layer_spec`, `dim::layer_spec`,
+`hud::layer_spec`). The HUD went on `overlay` so full-screen games do not cover it (D84). Without Hyprland the host's outputs are
+the screen list. For F3.2: panels move by `ViewportCommand::StartDrag` today (`panel.rs`), which a layer surface can not do: drag
+in egui and change the `Place::At` rect each frame instead; an alert resizes itself with `ViewportCommand::InnerSize`
+(`alert.rs`), which becomes a new rect; blur needs a Hyprland layer rule for `luminescent-overlay` from lum-hypr (window titles mean
+nothing to a layer). On a headless Sway, `wtype -s 1000` gives the virtual keyboard time to exist, `swaymsg seat seat0 cursor set
+X Y` and `cursor press button1` click, and the Sway IPC socket path must be short (an `XDG_RUNTIME_DIR` like `/tmp/lx`).
+
 **Prompt.** (the same for F1, F2 and F3)
 
 ```text
@@ -1668,7 +1681,10 @@ the spec for everything around it.
   setting, backdrop, doodle, dims and HUD) or F3.2 (pickers, notification cards, toasts, alerts, reminder pop-ups, panels, the
   anchor bar, palette, cheat sheet, System Settings' Identify numbers and "Keep these display settings?", then the cleanup). Read
   the user's Hyprland results in PROGRESS.md first if they are there: they decide the backdrop's exclusive zone and layer. If
-  they are not, build with D83's defaults and keep both easy to change.
+  they are not, build with D83's defaults and keep both easy to change. F3.1 built the host (`lum-layer`), the setting
+  (`ui.layer_surfaces`), `lum_ui::window::layer` and `LayerSpec` (D84), and the backdrop, doodle, dims and HUD; F3.2 uses the same
+  call for every other kind (`LayerSpec::at` for the small ones), replaces `ViewportCommand::StartDrag` and `InnerSize` with a
+  new rect for layered viewports, adds a Hyprland layer rule for blur, and deletes the spikes.
 
 Start by writing a short plan (which crates change, the setting each change adds and its label, how it stays off when switched off,
 how it is tested) and go ahead without waiting unless something in it needs my answer. Every behaviour change gets a Settings

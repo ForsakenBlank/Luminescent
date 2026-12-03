@@ -57,6 +57,168 @@ pub fn click_through(ctx: &Context, key: impl std::hash::Hash + std::fmt::Debug,
     through
 }
 
+/// Which layer of the desktop a layer surface goes in (wlr-layer-shell). Bars and docks usually sit in `Top` too;
+/// `Overlay` is above everything, full-screen apps included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Layer {
+    Top,
+    Overlay,
+}
+
+/// When a layer surface gets the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Keyboard {
+    /// Never: dims, the HUD, cards, and anything that is click-through.
+    None,
+    /// When it is clicked, like a window (a note to type into, the doodle's text tool).
+    OnDemand,
+    /// All the keys while it shows (the open overlay, the frozen-screen pickers). Never while click-through:
+    /// Hyprland has been seen to send the pointer to an exclusive-keyboard surface even with an empty input
+    /// region (hyprwm/Hyprland discussion 14136).
+    Exclusive,
+}
+
+/// Where a layer surface takes the mouse.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    /// Nowhere: every click goes to what is below.
+    Through,
+    /// Everywhere on it.
+    Whole,
+    /// Only in these rects, in the surface's own points.
+    Rects(Vec<Rect>),
+}
+
+/// How a layer surface sits on its screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Place {
+    /// The whole screen (less the bars' room when the exclusive zone is 0).
+    Cover,
+    /// This rect, in points from the screen's top-left corner.
+    At(Rect),
+}
+
+/// What a viewport asks of the layer-shell host, when the desktop has one: drawn as a layer surface of the desktop
+/// instead of a window, so window binds (SUPER + drag) can not move it and its input region applies at once
+/// (decision D83). Where there is no host the viewport is a window as before, and this is ignored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerSpec {
+    /// The screen's name (`Screen::name`, the output's name on Wayland).
+    pub screen: String,
+    pub layer: Layer,
+    /// 0 leaves the room bars reserve; -1 covers them too.
+    pub zone: i32,
+    pub keyboard: Keyboard,
+    pub input: Input,
+    pub place: Place,
+}
+
+impl LayerSpec {
+    /// A surface over the whole of `screen`, click-through and without the keyboard until told otherwise.
+    pub fn cover(screen: &Screen, layer: Layer, zone: i32) -> LayerSpec {
+        LayerSpec {
+            screen: screen.name.clone(),
+            layer,
+            zone,
+            keyboard: Keyboard::None,
+            input: Input::Through,
+            place: Place::Cover,
+        }
+    }
+
+    /// A surface at `rect` (desktop coordinates) on `screen`, placed from the screen's corner whatever the bars
+    /// reserve, as a window there would be.
+    pub fn at(screen: &Screen, rect: Rect, layer: Layer) -> LayerSpec {
+        LayerSpec {
+            place: Place::At(rect.translate(-screen.rect.min.to_vec2())),
+            zone: -1,
+            ..LayerSpec::cover(screen, layer, -1)
+        }
+    }
+
+    pub fn keyboard(mut self, keyboard: Keyboard) -> LayerSpec {
+        self.keyboard = keyboard;
+        self
+    }
+
+    pub fn input(mut self, input: Input) -> LayerSpec {
+        self.input = input;
+        self
+    }
+
+    /// Where the screen's top-left corner is in the surface. A cover surface that leaves the bars' room starts
+    /// below a top bar, so a whole-screen drawing goes up by the bar's height and its top part is never seen.
+    pub fn origin(&self, screen: &Screen) -> egui::Pos2 {
+        match self.place {
+            Place::Cover if self.zone == 0 => (screen.rect.min - screen.work.min).to_pos2(),
+            _ => egui::Pos2::ZERO,
+        }
+    }
+}
+
+fn layers_id() -> Id {
+    Id::unique("lum-layer-host")
+}
+
+fn claims_id() -> Id {
+    Id::unique("lum-layer-claims")
+}
+
+/// What one viewport was told: drawn as a layer or not, the last root pass it asked in, and what it asked for.
+#[derive(Debug, Clone)]
+struct Claim {
+    layered: bool,
+    pass: u64,
+    spec: Option<LayerSpec>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Claims(std::collections::HashMap<egui::ViewportId, Claim>);
+
+/// Says whether a layer-shell host is there to draw the viewports that ask (the shell sets it when it makes or
+/// drops the host). Turning it off forgets every claim, so open windows go back to being windows at once.
+pub fn install_layers(ctx: &Context, on: bool) {
+    ctx.data_mut(|d| {
+        d.insert_temp(layers_id(), on);
+        if !on {
+            d.remove::<Claims>(claims_id());
+        }
+    });
+}
+
+pub fn layers_on(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(layers_id())).unwrap_or(false)
+}
+
+/// Asks for the viewport `id` to be drawn as a layer surface this pass; call it just before
+/// `show_viewport_immediate`, every pass it shows. True when the host will draw it, and then window rules, the
+/// placer and mouse passthrough do not apply to it.
+///
+/// The answer stays the same for as long as the viewport keeps showing, so turning the host on takes effect the
+/// next time a window opens: eframe would otherwise keep a window it made for it on screen, frozen.
+pub fn layer(ctx: &Context, id: egui::ViewportId, spec: LayerSpec) -> bool {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let on = layers_on(ctx);
+    ctx.data_mut(|d| {
+        let claims = d.get_temp_mut_or_default::<Claims>(claims_id());
+        // a viewport that missed a pass was closed; egui forgets it too
+        claims.0.retain(|_, c| c.pass + 1 >= pass);
+        let layered = claims.0.get(&id).map_or(on, |c| c.layered);
+        claims.0.insert(id, Claim { layered, pass, spec: layered.then_some(spec) });
+        layered
+    })
+}
+
+/// What the viewport `id` asked for this pass, if it is to be a layer surface (for the host).
+pub fn layer_request(ctx: &Context, id: egui::ViewportId) -> Option<LayerSpec> {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| {
+        let claims = d.get_temp::<Claims>(claims_id())?;
+        let claim = claims.0.get(&id)?;
+        if claim.pass == pass { claim.spec.clone() } else { None }
+    })
+}
+
 /// One screen, in desktop coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
@@ -99,9 +261,24 @@ impl Screen {
     }
 }
 
+/// The screens the layer-shell host sees, for desktops nothing else lists them on (Sway, river, KDE).
+static HOST_SCREENS: std::sync::RwLock<Vec<Screen>> = std::sync::RwLock::new(Vec::new());
+
+/// What the layer-shell host knows of the screens (it sets this as screens come and go, and empties it when it
+/// stops). Hyprland's own list wins where there is one, because it knows what the bars reserve.
+pub fn set_host_screens(list: Vec<Screen>) {
+    if let Ok(mut screens) = HOST_SCREENS.write() {
+        *screens = list;
+    }
+}
+
 /// Every screen, the primary one first. Empty when the system can not say.
 pub fn screens() -> Vec<Screen> {
-    desktop::monitors()
+    let monitors = desktop::monitors();
+    if monitors.is_empty() {
+        return HOST_SCREENS.read().map(|s| s.clone()).unwrap_or_default();
+    }
+    monitors
         .into_iter()
         .map(|m| {
             let rect =
@@ -177,5 +354,60 @@ mod tests {
         assert!(pass(true), "drawing ended: the empty input region needs another commit");
         assert!((0..5).any(|_| !pass(true)), "and then settles");
         assert!(pass(false));
+    }
+
+    fn one_screen() -> Screen {
+        let rect = Rect::from_min_size(pos2(1280.0, 0.0), vec2(1024.0, 768.0));
+        let mut screen = Screen::new("HEADLESS-2", rect);
+        screen.work.min.y += 30.0;
+        screen
+    }
+
+    #[test]
+    fn a_viewport_keeps_its_kind_while_it_shows() {
+        let ctx = Context::default();
+        let id = egui::ViewportId::from_hash_of("canvas");
+        let spec = LayerSpec::cover(&one_screen(), Layer::Top, 0);
+        let pass = |show: bool| {
+            let mut got = None;
+            crate::headless_pass(&ctx, egui::RawInput::default(), |ui| {
+                if show {
+                    got = Some((layer(ui.ctx(), id, spec.clone()), layer_request(ui.ctx(), id)));
+                }
+            });
+            got
+        };
+        assert_eq!(pass(true), Some((false, None)), "no host: a window");
+        install_layers(&ctx, true);
+        assert_eq!(pass(true), Some((false, None)), "a window already open stays a window");
+        pass(false);
+        assert_eq!(pass(true), Some((true, Some(spec.clone()))), "opened again: a layer");
+        assert_eq!(pass(true), Some((true, Some(spec.clone()))));
+        install_layers(&ctx, false);
+        assert_eq!(pass(true), Some((false, None)), "the host went: a window at once");
+    }
+
+    #[test]
+    fn a_request_is_only_for_the_pass_that_made_it() {
+        let ctx = Context::default();
+        install_layers(&ctx, true);
+        let id = egui::ViewportId::from_hash_of("hud");
+        crate::headless_pass(&ctx, egui::RawInput::default(), |ui| {
+            assert!(layer(ui.ctx(), id, LayerSpec::cover(&one_screen(), Layer::Top, -1)));
+        });
+        crate::headless_pass(&ctx, egui::RawInput::default(), |ui| {
+            assert_eq!(layer_request(ui.ctx(), id), None, "not asked again, so not claimed");
+        });
+    }
+
+    #[test]
+    fn surfaces_place_the_screen_where_the_bars_leave_it() {
+        let screen = one_screen();
+        assert_eq!(LayerSpec::cover(&screen, Layer::Top, 0).origin(&screen), pos2(0.0, -30.0));
+        assert_eq!(LayerSpec::cover(&screen, Layer::Top, -1).origin(&screen), pos2(0.0, 0.0));
+        let hud = Rect::from_min_size(pos2(1292.0, 12.0), vec2(200.0, 80.0));
+        let spec = LayerSpec::at(&screen, hud, Layer::Top);
+        assert_eq!(spec.place, Place::At(Rect::from_min_size(pos2(12.0, 12.0), vec2(200.0, 80.0))));
+        assert_eq!((spec.zone, spec.origin(&screen)), (-1, pos2(0.0, 0.0)));
     }
 }

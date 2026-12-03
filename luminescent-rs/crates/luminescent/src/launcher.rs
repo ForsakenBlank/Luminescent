@@ -296,6 +296,8 @@ pub struct App {
     pub mode: String,
     /// The pixels are drawn by the CPU, whose driver memory then shows up in ours.
     pub software_renderer: bool,
+    /// Settings → Overlay & Interface → "Draw the overlay as a desktop layer" (the shell makes the host from it).
+    pub layer_surfaces: bool,
     notifier: AppNotifier,
     /// How the everyday tools reach the app: what they ask for, and a way to wake the UI.
     services: Services,
@@ -425,6 +427,7 @@ impl App {
             quitting: false,
             mode: "no windows".to_owned(),
             software_renderer: false,
+            layer_surfaces: true,
             clock,
             start_guard,
             runtime: None,
@@ -596,6 +599,7 @@ impl App {
         self.notifier.cards_style =
             self.settings.get_str("general.notify_style").unwrap_or("luminescent") == "luminescent";
         self.themes.set_keep_shades(self.settings.get_bool("appearance.keep_shades", true));
+        self.layer_surfaces = self.settings.get_bool("ui.layer_surfaces", true);
         self.settings_ui.mark_stale();
     }
 

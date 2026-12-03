@@ -250,6 +250,10 @@ mod tests {
         let general = schema.section("general").expect("general");
         let at = |key: &str| general.fields.iter().position(|f| f.key == key);
         assert_eq!(at("enter_saves").map(|i| i + 1), at("backup"));
+        let ui = schema.section("ui").expect("ui");
+        let at = |key: &str| ui.fields.iter().position(|f| f.key == key);
+        assert_eq!(at("layer_surfaces").map(|i| i + 1), at("performance_mode"));
+        assert!(Schema::is_rust_only("ui.layer_surfaces"));
     }
 
     #[test]

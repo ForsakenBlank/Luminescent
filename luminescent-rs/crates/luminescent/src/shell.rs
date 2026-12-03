@@ -1,7 +1,7 @@
 //! The app with a display: eframe owns the main thread and the core [`App`] lives inside it.
 //!
 //! eframe needs a main window, but Luminescent has none: every window it shows is a viewport of its own
-//! (overlays, panels, toasts). So the main window is a 1x1 transparent one that is never seen. Nothing paints
+//! (overlays, panels, toasts). So the main window is a 2x1 transparent one that is never seen. Nothing paints
 //! while nothing happens: services post a message and call `request_repaint`, which runs [`eframe::App::logic`]
 //! once, and the usage flush asks for a single wake-up when it is due.
 //!
@@ -22,6 +22,7 @@ use lum_core::APP_NAME;
 use lum_platform::desktop;
 
 use crate::launcher::App;
+use crate::layers::Layers;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Renderer {
@@ -113,7 +114,9 @@ pub fn hidden_root() -> ViewportBuilder {
     ViewportBuilder::default()
         .with_title(desktop::ROOT_TITLE)
         .with_app_id(desktop::APP_ID)
-        .with_inner_size([1.0, 1.0])
+        // winit's smallest Wayland window is 2 x 1; a 1 x 1 one that can not be resized asks for a maximum smaller
+        // than that minimum, which Sway and other wlroots desktops end the connection for
+        .with_inner_size([2.0, 1.0])
         // far outside every screen on X11 and Windows; on Hyprland the rule from install_rules places it
         .with_position([-30_000.0, -30_000.0])
         .with_decorations(false)
@@ -151,7 +154,8 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
                     core.software_renderer = gpu.software;
                     core.waker.set(&cc.egui_ctx);
                     drop(core);
-                    Ok(Box::new(Shell { app }))
+                    let layers = Layers::new(cc, renderer);
+                    Ok(Box::new(Shell { app, layers }))
                 }),
             )
         }));
@@ -180,6 +184,8 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
 
 struct Shell {
     app: Rc<RefCell<App>>,
+    /// The overlay's windows as layers of the desktop, where it can (D83).
+    layers: Layers,
 }
 
 impl eframe::App for Shell {
@@ -202,8 +208,16 @@ impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let mut app = self.app.borrow_mut();
         app.passes.ui.fetch_add(1, Ordering::Relaxed);
+        let ctx = ui.ctx();
+        self.layers.sync(ctx, app.layer_surfaces);
+        self.layers.begin_pass(ctx);
         // every window of ours is drawn from here, so a repaint of any of them runs this
-        app.show_modules(ui.ctx());
+        app.show_modules(ctx);
+        self.layers.end_pass(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.layers.shut_down();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -2546,6 +2546,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "lum-layer"
+version = "2.0.0-dev"
+dependencies = [
+ "eframe",
+ "egui",
+ "egui_glow",
+ "glutin",
+ "libc",
+ "lum-platform",
+ "lum-ui",
+ "raw-window-handle",
+ "smithay-client-toolkit",
+ "tracing",
+ "wayland-backend",
+ "xkbcommon-dl",
+]
+
+[[package]]
 name = "lum-perf"
 version = "2.0.0-dev"
 dependencies = [
@@ -2680,6 +2698,7 @@ dependencies = [
  "lum-calc",
  "lum-core",
  "lum-helper",
+ "lum-layer",
  "lum-perf",
  "lum-platform",
  "lum-theme",

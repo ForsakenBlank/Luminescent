@@ -16,6 +16,23 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "ui",
+      "before": "performance_mode",
+      "field": {
+        "key": "layer_surfaces",
+        "label": "Draw the overlay as a desktop layer",
+        "type": "bool",
+        "default": true,
+        "help": "On Hyprland and other Wayland desktops that allow it, the overlay, doodles, the HUD and notifications are drawn as a layer of the desktop instead of as windows, so SUPER + drag can not move them and clicks go exactly where they should. Turn it off to use normal windows as before. A window that is already open keeps its kind until it closes.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

@@ -19,6 +19,7 @@ lum-screen = { path = "crates/lum-screen" }
 lum-automation = { path = "crates/lum-automation" }
 lum-perf = { path = "crates/lum-perf" }
 lum-helper = { path = "crates/lum-helper" }
+lum-layer = { path = "crates/lum-layer" }
 
 anyhow = "1"
 base64 = "0.22"

@@ -67,7 +67,8 @@ needs Qt's system libraries, see `check.yml`):
 * `unsafe` only where an OS API needs it, each block with a one-line `// SAFETY:` comment.
 * Library crates return `thiserror` errors; the app uses `anyhow` with context. No `unwrap()` outside tests and
   truly impossible cases (and then `expect("why it can not fail")`).
-* Platform code only inside `lum-platform`, `lum-hypr`, `lum-perf` and `lum-audio`, behind `cfg(target_os)`.
+* Platform code only inside `lum-platform`, `lum-hypr`, `lum-perf`, `lum-audio` and `lum-layer`, behind
+  `cfg(target_os)`.
 * Commit messages: short, plain, present tense, saying what changed for the app ("Dashboard: drag boxes between
   screens"), like the existing git history.
 
@@ -109,6 +110,7 @@ crates/lum-vault       Ghost Vault storage and crypto
 crates/lum-atlas       Atlas Sync protocol and host
 crates/lum-perf        system sampling and tweaks
 crates/lum-helper      the allow-list of root writes; luminescent-helper (in crates/luminescent/src/bin) runs it under pkexec
+crates/lum-layer       the overlay's windows as wlr-layer-shell surfaces on Wayland (Linux only, D83)
 crates/lum-audio       Hearing Guard, media sessions, sounds, speech
 crates/lum-ui          egui app: widget kit, overlay, pages, panels
 crates/luminescent     the binary

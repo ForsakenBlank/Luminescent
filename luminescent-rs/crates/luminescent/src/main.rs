@@ -13,6 +13,7 @@
 mod ctl;
 mod idle;
 mod launcher;
+mod layers;
 mod shell;
 mod smoke;
 mod spike;

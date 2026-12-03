@@ -53,7 +53,8 @@ python tools/make_fixtures.py                  # regenerate golden fixtures from
 * `unsafe` only where an OS API needs it, each block with a one-line `// SAFETY:` comment.
 * Library crates return `thiserror` errors; the app uses `anyhow` with context. No `unwrap()` outside tests and
   truly impossible cases (and then `expect("why it can not fail")`).
-* Platform code only inside `lum-platform`, `lum-hypr`, `lum-perf` and `lum-audio`, behind `cfg(target_os)`.
+* Platform code only inside `lum-platform`, `lum-hypr`, `lum-perf`, `lum-audio` and `lum-layer`, behind
+  `cfg(target_os)`.
 * Commit messages: short, plain, present tense, saying what changed for the app ("Dashboard: drag boxes between
   screens"), like the existing git history.
 

@@ -31,8 +31,10 @@ tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
-# The fix track's layer-shell spike (F2). Every one of these is already in the build through eframe and winit.
+# The layer-shell host (F3) and the fix track's spikes (F2). Every one of these is already in the build through
+# eframe and winit.
 [target.'cfg(target_os = "linux")'.dependencies]
+lum-layer.workspace = true
 egui_glow = "0.37"
 glow = "0.17"
 glutin = { version = "0.32", default-features = false, features = ["egl", "wayland"] }

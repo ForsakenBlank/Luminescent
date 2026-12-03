@@ -196,6 +196,9 @@ impl Widget for TextArea<'_> {
             },
             false,
         );
+        if response.has_focus() {
+            crate::dialog::note_multiline_focus(ui.ctx(), response.id);
+        }
         match name {
             Some(name) => response.accessible_name(name),
             None => response,

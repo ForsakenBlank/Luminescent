@@ -202,6 +202,12 @@ impl<'a> TabView<'a> {
         float_of(self.0, "opacity", 1.0)
     }
 
+    /// This picture box's own GIF speed (0 is Paused), if it has one; otherwise Settings → Appearance rules.
+    /// The Python app does not know the key and leaves it alone.
+    pub fn gif_speed(&self) -> Option<f64> {
+        self.0.get("gif_speed").and_then(Value::as_f64)
+    }
+
     pub fn title_bar(&self) -> bool {
         bool_of(self.0, "title_bar", false)
     }

@@ -70,6 +70,30 @@ impl Section {
     }
 }
 
+/// The options only the Rust app has (the Python dump knows nothing of them), folded into the dump at start.
+const RUST_ONLY_JSON: &str = include_str!("rust_only.json");
+
+#[derive(Debug, Deserialize)]
+struct RustOnly {
+    fields: Vec<RustOnlyField>,
+    sections: Vec<RustOnlySection>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RustOnlyField {
+    section: String,
+    /// The key it goes in front of (at the end when that is not there).
+    before: String,
+    field: Field,
+}
+
+#[derive(Debug, Deserialize)]
+struct RustOnlySection {
+    #[serde(flatten)]
+    section: Section,
+    shared: bool,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Schema {
     /// Sections that are the same in every settings profile.
@@ -82,7 +106,39 @@ impl Schema {
     /// The schema for this system, parsed once.
     pub fn get() -> &'static Schema {
         static SCHEMA: OnceLock<Schema> = OnceLock::new();
-        SCHEMA.get_or_init(|| Schema::parse(SCHEMA_JSON).expect("the embedded settings schema is valid"))
+        SCHEMA.get_or_init(|| {
+            let mut schema = Schema::parse(SCHEMA_JSON).expect("the embedded settings schema is valid");
+            schema.add_rust_only();
+            schema
+        })
+    }
+
+    fn add_rust_only(&mut self) {
+        let extra: RustOnly = serde_json::from_str(RUST_ONLY_JSON).expect("the Rust-only options are valid");
+        for RustOnlyField { section, before, field } in extra.fields {
+            if let Some(s) = self.sections.iter_mut().find(|s| s.key == section) {
+                let at = s.fields.iter().position(|f| f.key == before).unwrap_or(s.fields.len());
+                s.fields.insert(at, field);
+            }
+        }
+        for RustOnlySection { section, shared } in extra.sections {
+            if shared {
+                self.shared_sections.push(section.key.clone());
+            }
+            self.sections.push(section);
+        }
+    }
+
+    /// Whether `section.key` (or just `section`) exists only in the Rust app, which the Python fixtures lack.
+    pub fn is_rust_only(dotted: &str) -> bool {
+        let extra: RustOnly = serde_json::from_str(RUST_ONLY_JSON).expect("the Rust-only options are valid");
+        match dotted.split_once('.') {
+            Some((section, key)) => {
+                extra.sections.iter().any(|s| s.section.key == section && s.section.field(key).is_some())
+                    || extra.fields.iter().any(|f| f.section == section && f.field.key == key)
+            }
+            None => extra.sections.iter().any(|s| s.section.key == dotted),
+        }
     }
 
     pub fn parse(json: &str) -> serde_json::Result<Schema> {
@@ -189,6 +245,11 @@ mod tests {
         assert!(!schema.is_shared("notes"));
         assert_eq!(schema.field("ui.overlay_hotkey").map(|f| f.kind), Some(FieldType::Hotkey));
         assert_eq!(schema.field("general.toast_test").map(|f| f.is_stored()), Some(false));
+        assert_eq!(schema.field("appearance.gif_speed").map(|f| f.kind), Some(FieldType::Choice));
+        assert!(schema.is_shared("appearance"));
+        let general = schema.section("general").expect("general");
+        let at = |key: &str| general.fields.iter().position(|f| f.key == key);
+        assert_eq!(at("enter_saves").map(|i| i + 1), at("backup"));
     }
 
     #[test]

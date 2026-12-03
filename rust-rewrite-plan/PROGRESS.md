@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System Settings, workspace sets on Hyprland; next the fix track's F1, then Phase 12) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 82.25 % with them)
+Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System Settings, workspace sets on Hyprland); fix track F1 done, next F2, then F3 and Phase 12) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 82.25 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -26,7 +26,7 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 | 9 | Screen tools | 5 % | 57 % | 62 % | 75 % (100 % built, waiting on the two-monitor check) | in progress |
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
-| F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 0 of 3 items | not started |
+| F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 1 of 3 items | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 0 % | not started |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
@@ -116,7 +116,7 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 - [x] 100 %: System Settings in full, workspace sets with mlua tests
 
 ### Fix track (asked for 2026-12-02; after Phase 11, before Phase 12)
-- [ ] F1: smarter shades (OKLCH, keep the hue), Enter saves and closes, GIF speed inside the app
+- [x] F1: smarter shades (OKLCH, keep the hue), Enter saves and closes, GIF speed inside the app
 - [ ] F2: overlay rework spike (layer-shell), the doodle click fix, decision D83
 - [ ] F3: overlay rework built (no SUPER + drag on overlay windows, doodles never block clicks)
 
@@ -148,6 +148,52 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-03, fix track F1 done: smarter shades, Enter saves and closes, GIF speed (overall unchanged at 81.0 %)
+
+All three parts are built, each behind a Settings toggle that is on by default. 846 tests pass; fmt, clippy -D warnings (Linux and
+`x86_64-pc-windows-gnu`), `--smoke` and `cargo deny check` are clean. Existing snapshots are untouched; four new pictures were added
+(`shades_dark`, `shades_light`, `settings_appearance_dark`, `settings_appearance_light`).
+
+**Smarter shades** (Settings → Appearance → "Keep my colour in the shades"). `lum_theme::tones::lum_roles_keeping` derives the roles
+in OKLCH: the hue is kept, the chroma stays at 85 % of the source's (`KEEP_CHROMA`, never lifted for greys), only the tone moves
+(`shade_at_tone`), and `ensure_contrast` pushes `text_secondary`, `text_muted` and `primary_text` to at least 4.5 : 1 against the
+card. The new `lum_theme::shades` module does the same for the frame, header, card hover, muted text, accent roles and `generate`
+(Quick tools: Main colours, Harmony, Surprise me and so on go through it). The old path is untouched, so the Python parity fixtures
+pass as they were: `ThemeStore::keep_shades` defaults to false in the library and the app sets it from the setting
+(`launcher::settings_changed`). The plan blamed `palette.rs`, but the Main colours tool really uses `tones::lum_roles` (a 0.04 chroma
+cap and heavy easing near black), so both paths are fixed. `crates/lum-ui/tests/shades.rs` has blue, green, red, purple, grey and
+near-black backgrounds in dark and light, with numbers (hue kept, contrast) and two pictures. One honest limit: an on-primary colour
+over a mid-tone accent cannot always reach 4.5 : 1, so the test accepts the best contrast that is possible there.
+
+**Enter saves and closes** (Settings → General → "Enter saves and closes"). One function, `lum_ui::dialog::enter_saves(ctx)`: true
+when Enter was pressed, the setting is on and no multi-line box has the keyboard (`TextArea` notes its focus; Ctrl+Enter still
+saves there). It also uses the key up, because egui keeps key events for the whole frame. Wired into the theme editor (a quick
+tool uses its colours and leaves the editor open), the colour picker dialog (Done), the perf widget editor, the cores dialog, the
+automation variables dialog, the dashboard item dialog and the reminders editor. Esc is unchanged, with one fix: `cancel()` now
+uses the Esc up, because the "Discard changes?" ask used to be dismissed by the same Esc that opened it. With the setting off it
+is today's behaviour exactly (the colour picker's hex box still takes Enter as Done, as it always did).
+
+**GIF speed** (Settings → Appearance → "GIF speed": Pause, 0.25x to 4x). `dashboard/gif.rs` moved to `lum_ui::gif`; `Tokens::gif_speed`
+scales each frame's delay only (the 20 ms `MIN_DELAY` floor stays) and Pause shows the first frame and asks for no repaints. A picture
+box can override it in its own options (stored as `gif_speed` in the box's JSON; unknown fields are kept so the Python app still
+reads `dashboard.json`). **Surprise: background pictures did not animate before** (the overlay and theme backgrounds were still
+images), so a GIF there now plays, at 1280 px and under the same speed. Pause gives the old still look. A byte budget keeps a long GIF
+from filling memory.
+
+**New for later sessions**: the Rust-only settings mechanism. `lum-core/src/settings/rust_only.json` holds fields and sections the
+Python app does not have; `Schema::get()` merges them, `Schema::is_rust_only` tells them apart, and the fixture test strips them
+before comparing with the Python dump, so the fixtures stay as the Python app made them. Use it for every new setting from now on.
+`dialog::enter_saves` is the one place a new dialog asks about Enter.
+
+**Idle check**: `--idle-check 20` is still OVER BUDGET in this container (6.5 wake-ups a second, 2 painted passes, 0.07 % CPU),
+the same prewarm burst measured before F1 (7.1 earlier); nothing F1 added runs when idle. F2 touches the overlay, so start
+measuring after the prewarm there.
+
+**Not tried on a real machine**: everything visual. The check is in "Waiting on the user" (a blue and a near-black background in
+the theme editor, Enter in each edit dialog, a GIF box at 0.5x, 2x and Pause).
+
+**Next: the fix track, item F2** (overlay rework spike, layer-shell; the prompt in PHASES.md, "Fix track", Opus 5.5 xhigh), then F3 and Phase 12.
 
 ### 2026-12-02, Phase 11 at 100 %: System Settings (overall 81.0 %; 82.25 % with the open checks)
 
@@ -1373,6 +1419,17 @@ start phase 1.
 ## Waiting on the user
 
 Manual checks on real desktops that a session asked for and is waiting on.
+
+* **Fix track F1, theme and dialog fixes (does not block F2):** build with `cd luminescent-rs && cargo build --release -p luminescent`
+  and run `LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent`. Shades: Themes → edit a theme → Main colours, set
+  Background to a strong blue (try #1b2a6b), then to a near-black (#0a0a0c) and a light theme with a pale green: the header, frame and
+  card hover should be darker or lighter blues, not grey, and the muted text still readable. Turn "Keep my colour in the shades" off
+  in Settings → Appearance to see the old greys. Enter: in the theme editor, the colour picker (click any colour swatch), a Dashboard
+  item dialog, the Reminders editor and a Performance widget editor, press Enter: it saves and closes; in the theme editor press Esc
+  with a change made: it still asks; in a Notes text box Enter is a new line. Turn off "Enter saves and closes" in Settings → General
+  and check today's behaviour is back. GIFs: put a GIF box on the Dashboard (any GIF), then Settings → Appearance → GIF speed 0.5x,
+  2x and Pause (the first frame shows, and `--idle-check` stays quiet); give one box its own speed in its options. Use a GIF as a
+  theme background picture: it now plays. Windows 11: the same. Say what was wrong.
 
 * **Phase 11, System Settings (does not block the fix track or the next phase; Apply and the options change real settings, each
   says how it goes back):** quit the Python app first. Build with `cd luminescent-rs && cargo build --release -p luminescent` and run

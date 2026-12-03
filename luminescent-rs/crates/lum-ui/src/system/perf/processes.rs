@@ -603,18 +603,21 @@ fn cores_dialog(ui: &mut Ui, rect: Rect, d: &mut CoresDialog, tokens: &Tokens) -
         }
     });
     let mut out = None;
+    let apply = |d: &CoresDialog| {
+        let mut cores: Vec<usize> =
+            d.checks.iter().enumerate().filter(|(_, c)| **c).map(|(i, _)| i).collect();
+        if cores.is_empty() {
+            cores = (0..d.checks.len()).collect();
+        }
+        Some(Act::Cores(d.targets.clone(), cores))
+    };
     body.horizontal(|ui| {
         if ui.add(Button::new("All")).clicked() {
             d.checks.iter_mut().for_each(|c| *c = true);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.add(Button::primary("Apply")).clicked() {
-                let mut cores: Vec<usize> =
-                    d.checks.iter().enumerate().filter(|(_, c)| **c).map(|(i, _)| i).collect();
-                if cores.is_empty() {
-                    cores = (0..d.checks.len()).collect();
-                }
-                out = Some(Some(Act::Cores(d.targets.clone(), cores)));
+                out = Some(apply(d));
             }
             if ui.add(Button::new("Cancel")).clicked() {
                 out = Some(None);
@@ -623,6 +626,8 @@ fn cores_dialog(ui: &mut Ui, rect: Rect, d: &mut CoresDialog, tokens: &Tokens) -
     });
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         out = Some(None);
+    } else if crate::dialog::enter_saves(ui.ctx()) {
+        out = Some(apply(d));
     }
     out
 }

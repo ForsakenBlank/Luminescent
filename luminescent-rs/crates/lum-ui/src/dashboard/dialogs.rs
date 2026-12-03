@@ -901,7 +901,10 @@ impl ItemDialog {
                 self.cancelled = true;
             }
         });
-        if !self.recording && ui.input(|i| i.key_pressed(Key::Enter)) {
+        // Enter saved this editor before the setting existed, so it still does with the setting off
+        if !self.recording
+            && (crate::dialog::enter_saves(ui.ctx()) || ui.input(|i| i.key_pressed(Key::Enter)))
+        {
             saved = true;
         }
         saved

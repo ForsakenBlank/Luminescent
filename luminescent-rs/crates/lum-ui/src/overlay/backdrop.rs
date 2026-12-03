@@ -7,6 +7,7 @@
 
 use egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
+use crate::gif::Gifs;
 use crate::paint;
 use crate::theme::{Role, Tokens};
 use crate::themes::pictures::Pictures;
@@ -14,15 +15,18 @@ use crate::widgets::dim;
 
 /// Big enough for a 4K screen; anything larger is shrunk on its decoding thread.
 const LARGEST_PICTURE: u32 = 3840;
+/// A GIF background is kept at a smaller size: every frame is a whole picture in memory.
+const LARGEST_GIF: u32 = 1280;
 
 #[derive(Debug)]
 pub struct Backdrop {
     pictures: Pictures,
+    gifs: Gifs,
 }
 
 impl Default for Backdrop {
     fn default() -> Backdrop {
-        Backdrop { pictures: Pictures::with_largest(LARGEST_PICTURE) }
+        Backdrop { pictures: Pictures::with_largest(LARGEST_PICTURE), gifs: Gifs::with_largest(LARGEST_GIF) }
     }
 }
 
@@ -42,15 +46,27 @@ impl Backdrop {
     /// Starts decoding the theme's picture ahead of the first open (prewarm), so it is there on the first frame.
     pub fn prepare(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         if !tokens.performance {
-            let _ = self.pictures.get(ctx, &tokens.p.background_image);
+            let path = &tokens.p.background_image;
+            if is_gif(path) {
+                let _ = self.gifs.frame(ctx, path, tokens.gif_speed);
+            }
+            let _ = self.pictures.get(ctx, path);
         }
     }
 
     /// The picture scaled to cover the whole screen and centred, like `KeepAspectRatioByExpanding`.
     fn picture(&mut self, painter: &Painter, rect: Rect, tokens: &Tokens) {
         let path = &tokens.p.background_image;
-        let Some(texture) = self.pictures.get(painter.ctx(), path) else { return };
-        let size = texture.size_vec2();
+        // a GIF plays, and shows the still picture while its frames load
+        let playing =
+            if is_gif(path) { self.gifs.frame(painter.ctx(), path, tokens.gif_speed) } else { None };
+        let (id, size) = match playing {
+            Some(frame) => frame,
+            None => match self.pictures.get(painter.ctx(), path) {
+                Some(texture) => (texture.id(), texture.size_vec2()),
+                None => return,
+            },
+        };
         if size.x <= 0.0 || size.y <= 0.0 {
             return;
         }
@@ -59,12 +75,16 @@ impl Backdrop {
         let at = rect.center() - shown / 2.0;
         let opacity = tokens.p.image_opacity.clamp(0.0, 1.0);
         painter.image(
-            texture.id(),
+            id,
             Rect::from_min_size(at, shown),
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::from_white_alpha((opacity * 255.0).round() as u8),
         );
     }
+}
+
+fn is_gif(path: &str) -> bool {
+    path.to_lowercase().ends_with(".gif")
 }
 
 /// The panel the pages other than the Dashboard sit in: its glow and ring on the backdrop, the background

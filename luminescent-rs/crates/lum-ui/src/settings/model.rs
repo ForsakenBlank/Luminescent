@@ -319,7 +319,7 @@ pub fn normalise(section: &Section, field: &Field, value: &Value) -> Value {
             _ => Value::String("#000000".to_owned()),
         },
         FieldType::Choice => {
-            let listed = field.choices.iter().any(|(v, _)| v == value);
+            let listed = field.choices.iter().any(|(v, _)| same_choice(v, value));
             match field.choices.first() {
                 Some((first, _)) if !listed => first.clone(),
                 _ => value.clone(),
@@ -327,6 +327,14 @@ pub fn normalise(section: &Section, field: &Field, value: &Value) -> Value {
         }
         FieldType::Custom => normalise_list(&section.key, &field.key, value),
         FieldType::Widget | FieldType::Hidden => value.clone(),
+    }
+}
+
+/// Two stored choices are the same: numbers by value, so a hand-written `1` is the listed `1.0`.
+pub fn same_choice(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-9,
+        _ => a == b,
     }
 }
 

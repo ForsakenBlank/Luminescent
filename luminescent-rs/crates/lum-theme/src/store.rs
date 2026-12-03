@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use crate::colour::Rgb;
 use crate::history::{RECENT_KEPT, RECENT_SAVED, Recent};
 use crate::palette::{self, Palette, Role, Section, colours_from_roles, derive_primary_text, preset_colours};
+use crate::shades;
 use crate::theme::{Theme, truthy};
 
 pub const PACK_VERSION: i64 = 1;
@@ -109,6 +110,8 @@ pub struct ThemeStore {
     writer: Writer,
     next_id: Box<dyn FnMut() -> String + Send>,
     events: Vec<ThemeEvent>,
+    /// Shades made for a theme keep its colour (`appearance.keep_shades`); the Python shades otherwise.
+    keep_shades: bool,
 }
 
 impl std::fmt::Debug for ThemeStore {
@@ -147,6 +150,7 @@ impl ThemeStore {
             writer: Writer::new("themes-saver"),
             next_id,
             events: Vec::new(),
+            keep_shades: false,
         };
         store.read(raw_settings);
         store
@@ -674,6 +678,16 @@ impl ThemeStore {
 
     // ── made from one colour ───────────────────────────────────────────────
 
+    /// "Keep my colour in the shades": what [`ThemeStore::from_accent`], [`ThemeStore::from_colours`] and
+    /// [`ThemeStore::set_accent`] make shades with.
+    pub fn set_keep_shades(&mut self, on: bool) {
+        self.keep_shades = on;
+    }
+
+    pub fn keep_shades(&self) -> bool {
+        self.keep_shades
+    }
+
     /// A new theme whose colours all go with `accent` (added, not applied).
     pub fn from_accent(&mut self, accent: Rgb, light: bool, name: &str) -> Theme {
         let name = if name.is_empty() {
@@ -683,7 +697,9 @@ impl ThemeStore {
         };
         let mut t = Theme::new((self.next_id)(), &name, None);
         let mut colours = preset_colours(light);
-        for (k, v) in palette::generate(accent, light) {
+        let made =
+            if self.keep_shades { shades::generate(accent, light) } else { palette::generate(accent, light) };
+        for (k, v) in made {
             colours.insert(k, v);
         }
         t.set("colours", Value::Object(colours.into_iter().map(|(k, v)| (k, json!(v))).collect()));
@@ -694,7 +710,8 @@ impl ThemeStore {
     /// A theme from another app's colours (`primary`, `bg`, `card`, `text`, `muted`, `border`). A theme with the
     /// same name is updated instead of adding another. Returns its id (`None` without an accent).
     pub fn from_colours(&mut self, name: &str, roles: &Map<String, Value>) -> Option<String> {
-        let cols = colours_from_roles(roles);
+        let cols =
+            if self.keep_shades { shades::colours_from_roles(roles) } else { colours_from_roles(roles) };
         if cols.is_empty() {
             return None;
         }
@@ -722,7 +739,11 @@ impl ThemeStore {
             .and_then(Value::as_str)
             .and_then(Rgb::parse)
             .unwrap_or(Rgb::from_u32(0x131317));
-        let roles = palette::accent_roles(accent, bg);
+        let roles = if self.keep_shades {
+            shades::accent_roles(accent, bg)
+        } else {
+            palette::accent_roles(accent, bg)
+        };
         for (role, colour) in roles {
             t.colours_mut().insert(role.key().to_owned(), json!(colour.hex()));
         }

@@ -113,8 +113,20 @@ pub fn tone(c: Rgb) -> f64 {
 /// A colour of this hue and chroma (OKLCH) at tone `t`. Near black and white there is less room for colour,
 /// so the chroma is eased off there instead of the hue drifting.
 pub fn at_tone(hue: f64, chroma: f64, t: f64) -> Rgb {
+    at_tone_eased(hue, chroma, t, 18.0, 10.0)
+}
+
+/// [`at_tone`] for shades that must keep their colour: the chroma is only eased off in the last few tones next
+/// to black and white (the screen's own limits take the rest, and they keep the hue).
+pub fn shade_at_tone(hue: f64, chroma: f64, t: f64) -> Rgb {
+    at_tone_eased(hue, chroma, t, 2.5, 2.5)
+}
+
+/// `dark_edge` and `light_edge` are how many tones from black and white the chroma starts to ease off.
+fn at_tone_eased(hue: f64, chroma: f64, t: f64, dark_edge: f64, light_edge: f64) -> Rgb {
     let t = t.clamp(0.0, 100.0);
-    let room = if t > 0.0 && t < 100.0 { 1.0_f64.min(t / 18.0).min((100.0 - t) / 10.0) } else { 0.0 };
+    let room =
+        if t > 0.0 && t < 100.0 { 1.0_f64.min(t / dark_edge).min((100.0 - t) / light_edge) } else { 0.0 };
     let c = chroma * room.max(0.0);
     let mut l = y_of_tone(t).powf(1.0 / 3.0);
     let mut out = from_oklch(l, c, hue);
@@ -196,6 +208,34 @@ pub const FAMILIES: [Family; 7] = [
 
 /// Below this chroma a colour counts as grey, whatever its hue.
 pub const GREY_CHROMA: f64 = 0.025;
+
+/// The share of its source's chroma a shade keeps when "Keep my colour in the shades" is on (a grey source
+/// stays grey). The screen's own limits can still take some at the very dark and light ends.
+pub const KEEP_CHROMA: f64 = 0.85;
+
+/// The most colour lighter and darker text takes from the background's hue.
+pub const TEXT_CHROMA: f64 = 0.06;
+
+/// The contrast text must have on what it is drawn on.
+pub const READABLE: f64 = 4.5;
+
+/// `c` moved away from `against` (lighter if it already is lighter, darker if not) until the contrast is at
+/// least `min`, keeping its hue and chroma. A colour that already reads is not touched, and one that can not
+/// get there ends up as dark or light as it can be.
+pub fn ensure_contrast(c: Rgb, against: Rgb, min: f64) -> Rgb {
+    if contrast(c, against) >= min {
+        return c;
+    }
+    let (_, chroma, hue) = oklch(c);
+    let away = if tone(c) >= tone(against) { 1.0 } else { -1.0 };
+    let mut t = tone(c);
+    let mut out = c;
+    while contrast(out, against) < min && (0.0..100.0).contains(&t) {
+        t += away;
+        out = shade_at_tone(hue, chroma, t);
+    }
+    out
+}
 
 /// `"greys"` or the key of one of [`FAMILIES`].
 pub fn family(c: Rgb) -> &'static str {
@@ -815,14 +855,25 @@ pub fn caelestia_scheme(main: &Main, keys: Option<&[&str]>) -> Colours {
     }
 }
 
-/// Luminescent's own theme colours from the same main colours, with real steps between the backgrounds.
+/// Luminescent's own theme colours from the same main colours, with real steps between the backgrounds. The
+/// backgrounds only keep a little of the background colour's chroma (0.04 at most), which is how Python made them.
 pub fn lum_roles(main: &Main) -> Colours {
+    lum_roles_with(main, false)
+}
+
+/// [`lum_roles`] with "Keep my colour in the shades": the shades keep the background's hue and
+/// [`KEEP_CHROMA`] of its chroma, and the lighter text and accent text always have [`READABLE`] contrast.
+pub fn lum_roles_keeping(main: &Main) -> Colours {
+    lum_roles_with(main, true)
+}
+
+fn lum_roles_with(main: &Main, keep: bool) -> Colours {
     let acc = main.colour("accent").unwrap_or(DEFAULT_ACCENT);
     let bg = main.colour("background").unwrap_or(DEFAULT_BACKGROUND);
     let light = tone(bg) > 55.0;
     let bt = tone(bg);
     let (_, bc, bh) = oklch(bg);
-    let nc = bc.min(0.04);
+    let nc = if keep { bc * KEEP_CHROMA } else { bc.min(0.04) };
     let text = main.colour("text").unwrap_or_else(|| readable_on(bg, Some(acc)));
     let (_, tc, th) = oklch(text);
     let (_, ac, ah) = oklch(acc);
@@ -834,7 +885,7 @@ pub fn lum_roles(main: &Main) -> Colours {
         ah
     };
     let d = if light { -1.0 } else { 1.0 };
-    let n = |t: f64| at_tone(nh, nc, t);
+    let n = |t: f64| if keep { shade_at_tone(nh, nc, t) } else { at_tone(nh, nc, t) };
     let tt = tone(text);
     let at = tone(acc);
     let mut c = Colours::new();
@@ -857,12 +908,24 @@ pub fn lum_roles(main: &Main) -> Colours {
     put!("bg_header", n(bt + d * 1.8));
     put!("border", n(bt + d * 12.0));
     put!("text_primary", text);
-    put!("text_secondary", at_tone(nh, nc.max(tc.min(0.03)), tt + (bt - tt) * 0.32));
-    put!("text_muted", at_tone(nh, nc, tt + (bt - tt) * 0.55));
+    let secondary = at_tone(nh, nc.max(tc.min(0.03)), tt + (bt - tt) * 0.32);
+    let muted = at_tone(nh, nc, tt + (bt - tt) * 0.55);
+    let mut primary_text = at_tone(ah, ac, if light { 38.0 } else { 78.0 });
+    if keep {
+        // lighter and darker text keeps a little of the colour, and reads on the cards it is drawn on
+        let card = Rgb::parse(&c["bg_card"]).unwrap_or(bg);
+        let text_chroma = nc.min(TEXT_CHROMA);
+        let on_card = |t: f64| ensure_contrast(shade_at_tone(nh, text_chroma, t), card, READABLE);
+        put!("text_secondary", on_card(tone(secondary)));
+        put!("text_muted", on_card(tone(muted)));
+        primary_text = ensure_contrast(primary_text, card, READABLE);
+    } else {
+        put!("text_secondary", secondary);
+        put!("text_muted", muted);
+    }
     put!("primary", acc);
     put!("primary_hover", at_tone(ah, ac, at + if light { -6.0 } else { 7.0 }));
     put!("primary_muted", at_tone(ah, ac.min(0.08), bt + d * 9.0));
-    let primary_text = at_tone(ah, ac, if light { 38.0 } else { 78.0 });
     put!("primary_text", primary_text);
     put!("on_primary", readable_on(acc, Some(acc)));
     let card = c["bg_card"].clone();

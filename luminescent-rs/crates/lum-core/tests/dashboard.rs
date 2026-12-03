@@ -201,3 +201,25 @@ fn snapping_rounds_halves_to_even_like_python() {
     assert_eq!(snap_to(5.5, 0), 6);
     assert_eq!(snap_to(6.5, 1), 6);
 }
+
+#[test]
+fn a_picture_box_keeps_its_own_gif_speed_and_the_python_keys() {
+    let text = r#"{"layout": 3, "active": "main", "boards": [{"id": "main", "name": "Main", "tabs": [
+      {"id": "p", "kind": "picture", "title": "Cat", "path": "/x/cat.gif", "x": 0, "y": 0, "w": 200, "h": 100,
+       "frame": "panel", "fit": "fit", "radius": 12, "opacity": 1.0, "title_bar": false, "collapsed": false,
+       "screen": "", "items": [], "from_a_newer_app": [1, 2]}]}]}"#;
+    let (dir, mut store) = store_with(text);
+    assert_eq!(store.tab("p").unwrap().gif_speed(), None, "no speed of its own until one is set");
+    store.set_geometry("p", &[("gif_speed", json!(0.5))]);
+    assert_eq!(store.tab("p").unwrap().gif_speed(), Some(0.5));
+    store.set_geometry("p", &[("gif_speed", Value::Null)]);
+    assert_eq!(store.tab("p").unwrap().gif_speed(), None, "back to the setting's speed");
+    store.set_geometry("p", &[("gif_speed", json!(0.0))]);
+    store.flush();
+    let saved: Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join("dashboard.json")).unwrap()).unwrap();
+    let tab = &saved["boards"][0]["tabs"][0];
+    assert_eq!(tab["gif_speed"], json!(0.0), "Paused is its own value");
+    assert_eq!(tab["from_a_newer_app"], json!([1, 2]), "keys it does not know stay");
+    assert_eq!(tab["path"], "/x/cat.gif");
+}

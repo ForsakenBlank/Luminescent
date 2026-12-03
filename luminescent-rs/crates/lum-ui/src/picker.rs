@@ -342,6 +342,10 @@ impl ColourDialog {
             if let Some(i) = mode_change {
                 self.set_mode(i == 1);
             }
+            // always asked, so the key is used up even when the hex box already took it as Done
+            if crate::dialog::enter_saves(ctx) && !cancel {
+                done = true;
+            }
             if done {
                 self.finish(true);
             } else if cancel || response.closed || response.escape {

@@ -1148,6 +1148,8 @@ impl Editor {
         });
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             out = Some(None);
+        } else if crate::dialog::enter_saves(ui.ctx()) {
+            out = Some(Some(Act::Save(self.index, self.result())));
         }
         let _ = blocker;
         out

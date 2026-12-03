@@ -41,6 +41,14 @@ impl VarsPanel {
         *self = VarsPanel { fresh: false, ..VarsPanel::new(vars) };
     }
 
+    fn entered(&self) -> Map<String, Value> {
+        self.rows
+            .iter()
+            .filter(|(k, _)| !k.trim().is_empty())
+            .map(|(k, v)| (k.trim().to_owned(), Value::String(v.clone())))
+            .collect()
+    }
+
     pub fn show(&mut self, ctx: &Context) -> VarsDone {
         self.fresh = false;
         let tokens = Tokens::of(ctx);
@@ -65,19 +73,16 @@ impl VarsPanel {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(Button::primary("Save")).clicked() {
-                        let vars = self
-                            .rows
-                            .iter()
-                            .filter(|(k, _)| !k.trim().is_empty())
-                            .map(|(k, v)| (k.trim().to_owned(), Value::String(v.clone())))
-                            .collect();
-                        done = VarsDone::Saved(vars);
+                        done = VarsDone::Saved(self.entered());
                     }
                     if ui.add(Button::ghost("Cancel")).clicked() {
                         done = VarsDone::Cancelled;
                     }
                 });
             });
+            if matches!(done, VarsDone::Open) && crate::dialog::enter_saves(ui.ctx()) {
+                done = VarsDone::Saved(self.entered());
+            }
         });
         if matches!(done, VarsDone::Open) && modal.should_close() {
             done = VarsDone::Cancelled;

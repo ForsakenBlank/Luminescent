@@ -476,6 +476,21 @@ impl DashboardUi {
                 }
             }
         });
+        if tab.picture_path().to_lowercase().ends_with(".gif") {
+            ui.menu_button("GIF speed", |ui| {
+                let mut same = tab.gif_speed().is_none();
+                if menu::check_item(ui, "Like the setting (Settings → Appearance)", &mut same).clicked() {
+                    set(acts, "gif_speed", serde_json::Value::Null);
+                }
+                menu::separator(ui);
+                for (v, text) in crate::gif::SPEEDS {
+                    let mut on = tab.gif_speed().is_some_and(|own| (own - v).abs() < 0.001);
+                    if menu::check_item(ui, text, &mut on).clicked() {
+                        set(acts, "gif_speed", json!(v));
+                    }
+                }
+            });
+        }
         let mut bar = tab.title_bar();
         if menu::check_item(ui, "Title bar", &mut bar).clicked() {
             set(acts, "title_bar", json!(bar));

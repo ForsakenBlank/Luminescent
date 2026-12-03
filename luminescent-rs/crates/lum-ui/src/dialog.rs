@@ -6,8 +6,8 @@
 
 use egui::text::{CCursor, CCursorRange};
 use egui::{
-    Align, Context, Frame, Id, Key, Layout, Modal, Rect, ScrollArea, Shape, Stroke, StrokeKind, Ui,
-    UiBuilder, vec2,
+    Align, Context, Event, Frame, Id, Key, Layout, Modal, Modifiers, Rect, ScrollArea, Shape, Stroke,
+    StrokeKind, Ui, UiBuilder, vec2,
 };
 
 use crate::anim::{self, Ease, Kind};
@@ -52,6 +52,44 @@ pub enum Outcome {
     Accepted(String),
     /// Cancel, ✕ or Esc.
     Cancelled,
+}
+
+fn multiline_id() -> Id {
+    Id::unique("lum-multiline-focus")
+}
+
+/// A multi-line text box has the keyboard (the widget kit's `TextArea` says so each frame it does), so Enter
+/// belongs to it.
+pub fn note_multiline_focus(ctx: &Context, id: Id) {
+    ctx.data_mut(|d| d.insert_temp(multiline_id(), id));
+}
+
+fn multiline_focused(ctx: &Context) -> bool {
+    let noted = ctx.data(|d| d.get_temp::<Id>(multiline_id()));
+    noted.is_some() && ctx.memory(|m| m.focused()) == noted
+}
+
+/// "Enter saves and closes" (`general.enter_saves`) for an edit window: true on the frame Enter was pressed and
+/// the window should save and close. In a multi-line text box Enter is a new line and Ctrl+Enter saves. Call
+/// it after the window has drawn its widgets, and not while a dialog of its own is open on top or a key is
+/// being recorded. The key press is used up, so the next dialog does not see it too, and one that is held
+/// down (it opened the window) does not count.
+pub fn enter_saves(ctx: &Context) -> bool {
+    if !Tokens::of(ctx).enter_saves {
+        return false;
+    }
+    let multiline = multiline_focused(ctx);
+    ctx.input_mut(|i| {
+        let fresh = i
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Key { key: Key::Enter, pressed: true, repeat: false, .. }));
+        if !fresh {
+            return false;
+        }
+        let with_command = i.consume_key(Modifiers::COMMAND, Key::Enter);
+        with_command || (!multiline && i.consume_key(Modifiers::NONE, Key::Enter))
+    })
 }
 
 /// Lays out a rounded dialog: the frame, the header and a body with the usual margins. `width` is the width of
@@ -382,6 +420,93 @@ mod tests {
         };
         assert_eq!(run(vec![key(Key::Enter)]), Outcome::Accepted("OK".to_owned()));
         assert_eq!(run(vec![key(Key::Escape)]), Outcome::Cancelled);
+    }
+}
+
+#[cfg(test)]
+mod enter_tests {
+    use super::*;
+    use crate::widgets::input::TextArea;
+
+    fn key(key: Key, modifiers: Modifiers, repeat: bool) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat, modifiers }
+    }
+
+    /// A tap: down and up in the same frame, so the next tap is a fresh press.
+    fn tap(k: Key, modifiers: Modifiers) -> Vec<egui::Event> {
+        let up = egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers };
+        vec![key(k, modifiers, false), up]
+    }
+
+    fn pass(ctx: &Context, events: Vec<egui::Event>, mut draw: impl FnMut(&mut Ui)) -> bool {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        let mut saved = false;
+        let _ = crate::headless_pass(ctx, input, |ui| {
+            draw(ui);
+            saved = enter_saves(ui.ctx());
+        });
+        saved
+    }
+
+    fn ready(on: bool) -> Context {
+        let ctx = Context::default();
+        let mut tokens = Tokens::dark();
+        tokens.enter_saves = on;
+        crate::setup(&ctx, tokens);
+        ctx
+    }
+
+    #[test]
+    fn enter_saves_once_and_a_held_key_does_not() {
+        let ctx = ready(true);
+        assert!(!pass(&ctx, tap(Key::Space, Modifiers::NONE), |_| {}));
+        // held down from before the window opened: the first frame sees a press, the next ones repeats
+        assert!(pass(&ctx, vec![key(Key::Enter, Modifiers::NONE, false)], |_| {}));
+        assert!(!pass(&ctx, vec![key(Key::Enter, Modifiers::NONE, true)], |_| {}));
+        assert!(!pass(&ctx, vec![key(Key::Enter, Modifiers::NONE, true)], |_| {}));
+    }
+
+    #[test]
+    fn the_key_is_used_up_for_whoever_looks_next() {
+        let ctx = ready(true);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))),
+            events: tap(Key::Enter, Modifiers::NONE),
+            ..Default::default()
+        };
+        let mut seen = (false, true);
+        let _ = crate::headless_pass(&ctx, input, |ui| {
+            seen.0 = enter_saves(ui.ctx());
+            seen.1 = ui.input(|i| i.key_pressed(Key::Enter));
+        });
+        assert_eq!(seen, (true, false));
+    }
+
+    #[test]
+    fn switched_off_enter_is_left_alone() {
+        let ctx = ready(false);
+        assert!(!pass(&ctx, tap(Key::Enter, Modifiers::NONE), |_| {}));
+        assert!(!pass(&ctx, tap(Key::Enter, Modifiers::COMMAND), |_| {}));
+    }
+
+    #[test]
+    fn in_a_big_text_box_enter_is_a_new_line_and_ctrl_enter_saves() {
+        let ctx = ready(true);
+        let mut text = String::new();
+        let mut id = None;
+        pass(&ctx, Vec::new(), |ui| id = Some(ui.add(TextArea::new(&mut text)).id));
+        ctx.memory_mut(|m| m.request_focus(id.expect("the box was drawn")));
+        let draw = |ui: &mut Ui, text: &mut String| {
+            ui.add(TextArea::new(text));
+        };
+        // a pass for the focus to take hold and be noted by the box
+        pass(&ctx, Vec::new(), |ui| draw(ui, &mut text));
+        assert!(!pass(&ctx, tap(Key::Enter, Modifiers::NONE), |ui| draw(ui, &mut text)));
+        assert!(pass(&ctx, tap(Key::Enter, Modifiers::COMMAND), |ui| draw(ui, &mut text)));
     }
 }
 

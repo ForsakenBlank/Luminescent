@@ -132,6 +132,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [ ] | Colour picker dialog: SV square, hue strip, old / new, hex / rgb / hsl / names, eyedropper (the screen pick comes with phase 9), readability, recent and theme colours | 4, 9 | `core/colourpick.py` |
 | [x] | Gradients for any colour: stops, Linear / Radial / Sweep, angle, presets, Ideas, ◐ shortcut | 4 | `core/colourpick.py` |
 | [x] | Quick tools: Main colours, Harmony, From a picture, Surprise me, Adjust all, Follow the accent, Add variance, Light ⇄ dark, with before / after | 4 | `ui/colour_tools.py`, `core/tones.py` |
+| [x] | Shades keep the colour: headers, frames, card hover and muted text keep the hue and most of the chroma, text stays at 4.5 : 1 (setting Keep my colour in the shades; the old path stays for the fixtures) *(fix track F1, new in Rust)* | F1 | `core/tones.py`, `core/palette.py` |
 | [x] | Undo / redo of any theme change; Recently changed with put-back | 4 | `ui/colour_tools.py` |
 | [x] | Import / export `.lumtheme`; From a colour… | 4 | `core/themes.py` |
 | [x] | Next / previous theme hotkeys (round the folder); a key per theme; Back to the theme before | 4 | `core/themes.py` |
@@ -156,6 +157,8 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Module pages have buttons for its actions, or Turn it on | 7 | `settings_ui.py` |
 | [x] | Show on start, tray menu editor, notifications settings and "Show a notification" test | 7 | `settings_ui.py` |
 | [x] | Reset page, Undo changes, Save & Apply; sections built lazily | 7 | `settings_ui.py` |
+| [x] | Enter saves and closes in the theme editor, the colour picker and every edit dialog; Ctrl+Enter in a multi-line box; Esc unchanged (setting Enter saves and closes) *(fix track F1, new in Rust)* | F1 | `lum-ui/src/dialog.rs` |
+| [x] | GIF speed for every GIF the app plays (0.25x to 4x, Pause), a per-box override, backgrounds now play (setting GIF speed) *(fix track F1, new in Rust)* | F1 | `lum-ui/src/gif.rs` |
 
 ## Clipboard / Snippets (phase 8)
 

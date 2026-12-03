@@ -595,6 +595,7 @@ impl App {
         self.notifier.shown = self.settings.get_bool("general.tray_messages", true);
         self.notifier.cards_style =
             self.settings.get_str("general.notify_style").unwrap_or("luminescent") == "luminescent";
+        self.themes.set_keep_shades(self.settings.get_bool("appearance.keep_shades", true));
         self.settings_ui.mark_stale();
     }
 

@@ -102,6 +102,11 @@ impl Demo {
     }
 
     /// One frame of the page on a plain background, with the editor and the colour dialog over it.
+    /// A setting the demo's tokens are made from (read when the look is installed, so before the first frame).
+    pub fn set_setting(&mut self, dotted: &str, value: serde_json::Value) {
+        self.settings.set(dotted, value);
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         let tokens = self.ready(ui.ctx());

@@ -48,9 +48,17 @@ fn defaults_match_python_on_each_system() {
 #[test]
 fn embedded_schema_is_this_systems_dump() {
     let os = if cfg!(windows) { "windows" } else { "linux" };
-    let embedded = Value::Object(Schema::get().defaults(&DefaultPlaces::placeholders()));
-    assert_eq!(text(&embedded), text(&lum_fixtures::read_json("settings_defaults.json")[os]));
-    assert_eq!(Schema::get().sections.len(), schema_for(os).sections.len());
+    let mut embedded = Schema::get().defaults(&DefaultPlaces::placeholders());
+    // the options the Rust app added on top of the Python ones are not in its fixtures
+    embedded.retain(|section, _| !Schema::is_rust_only(section));
+    for (section, values) in &mut embedded {
+        if let Value::Object(values) = values {
+            values.retain(|key, _| !Schema::is_rust_only(&format!("{section}.{key}")));
+        }
+    }
+    assert_eq!(text(&Value::Object(embedded)), text(&lum_fixtures::read_json("settings_defaults.json")[os]));
+    let own = Schema::get().sections.iter().filter(|s| Schema::is_rust_only(&s.key)).count();
+    assert_eq!(Schema::get().sections.len() - own, schema_for(os).sections.len());
 }
 
 #[test]

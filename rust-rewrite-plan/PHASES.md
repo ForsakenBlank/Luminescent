@@ -1502,6 +1502,12 @@ project's rule), on by default here because the user asked for them.
   frame's delay (keep a 20 ms floor). Windows: same. GIFs played by other programs (wallpapers, Caelestia's lock
   screen) are Phase 14.
 
+**Done (2026-12-03), what it learned.** New settings that the Python app does not have go in
+`lum-core/src/settings/rust_only.json` (merged by `Schema::get()`, stripped by the fixture test). `lum_ui::dialog::enter_saves`
+is the one place a dialog asks about Enter. Background pictures did not animate before; a GIF there now plays under the GIF speed
+setting (`Backdrop` is shared by all screens, which matters for F2 and F3). egui keeps a key press for the whole frame, so a handler
+that uses Enter or Esc must consume it.
+
 ### F2: Overlay rework, research spike (1 session, Opus 5.5 xhigh)
 
 What goes wrong today (both on Hyprland):

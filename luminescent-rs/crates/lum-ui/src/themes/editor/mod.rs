@@ -115,6 +115,8 @@ pub struct ThemeEditor {
     checked_wallpaper: bool,
     left: f32,
     right: f32,
+    /// "Keep my colour in the shades", read from the store every frame.
+    keep_shades: bool,
     /// Closed by Save or by giving up.
     pub finished: bool,
 }
@@ -163,6 +165,7 @@ impl ThemeEditor {
             checked_wallpaper: false,
             left: 210.0,
             right: 380.0,
+            keep_shades: false,
             finished: false,
         };
         let first = editor.snapshot();
@@ -381,7 +384,7 @@ impl ThemeEditor {
         let before = lum_theme::tones::Colours::from_iter(
             Role::ALL.iter().map(|role| (role.key().to_owned(), self.t.role_value(*role).solid().hex())),
         );
-        let mut dialog = BulkDialog::new(tool, before, self.t.palette(), picture);
+        let mut dialog = BulkDialog::new(tool, before, self.t.palette(), picture, self.keep_shades);
         dialog.open(near);
         self.tool = Some(dialog);
     }
@@ -409,6 +412,8 @@ impl ThemeEditor {
                 true,
             );
             self.ask = Some((Ask::Discard, dialog));
+            // the Esc that asked would close the question the moment it opens, in this same frame
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             ctx.request_repaint();
         } else {
             self.panel.close();
@@ -430,13 +435,17 @@ impl ThemeEditor {
         env: &Env<'_>,
     ) -> EditorOut {
         let mut out = EditorOut::default();
+        self.keep_shades = store.keep_shades();
         let mut panel = self.panel.clone();
         panel.set_title(&format!("Theme settings · {}", self.fields.name), "");
         let response = panel.show(ctx, |ui| self.body(ui, store, picker, env, &mut out));
         let was_open = self.panel.is_open();
         self.panel = panel;
-        if response.escape && self.ask.is_none() && !picker.is_open() && self.tool.is_none() {
+        let free = self.ask.is_none() && !picker.is_open() && self.tool.is_none();
+        if response.escape && free {
             self.cancel(ctx);
+        } else if free && was_open && !self.recording && crate::dialog::enter_saves(ctx) {
+            self.save(store);
         }
         if response.closed && was_open && self.ask.is_none() {
             // the ✕ was pressed: ask first when there is something to lose

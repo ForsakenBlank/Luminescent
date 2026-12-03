@@ -98,6 +98,8 @@ pub struct BulkDialog {
     before: Colours,
     after: Colours,
     palette: EnginePalette,
+    /// Shades made keep their colour ("Keep my colour in the shades").
+    keep_shades: bool,
     groups: Vec<(&'static str, &'static str, Vec<&'static str>)>,
     ticks: Vec<bool>,
     light: bool,
@@ -129,7 +131,13 @@ impl std::fmt::Debug for BulkDialog {
 impl BulkDialog {
     /// `before` has the theme's colours; `palette` is the theme's own look for the pictures (corner radius and
     /// the like).
-    pub fn new(tool: Tool, before: Colours, palette: EnginePalette, picture: Option<PathBuf>) -> BulkDialog {
+    pub fn new(
+        tool: Tool,
+        before: Colours,
+        palette: EnginePalette,
+        picture: Option<PathBuf>,
+        keep_shades: bool,
+    ) -> BulkDialog {
         let groups: Vec<_> = GROUPS
             .iter()
             .map(|(id, title, roles)| {
@@ -162,6 +170,7 @@ impl BulkDialog {
             after: before.clone(),
             before,
             palette,
+            keep_shades,
             ticks: vec![true; groups.len()],
             groups,
             light,
@@ -236,20 +245,22 @@ impl BulkDialog {
         self.stale = true;
     }
 
-    fn scheme(main: &Main) -> Colours {
-        tones::lum_roles(main)
+    fn scheme(&self, main: &Main) -> Colours {
+        if self.keep_shades { tones::lum_roles_keeping(main) } else { tones::lum_roles(main) }
     }
 
     fn compute(&self) -> Colours {
         let before = &self.before;
         match self.tool {
-            Tool::Main => Self::scheme(&self.main),
+            Tool::Main => self.scheme(&self.main),
             Tool::Harmony => {
                 let accent = Rgb::parse(&self.main.accent).unwrap_or(Rgb::from_u32(0x7B6CF6));
-                Self::scheme(&tones::harmony(accent, self.harmony, self.light, None, None))
+                self.scheme(&tones::harmony(accent, self.harmony, self.light, None, None))
             }
-            Tool::Surprise => Self::scheme(&tones::surprise(self.light, &mut Rng::new(self.seed))),
-            Tool::Picture => self.picture_main.as_ref().map_or_else(|| before.clone(), Self::scheme),
+            Tool::Surprise => self.scheme(&tones::surprise(self.light, &mut Rng::new(self.seed))),
+            Tool::Picture => {
+                self.picture_main.as_ref().map_or_else(|| before.clone(), |main| self.scheme(main))
+            }
             Tool::Adjust => tones::adjust(before, self.adjust),
             Tool::Follow => {
                 let mut families: Vec<&str> = self.families.iter().copied().collect();
@@ -264,7 +275,7 @@ impl BulkDialog {
     /// Colours in the same group that came out the same get steps between them, using the steps a scheme made
     /// from the current main colours would have.
     fn variance(&self) -> Colours {
-        let fresh = Self::scheme(&self.main);
+        let fresh = self.scheme(&self.main);
         let mut out = self.before.clone();
         let step = self.step;
         for (_, _, keys) in &self.groups {
@@ -359,12 +370,23 @@ impl BulkDialog {
         let mut panel = self.panel.clone();
         let response = panel.show(ctx, |ui| self.body(ui, picker, near));
         self.panel = panel;
+        if !picker.is_open() && crate::dialog::enter_saves(ctx) {
+            self.use_these();
+        }
         if std::mem::take(&mut self.close) || response.escape && !picker.is_open() {
             self.panel.close();
         }
         if !self.panel.is_open() {
             self.finished = true;
         }
+    }
+
+    fn use_these(&mut self) {
+        if !self.changes.is_empty() {
+            let label = format!("{} ({} colours)", self.tool.name(), self.changes.len());
+            self.applied = Some((self.changes.clone(), label));
+        }
+        self.close = true;
     }
 
     fn body(&mut self, ui: &mut Ui, picker: &mut ColourDialog, near: Rect) {
@@ -386,11 +408,7 @@ impl BulkDialog {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if ui.add(Button::primary("Use these colours")).clicked() {
-                    if !self.changes.is_empty() {
-                        let label = format!("{} ({} colours)", self.tool.name(), self.changes.len());
-                        self.applied = Some((self.changes.clone(), label));
-                    }
-                    self.close = true;
+                    self.use_these();
                 }
                 if ui.add(Button::ghost("Cancel")).clicked() {
                     self.close = true;

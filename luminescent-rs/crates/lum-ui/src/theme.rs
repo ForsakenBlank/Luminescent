@@ -201,6 +201,10 @@ pub struct Tokens {
     pub hover: bool,
     /// Settings → Overlay & Interface → Performance mode: no glow, no background image, no animation.
     pub performance: bool,
+    /// Settings → General → Enter saves and closes: Enter in an edit window saves it and closes it.
+    pub enter_saves: bool,
+    /// Settings → Appearance → GIF speed for every GIF the app plays: 0 is Paused, else 0.25 to 4.
+    pub gif_speed: f64,
     /// The looks a theme gives single modules, notifications (`toasts`) and warnings (`alerts`), as whole palettes.
     pub sections: Vec<(String, Palette)>,
 }
@@ -226,14 +230,24 @@ fn tokens_id() -> egui::Id {
 impl Tokens {
     pub fn new(p: Palette, text_scale: f32) -> Tokens {
         let text_scale = if text_scale.is_finite() { text_scale.clamp(0.8, 1.6) } else { 1.0 };
-        Tokens { p, text_scale, hover: true, performance: false, sections: Vec::new() }
+        Tokens {
+            p,
+            text_scale,
+            hover: true,
+            performance: false,
+            enter_saves: true,
+            gif_speed: 1.0,
+            sections: Vec::new(),
+        }
     }
 
-    /// The palette with the Text size, Hover effects and Performance mode settings applied.
+    /// The palette with the Text size, Hover effects, Performance mode, Enter saves and closes and GIF speed settings applied.
     pub fn with_settings(p: Palette, settings: &lum_core::settings::Settings) -> Tokens {
         let mut tokens = Tokens::new(p, settings.get_f64("ui.text_scale").unwrap_or(1.0) as f32);
         tokens.hover = settings.get_bool("animations.hover", true);
         tokens.performance = settings.get_bool("ui.performance_mode", false);
+        tokens.enter_saves = settings.get_bool("general.enter_saves", true);
+        tokens.gif_speed = crate::gif::clean_speed(settings.get_f64("appearance.gif_speed").unwrap_or(1.0));
         tokens
     }
 

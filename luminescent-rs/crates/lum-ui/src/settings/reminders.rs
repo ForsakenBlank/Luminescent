@@ -44,6 +44,8 @@ const SOUNDS: [(&str, &str); 4] =
 #[derive(Debug, Default)]
 pub struct RemindersEditor {
     pub current: Option<String>,
+    /// Enter was pressed in the editor: the page saves, as Save & Apply does.
+    pub save: bool,
 }
 
 fn id_of(rem: &Value) -> String {
@@ -161,6 +163,10 @@ impl SettingsUi {
         }
         if items != before {
             self.set_value(&section.key, &field.key, Value::Array(items));
+        }
+        if self.recording.is_none() && crate::dialog::enter_saves(ui.ctx()) {
+            self.reminders.save = true;
+            ui.ctx().request_repaint();
         }
         if let Some(rem) = preview {
             self.out.preview_reminder = Some(rem);

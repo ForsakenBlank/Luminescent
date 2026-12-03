@@ -1,0 +1,68 @@
+{
+  "fields": [
+    {
+      "section": "general",
+      "before": "backup",
+      "field": {
+        "key": "enter_saves",
+        "label": "Enter saves and closes",
+        "type": "bool",
+        "default": true,
+        "help": "In an edit window (a theme, a colour, a dashboard item, a reminder, a rule), Enter saves and closes it instead of closing and then asking. Esc still asks when something is unsaved. In a big text box Enter is a new line and Ctrl+Enter saves. Off keeps Enter as it was.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    }
+  ],
+  "sections": [
+    {
+      "key": "appearance",
+      "title": "Appearance",
+      "icon": "✦",
+      "description": "How colours and pictures behave inside Luminescent.",
+      "fields": [
+        {
+          "key": "keep_shades",
+          "label": "Keep my colour in the shades",
+          "type": "bool",
+          "default": true,
+          "help": "When the theme editor makes a whole theme from a few main colours, the lighter and darker shades (headers, frames, hovers, muted text) keep your colour's hue and most of its colourfulness, so a blue background gives dark blue headers, not grey ones. Text stays easy to read. Off gives the older, greyer shades.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "gif_speed",
+          "label": "GIF speed",
+          "type": "choice",
+          "default": 1.0,
+          "help": "How fast GIFs play inside Luminescent: picture boxes on the dashboard and background pictures. A picture box can have its own speed in its options. Paused shows the first picture and nothing moves. GIFs played by other programs, like your wallpaper, are not changed.",
+          "choices": [
+            [0.0, "Paused"],
+            [0.25, "0.25x (very slow)"],
+            [0.5, "0.5x (slow)"],
+            [0.75, "0.75x"],
+            [1.0, "1x (as made)"],
+            [1.5, "1.5x"],
+            [2.0, "2x (fast)"],
+            [3.0, "3x"],
+            [4.0, "4x (very fast)"]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        }
+      ],
+      "shared": true
+    }
+  ]
+}

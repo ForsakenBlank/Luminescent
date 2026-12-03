@@ -283,6 +283,7 @@ impl SettingsUi {
             ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
         right.spacing_mut().item_spacing.x = 10.0;
         save |= right.add(Button::primary("Save & Apply")).clicked();
+        save |= std::mem::take(&mut self.reminders.save);
         let undo_response = right.add(Button::new("Undo changes").variant(Variant::Outline));
         undo |= undo_response.clicked();
         let mut left =

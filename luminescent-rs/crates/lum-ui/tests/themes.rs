@@ -43,12 +43,14 @@ mod picker {
     use egui_kittest::{Harness, SnapshotOptions};
     use lum_theme::{Gradient, GradientKind, Rgb};
     use lum_ui::Tokens;
-    use lum_ui::picker::{ColourDialog, Picked};
+    use lum_ui::picker::{ColourDialog, Picked, PickerEvent, PickerKind};
 
     struct State {
         dialog: ColourDialog,
         ready: bool,
         light: bool,
+        enter_saves: bool,
+        events: Vec<PickerEvent>,
     }
 
     fn harness(dir: &tempfile::TempDir, light: bool, start: Picked) -> Harness<'static, State> {
@@ -71,9 +73,13 @@ mod picker {
                     tokens.install(ui.ctx());
                     state.ready = true;
                 }
-                let _ = state.dialog.show(ui.ctx());
+                let mut tokens = (*Tokens::of(ui.ctx())).clone();
+                tokens.enter_saves = state.enter_saves;
+                tokens.install(ui.ctx());
+                let events = state.dialog.show(ui.ctx());
+                state.events.extend(events);
             },
-            State { dialog, ready: false, light },
+            State { dialog, ready: false, light, enter_saves: true, events: Vec::new() },
         )
     }
 
@@ -96,6 +102,28 @@ mod picker {
             let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(300);
             harness.snapshot_options("picker_gradient_dark", &options);
         }
+    }
+
+    #[test]
+    fn enter_is_done_and_the_setting_off_leaves_it_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = harness(&dir, false, Picked::Colour(Rgb::from_u32(0x7B6CF6)));
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        let done =
+            |h: &Harness<'_, State>| h.state().events.iter().any(|e| matches!(e.kind, PickerKind::Done(_)));
+        assert!(done(&harness), "Enter pressed Done");
+        assert!(!harness.state().dialog.is_open());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut off = self::harness(&dir, false, Picked::Colour(Rgb::from_u32(0x7B6CF6)));
+        off.state_mut().enter_saves = false;
+        off.run();
+        off.key_press(egui::Key::Enter);
+        off.run();
+        assert!(!done(&off), "nothing happens with the setting off");
+        assert!(off.state().dialog.is_open());
     }
 
     #[test]
@@ -262,5 +290,61 @@ mod behaviour {
         harness.run();
         assert!(harness.query_by_label("Discard").is_none());
         assert!(harness.query_by_label("Save").is_none());
+    }
+
+    fn press_enter(harness: &mut Harness<'_, Demo>) {
+        harness.key_press(Key::Enter);
+        harness.run();
+    }
+
+    #[test]
+    fn enter_saves_and_closes_the_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = editing(&dir);
+        let before = background(&harness);
+        flip_the_colours(&mut harness);
+        press_enter(&mut harness);
+        assert!(harness.query_by_label("Save").is_none(), "the editor closed");
+        assert!(harness.query_by_label("Discard").is_none(), "and did not ask");
+        assert_ne!(before, background(&harness), "the flipped colours were saved");
+    }
+
+    #[test]
+    fn enter_does_nothing_when_the_setting_is_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut demo = Demo::new(dir.path(), Look::Dark);
+        demo.set_setting("general.enter_saves", serde_json::json!(false));
+        demo.edit_active();
+        let mut harness = Harness::builder()
+            .with_size([1360.0, 900.0])
+            .with_pixels_per_point(1.0)
+            .build_ui_state(|ui, demo: &mut Demo| demo.ui(ui), demo);
+        flip_the_colours(&mut harness);
+        press_enter(&mut harness);
+        assert!(harness.query_by_label("Save").is_some(), "the editor is still open");
+    }
+
+    #[test]
+    fn escape_still_asks_when_something_is_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = editing(&dir);
+        flip_the_colours(&mut harness);
+        harness.key_press(Key::Escape);
+        harness.run();
+        assert!(harness.query_by_label("Discard").is_some());
+    }
+
+    #[test]
+    fn enter_in_a_quick_tool_uses_its_colours_and_leaves_the_editor_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = editing(&dir);
+        harness.run();
+        harness.get_by_label("Colours").click();
+        harness.run();
+        harness.get_by_label_contains("Light ⇄ dark").click();
+        harness.run();
+        press_enter(&mut harness);
+        assert!(harness.query_by_label("Use these colours").is_none(), "the tool closed");
+        assert!(harness.query_by_label("Save").is_some(), "the editor did not save in the same breath");
     }
 }

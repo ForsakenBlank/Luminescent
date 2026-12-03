@@ -9,6 +9,7 @@ pub mod dashboard;
 pub mod dialog;
 pub mod fonts;
 pub mod gallery;
+pub mod gif;
 pub mod module;
 pub mod overlay;
 pub mod paint;

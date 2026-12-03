@@ -5,6 +5,7 @@ pub mod gradient;
 pub mod history;
 pub mod palette;
 pub mod picker;
+pub mod shades;
 pub mod store;
 pub mod theme;
 pub mod tones;

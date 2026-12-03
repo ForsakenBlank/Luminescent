@@ -311,7 +311,11 @@ impl SettingsUi {
             FieldType::Color => self.colour_control(ui, field, &full, &current),
             FieldType::Choice => {
                 let labels: Vec<String> = field.choices.iter().map(|(_, l)| l.clone()).collect();
-                let mut index = field.choices.iter().position(|(v, _)| *v == current).unwrap_or(0);
+                let mut index = field
+                    .choices
+                    .iter()
+                    .position(|(v, _)| super::model::same_choice(v, &current))
+                    .unwrap_or(0);
                 let id = super::base_id().with(("choice", &full));
                 // wide enough for the longest choice, as the Qt combo box is
                 let tokens = Tokens::of(ui.ctx());

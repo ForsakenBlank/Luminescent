@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (Rust rewrite)
+
+* **Shades keep your colour.** Changing Background (or any main colour) in the theme editor used to turn the headers,
+  frames, card hover and muted text a dull grey. They are now darker or lighter shades of the same colour, and the
+  text stays easy to read. Turn it off with **Settings → Appearance → Keep my colour in the shades**.
+* **Enter saves and closes** in the theme editor, the colour picker and every edit dialog. In a big text box Enter
+  is a new line and Ctrl+Enter saves. Esc still asks first when something is unsaved. Turn it off with
+  **Settings → General → Enter saves and closes**.
+* **GIF speed** for every GIF the app plays itself, from 0.25x to 4x, or Pause (**Settings → Appearance → GIF speed**).
+  A picture box can have its own speed in its options. GIFs behind the overlay and behind themes now play too; Pause
+  keeps them still.
+
 ## 1.9.21
 
 Workspaces only (System Settings → Workspaces).

@@ -131,6 +131,51 @@ fn every_field_of_both_schema_dumps_gets_a_widget() {
 }
 
 #[test]
+fn the_options_only_the_rust_app_has_are_on_the_page_and_found_by_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    settle(&mut h);
+    h.state_mut().ui.open_section("appearance");
+    settle(&mut h);
+    let drawn: Vec<(String, Control)> = h.state().ui.drawn().to_vec();
+    let kind = |key: &str| drawn.iter().find(|(k, _)| k == key).map(|(_, c)| *c);
+    assert_eq!(kind("appearance.keep_shades"), Some(Control::Switch));
+    assert_eq!(kind("appearance.gif_speed"), Some(Control::Choice));
+    check(&h, "Keep my colour in the shades");
+    h.state_mut().ui.open_section("general");
+    settle(&mut h);
+    check(&h, "Enter saves and closes");
+    // their defaults are the ones the person asked for
+    let settings = &h.state().settings;
+    assert!(settings.get_bool("appearance.keep_shades", false));
+    assert!(settings.get_bool("general.enter_saves", false));
+    assert_eq!(settings.get_f64("appearance.gif_speed"), Some(1.0));
+}
+
+#[test]
+fn the_look_settings_reach_the_tokens_and_odd_values_are_cleaned() {
+    use lum_ui::Tokens;
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::open(files(dir.path()), Schema::get(), DefaultPlaces::placeholders());
+    let tokens = |settings: &Settings| Tokens::with_settings(lum_ui::Palette::dark(), settings);
+    let fresh = tokens(&settings);
+    assert!(fresh.enter_saves);
+    assert_eq!(fresh.gif_speed, 1.0);
+    settings.set("general.enter_saves", serde_json::json!(false));
+    // a hand-written whole number, one that is too fast, and one that is not a number
+    settings.set("appearance.gif_speed", serde_json::json!(2));
+    let t = tokens(&settings);
+    assert!(!t.enter_saves);
+    assert_eq!(t.gif_speed, 2.0);
+    settings.set("appearance.gif_speed", serde_json::json!(40));
+    assert_eq!(tokens(&settings).gif_speed, 4.0);
+    settings.set("appearance.gif_speed", serde_json::json!(0));
+    assert_eq!(tokens(&settings).gif_speed, 0.0, "Paused");
+    settings.set("appearance.gif_speed", serde_json::json!("fast"));
+    assert_eq!(tokens(&settings).gif_speed, 1.0);
+}
+
+#[test]
 fn nothing_is_left_to_repaint_once_the_sections_are_built() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);

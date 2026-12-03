@@ -628,7 +628,12 @@ impl ThemeEditor {
         };
         let background = s.colour(Role::BgBase).unwrap_or_else(|| self.palette().get(Role::BgBase));
         let light = background.luminance() > 140.0;
-        for (role, value) in palette::generate(accent, light) {
+        let made = if self.keep_shades {
+            lum_theme::shades::generate(accent, light)
+        } else {
+            palette::generate(accent, light)
+        };
+        for (role, value) in made {
             if role != "primary"
                 && let (Some(role), Some(c)) = (Role::from_key(&role), Rgb::parse(&value))
             {

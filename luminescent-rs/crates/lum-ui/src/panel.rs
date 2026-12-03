@@ -2,8 +2,9 @@
 //! tools live in. A header with the accent tick, a mono caps title, optional buttons and ✕; dragged by the
 //! header, resized from the edges, an "EDIT" look, an opacity, and a geometry the module remembers.
 //!
-//! Each open panel is a window of its own. Where there are no separate windows (tests, the widget gallery) it
-//! is an area inside the current window, drawn the same way.
+//! Each open panel is a window of its own, or a layer of the desktop where there is a layer-shell host (D83);
+//! a layer can not be moved by the system, so the panel moves and resizes itself there. Where there are no
+//! separate windows (tests, the widget gallery) it is an area inside the current window, drawn the same way.
 
 use std::cell::Cell;
 
@@ -19,6 +20,41 @@ use crate::paint;
 use crate::text::{Text, caps};
 use crate::theme::{Role, Tokens, Tone};
 use crate::widgets::button::IconButton;
+use crate::window::{Input, Keyboard, Layer, LayerSpec, Screen};
+
+/// A panel's layer where it is a layer of the desktop (D83): with the bars, under full-screen apps.
+pub const LAYER: Layer = Layer::Top;
+
+/// What a panel asks of the layer-shell host: a surface where its window would be (`rect`, desktop coordinates),
+/// the mouse on all of it, and the keys once it is clicked, like a window.
+pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
+    LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::OnDemand).input(Input::Whole)
+}
+
+/// A drag on a panel that is a layer: a layer surface can not be moved by the system, so the panel follows the
+/// mouse itself and the host moves the surface by its margins.
+#[derive(Debug, Clone, PartialEq)]
+struct Hold {
+    /// The panel when the drag started, in desktop coordinates.
+    rect: Rect,
+    /// The point under the mouse then, in desktop coordinates.
+    from: Pos2,
+    /// None moves the panel; an edge resizes it.
+    edge: Option<ResizeDirection>,
+    /// The screen it stays on until the drag ends: a layer surface can not span two, and a new one on the other
+    /// screen would lose the mouse halfway through.
+    screen: String,
+}
+
+/// The panel's rect with the mouse at `to` (desktop coordinates). It is worked out from where the drag started
+/// rather than added up move by move, so a move the desktop applied a moment late does not leave the panel off.
+fn held_to(hold: &Hold, to: Pos2, min: Vec2) -> Rect {
+    let delta = to - hold.from;
+    match hold.edge {
+        None => hold.rect.translate(delta),
+        Some(dir) => resized(hold.rect, dir, delta, min),
+    }
+}
 
 /// Where a panel is and how big, in desktop coordinates. Modules save it in their settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -145,6 +181,8 @@ pub struct FloatingPanel {
     fresh: bool,
     /// How many times the border blinks, and when the blinking started (known on the first frame it is drawn).
     flash: Option<(u32, Cell<Option<f64>>)>,
+    /// A drag or resize going on while it is a layer of the desktop.
+    hold: Option<Hold>,
 }
 
 /// What a frame of the panel needs from outside its own state.
@@ -155,6 +193,10 @@ struct Drawn {
     drag: Option<Vec2>,
     drag_started: bool,
     resize: Option<(ResizeDirection, Vec2, bool)>,
+    /// Where the mouse is from the panel's corner, when it moved this pass.
+    pointer: Option<Vec2>,
+    /// Where the held button went down, from the panel's corner.
+    press: Option<Vec2>,
 }
 
 impl FloatingPanel {
@@ -177,6 +219,7 @@ impl FloatingPanel {
             closing: false,
             fresh: false,
             flash: None,
+            hold: None,
         }
     }
 
@@ -304,7 +347,8 @@ impl FloatingPanel {
         if !self.open {
             return response;
         }
-        if std::mem::take(&mut self.fresh) {
+        let fresh = std::mem::take(&mut self.fresh);
+        if fresh {
             self.forget_fades(ctx);
         }
         let fade_out = if self.closing {
@@ -318,10 +362,10 @@ impl FloatingPanel {
             self.forget_fades(ctx);
             return response;
         }
-        let drawn = if ctx.embed_viewports() {
-            self.show_embedded(ctx, fade_out, header, body)
+        let (drawn, layer) = if ctx.embed_viewports() {
+            (self.show_embedded(ctx, fade_out, header, body), None)
         } else {
-            self.show_window(ctx, fade_out, header, body)
+            self.show_window(ctx, fade_out, fresh, header, body)
         };
         let Some(drawn) = drawn else { return response };
         response.escape = drawn.escape;
@@ -342,6 +386,8 @@ impl FloatingPanel {
                 self.geometry = Geometry::from_rect(rect);
                 response.geometry_changed = true;
             }
+        } else if let Some(screen) = layer {
+            response.geometry_changed = self.follow(ctx, &drawn, screen);
         } else {
             let viewport = ViewportId::from_hash_of(self.id);
             if drawn.drag_started {
@@ -360,6 +406,33 @@ impl FloatingPanel {
             }
         }
         response
+    }
+
+    /// Moves or resizes a panel that is a layer of the desktop with the mouse; true when it changed.
+    fn follow(&mut self, ctx: &Context, drawn: &Drawn, screen: String) -> bool {
+        let holding = drawn.drag.is_some() || drawn.resize.is_some();
+        if !holding {
+            self.hold = None;
+            return false;
+        }
+        if self.hold.is_none() {
+            let edge = drawn.resize.filter(|r| r.2).map(|r| r.0);
+            if (drawn.drag_started || edge.is_some())
+                && let Some(press) = drawn.press
+            {
+                let rect = self.geometry.rect();
+                self.hold = Some(Hold { rect, from: rect.min + press, edge, screen });
+            }
+        }
+        let (Some(hold), Some(at)) = (&self.hold, drawn.pointer) else { return false };
+        // the surface is where it was last asked to be, so the mouse's place on it is a place on the desktop
+        let rect = held_to(hold, self.geometry.rect().min + at, self.min_size);
+        if rect == self.geometry.rect() {
+            return false;
+        }
+        self.geometry = Geometry::from_rect(rect);
+        ctx.request_repaint();
+        true
     }
 
     fn show_embedded(
@@ -381,13 +454,15 @@ impl FloatingPanel {
         Some(area.inner)
     }
 
+    /// Draws it in a window, or a layer surface; gives back the screen when it is a layer.
     fn show_window(
         &mut self,
         ctx: &Context,
         fade_out: f32,
+        fresh: bool,
         header: impl FnOnce(&mut Ui),
         body: impl FnOnce(&mut Ui),
-    ) -> Option<Drawn> {
+    ) -> (Option<Drawn>, Option<String>) {
         let title = if self.activate_on_show {
             self.title.clone()
         } else {
@@ -409,19 +484,35 @@ impl FloatingPanel {
         let mut drawn = None;
         let mut header = Some(header);
         let mut body = Some(body);
-        ctx.show_viewport_immediate(ViewportId::from_hash_of(self.id), builder, |ui, _class| {
+        let viewport = ViewportId::from_hash_of(self.id);
+        let mut layer = None;
+        crate::window::layer_with(ctx, viewport, || {
+            let screen = match &self.hold {
+                Some(hold) => crate::window::screens().into_iter().find(|s| s.name == hold.screen),
+                None => crate::window::layer_screen(g.rect().center()),
+            }?;
+            layer = Some(screen.name.clone());
+            Some(layer_spec(&screen, g.rect()))
+        });
+        ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
             let rect = ui.max_rect();
             if let (Some(header), Some(body)) = (header.take(), body.take()) {
                 drawn = Some(self.draw(ui, rect, fade_out, header, body));
             }
         });
-        crate::window::shown(
-            ctx,
-            &format!("Luminescent {title}"),
-            Some(pos2(g.x, g.y)),
-            self.activate_on_show,
-        );
-        drawn
+        if layer.is_some() {
+            if fresh && self.activate_on_show {
+                ctx.send_viewport_cmd_to(viewport, ViewportCommand::Focus);
+            }
+        } else {
+            crate::window::shown(
+                ctx,
+                &format!("Luminescent {title}"),
+                Some(pos2(g.x, g.y)),
+                self.activate_on_show,
+            );
+        }
+        (drawn, layer)
     }
 
     fn draw(
@@ -471,8 +562,17 @@ impl FloatingPanel {
         );
         painter.rect_stroke(panel, radius, Stroke::new(border_width, border), StrokeKind::Inside);
 
-        let mut drawn =
-            Drawn { close: false, back: false, escape: false, drag: None, drag_started: false, resize: None };
+        let moved = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
+        let mut drawn = Drawn {
+            close: false,
+            back: false,
+            escape: false,
+            drag: None,
+            drag_started: false,
+            resize: None,
+            pointer: ui.input(|i| i.pointer.latest_pos()).filter(|_| moved).map(|p| p - rect.min),
+            press: ui.input(|i| i.pointer.press_origin()).map(|p| p - rect.min),
+        };
         // dragging by the header comes first, so the header's buttons (added after) sit on top of it
         if self.can_move() {
             let drag = ui.interact(header_rect, self.id.with("drag"), Sense::click_and_drag());
@@ -555,6 +655,33 @@ mod tests {
         let shrunk = resized(r, ResizeDirection::NorthWest, vec2(250.0, 250.0), min);
         assert_eq!((shrunk.width(), shrunk.height()), (200.0, 120.0));
         assert_eq!(shrunk.max, r.max, "the opposite corner stays put");
+    }
+
+    #[test]
+    fn a_panel_as_a_layer_takes_the_keys_when_clicked() {
+        let screen = Screen::new("HDMI-A-1", Rect::from_min_size(pos2(1920.0, 0.0), vec2(1280.0, 1024.0)));
+        let notes = Rect::from_min_size(pos2(2000.0, 300.0), vec2(360.0, 260.0));
+        let spec = layer_spec(&screen, notes);
+        assert_eq!((spec.layer, spec.zone, spec.keyboard), (Layer::Top, -1, Keyboard::OnDemand));
+        assert_eq!(spec.input, Input::Whole);
+        assert_eq!(
+            spec.place,
+            crate::window::Place::At(Rect::from_min_size(pos2(80.0, 300.0), vec2(360.0, 260.0)))
+        );
+    }
+
+    #[test]
+    fn a_held_panel_follows_the_mouse_from_where_the_drag_started() {
+        let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(300.0, 200.0));
+        let mut hold = Hold { rect, from: pos2(150.0, 110.0), edge: None, screen: "DP-1".into() };
+        let min = vec2(200.0, 120.0);
+        assert_eq!(held_to(&hold, pos2(170.0, 140.0), min), rect.translate(vec2(20.0, 30.0)));
+        // the same mouse position gives the same place however many moves came before it
+        assert_eq!(held_to(&hold, pos2(150.0, 110.0), min), rect);
+        hold.edge = Some(ResizeDirection::West);
+        let wider = held_to(&hold, pos2(130.0, 110.0), min);
+        assert_eq!((wider.min.x, wider.max), (80.0, rect.max), "the left edge follows, the right stays");
+        assert_eq!(held_to(&hold, pos2(400.0, 110.0), min).width(), 200.0, "never under the minimum");
     }
 
     #[test]

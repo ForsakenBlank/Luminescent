@@ -7,6 +7,16 @@ use crate::panel::Geometry;
 use crate::widgets::{Anchor, anchor_bar};
 
 const SIZE: egui::Vec2 = vec2(420.0, 44.0);
+
+/// The bar's layer where it is a layer of the desktop (D83), with the panels it snaps.
+pub const LAYER: crate::window::Layer = crate::window::Layer::Top;
+
+/// What the bar asks of the layer-shell host: its own small surface, the mouse on all of it, never the keys (they
+/// stay with the panel being placed).
+pub fn layer_spec(screen: &crate::window::Screen, rect: Rect) -> crate::window::LayerSpec {
+    use crate::window::{Input, Keyboard, LayerSpec};
+    LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::None).input(Input::Whole)
+}
 const TITLE: &str = "Luminescent anchor bar";
 
 /// Draws the bar for this frame; gives back the anchor that was clicked and the screen it is on.
@@ -34,10 +44,16 @@ pub fn anchor_window(ctx: &Context, id: &str, hint: &str, screen: Rect) -> Optio
         .with_resizable(false)
         .with_position(at)
         .with_inner_size(SIZE);
-    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("anchor-bar", id)), builder, |ui, _| {
+    let viewport = egui::ViewportId::from_hash_of(("anchor-bar", id));
+    let layered = crate::window::layer_with(ctx, viewport, || {
+        crate::window::layer_screen(screen.center()).map(|s| layer_spec(&s, Rect::from_min_size(at, SIZE)))
+    });
+    ctx.show_viewport_immediate(viewport, builder, |ui, _| {
         chosen = anchor_bar(ui, hint);
     });
-    crate::window::shown(ctx, &title, Some(at), false);
+    if !layered {
+        crate::window::shown(ctx, &title, Some(at), false);
+    }
     chosen
 }
 
@@ -86,6 +102,16 @@ pub fn snap_all(anchor: Anchor, sizes: &[egui::Vec2], padding: f32, screen: Rect
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_as_a_layer_sits_at_the_top_of_its_screen() {
+        use crate::window::{Keyboard, Place, Screen};
+        let screen = Screen::new("DP-2", Rect::from_min_size(pos2(2560.0, 0.0), vec2(1920.0, 1080.0)));
+        let rect = Rect::from_min_size(pos2(3310.0, 24.0), SIZE);
+        let spec = layer_spec(&screen, rect);
+        assert_eq!((spec.layer, spec.keyboard), (LAYER, Keyboard::None));
+        assert_eq!(spec.place, Place::At(Rect::from_min_size(pos2(750.0, 24.0), SIZE)));
+    }
 
     #[test]
     fn a_panel_off_every_screen_comes_back_onto_the_nearest() {

@@ -33,7 +33,7 @@ use crate::fonts::Weight;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::widgets::IconButton;
-use crate::window::{self, Screen};
+use crate::window::{self, Keyboard, Layer, LayerSpec, Screen};
 
 pub use backdrop::Backdrop;
 pub use chrome::{ChromeData, ChromeLayer};
@@ -41,6 +41,20 @@ pub use chrome::{ChromeData, ChromeLayer};
 /// The overlay's windows are titled per monitor, so on Hyprland a cover rule opens each full size on its own
 /// screen.
 pub const COVER_PREFIX: &str = "Luminescent overlay";
+
+/// The backdrop's layer and exclusive zone where it is a layer of the desktop (D83): above windows, and leaving
+/// the bars their room so they stay visible, as the Python overlay leaves them. Zone -1 would dim the bars too;
+/// the user's Caelestia check decides.
+pub const LAYER: Layer = Layer::Top;
+pub const ZONE: i32 = 0;
+
+/// What one screen's backdrop asks of the layer-shell host. The screen it opens on takes every key while it is
+/// open, as its window does; the others never do (their windows do not activate). Closing, the keys go back at
+/// once while it fades.
+pub fn layer_spec(screen: &Screen, host: bool, closing: bool) -> LayerSpec {
+    let keyboard = if host && !closing { Keyboard::Exclusive } else { Keyboard::None };
+    LayerSpec::cover(screen, LAYER, ZONE).keyboard(keyboard).input(window::Input::Whole)
+}
 
 /// What the overlay takes from the settings. The app makes a new one whenever the settings change.
 #[derive(Debug, Clone, PartialEq)]
@@ -425,14 +439,21 @@ impl MainOverlay {
                     .with_position(screen.rect.min)
                     .with_inner_size(screen.rect.size());
                 let id = ViewportId::from_hash_of(("lum-overlay", &screen.name));
+                let spec = layer_spec(&screen, host, self.state == State::Closing);
+                // a layer that leaves the bars their room starts below them: the screen is drawn from above it
+                let origin = spec.origin(&screen);
+                let layered = window::layer(ctx, id, spec);
                 ctx.show_viewport_immediate(id, builder, |ui, _| {
-                    let rect = ui.max_rect();
+                    let rect =
+                        if layered { Rect::from_min_size(origin, screen.rect.size()) } else { ui.max_rect() };
                     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
                     self.draw_screen(&mut child, i, &pass, page, &mut out);
                 });
-                window::shown(ctx, &title, None, host);
-                if host && focus_now {
-                    window::placer(ctx).focus(&title);
+                if !layered {
+                    window::shown(ctx, &title, None, host);
+                    if host && focus_now {
+                        window::placer(ctx).focus(&title);
+                    }
                 }
             }
         }
@@ -719,6 +740,19 @@ fn title(screen: &Screen, host: bool, blur: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backdrop_as_a_layer() {
+        let mut screen = Screen::new("DP-1", Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0)));
+        screen.work.min.y = 40.0;
+        let host = layer_spec(&screen, true, false);
+        assert_eq!((host.layer, host.zone, host.keyboard), (Layer::Top, 0, Keyboard::Exclusive));
+        assert_eq!((host.input, host.place), (window::Input::Whole, window::Place::Cover));
+        assert_eq!(host.origin(&screen), pos2(0.0, -40.0), "drawn from above the bar's room");
+        assert_eq!(layer_spec(&screen, false, false).keyboard, Keyboard::None, "the other screens");
+        let closing = layer_spec(&screen, true, true);
+        assert_eq!((closing.keyboard, closing.input), (Keyboard::None, window::Input::Whole));
+    }
 
     #[test]
     fn it_opens_where_the_settings_say() {

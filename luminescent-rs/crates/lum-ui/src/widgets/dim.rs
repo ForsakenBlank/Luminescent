@@ -1,7 +1,7 @@
 //! Darkening the screens (`DimOverlay`): behind edit mode, the snapper and dialogs that want the whole
 //! attention. One frameless, see-through window per screen; click-through unless the caller wants the click.
 
-use crate::window::{self, Screen};
+use crate::window::{self, Input, Layer, LayerSpec, Screen};
 use egui::{Color32, Context, Rect, ViewportBuilder, ViewportId};
 use lum_platform::desktop::{self, APP_ID, marker};
 
@@ -21,6 +21,13 @@ impl Default for DimOverlay {
     fn default() -> DimOverlay {
         DimOverlay { opacity: 0.35, click_through: true }
     }
+}
+
+/// What a dim asks of the layer-shell host (D83): above windows and below the bars, as its window is; never the
+/// keys, and the mouse only when the caller wants the click.
+pub fn layer_spec(screen: &Screen, click_through: bool) -> LayerSpec {
+    let input = if click_through { Input::Through } else { Input::Whole };
+    LayerSpec::cover(screen, Layer::Top, 0).input(input)
 }
 
 impl DimOverlay {
@@ -59,17 +66,17 @@ impl DimOverlay {
                 .with_inner_size(screen.rect.size());
             let colour = self.colour();
             let click_through = self.click_through;
-            ctx.show_viewport_immediate(
-                ViewportId::from_hash_of(("lum-dim", &screen.name)),
-                builder,
-                |ui, _| {
-                    ui.painter().rect_filled(ui.max_rect(), 0.0, colour);
-                    if !click_through && ui.input(|i| i.pointer.any_click()) {
-                        clicked = true;
-                    }
-                },
-            );
-            window::shown(ctx, &title, None, false);
+            let id = ViewportId::from_hash_of(("lum-dim", &screen.name));
+            let layered = window::layer(ctx, id, layer_spec(screen, through));
+            ctx.show_viewport_immediate(id, builder, |ui, _| {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, colour);
+                if !click_through && ui.input(|i| i.pointer.any_click()) {
+                    clicked = true;
+                }
+            });
+            if !layered {
+                window::shown(ctx, &title, None, false);
+            }
         }
         clicked
     }
@@ -79,4 +86,19 @@ impl DimOverlay {
 /// colour on light ones). The overlay's backdrop uses it.
 pub fn scrim(painter: &egui::Painter, rect: Rect, tokens: &crate::Tokens, opacity: f32) {
     painter.rect_filled(rect, 0.0, crate::theme::alpha(tokens.scrim(), opacity.max(0.02)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{pos2, vec2};
+
+    #[test]
+    fn a_dim_as_a_layer() {
+        let screen = Screen::new("DP-1", Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0)));
+        let spec = layer_spec(&screen, true);
+        assert_eq!((spec.layer, spec.zone, spec.keyboard), (Layer::Top, 0, window::Keyboard::None));
+        assert_eq!((&spec.input, spec.place), (&Input::Through, window::Place::Cover));
+        assert_eq!(layer_spec(&screen, false).input, Input::Whole, "a dim that wants the click");
+    }
 }

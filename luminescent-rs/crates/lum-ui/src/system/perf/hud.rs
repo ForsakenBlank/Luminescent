@@ -1,7 +1,7 @@
 //! The gaming HUD: a small always-on-top readout in a corner of the screen; clicks go through it to the game
 //! underneath unless that is switched off.
 
-use egui::{Color32, Context, Pos2, ViewportBuilder, ViewportId, pos2, vec2};
+use egui::{Color32, Context, Pos2, Rect, ViewportBuilder, ViewportId, pos2, vec2};
 use lum_perf::Sample;
 use lum_perf::format::human_rate;
 use lum_perf::sample::GIB;
@@ -11,6 +11,7 @@ use crate::fonts::Weight;
 use crate::system::graph::{pct, temp_colour};
 use crate::theme::{Tokens, alpha};
 use crate::widgets::Anchor;
+use crate::window::{Input, Layer, LayerSpec, Screen};
 
 const PAD: f32 = 10.0;
 pub const TITLE: &str = "Luminescent HUD";
@@ -100,17 +101,29 @@ fn measure(ctx: &Context, lines: &[Line], hud: &Value, tokens: &Tokens) -> (egui
 }
 
 /// Where the HUD goes: the corner it is set to, on the first screen.
-fn place(ctx: &Context, size: egui::Vec2, hud: &Value) -> Pos2 {
-    let screens = crate::window::screens();
-    let screen = screens.first().map_or_else(|| crate::window::fallback_screen(ctx).rect, |s| s.rect);
+fn place(ctx: &Context, size: egui::Vec2, hud: &Value) -> (Screen, Pos2) {
+    let screen =
+        crate::window::screens().into_iter().next().unwrap_or_else(|| crate::window::fallback_screen(ctx));
     let anchor = Anchor::from_key(hud["anchor"].as_str().unwrap_or("tl")).unwrap_or(Anchor::TopLeft);
-    anchor.place(size, 12.0, screen)
+    let at = anchor.place(size, 12.0, screen.rect);
+    (screen, at)
+}
+
+/// The HUD's layer where it is a layer of the desktop (D83). Its point is to show over a game, and a full-screen
+/// window covers the top layer, so it goes in the overlay layer.
+pub const LAYER: Layer = Layer::Overlay;
+
+/// What the HUD asks of the layer-shell host: its own small surface where its window would be, never the keys,
+/// and the mouse only when it is not click-through.
+pub fn layer_spec(screen: &Screen, rect: Rect, click_through: bool) -> LayerSpec {
+    let input = if click_through { Input::Through } else { Input::Whole };
+    LayerSpec::at(screen, rect, LAYER).input(input)
 }
 
 /// Draws the HUD window for this frame.
 pub fn show(ctx: &Context, lines: &[Line], hud: &Value, tokens: &Tokens) {
     let (size, label_w, line_h) = measure(ctx, lines, hud, tokens);
-    let at = place(ctx, size, hud);
+    let (screen, at) = place(ctx, size, hud);
     let click_through =
         crate::window::click_through(ctx, TITLE, hud["click_through"].as_bool().unwrap_or(true));
     let title = format!("{TITLE}{}", lum_platform::desktop::marker::NO_ACTIVATE);
@@ -167,14 +180,36 @@ pub fn show(ctx: &Context, lines: &[Line], hud: &Value, tokens: &Tokens) {
             .show(ctx, draw);
         return;
     }
-    ctx.show_viewport_immediate(ViewportId::from_hash_of("lum-perf-hud"), builder, |ui, _| draw(ui));
-    crate::window::shown(ctx, &title, Some(at), false);
+    let id = ViewportId::from_hash_of("lum-perf-hud");
+    let layered =
+        crate::window::layer(ctx, id, layer_spec(&screen, Rect::from_min_size(at, size), click_through));
+    ctx.show_viewport_immediate(id, builder, |ui, _| draw(ui));
+    if !layered {
+        crate::window::shown(ctx, &title, Some(at), false);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_hud_as_a_layer_sits_where_its_window_would() {
+        let screen = Screen::new("DP-1", Rect::from_min_size(pos2(1920.0, 0.0), vec2(2560.0, 1440.0)));
+        let rect = Rect::from_min_size(pos2(1932.0, 12.0), vec2(220.0, 90.0));
+        let spec = layer_spec(&screen, rect, true);
+        assert_eq!(
+            (spec.layer, spec.zone, spec.keyboard),
+            (Layer::Overlay, -1, crate::window::Keyboard::None)
+        );
+        assert_eq!(
+            spec.place,
+            crate::window::Place::At(Rect::from_min_size(pos2(12.0, 12.0), vec2(220.0, 90.0)))
+        );
+        assert_eq!(spec.input, Input::Through);
+        assert_eq!(layer_spec(&screen, rect, false).input, Input::Whole, "click-through off in its settings");
+    }
 
     #[test]
     fn lines_like_python() {

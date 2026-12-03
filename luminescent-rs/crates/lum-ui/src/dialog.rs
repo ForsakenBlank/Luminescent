@@ -379,15 +379,10 @@ mod tests {
     fn a_dialog_window_as_a_layer_covers_its_screen_and_takes_the_keys() {
         use crate::window::{Input, Keyboard, Layer, Place, Screen};
         let screen = Screen::new("DP-1", Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1920.0, 1080.0)));
-        let spec = layer_spec(&screen, Layer::Top);
+        let spec = layer_spec(&screen);
         assert_eq!((spec.place, spec.zone), (Place::Cover, -1), "over the bars, as its window is");
-        assert_eq!((spec.keyboard, spec.input), (Keyboard::OnDemand, Input::Whole));
-        let keep = DialogWindow::new(
-            AskDialog::confirm(Id::unique("keep"), "Keep?", "", "Keep them", "Go back", false),
-            None,
-        )
-        .above_everything();
-        assert_eq!(keep.layer, Layer::Overlay);
+        assert_eq!(spec.layer, Layer::Overlay, "over the overlay and the panels it was asked from");
+        assert_eq!((spec.keyboard, spec.input), (Keyboard::Exclusive, Input::Whole));
     }
 
     #[test]
@@ -532,15 +527,20 @@ pub struct DialogWindow {
     pub dialog: AskDialog,
     screen: Option<crate::window::Screen>,
     fresh: bool,
-    /// Where it is a layer of the desktop: with the panels, or above everything.
-    layer: crate::window::Layer,
 }
 
+/// A dialog window's layer where it is a layer of the desktop: above everything, the overlay, panels, bars and
+/// full-screen apps, as a question has to be answered first ("Keep these display settings?" shows while a screen
+/// is being changed). Within the top layer the newest surface is not always on top (Sway 1.9 puts it at the
+/// bottom), so one asked from the overlay could end up under it.
+pub const LAYER: crate::window::Layer = crate::window::Layer::Overlay;
+
 /// What a dialog window asks of the layer-shell host: the whole screen, as its window covers it, the mouse
-/// everywhere (nothing under a question should be clicked), and the keys, which it takes when it opens.
-pub fn layer_spec(screen: &crate::window::Screen, layer: crate::window::Layer) -> crate::window::LayerSpec {
+/// everywhere (nothing under a question should be clicked), and the keys for as long as it is open (Enter saves,
+/// Esc cancels; Sway takes the keyboard away from a surface that only had it for a moment).
+pub fn layer_spec(screen: &crate::window::Screen) -> crate::window::LayerSpec {
     use crate::window::{Input, Keyboard, LayerSpec};
-    LayerSpec::cover(screen, layer, -1).keyboard(Keyboard::OnDemand).input(Input::Whole)
+    LayerSpec::cover(screen, LAYER, -1).keyboard(Keyboard::Exclusive).input(Input::Whole)
 }
 
 /// Dialog windows are titled per screen, so on Hyprland a cover rule opens them full size on it.
@@ -548,14 +548,7 @@ pub const COVER_PREFIX: &str = "Luminescent dialog";
 
 impl DialogWindow {
     pub fn new(dialog: AskDialog, screen: Option<crate::window::Screen>) -> DialogWindow {
-        DialogWindow { dialog, screen, fresh: true, layer: crate::window::Layer::Top }
-    }
-
-    /// Shows above everything, full-screen apps and bars included, where it is a layer of the desktop ("Keep these
-    /// display settings?" while a screen is being changed).
-    pub fn above_everything(mut self) -> DialogWindow {
-        self.layer = crate::window::Layer::Overlay;
-        self
+        DialogWindow { dialog, screen, fresh: true }
     }
 
     pub fn show(&mut self, ctx: &Context) -> Outcome {
@@ -578,16 +571,12 @@ impl DialogWindow {
         let mut outcome = Outcome::Open;
         let dialog = &mut self.dialog;
         let viewport = egui::ViewportId::from_hash_of(dialog.id());
-        let layered = crate::window::layer(ctx, viewport, layer_spec(&screen, self.layer));
+        let layered = crate::window::layer(ctx, viewport, layer_spec(&screen));
         ctx.show_viewport_immediate(viewport, builder, |ui, _| {
             outcome = dialog.show(ui.ctx());
         });
         let fresh = std::mem::take(&mut self.fresh);
-        if layered {
-            if fresh {
-                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
-            }
-        } else {
+        if !layered {
             crate::window::shown(ctx, &title, None, true);
             if fresh {
                 crate::window::placer(ctx).focus(&title);

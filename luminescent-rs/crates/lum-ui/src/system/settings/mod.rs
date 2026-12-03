@@ -357,8 +357,7 @@ impl SystemModule {
                         "Go back",
                         false,
                     );
-                    // above everything, so it shows while a screen is being changed
-                    let window = dialog_window(dialog).above_everything();
+                    let window = dialog_window(dialog);
                     self.dialog = Some((window, Ask::Keep));
                     self.keep = Some(keep);
                 }

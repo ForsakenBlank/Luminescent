@@ -57,8 +57,11 @@ pub struct Surface {
     pub close: bool,
     /// Drawn in this root pass; a surface that was not is destroyed when the pass ends.
     pub rendered: bool,
-    /// Holding the keyboard exclusively until then, for `ViewportCommand::Focus`.
+    /// Holding the keyboard exclusively until then, for `window::focus_layer`.
     pub kicked: Option<std::time::Instant>,
+    /// Not drawn yet, or drawn for the first time in this pass: the compositor has not mapped it, and it only
+    /// gives the keyboard to mapped surfaces.
+    pub unmapped: bool,
 }
 
 impl Surface {
@@ -104,6 +107,7 @@ impl Surface {
             close: false,
             rendered: false,
             kicked: None,
+            unmapped: true,
         };
         surface.set_place();
         surface.layer.set_exclusive_zone(spec.zone);
@@ -180,6 +184,10 @@ impl Surface {
         self.kicked = Some(until);
         self.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         self.layer.commit();
+    }
+
+    pub fn has_frame(&self) -> bool {
+        self.window.is_some()
     }
 
     pub fn end_kick(&mut self) {

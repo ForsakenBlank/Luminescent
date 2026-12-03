@@ -44,6 +44,31 @@ struct Hold {
     /// The screen it stays on until the drag ends: a layer surface can not span two, and a new one on the other
     /// screen would lose the mouse halfway through.
     screen: String,
+    /// How far the mouse went since the button went down.
+    travel: Vec2,
+    /// The host sends the mouse's own movement (relative-pointer); from then on only that counts.
+    relative: bool,
+}
+
+impl Hold {
+    /// Adds a pass's mouse movement: `motion` from the relative pointer, `at` the mouse's place on the surface,
+    /// whose corner is at `corner` on the desktop. False when there was nothing new.
+    ///
+    /// The relative movement is the one to trust. While a button is held, Sway keeps measuring the mouse from where
+    /// the surface was when the button went down, other desktops from where it is now, and the panel can not tell
+    /// which one it is talking to; added to the moved corner, Sway's numbers would carry the panel off twice as
+    /// fast. The place on the surface is only used where the desktop has no relative pointer.
+    fn step(&mut self, motion: Option<Vec2>, at: Option<Vec2>, corner: Pos2) -> bool {
+        match (motion, at) {
+            (Some(motion), _) => {
+                self.travel += motion;
+                self.relative = true;
+            }
+            (None, Some(at)) if !self.relative => self.travel = corner + at - self.from,
+            _ => return false,
+        }
+        true
+    }
 }
 
 /// The panel's rect with the mouse at `to` (desktop coordinates). It is worked out from where the drag started
@@ -197,6 +222,8 @@ struct Drawn {
     pointer: Option<Vec2>,
     /// Where the held button went down, from the panel's corner.
     press: Option<Vec2>,
+    /// How far the mouse itself moved this pass, when the layer host reports it.
+    motion: Option<Vec2>,
 }
 
 impl FloatingPanel {
@@ -415,18 +442,27 @@ impl FloatingPanel {
             self.hold = None;
             return false;
         }
-        if self.hold.is_none() {
-            let edge = drawn.resize.filter(|r| r.2).map(|r| r.0);
-            if (drawn.drag_started || edge.is_some())
-                && let Some(press) = drawn.press
-            {
+        let corner = self.geometry.rect().min;
+        match &mut self.hold {
+            Some(hold) => {
+                if !hold.step(drawn.motion, drawn.pointer, corner) {
+                    return false;
+                }
+            }
+            None => {
+                let edge = drawn.resize.filter(|r| r.2).map(|r| r.0);
+                let (true, Some(press)) = (drawn.drag_started || edge.is_some(), drawn.press) else {
+                    return false;
+                };
+                // the surface has not moved yet, so the mouse's place on it is still exact
+                let travel = drawn.pointer.map_or(Vec2::ZERO, |at| at - press);
                 let rect = self.geometry.rect();
-                self.hold = Some(Hold { rect, from: rect.min + press, edge, screen });
+                self.hold =
+                    Some(Hold { rect, from: rect.min + press, edge, screen, travel, relative: false });
             }
         }
-        let (Some(hold), Some(at)) = (&self.hold, drawn.pointer) else { return false };
-        // the surface is where it was last asked to be, so the mouse's place on it is a place on the desktop
-        let rect = held_to(hold, self.geometry.rect().min + at, self.min_size);
+        let Some(hold) = &self.hold else { return false };
+        let rect = held_to(hold, hold.from + hold.travel, self.min_size);
         if rect == self.geometry.rect() {
             return false;
         }
@@ -502,7 +538,7 @@ impl FloatingPanel {
         });
         if layer.is_some() {
             if fresh && self.activate_on_show {
-                ctx.send_viewport_cmd_to(viewport, ViewportCommand::Focus);
+                crate::window::focus_layer(ctx, viewport);
             }
         } else {
             crate::window::shown(
@@ -572,6 +608,7 @@ impl FloatingPanel {
             resize: None,
             pointer: ui.input(|i| i.pointer.latest_pos()).filter(|_| moved).map(|p| p - rect.min),
             press: ui.input(|i| i.pointer.press_origin()).map(|p| p - rect.min),
+            motion: ui.input(|i| i.pointer.motion()),
         };
         // dragging by the header comes first, so the header's buttons (added after) sit on top of it
         if self.can_move() {
@@ -673,7 +710,14 @@ mod tests {
     #[test]
     fn a_held_panel_follows_the_mouse_from_where_the_drag_started() {
         let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(300.0, 200.0));
-        let mut hold = Hold { rect, from: pos2(150.0, 110.0), edge: None, screen: "DP-1".into() };
+        let mut hold = Hold {
+            rect,
+            from: pos2(150.0, 110.0),
+            edge: None,
+            screen: "DP-1".into(),
+            travel: Vec2::ZERO,
+            relative: false,
+        };
         let min = vec2(200.0, 120.0);
         assert_eq!(held_to(&hold, pos2(170.0, 140.0), min), rect.translate(vec2(20.0, 30.0)));
         // the same mouse position gives the same place however many moves came before it
@@ -682,6 +726,33 @@ mod tests {
         let wider = held_to(&hold, pos2(130.0, 110.0), min);
         assert_eq!((wider.min.x, wider.max), (80.0, rect.max), "the left edge follows, the right stays");
         assert_eq!(held_to(&hold, pos2(400.0, 110.0), min).width(), 200.0, "never under the minimum");
+    }
+
+    #[test]
+    fn a_held_panel_counts_the_mouse_movement_rather_than_its_place_on_the_moving_surface() {
+        let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(300.0, 200.0));
+        let mut hold = Hold {
+            rect,
+            from: pos2(150.0, 110.0),
+            edge: None,
+            screen: "DP-1".into(),
+            travel: Vec2::ZERO,
+            relative: false,
+        };
+        // Sway: the mouse 20 points right, its place still measured from where the surface was at the press
+        assert!(hold.step(Some(vec2(20.0, 0.0)), Some(vec2(70.0, 10.0)), pos2(100.0, 100.0)));
+        assert!(hold.step(Some(vec2(20.0, 0.0)), Some(vec2(90.0, 10.0)), pos2(120.0, 100.0)));
+        assert_eq!(hold.from + hold.travel, pos2(190.0, 110.0), "40 points, not 20 + 40");
+        assert!(
+            !hold.step(None, Some(vec2(90.0, 10.0)), pos2(140.0, 100.0)),
+            "once relative, places are ignored"
+        );
+        assert!(!hold.step(None, None, pos2(140.0, 100.0)));
+
+        // a desktop without the relative pointer: the place on the surface where it is now
+        let mut hold = Hold { travel: Vec2::ZERO, relative: false, ..hold };
+        assert!(hold.step(None, Some(vec2(50.0, 10.0)), pos2(130.0, 100.0)));
+        assert_eq!(hold.from + hold.travel, pos2(180.0, 110.0));
     }
 
     #[test]

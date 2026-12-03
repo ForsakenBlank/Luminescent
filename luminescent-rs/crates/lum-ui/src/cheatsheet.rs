@@ -25,10 +25,11 @@ pub const LAYER: Layer = Layer::Top;
 pub const ZONE: i32 = 0;
 
 /// What the cheat sheet asks of the layer-shell host on a screen: all of it, the mouse everywhere (a click closes
-/// it in toggle mode), and the keys only on the first screen in toggle mode, where Esc closes it. In hold mode it
-/// never takes the keyboard from the app you are in.
+/// it in toggle mode), and the keys only on the first screen in toggle mode, where Esc closes it. It holds them
+/// for as long as it is open, as the overlay does: Sway takes the keyboard away from a surface that only had it
+/// for a moment. In hold mode it never takes the keyboard from the app you are in.
 pub fn layer_spec(screen: &Screen, keys: bool) -> LayerSpec {
-    let keyboard = if keys { Keyboard::OnDemand } else { Keyboard::None };
+    let keyboard = if keys { Keyboard::Exclusive } else { Keyboard::None };
     LayerSpec::cover(screen, LAYER, ZONE).keyboard(keyboard).input(Input::Whole)
 }
 
@@ -129,9 +130,6 @@ impl CheatSheet {
                     close |= self.draw(&mut child, primary);
                 });
                 if layered {
-                    if focus_now && primary {
-                        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
-                    }
                     continue;
                 }
                 crate::window::shown(ctx, &title, None, self.toggle_mode && primary);
@@ -281,7 +279,7 @@ mod tests {
         let screen = Screen::new("DP-1", Rect::from_min_size(pos2(0.0, 0.0), vec2(2560.0, 1440.0)));
         let spec = layer_spec(&screen, true);
         assert_eq!((spec.layer, spec.zone, spec.place), (Layer::Top, 0, crate::window::Place::Cover));
-        assert_eq!((spec.keyboard, spec.input), (Keyboard::OnDemand, Input::Whole));
+        assert_eq!((spec.keyboard, spec.input), (Keyboard::Exclusive, Input::Whole));
         assert_eq!(layer_spec(&screen, false).keyboard, Keyboard::None, "hold mode, and the other screens");
     }
 

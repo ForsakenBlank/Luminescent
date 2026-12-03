@@ -165,7 +165,7 @@ impl Alerts {
                 });
                 if layered {
                     if last_height.is_none() {
-                        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+                        crate::window::focus_layer(ctx, viewport);
                     }
                     // a layer is resized by asking for a new rect, which the next pass does
                     if (measured - height).abs() > 0.5 {

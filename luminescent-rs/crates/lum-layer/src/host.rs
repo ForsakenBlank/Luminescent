@@ -31,6 +31,10 @@ use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::clie
 use smithay_client_toolkit::reexports::protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
     self, WpFractionalScaleV1,
 };
+use smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1;
+use smithay_client_toolkit::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::{
+    self, ZwpRelativePointerV1,
+};
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
@@ -45,7 +49,7 @@ use crate::pointer::{self, Scroll};
 use crate::repeat::Repeat;
 use crate::surface::Surface;
 
-/// How long a `ViewportCommand::Focus` holds the keyboard exclusively before going back to "when clicked".
+/// How long `window::focus_layer` holds the keyboard exclusively before going back to "when clicked".
 const FOCUS_KICK: Duration = Duration::from_millis(150);
 
 /// The layer-shell host. Make it on the UI thread with winit's `wl_display`, install it with
@@ -100,6 +104,7 @@ impl Host {
                 viewporter: globals.bind(&qh, 1..=1, ()).ok(),
             },
             cursor_shapes: globals.bind(&qh, 1..=1, ()).ok(),
+            relative_pointers: globals.bind(&qh, 1..=1, ()).ok(),
             qh: qh.clone(),
             ctx: ctx.clone(),
             surfaces: Vec::new(),
@@ -170,14 +175,23 @@ impl Host {
     pub fn end_pass(&self, ctx: &egui::Context) {
         let mut state = self.state.borrow_mut();
         state.surfaces.retain(|s| s.rendered);
+        for id in window::take_layer_focus(ctx) {
+            state.focus(id);
+        }
         if !state.surfaces.iter().any(|s| Some(s.id) == state.key_focus) {
             state.repeat.stop();
         }
         let now = Instant::now();
         for s in &mut state.surfaces {
             s.rendered = false;
+            let unmapped = s.unmapped;
+            s.unmapped = !s.has_frame();
             if let Some(until) = s.kicked {
-                if until <= now {
+                if unmapped {
+                    // the kick counts from the first frame: drawn in software, that can take longer than the kick
+                    s.kicked = Some(now + FOCUS_KICK);
+                    ctx.request_repaint_after(FOCUS_KICK);
+                } else if until <= now {
                     s.end_kick();
                 } else {
                     ctx.request_repaint_after(until - now);
@@ -342,19 +356,9 @@ impl ExternalViewports for Host {
                 Host::copy(text);
             }
         }
+        // no commands to read here: egui hands every immediate viewport's commands to the root pass (the kinds ask
+        // for the keyboard with `window::focus_layer`, and close by no longer showing)
         if let Some(out) = output.viewport_output.get(&id) {
-            for command in &out.commands {
-                match command {
-                    egui::ViewportCommand::Close => {
-                        if let Some(s) = state.surfaces.iter_mut().find(|s| s.id == id) {
-                            s.close = true;
-                        }
-                        egui_ctx.request_repaint_of(parent);
-                    }
-                    egui::ViewportCommand::Focus => state.focus(id),
-                    _ => {}
-                }
-            }
             // eframe sends a viewport's repaints to its window, and ours has none: ask the parent, as eframe does
             // for its own immediate viewports
             if out.repaint_delay < Duration::from_secs(3600) {
@@ -378,6 +382,7 @@ pub struct Globals {
 struct Pointer {
     wl: WlPointer,
     shape: Option<WpCursorShapeDeviceV1>,
+    relative: Option<ZwpRelativePointerV1>,
     /// The surface under it, and the serial of its enter (setting the cursor needs it).
     over: Option<(ViewportId, u32)>,
     /// What the cursor shows now; None after an enter, so the next pass sets it.
@@ -393,6 +398,7 @@ pub struct State {
     outputs: OutputState,
     globals: Globals,
     cursor_shapes: Option<WpCursorShapeManagerV1>,
+    relative_pointers: Option<ZwpRelativePointerManagerV1>,
     qh: QueueHandle<State>,
     ctx: egui::Context,
     surfaces: Vec<Surface>,
@@ -512,7 +518,7 @@ impl State {
         }
     }
 
-    /// `ViewportCommand::Focus`: a layer surface can not take the keyboard by itself, so one that takes it when
+    /// `window::focus_layer`: a layer surface can not take the keyboard by itself, so one that takes it when
     /// clicked holds it exclusively for a moment, which gives it the focus, then goes back to "when clicked".
     fn focus(&mut self, id: ViewportId) {
         let Some(s) = self.surfaces.iter_mut().find(|s| s.id == id) else { return };
@@ -642,9 +648,11 @@ impl SeatHandler for State {
         if capability == Capability::Pointer && self.pointer.is_none() {
             let wl = seat.get_pointer(qh, ());
             let shape = self.cursor_shapes.as_ref().map(|m| m.get_pointer(&wl, qh, ()));
+            let relative = self.relative_pointers.as_ref().map(|m| m.get_relative_pointer(&wl, qh, ()));
             self.pointer = Some(Pointer {
                 wl,
                 shape,
+                relative,
                 over: None,
                 cursor: None,
                 pos: egui::Pos2::ZERO,
@@ -668,6 +676,9 @@ impl SeatHandler for State {
         {
             if let Some(shape) = p.shape {
                 shape.destroy();
+            }
+            if let Some(relative) = p.relative {
+                relative.destroy();
             }
             if p.wl.version() >= 3 {
                 p.wl.release();
@@ -864,6 +875,26 @@ delegate_noop!(State: ignore WpViewporter);
 delegate_noop!(State: ignore WpViewport);
 delegate_noop!(State: ignore WpCursorShapeManagerV1);
 delegate_noop!(State: ignore WpCursorShapeDeviceV1);
+delegate_noop!(State: ignore ZwpRelativePointerManagerV1);
+
+/// The mouse's own movement, as egui's `MouseMoved` in points, with the acceleration the cursor gets. A panel
+/// held by its header follows it: the place on the surface is no good for that, as Sway measures it from where
+/// the surface was when the button went down while other desktops measure it from where the surface is now.
+impl Dispatch<ZwpRelativePointerV1, ()> for State {
+    fn event(
+        state: &mut State,
+        _: &ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
+            let zoom = state.zoom();
+            state.push_pointer(egui::Event::MouseMoved(egui::vec2(dx as f32 / zoom, dy as f32 / zoom)));
+        }
+    }
+}
 
 impl ProvidesRegistryState for State {
     fn registry(&mut self) -> &mut RegistryState {

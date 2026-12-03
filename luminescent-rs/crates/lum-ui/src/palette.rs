@@ -39,15 +39,16 @@ const BOX_H: f32 = 1.0 + HEAD_H + LIST_H + 12.0 + FOOT_H + 1.0;
 const RECENT_KEPT: usize = 20;
 const TITLE: &str = "Luminescent palette";
 
-/// The palette's layer where it is a layer of the desktop (D83): over the overlay, which is in the top layer too
-/// and opened before it.
-pub const LAYER: crate::window::Layer = crate::window::Layer::Top;
+/// The palette's layer where it is a layer of the desktop (D83): above the overlay and the panels, which are in the
+/// top layer. Within one layer the newest surface is not always on top (Sway 1.9 puts it at the bottom).
+pub const LAYER: crate::window::Layer = crate::window::Layer::Overlay;
 
-/// What the palette asks of the layer-shell host: its box and glow, the mouse on all of it, and the keys, which
-/// it takes when it opens. It closes when they go elsewhere, like a menu.
+/// What the palette asks of the layer-shell host: its box and glow, the mouse on all of it, and the keys for as
+/// long as it is open, as launchers on Wayland do (Esc closes it). Taking them for a moment and then only when
+/// clicked is not enough: Sway gives them back to the window you were in, and the first letters typed go there.
 pub fn layer_spec(screen: &crate::window::Screen, rect: Rect) -> crate::window::LayerSpec {
     use crate::window::{Input, Keyboard, LayerSpec};
-    LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::OnDemand).input(Input::Whole)
+    LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::Exclusive).input(Input::Whole)
 }
 
 /// One row of the palette. The app knows what to do with its `id` when it comes back from [`Palette::show`].
@@ -329,6 +330,8 @@ impl Palette {
                 crate::window::layer_screen(screen.center())
                     .map(|s| layer_spec(&s, Rect::from_min_size(at, size)))
             });
+            // read before the pass, which takes it to put the cursor in the search box
+            let fresh = self.fresh;
             ctx.show_viewport_immediate(viewport, builder, |ui, _| {
                 // it closes when it loses the keyboard to another window, like a menu
                 let focused = ui.input(|i| i.viewport().focused);
@@ -345,12 +348,7 @@ impl Palette {
                 }
                 close |= x;
             });
-            let fresh = std::mem::take(&mut self.fresh);
-            if layered {
-                if fresh {
-                    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
-                }
-            } else {
+            if !layered {
                 crate::window::shown(ctx, TITLE, Some(at), true);
                 if fresh {
                     crate::window::placer(ctx).focus(TITLE);
@@ -606,8 +604,9 @@ mod tests {
         let screen = Screen::new("DP-1", Rect::from_min_size(pos2(0.0, 0.0), vec2(2560.0, 1440.0)));
         let rect = Rect::from_min_size(pos2(944.0, 223.0), vec2(WIDTH + 2.0 * GLOW, BOX_H + 2.0 * GLOW));
         let spec = layer_spec(&screen, rect);
-        assert_eq!((spec.layer, spec.zone, spec.keyboard), (LAYER, -1, Keyboard::OnDemand));
+        assert_eq!((spec.layer, spec.zone, spec.keyboard), (LAYER, -1, Keyboard::Exclusive));
         assert_eq!(spec.place, Place::At(rect));
+        assert_eq!(LAYER, crate::window::Layer::Overlay, "above the panels and the overlay");
     }
 
     fn index() -> Vec<Entry> {

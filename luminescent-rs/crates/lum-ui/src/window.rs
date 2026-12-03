@@ -244,6 +244,22 @@ pub fn layer_request(ctx: &Context, id: egui::ViewportId) -> Option<LayerSpec> {
     })
 }
 
+fn focus_id() -> Id {
+    Id::unique("lum-layer-focus")
+}
+
+/// Asks the host to give the keyboard to the layer surface of viewport `id`, as `ViewportCommand::Focus` does for
+/// a window. A command will not do: egui hands the commands of every immediate viewport to the root pass, which
+/// eframe answers, and eframe knows nothing of the host's surfaces.
+pub fn focus_layer(ctx: &Context, id: egui::ViewportId) {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::ViewportId>>(focus_id()).push(id));
+}
+
+/// The layers that asked for the keyboard since the last call (for the host, once a pass).
+pub fn take_layer_focus(ctx: &Context) -> Vec<egui::ViewportId> {
+    ctx.data_mut(|d| d.remove_temp::<Vec<egui::ViewportId>>(focus_id())).unwrap_or_default()
+}
+
 /// One screen, in desktop coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
@@ -410,6 +426,15 @@ mod tests {
         assert_eq!(pass(true), Some((true, Some(spec.clone()))));
         install_layers(&ctx, false);
         assert_eq!(pass(true), Some((false, None)), "the host went: a window at once");
+    }
+
+    #[test]
+    fn a_layer_asks_for_the_keyboard_once() {
+        let ctx = Context::default();
+        let id = egui::ViewportId::from_hash_of("palette");
+        focus_layer(&ctx, id);
+        assert_eq!(take_layer_focus(&ctx), vec![id]);
+        assert!(take_layer_focus(&ctx).is_empty(), "the host hears it in one pass only");
     }
 
     #[test]

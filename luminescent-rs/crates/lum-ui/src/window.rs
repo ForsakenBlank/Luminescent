@@ -40,6 +40,23 @@ pub fn shown(ctx: &Context, title: &str, at: Option<egui::Pos2>, focus: bool) {
     placer(ctx).shown(&Placement { title, at, focus });
 }
 
+/// Says whether a window of ours lets clicks through, for its `ViewportBuilder::with_mouse_passthrough`, and asks
+/// for one more frame when that changed. Wayland applies an input region on the window's next commit, and eframe
+/// hands the change to winit only after the window's frame was drawn, so without that frame a doodle canvas kept
+/// catching clicks after drawing ended (D26, fix track F2). `key` names the window, the same one each frame.
+pub fn click_through(ctx: &Context, key: impl std::hash::Hash + std::fmt::Debug, through: bool) -> bool {
+    let id = Id::unique(("lum-click-through", key));
+    let before = ctx.data_mut(|d| {
+        let before = d.get_temp::<bool>(id);
+        d.insert_temp(id, through);
+        before
+    });
+    if before.is_some_and(|b| b != through) {
+        ctx.request_repaint();
+    }
+    through
+}
+
 /// One screen, in desktop coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screen {
@@ -133,4 +150,32 @@ pub fn fallback_screen(ctx: &Context) -> Screen {
         .filter(|s| s.x > 1.0 && s.y > 1.0)
         .unwrap_or(vec2(1280.0, 800.0));
     Screen::new("screen", Rect::from_min_size(pos2(0.0, 0.0), size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_change_of_click_through_draws_once_more() {
+        let ctx = Context::default();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        ctx.set_request_repaint_callback(move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        let pass = |through: bool| {
+            let before = asked.load(Ordering::Relaxed);
+            crate::headless_pass(&ctx, egui::RawInput::default(), |ui| {
+                click_through(ui.ctx(), "canvas", through);
+            });
+            asked.load(Ordering::Relaxed) > before
+        };
+        // egui itself asks for a few frames at the start
+        assert!((0..5).any(|_| !pass(false)), "the same value never asks for more");
+        assert!(pass(true), "drawing ended: the empty input region needs another commit");
+        assert!((0..5).any(|_| !pass(true)), "and then settles");
+        assert!(pass(false));
+    }
 }

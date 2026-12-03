@@ -463,7 +463,9 @@ fn show_overlay(ctx: &Context, o: &mut Overlay, look: &Look<'_>, embedded: bool,
         return;
     }
     let title = desktop::cover_title(COVER_PREFIX, &o.screen.name);
-    let takes_mouse = look.active || o.text.is_some();
+    // Clicks must reach the desktop the moment drawing ends, or the canvas blocks them until the last doodle goes
+    let through =
+        window::click_through(ctx, ("lum-doodle", &o.screen.name), !(look.active || o.text.is_some()));
     let builder = ViewportBuilder::default()
         .with_title(title.clone())
         .with_app_id(APP_ID)
@@ -473,7 +475,7 @@ fn show_overlay(ctx: &Context, o: &mut Overlay, look: &Look<'_>, embedded: bool,
         .with_taskbar(false)
         .with_resizable(false)
         .with_active(false)
-        .with_mouse_passthrough(!takes_mouse)
+        .with_mouse_passthrough(through)
         .with_position(rect.min)
         .with_inner_size(rect.size());
     ctx.show_viewport_immediate(

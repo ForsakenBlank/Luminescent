@@ -111,7 +111,8 @@ fn place(ctx: &Context, size: egui::Vec2, hud: &Value) -> Pos2 {
 pub fn show(ctx: &Context, lines: &[Line], hud: &Value, tokens: &Tokens) {
     let (size, label_w, line_h) = measure(ctx, lines, hud, tokens);
     let at = place(ctx, size, hud);
-    let click_through = hud["click_through"].as_bool().unwrap_or(true);
+    let click_through =
+        crate::window::click_through(ctx, TITLE, hud["click_through"].as_bool().unwrap_or(true));
     let title = format!("{TITLE}{}", lum_platform::desktop::marker::NO_ACTIVATE);
     let builder = ViewportBuilder::default()
         .with_title(title.clone())

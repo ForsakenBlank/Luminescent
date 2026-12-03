@@ -41,17 +41,7 @@ impl DimOverlay {
             }
             return false;
         }
-        // Wayland applies an input region on the window's next commit, and winit does not commit for us: draw
-        // the dims once more after click-through changes, so the change takes effect now (D26)
-        let id = egui::Id::unique("lum-dim-click-through");
-        let before = ctx.data_mut(|d| {
-            let before = d.get_temp::<bool>(id);
-            d.insert_temp(id, self.click_through);
-            before
-        });
-        if before.is_some_and(|b| b != self.click_through) {
-            ctx.request_repaint();
-        }
+        let through = window::click_through(ctx, "lum-dim", self.click_through);
         for screen in screens {
             let title =
                 format!("{}{}", desktop::cover_title(COVER_PREFIX, &screen.name), marker::NO_ACTIVATE);
@@ -64,7 +54,7 @@ impl DimOverlay {
                 .with_taskbar(false)
                 .with_resizable(false)
                 .with_active(false)
-                .with_mouse_passthrough(self.click_through)
+                .with_mouse_passthrough(through)
                 .with_position(screen.rect.min)
                 .with_inner_size(screen.rect.size());
             let colour = self.colour();

@@ -31,18 +31,10 @@ tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
-# The layer-shell host (F3) and the fix track's spikes (F2). Every one of these is already in the build through
-# eframe and winit.
+# The layer-shell host (F3): its crate, and winit's display handle to give it.
 [target.'cfg(target_os = "linux")'.dependencies]
 lum-layer.workspace = true
-egui_glow = "0.37"
-glow = "0.17"
-glutin = { version = "0.32", default-features = false, features = ["egl", "wayland"] }
-libc = "0.2"
 raw-window-handle = "0.6"
-smithay-client-toolkit = { version = "0.19", default-features = false }
-wayland-backend = { version = "0.3", features = ["client_system"] }
-xkbcommon-dl = "0.4"
 
 [lints]
 workspace = true

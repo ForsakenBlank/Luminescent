@@ -2689,11 +2689,7 @@ dependencies = [
  "crossbeam-channel",
  "eframe",
  "egui",
- "egui_glow",
- "glow",
- "glutin",
  "jiff",
- "libc",
  "lum-automation",
  "lum-calc",
  "lum-core",
@@ -2705,12 +2701,9 @@ dependencies = [
  "lum-ui",
  "raw-window-handle",
  "serde_json",
- "smithay-client-toolkit",
  "tempfile",
  "tokio",
  "tracing",
- "wayland-backend",
- "xkbcommon-dl",
 ]
 
 [[package]]

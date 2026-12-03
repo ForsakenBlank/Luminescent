@@ -25,5 +25,6 @@ overlay uses normal windows, as before.
 To move to a new eframe version: copy the new crate from `~/.cargo/registry/src/*/eframe-<version>/` over this
 folder (leave out `.cargo-ok`, `.cargo_vcs_info.json`, `Cargo.lock` and `Cargo.toml.orig`), put back the licence
 files and `external.rs`, redo the three small edits above (search the old copy for `Luminescent:`), then run
-`cargo run -p luminescent -- --spike layer-shared` on a Wayland desktop and the usual checks. If eframe ever gets a
+the app on a Wayland desktop with "Draw the overlay as a desktop layer" on (open the overlay, a note, a toast; on a
+headless Sway, `swaymsg -t get_tree` must list none of them) and the usual checks. If eframe ever gets a
 way to draw a viewport without a winit window, drop this folder and the patch.

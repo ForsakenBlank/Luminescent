@@ -376,6 +376,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_dialog_window_as_a_layer_covers_its_screen_and_takes_the_keys() {
+        use crate::window::{Input, Keyboard, Layer, Place, Screen};
+        let screen = Screen::new("DP-1", Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1920.0, 1080.0)));
+        let spec = layer_spec(&screen, Layer::Top);
+        assert_eq!((spec.place, spec.zone), (Place::Cover, -1), "over the bars, as its window is");
+        assert_eq!((spec.keyboard, spec.input), (Keyboard::OnDemand, Input::Whole));
+        let keep = DialogWindow::new(
+            AskDialog::confirm(Id::unique("keep"), "Keep?", "", "Keep them", "Go back", false),
+            None,
+        )
+        .above_everything();
+        assert_eq!(keep.layer, Layer::Overlay);
+    }
+
+    #[test]
     fn button_order_and_defaults_follow_python() {
         let d = AskDialog::confirm(Id::unique("c"), "Delete", "Delete it?", "Delete", "Keep", true);
         let labels: Vec<_> = d.buttons.iter().map(|b| (b.label.as_str(), b.variant, b.default)).collect();
@@ -517,6 +532,15 @@ pub struct DialogWindow {
     pub dialog: AskDialog,
     screen: Option<crate::window::Screen>,
     fresh: bool,
+    /// Where it is a layer of the desktop: with the panels, or above everything.
+    layer: crate::window::Layer,
+}
+
+/// What a dialog window asks of the layer-shell host: the whole screen, as its window covers it, the mouse
+/// everywhere (nothing under a question should be clicked), and the keys, which it takes when it opens.
+pub fn layer_spec(screen: &crate::window::Screen, layer: crate::window::Layer) -> crate::window::LayerSpec {
+    use crate::window::{Input, Keyboard, LayerSpec};
+    LayerSpec::cover(screen, layer, -1).keyboard(Keyboard::OnDemand).input(Input::Whole)
 }
 
 /// Dialog windows are titled per screen, so on Hyprland a cover rule opens them full size on it.
@@ -524,7 +548,14 @@ pub const COVER_PREFIX: &str = "Luminescent dialog";
 
 impl DialogWindow {
     pub fn new(dialog: AskDialog, screen: Option<crate::window::Screen>) -> DialogWindow {
-        DialogWindow { dialog, screen, fresh: true }
+        DialogWindow { dialog, screen, fresh: true, layer: crate::window::Layer::Top }
+    }
+
+    /// Shows above everything, full-screen apps and bars included, where it is a layer of the desktop ("Keep these
+    /// display settings?" while a screen is being changed).
+    pub fn above_everything(mut self) -> DialogWindow {
+        self.layer = crate::window::Layer::Overlay;
+        self
     }
 
     pub fn show(&mut self, ctx: &Context) -> Outcome {
@@ -546,12 +577,21 @@ impl DialogWindow {
             .with_inner_size(screen.rect.size());
         let mut outcome = Outcome::Open;
         let dialog = &mut self.dialog;
-        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(dialog.id()), builder, |ui, _| {
+        let viewport = egui::ViewportId::from_hash_of(dialog.id());
+        let layered = crate::window::layer(ctx, viewport, layer_spec(&screen, self.layer));
+        ctx.show_viewport_immediate(viewport, builder, |ui, _| {
             outcome = dialog.show(ui.ctx());
         });
-        crate::window::shown(ctx, &title, None, true);
-        if std::mem::take(&mut self.fresh) {
-            crate::window::placer(ctx).focus(&title);
+        let fresh = std::mem::take(&mut self.fresh);
+        if layered {
+            if fresh {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+            }
+        } else {
+            crate::window::shown(ctx, &title, None, true);
+            if fresh {
+                crate::window::placer(ctx).focus(&title);
+            }
         }
         outcome
     }

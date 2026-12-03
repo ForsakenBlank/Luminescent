@@ -52,7 +52,18 @@ const WORKSPACES: (&str, &str) = ("workspaces", "▦  Workspaces");
 const ABOUT: (&str, &str) = ("about", "ℹ  This computer");
 
 /// The numbers Identify shows until when: number, connector, the screen's rectangle.
-type Shown = (Instant, Vec<(usize, String, Rect)>);
+/// The Identify numbers' layer where they are layers of the desktop (D83): above everything, full-screen apps
+/// included, so every screen shows its number.
+pub const IDENTIFY_LAYER: crate::window::Layer = crate::window::Layer::Overlay;
+
+/// What an Identify number asks of the layer-shell host: its box in the middle of its screen, never the mouse or
+/// the keys.
+pub fn identify_spec(screen: &crate::window::Screen, rect: Rect) -> crate::window::LayerSpec {
+    use crate::window::{Input, Keyboard, LayerSpec};
+    LayerSpec::at(screen, rect, IDENTIFY_LAYER).keyboard(Keyboard::None).input(Input::Through)
+}
+
+type Shown = (Instant, Vec<(usize, String, crate::window::Screen)>);
 type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 #[derive(Debug)]
@@ -346,7 +357,9 @@ impl SystemModule {
                         "Go back",
                         false,
                     );
-                    self.dialog = Some((dialog_window(dialog), Ask::Keep));
+                    // above everything, so it shows while a screen is being changed
+                    let window = dialog_window(dialog).above_everything();
+                    self.dialog = Some((window, Ask::Keep));
                     self.keep = Some(keep);
                 }
                 Cmd::Screens(list) => self.screens = Some(list),
@@ -653,7 +666,7 @@ impl SystemModule {
                 .find(|s| s.name == m.name)
                 .or_else(|| screens.iter().find(|s| s.rect.min == pos2(m.x as f32, m.y as f32)));
             if let Some(s) = screen {
-                shown.push((i + 1, m.short(), s.rect));
+                shown.push((i + 1, m.short(), s.clone()));
             }
         }
         self.identify = (!shown.is_empty()).then(|| (Instant::now() + Duration::from_secs(3), shown));
@@ -669,7 +682,7 @@ impl SystemModule {
         ctx.request_repaint_after(left);
         for (number, name, screen) in list {
             let size = vec2(260.0, 220.0);
-            let at = screen.center() - size / 2.0;
+            let at = screen.rect.center() - size / 2.0;
             let draw = |ui: &mut Ui| paint_identify(ui, *number, name, tokens);
             if ctx.embed_viewports() {
                 egui::Area::new(egui::Id::unique(("lum-identify", *number)))
@@ -692,13 +705,11 @@ impl SystemModule {
                 .with_active(false)
                 .with_position(at)
                 .with_inner_size(size);
-            ctx.show_viewport_immediate(
-                egui::ViewportId::from_hash_of(("lum-identify", *number)),
-                builder,
-                |ui, _| {
-                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, draw);
-                },
-            );
+            let viewport = egui::ViewportId::from_hash_of(("lum-identify", *number));
+            crate::window::layer(ctx, viewport, identify_spec(screen, Rect::from_min_size(at, size)));
+            ctx.show_viewport_immediate(viewport, builder, |ui, _| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, draw);
+            });
         }
     }
 
@@ -1178,5 +1189,23 @@ impl UiModule for SystemModule {
         self.show_dialog(cx.ctx);
         let typing = cx.ctx.egui_wants_keyboard_input();
         PageFrame { busy: typing || self.dialog.is_some() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::{Input, Keyboard, Layer, Place, Screen};
+
+    #[test]
+    fn identify_numbers_as_layers_take_nothing() {
+        let screen = Screen::new("DP-2", Rect::from_min_size(egui::pos2(2560.0, 0.0), vec2(1920.0, 1080.0)));
+        let rect = Rect::from_center_size(screen.rect.center(), vec2(260.0, 220.0));
+        let spec = identify_spec(&screen, rect);
+        assert_eq!((spec.layer, spec.keyboard, spec.input), (Layer::Overlay, Keyboard::None, Input::Through));
+        assert_eq!(
+            spec.place,
+            Place::At(Rect::from_center_size(egui::pos2(960.0, 540.0), vec2(260.0, 220.0)))
+        );
     }
 }

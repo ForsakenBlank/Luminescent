@@ -31,5 +31,16 @@ tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+# The fix track's layer-shell spike (F2). Every one of these is already in the build through eframe and winit.
+[target.'cfg(target_os = "linux")'.dependencies]
+egui_glow = "0.37"
+glow = "0.17"
+glutin = { version = "0.32", default-features = false, features = ["egl", "wayland"] }
+libc = "0.2"
+raw-window-handle = "0.6"
+smithay-client-toolkit = { version = "0.19", default-features = false }
+wayland-backend = { version = "0.3", features = ["client_system"] }
+xkbcommon-dl = "0.4"
+
 [lints]
 workspace = true

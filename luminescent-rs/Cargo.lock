@@ -966,8 +966,6 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.37.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c5642501a65ca657d05f00c643a5c14ff2346cb3818032bfe23d58e1f8e5f84"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -2673,7 +2671,11 @@ dependencies = [
  "crossbeam-channel",
  "eframe",
  "egui",
+ "egui_glow",
+ "glow",
+ "glutin",
  "jiff",
+ "libc",
  "lum-automation",
  "lum-calc",
  "lum-core",
@@ -2682,10 +2684,14 @@ dependencies = [
  "lum-platform",
  "lum-theme",
  "lum-ui",
+ "raw-window-handle",
  "serde_json",
+ "smithay-client-toolkit",
  "tempfile",
  "tokio",
  "tracing",
+ "wayland-backend",
+ "xkbcommon-dl",
 ]
 
 [[package]]

@@ -75,3 +75,8 @@ strip = "symbols"
 
 [profile.dev.package."*"]
 opt-level = 1
+
+# eframe with one small change: the app can draw some immediate viewports itself (the layer-shell host, D83).
+# vendor/README.md says what changed and how to carry it over to a new version.
+[patch.crates-io]
+eframe = { path = "vendor/eframe" }

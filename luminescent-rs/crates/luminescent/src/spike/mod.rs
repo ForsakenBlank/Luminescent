@@ -6,6 +6,10 @@
 
 mod gallery;
 mod hotkeys;
+#[cfg(target_os = "linux")]
+mod layer;
+#[cfg(target_os = "linux")]
+mod layer_shared;
 mod perf;
 mod stats;
 mod windows;
@@ -33,6 +37,8 @@ const LIST: &[(&str, &str)] = &[
     ("note", "8. typing into a 50 000 character note"),
     ("gallery", "every widget in Dark and Light; idle is measured first, then try everything"),
     ("hotkeys", "phase 3: a hotkey and a hold key, with their timing and the stuck-key check"),
+    ("layer", "fix track F2: the overlay as layer-shell surfaces (Wayland), click-through and SUPER + drag"),
+    ("layer-shared", "fix track F2: the same surfaces drawn from the app's own pass through eframe (D19)"),
 ];
 
 pub fn run(name: &str, renderer: Renderer, secs: Option<u64>) -> u8 {
@@ -47,6 +53,10 @@ pub fn run(name: &str, renderer: Renderer, secs: Option<u64>) -> u8 {
         "note" => perf::note(renderer, secs.unwrap_or(30)),
         "gallery" => gallery::run(renderer, secs.unwrap_or(10)),
         "hotkeys" => hotkeys::run(secs.unwrap_or(60)),
+        #[cfg(target_os = "linux")]
+        "layer" => layer::run(secs.unwrap_or(90)),
+        #[cfg(target_os = "linux")]
+        "layer-shared" => layer_shared::run(secs.unwrap_or(90)),
         "list" | "" => {
             println!("The UI checks (luminescent --spike <name> [--renderer glow|wgpu] [--secs N]):");
             for (name, what) in LIST {

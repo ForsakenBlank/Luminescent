@@ -4,7 +4,8 @@
 //!
 //! On Hyprland a window can not place itself, so each window is titled per monitor and a cover rule (one
 //! prefix per tool, registered when the app starts) opens it full size on its monitor. Windows places it
-//! itself, in real pixels. Where there are no separate windows (tests, the gallery) the screens are drawn into
+//! itself, in real pixels. On Wayland desktops with layer-shell each screen is a layer of the desktop instead
+//! (D83), which needs no rule and can not be moved by window binds. Where there are no separate windows (tests, the gallery) the screens are drawn into
 //! the one window at their desktop rectangles.
 
 use std::time::Instant;
@@ -19,7 +20,7 @@ use lum_screen::{IRect, Point};
 
 use crate::fonts::Weight;
 use crate::theme::Tokens;
-use crate::window::{self, Screen};
+use crate::window::{self, Input, Keyboard, Layer, LayerSpec, Screen};
 
 /// The cover prefixes, one per tool, so two tools never share a window title. The app registers each with the
 /// desktop when it starts (`Desktop::start`).
@@ -27,6 +28,19 @@ pub const COLOUR_PICKER: &str = "Luminescent colour picker";
 pub const RULER: &str = "Luminescent ruler";
 pub const TEXT_GRAB: &str = "Luminescent text grab";
 pub const PREFIXES: [&str; 3] = [COLOUR_PICKER, RULER, TEXT_GRAB];
+
+/// The frozen screens' layer where they are layers of the desktop (D83): above everything, bars and full-screen
+/// games included, because the picture already shows them.
+pub const LAYER: Layer = Layer::Overlay;
+pub const ZONE: i32 = -1;
+
+/// What a frozen screen asks of the layer-shell host: the whole screen, the mouse everywhere, and all the keys on
+/// the screen that has them. Only one surface holds the keyboard exclusively at a time, or the desktop would
+/// choose between them.
+pub fn layer_spec(screen: &Screen, keys: bool) -> LayerSpec {
+    let keyboard = if keys { Keyboard::Exclusive } else { Keyboard::None };
+    LayerSpec::cover(screen, LAYER, ZONE).keyboard(keyboard).input(Input::Whole)
+}
 
 /// One monitor as it was when the tool started.
 #[derive(Debug, Clone)]
@@ -203,19 +217,26 @@ impl FrozenScreens {
             let mut hovered = false;
             let mut focused = false;
             let shot = &self.shots[i];
-            ctx.show_viewport_immediate(
-                ViewportId::from_hash_of(("lum-frozen", self.tool, &screen.name)),
-                builder,
-                |ui, _| {
-                    let area = Rect::from_min_size(Pos2::ZERO, ui.ctx().content_rect().size());
-                    hovered = ui.input(|inp| inp.pointer.has_pointer());
-                    focused = ui.input(|inp| inp.focused);
-                    let response = ui.interact(area, id, Sense::click_and_drag());
-                    ui.painter().image(texture, area, full_uv(), Color32::WHITE);
-                    let cx = ScreenCx { index: i, shot, area, primary: i == 0, has_keys: focused, texture };
-                    paint(ui, &cx, &response);
-                },
-            );
+            let viewport = ViewportId::from_hash_of(("lum-frozen", self.tool, &screen.name));
+            let keys = self.focused.or(mouse_screen).unwrap_or(0) == i;
+            let layered = window::layer(ctx, viewport, layer_spec(&screen, keys));
+            ctx.show_viewport_immediate(viewport, builder, |ui, _| {
+                let area = Rect::from_min_size(Pos2::ZERO, ui.ctx().content_rect().size());
+                hovered = ui.input(|inp| inp.pointer.has_pointer());
+                focused = ui.input(|inp| inp.focused);
+                let response = ui.interact(area, id, Sense::click_and_drag());
+                ui.painter().image(texture, area, full_uv(), Color32::WHITE);
+                let cx = ScreenCx { index: i, shot, area, primary: i == 0, has_keys: focused, texture };
+                paint(ui, &cx, &response);
+            });
+            if layered {
+                // the keyboard follows the mouse: the screen it moved onto asks for the keys next pass
+                if hovered && !focused && self.focused != Some(i) {
+                    self.focused = Some(i);
+                    ctx.request_repaint();
+                }
+                continue;
+            }
             let placer = window::placer(ctx);
             window::shown(ctx, &title, None, front && self.focused.is_none());
             let r = screen.rect;
@@ -260,4 +281,19 @@ pub fn paint_hint(ui: &Ui, centre_x: f32, top: f32, min_w: f32, parts: &[String]
     crate::paint::sparkle(ui.painter(), pos2(x + 6.5, rect.center().y), 13.0, p.primary);
     ui.painter().galley(pos2(x + sparkle, rect.center().y - galley.size().y / 2.0), galley, p.text_secondary);
     rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frozen_screen_covers_everything_and_one_holds_the_keys() {
+        let screen = Screen::new("DP-1", Rect::from_min_size(pos2(1920.0, 0.0), vec2(2560.0, 1440.0)));
+        let spec = layer_spec(&screen, true);
+        assert_eq!((spec.layer, spec.zone, spec.place), (Layer::Overlay, -1, window::Place::Cover));
+        assert_eq!((spec.keyboard, &spec.input), (Keyboard::Exclusive, &Input::Whole));
+        assert_eq!(spec.origin(&screen), Pos2::ZERO, "the picture starts at the screen's corner");
+        assert_eq!(layer_spec(&screen, false).keyboard, Keyboard::None, "the screens without the mouse");
+    }
 }

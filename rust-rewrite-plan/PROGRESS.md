@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint â†’ 37 + 6 Ã
 ## Overall
 
 ```
-Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System Settings, workspace sets on Hyprland); fix track F1, F2 and F3 built, F3 waits on the two-monitor check; next Phase 12) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 82.25 % with them)
+Overall: 83.5 %   [#################...]   Current phase: Phase 12 at 50 % (Hearing Guard's capture, sums and limiter on both systems; next the UI); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 84.75 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -27,7 +27,7 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
 | F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 3 of 3 items built (F3 waits on the user's check) | in progress |
-| 12 | Audio + media | 5 % | 81 % | 86 % | 0 % | not started |
+| 12 | Audio + media | 5 % | 81 % | 86 % | 50 % | in progress |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
 | 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
@@ -122,8 +122,8 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 - [x] F3.2: every other overlay kind, cleanup (F3 is done once the user's two-monitor check is in: no SUPER + drag on overlay windows, doodles never block clicks)
 
 ### Phase 12: Audio + media
-- [ ] 25 %: capture on both systems, DSP with accuracy fixtures
-- [ ] 50 %: limiter, cap, dose, history, APPS
+- [x] 25 %: capture on both systems, DSP with accuracy fixtures
+- [x] 50 %: limiter, cap, dose, history, APPS
 - [ ] 75 %: Hearing Guard UI with calibration
 - [ ] 100 %: Media controls on both systems, speech
 
@@ -149,6 +149,34 @@ Overall: 81.0 %   [################....]   Current phase: Phase 11 done (System 
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-05, Phase 12 at 50 %: Hearing Guard's capture, sums and limiter (overall 83.5 %; 84.75 % with the open checks)
+
+**What is built** (lum-audio, four commits): `dsp` (A-weighting as two bilinear high-pass sections and a matched low-pass, within
+0.5 dB of IEC 61672 to 16 kHz at 44.1, 48 and 96 kHz; the `Meter` weighs interleaved samples as they come, carries a partial frame
+over, never allocates); `pulse` (our own PulseAudio protocol client over the pure-Rust `pulseaudio` crate's message types, so
+nothing links libpulse and pipewire-pulse works the same: subscribe, sinks, app streams, volumes, a monitor recording into the
+meter, peak-detect streams per app); `output` (the `Output` trait, the `Dipper` shared by both systems, `CubicOutput` over a
+`Server` trait so the tests drive Python's scenarios against a pretend server); `guard` (Python's `_tick`, `_enforce`, release,
+the cap, dose toasts, `hearing.over_limit`, hearing.json days, calibration and headset volume, the TODAY bars); `service` (the
+`hearing` thread: commands in, a `Snapshot` out, a 200 ms tick while something plays and a real sleep while nothing does, on
+Linux in `poll` on the server's socket and a wake pipe, so silence costs no wake-ups); `linux` (device tracking with backoff,
+the loopback's lifecycle, APPS); `wasapi` (loopback, endpoint volume, session dips, the peak meter with the learnt crest as
+stand-in, APPS from session meters); `volume` (the volume actions: `lum_platform::control::volume` / `set_volume` use it on Linux
+and keep wpctl / pactl only for a PipeWire without its pulse server).
+
+**Crash-safe dips (D86 to write up)**: while a dip lasts, `data/hearing_dips.json` lists each turned-down stream and the volume
+it goes back to (written only when that list changes); quitting puts them back and removes the file; the next start after a
+crash puts back every listed stream that is still below its volume.
+
+**Tests**: `tests/weighting.rs` (fixture signals: within 0.5 dB of Python everywhere but 31.5 Hz, where Python's FIR is itself
+1.2 dB off IEC and Rust is held to the curve), `tests/guard.rs` (ten of Python's scenarios tick by tick: levels, dose, volumes,
+dips, every notification; hearing.json load and save byte for byte; the TODAY bars). Live tests against a real server
+(`pulse_live`, `service_live`: a loud app is turned down, given back on stop and after a crash, silence means no ticks;
+`volume_live`) only run with `LUM_AUDIO_LIVE=1`, never on someone's own desktop; this container runs them on PulseAudio with a
+null sink. The Windows side is clippy-clean for x86_64-pc-windows-gnu and untried on Windows.
+
+**Next: Phase 12, checkpoint 75 %** (the Hearing Guard UI: panel, page, box, chip, calibration dialog), then 100 % (Media, speech).
 
 ### 2026-12-03, fix track F3.2 done: every overlay window is a layer of the desktop (overall unchanged at 81.0 %)
 

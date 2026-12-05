@@ -34,6 +34,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("performance sampler, and a threshold trigger reading it", perf_sampler),
     ("system modules: Performance window, HUD, System Monitor and their pages", system_modules),
     ("the Boost page and the root helper", boost_and_helper),
+    ("Hearing Guard: panel and page on a silent stand-in output", hearing_guard),
     ("System Settings: the window and its overlay page, nothing applied", system_settings),
 ];
 
@@ -703,6 +704,37 @@ fn system_modules(app: &mut App) -> Result<(), String> {
     (0..12).for_each(|_| {
         painted(app);
     });
+    Ok(())
+}
+
+/// Hearing Guard's panel opens from its action and draws, and so does its overlay page. --smoke gives it a
+/// stand-in output that hears nothing, so the real volume is never touched.
+fn hearing_guard(app: &mut App) -> Result<(), String> {
+    if !app.host.is_running("hearing") {
+        return Err("hearing is not running".into());
+    }
+    let ctx = headless_context();
+    let painted = |app: &mut App| -> usize {
+        let output = lum_ui::headless_pass(&ctx, input(&[]), |ui| app.show_modules(ui.ctx()));
+        ctx.tessellate(output.shapes, output.pixels_per_point).len()
+    };
+    let before = (0..3).map(|_| painted(app)).last().unwrap_or(0);
+    let answer = app.run_action("hearing:toggle");
+    if answer != "ok" {
+        return Err(format!("hearing:toggle: {answer}"));
+    }
+    let after = (0..3).map(|_| painted(app)).last().unwrap_or(0);
+    if after <= before {
+        return Err(format!("the panel drew nothing ({before} meshes before, {after} after)"));
+    }
+    app.run_action("hearing:toggle");
+    painted(app);
+    app.open_overlay("hearing");
+    if (0..3).map(|_| painted(app)).last().unwrap_or(0) == 0 {
+        return Err("the hearing page drew nothing".into());
+    }
+    app.hide_overlay();
+    painted(app);
     Ok(())
 }
 

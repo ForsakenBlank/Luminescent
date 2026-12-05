@@ -2711,6 +2711,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "jiff",
+ "lum-audio",
  "lum-automation",
  "lum-calc",
  "lum-core",

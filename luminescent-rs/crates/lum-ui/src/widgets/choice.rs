@@ -317,6 +317,7 @@ pub struct SpinBox<'a> {
     suffix: String,
     width: f32,
     name: String,
+    special: Option<String>,
 }
 
 impl<'a> SpinBox<'a> {
@@ -329,7 +330,14 @@ impl<'a> SpinBox<'a> {
             suffix: String::new(),
             width: 110.0,
             name: "Number".to_owned(),
+            special: None,
         }
+    }
+
+    /// Shown instead of the lowest value, as Qt's special value text ("off" for 0).
+    pub fn special(mut self, text: impl Into<String>) -> SpinBox<'a> {
+        self.special = Some(text.into());
+        self
     }
 
     pub fn step(mut self, step: f64) -> SpinBox<'a> {
@@ -362,7 +370,10 @@ impl<'a> SpinBox<'a> {
 
 impl SpinBox<'_> {
     fn format(&self, v: f64) -> String {
-        format!("{v:.prec$}{}", self.suffix, prec = self.decimals)
+        match &self.special {
+            Some(text) if v <= *self.range.start() => text.clone(),
+            _ => format!("{v:.prec$}{}", self.suffix, prec = self.decimals),
+        }
     }
 
     fn clamp(&self, v: f64) -> f64 {
@@ -405,7 +416,9 @@ impl Widget for SpinBox<'_> {
         }
         if edit_response.lost_focus() {
             let number = text.trim().trim_end_matches(self.suffix.trim()).trim().replace(',', ".");
-            if let Ok(v) = number.parse::<f64>() {
+            if self.special.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(text.trim())) {
+                *self.value = *self.range.start();
+            } else if let Ok(v) = number.parse::<f64>() {
                 *self.value = self.clamp(v);
             }
             ui.data_mut(|d| d.remove::<String>(buffer_id));

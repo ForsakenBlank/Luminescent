@@ -11,6 +11,7 @@ egui.workspace = true
 image.workspace = true
 lum-automation.workspace = true
 lum-perf.workspace = true
+lum-audio.workspace = true
 lum-calc.workspace = true
 jiff.workspace = true
 lum-core.workspace = true

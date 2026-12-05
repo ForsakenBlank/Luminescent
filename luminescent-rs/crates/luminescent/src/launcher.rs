@@ -188,13 +188,16 @@ impl Passes {
 }
 
 /// The modules, in the order `modules/__init__.py` lists them. Each phase adds the ones it ports.
-fn modules(services: &Services, perf: &lum_perf::Perf) -> Vec<Box<dyn UiModule>> {
+// `live` is false for --smoke and --bench-startup: Hearing Guard then never listens to the real
+// output or dips its volume
+fn modules(services: &Services, perf: &lum_perf::Perf, live: bool) -> Vec<Box<dyn UiModule>> {
     vec![
         Box::new(lum_ui::tools::snippets::SnippetsModule::new(services)),
         Box::new(lum_ui::tools::notes::NotesModule::new(services)),
         Box::new(lum_ui::tools::doodle::DoodleModule::new(services)),
         Box::new(lum_ui::tools::timer::TimerModule::new(services)),
         Box::new(lum_ui::tools::reminders::RemindersModule::new(services)),
+        Box::new(lum_ui::audio::hearing::HearingModule::new(services, live)),
         Box::new(lum_ui::tools::calculator::CalculatorModule::new(services)),
         Box::new(lum_ui::tools::colorpicker::ColorPickerModule::new(services)),
         Box::new(lum_ui::tools::textgrab::TextGrabModule::new(services)),
@@ -412,7 +415,7 @@ impl App {
         let perf = lum_perf::Perf::new();
         let mut app = App {
             usage: Usage::new(&paths, clock.clone()),
-            host: ModuleHost::new(modules(&services, &perf)),
+            host: ModuleHost::new(modules(&services, &perf, !(options.smoke || options.bench))),
             events: EventBus::new(),
             actions: ActionRegistry::new(),
             notifier: AppNotifier { waker: waker.clone(), ..AppNotifier::default() },

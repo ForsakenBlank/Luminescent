@@ -189,7 +189,7 @@ impl Passes {
 
 /// The modules, in the order `modules/__init__.py` lists them. Each phase adds the ones it ports.
 // `live` is false for --smoke and --bench-startup: Hearing Guard then never listens to the real
-// output or dips its volume
+// output or dips its volume, and Media never asks or tells this computer's players
 fn modules(services: &Services, perf: &lum_perf::Perf, live: bool) -> Vec<Box<dyn UiModule>> {
     vec![
         Box::new(lum_ui::tools::snippets::SnippetsModule::new(services)),
@@ -203,6 +203,7 @@ fn modules(services: &Services, perf: &lum_perf::Perf, live: bool) -> Vec<Box<dy
         Box::new(lum_ui::tools::textgrab::TextGrabModule::new(services)),
         Box::new(lum_ui::tools::snapper::SnapperModule::new(services)),
         Box::new(lum_ui::tools::ruler::RulerModule::new(services)),
+        Box::new(lum_ui::audio::media::MediaModule::new(services, live)),
         Box::new(lum_ui::tools::qr::QrModule::new(services)),
         Box::new(lum_ui::system::sysmon::SysmonModule::new(services, perf.clone())),
         Box::new(lum_ui::system::settings::SystemModule::new(services)),
@@ -1475,6 +1476,7 @@ impl App {
             hour: now.hour().clamp(0, 23) as u8,
             status: self.host.running_refs().flat_map(|m| m.chips()).collect(),
             timers: self.status_lines().into_iter().take(6).map(|line| ("⏱".to_owned(), line)).collect(),
+            media: self.host.running_refs().flat_map(|m| m.overlay_lines("media")).collect(),
             ..Default::default()
         };
         let mut themes_out = lum_ui::themes::Out::default();

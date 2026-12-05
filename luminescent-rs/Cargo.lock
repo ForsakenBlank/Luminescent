@@ -2498,6 +2498,7 @@ name = "lum-audio"
 version = "2.0.0-dev"
 dependencies = [
  "crossbeam-channel",
+ "image",
  "indexmap",
  "jiff",
  "libc",
@@ -2507,8 +2508,11 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "windows",
+ "windows-future",
+ "zbus 5.19.0",
 ]
 
 [[package]]

@@ -28,6 +28,20 @@ To catch Windows-only lint errors before CI: `rustup target add x86_64-pc-window
 container: `xvfb-run -a cargo run -p luminescent -- --spike gallery` (it needs `libxkbcommon-x11-0`; snapshots
 need `mesa-vulkan-drivers`). Building on Linux needs `libasound2-dev` and `pkg-config` (rodio plays the sounds).
 
+lum-audio's live tests (`pulse_live`, `service_live`, `volume_live`, `mpris_live`) play tones, move volumes and
+tell players to skip, so they only run with `LUM_AUDIO_LIVE=1`, never on someone's own desktop. In a cloud
+container, start a PulseAudio with a null sink first (`apt-get install -y pulseaudio dbus` if missing):
+
+```
+export XDG_RUNTIME_DIR=$(mktemp -d)
+pulseaudio --daemonize=yes --exit-idle-time=-1 -n -L "module-null-sink sink_name=test_out" -L module-native-protocol-unix
+LUM_AUDIO_LIVE=1 dbus-run-session -- cargo test -p lum-audio
+```
+
+The container's disk allowance is small next to a debug `target/` (over 40 GB with debug info). If a build fails
+with "No space left on device", remove `target/debug` and build with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+CARGO_PROFILE_TEST_DEBUG=0`.
+
 The golden fixtures come from the Python app. From the repo root, with the `.venv` from the main README (it
 needs Qt's system libraries, see `check.yml`):
 

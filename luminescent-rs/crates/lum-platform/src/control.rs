@@ -291,6 +291,11 @@ mod imp {
     }
 
     pub fn say(text: &str) -> Result<(), String> {
+        match lum_audio::speech::say(text) {
+            Err(lum_audio::speech::Error::Unreachable) => {}
+            done => return done.map_err(|e| e.to_string()),
+        }
+        // spd-say starts speech-dispatcher when it is not running yet
         let exe = ["spd-say", "espeak-ng", "espeak"]
             .iter()
             .find_map(|name| terminal::which(name))
@@ -468,19 +473,7 @@ mod imp {
     }
 
     pub fn say(text: &str) -> Result<(), String> {
-        let safe = text.replace('\'', "''");
-        let script = format!(
-            "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('{safe}')"
-        );
-        Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        lum_audio::speech::say(text).map_err(|e| e.to_string())
     }
 
     /// Each character as its own Unicode key press, a few milliseconds apart (the `keyboard` package's

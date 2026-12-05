@@ -35,6 +35,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("system modules: Performance window, HUD, System Monitor and their pages", system_modules),
     ("the Boost page and the root helper", boost_and_helper),
     ("Hearing Guard: panel and page on a silent stand-in output", hearing_guard),
+    ("Media controls: panel, page and buttons, with no players asked", media_controls),
     ("System Settings: the window and its overlay page, nothing applied", system_settings),
 ];
 
@@ -732,6 +733,39 @@ fn hearing_guard(app: &mut App) -> Result<(), String> {
     app.open_overlay("hearing");
     if (0..3).map(|_| painted(app)).last().unwrap_or(0) == 0 {
         return Err("the hearing page drew nothing".into());
+    }
+    app.hide_overlay();
+    painted(app);
+    Ok(())
+}
+
+/// The Media panel opens from its action and draws, and so does its page; the play / pause, next and previous
+/// actions run. --smoke gives the module no players, so nothing on this computer is asked or told.
+fn media_controls(app: &mut App) -> Result<(), String> {
+    if !app.host.is_running("media") {
+        return Err("media is not running".into());
+    }
+    let ctx = headless_context();
+    let painted = |app: &mut App| -> usize {
+        let output = lum_ui::headless_pass(&ctx, input(&[]), |ui| app.show_modules(ui.ctx()));
+        ctx.tessellate(output.shapes, output.pixels_per_point).len()
+    };
+    let before = (0..3).map(|_| painted(app)).last().unwrap_or(0);
+    for action in ["media:toggle", "media:play_pause", "media:next", "media:previous"] {
+        let answer = app.run_action(action);
+        if answer != "ok" {
+            return Err(format!("{action}: {answer}"));
+        }
+    }
+    let after = (0..3).map(|_| painted(app)).last().unwrap_or(0);
+    if after <= before {
+        return Err(format!("the panel drew nothing ({before} meshes before, {after} after)"));
+    }
+    app.run_action("media:toggle");
+    painted(app);
+    app.open_overlay("media");
+    if (0..3).map(|_| painted(app)).last().unwrap_or(0) == 0 {
+        return Err("the media page drew nothing".into());
     }
     app.hide_overlay();
     painted(app);

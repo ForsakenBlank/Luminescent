@@ -5,10 +5,16 @@ pub mod dsp;
 pub mod guard;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod media;
+#[cfg(target_os = "linux")]
+pub mod mpris;
 pub mod output;
 #[cfg(target_os = "linux")]
 pub mod pulse;
 pub mod service;
+#[cfg(windows)]
+pub mod sessions;
+pub mod speech;
 #[cfg(target_os = "linux")]
 pub mod volume;
 pub mod wake;

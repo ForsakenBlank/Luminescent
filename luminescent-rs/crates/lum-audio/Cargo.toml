@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 lum-core.workspace = true
 crossbeam-channel.workspace = true
+image.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
@@ -21,19 +22,28 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 # the PulseAudio protocol in Rust (PipeWire speaks it too): no libpulse to link or install
 pulseaudio = "0.3"
+tokio.workspace = true
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
+    "Foundation",
+    "Media_Control",
+    "Storage_Streams",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_Media_Speech",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell_PropertiesSystem",
 ] }
+# the WinRT calls' async operations, waited on with `join` (the windows crate does not re-export them)
+windows-future = "0.3"
 
 [dev-dependencies]
 lum-fixtures.workspace = true

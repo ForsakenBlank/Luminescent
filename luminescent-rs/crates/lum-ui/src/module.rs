@@ -274,6 +274,11 @@ pub trait UiModule: Module {
         Vec::new()
     }
 
+    /// Lines for the overlay's line boxes of `kind` (`media`: "Now playing"), each an icon and a line.
+    fn overlay_lines(&self, _kind: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     /// Chips for the overlay's status strip, each an icon and a line ("⏰", "Fri 14:30  Stretch").
     fn chips(&self) -> Vec<(String, String)> {
         Vec::new()

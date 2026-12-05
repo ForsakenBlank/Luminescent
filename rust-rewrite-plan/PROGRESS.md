@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 83.5 %   [#################...]   Current phase: Phase 12 at 50 % (Hearing Guard's capture, sums and limiter on both systems; next the UI); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 84.75 % with them)
+Overall: 84.75 %   [#################...]   Current phase: Phase 12 at 75 % (Hearing Guard built end to end; next Media controls and speech); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 86 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -27,7 +27,7 @@ Overall: 83.5 %   [#################...]   Current phase: Phase 12 at 50 % (Hear
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
 | F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 3 of 3 items built (F3 waits on the user's check) | in progress |
-| 12 | Audio + media | 5 % | 81 % | 86 % | 50 % | in progress |
+| 12 | Audio + media | 5 % | 81 % | 86 % | 75 % | in progress |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
 | 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
@@ -124,7 +124,7 @@ Overall: 83.5 %   [#################...]   Current phase: Phase 12 at 50 % (Hear
 ### Phase 12: Audio + media
 - [x] 25 %: capture on both systems, DSP with accuracy fixtures
 - [x] 50 %: limiter, cap, dose, history, APPS
-- [ ] 75 %: Hearing Guard UI with calibration
+- [x] 75 %: Hearing Guard UI with calibration
 - [ ] 100 %: Media controls on both systems, speech
 
 ### Phase 13: Privacy, sync, keybinds
@@ -149,6 +149,24 @@ Overall: 83.5 %   [#################...]   Current phase: Phase 12 at 50 % (Hear
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-05, Phase 12 at 75 %: the Hearing Guard UI (overall 84.75 %; 86 % with the open checks)
+
+**What is built** (lum-ui `audio::hearing`, one commit): the panel (440 x 820, centred on the cursor's screen the first time),
+its overlay page and so its dashboard box, each with its own `View` (D75): the big dB readout, the level bar and segment meter,
+the dose line, the safe-time curve with the current point, TODAY / WEEK / APPS (APPS asks the service for per-app peaks only while
+that tab is on screen, with a volume slider per app), the mode controls (limit, cap, record, headset volume) and the calibration
+dialog (measure for at least 5 s, values outside 80 to 135 dB ask first, as Python). The chip reads "{level} dB · {dose} % of
+today's dose" from 40 dB up; 🎧 is in egui's emoji font (a test checks). `SpinBox` gained `.special(text)` for "Off" at the bottom
+of a range. The service runs only while something wants it: the panel or page on screen, a dip, the APPS tab or calibration.
+`--smoke` and `--bench-startup` give the module a silent stand-in output, so they never touch the real volume; a smoke step opens
+the panel and the page.
+
+**Surprising**: `segmented` keys its buttons by label, so the panel and the page drawn in one pass share ids; harmless now (each
+has its own `View`), worth fixing if a third copy appears.
+
+**Next: Phase 12, checkpoint 100 %** (Media controls over MPRIS and Windows media sessions, the speech node, D86 in
+ARCHITECTURE.md, the final checks), then Phase 13.
 
 ### 2026-12-05, Phase 12 at 50 %: Hearing Guard's capture, sums and limiter (overall 83.5 %; 84.75 % with the open checks)
 

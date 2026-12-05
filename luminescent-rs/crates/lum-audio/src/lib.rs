@@ -2,5 +2,7 @@
 //! shows what these report.
 
 pub mod dsp;
+pub mod guard;
+pub mod output;
 #[cfg(target_os = "linux")]
 pub mod pulse;

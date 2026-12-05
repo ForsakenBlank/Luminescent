@@ -73,11 +73,11 @@ the Rust app does it; **bold** marks something 1.9.21 can not do today that the 
 | Part | Hyprland | Other Linux | Windows |
 |---|---|---|---|
 | "What you hear" capture | PipeWire / PulseAudio monitor of the default sink | Same | WASAPI loopback, endpoint peak meter as stand-in |
-| Master volume in dB | libpulse / PipeWire | Same | `IAudioEndpointVolume` |
+| Master volume in dB | PulseAudio protocol (PipeWire's pulse server too) | Same | `IAudioEndpointVolume` |
 | Limiter dips | Master volume | Same | Each app session (`ISimpleAudioVolume`), never above the user's own level |
 | Per-app levels and volumes | Sink inputs with peak detection | Same | Session meters (free) |
 | Media controls | MPRIS over D-Bus | Same | Global System Media Transport Controls |
-| Speech | speech-dispatcher (`tts`) | Same | WinRT / SAPI (`tts`) |
+| Speech | speech-dispatcher over SSIP, else spd-say / espeak-ng | Same | SAPI |
 | Sounds | `rodio` | Same | `rodio` |
 
 ## What "not available" means in the app

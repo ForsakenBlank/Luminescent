@@ -1976,33 +1976,101 @@ outside a temp folder.
 
 ```text
 We are rewriting Luminescent (a Python + PyQt6 tray app in this repo) as a native Rust app. Read
-rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 13 section), rust-rewrite-plan/PROGRESS.md,
-rust-rewrite-plan/DATA_AND_MIGRATION.md (the crypto parameters), rust-rewrite-plan/RISKS.md and
-luminescent-rs/CLAUDE.md first. If PROGRESS.md shows Phase 13 already started, continue from its handoff note.
+rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 13 section), rust-rewrite-plan/PROGRESS.md (the newest handoff
+notes first), rust-rewrite-plan/ARCHITECTURE.md (threads and data flow, the "Windows on screen" section, the decision log, D75 and
+D83 to D88 above all), rust-rewrite-plan/DATA_AND_MIGRATION.md (the crypto parameters), rust-rewrite-plan/RISKS.md,
+rust-rewrite-plan/PLATFORM_MATRIX.md, rust-rewrite-plan/CRATES.md, rust-rewrite-plan/PERFORMANCE.md and luminescent-rs/CLAUDE.md
+first. If PROGRESS.md shows Phase 13 already started, continue from its handoff note.
 
-This session is Phase 13: vault, metadata, Atlas Sync, Prompt Log and Keybinds. These parts can destroy user data
-if they are wrong, so read the spec closely: modules/vault_store.py, modules/vault.py, modules/metadata.py,
+Before anything else check the branch: PROGRESS.md must say "Phase 12 at 100 %" and `git log --oneline -5` must show "Plan: Phase
+12 done, D86 to D88 and the Phase 13 prompt" near the top. If it says less, fast-forward onto the branch the newest handoff note
+names (`git merge --ff-only origin/<branch>`) and say so. Also look at the origin branches newer than main (`git for-each-ref
+--sort=-committerdate refs/remotes/origin | head`): if one holds finished Phase 13 work that was never merged, build on it instead
+of starting again, and say so. If your checkout has uncommitted work of the user's on another branch, leave it alone and work in a
+git worktree on a new branch cut from origin/main.
+
+This session is Phase 13: vault, metadata, Atlas Sync, Prompt Log and Keybinds. These parts can destroy user data if they are
+wrong, so read the spec closely before writing code: modules/vault_store.py, modules/vault.py, modules/metadata.py,
 core/atlas_sync.py, modules/atlas_sync.py, tests/test_atlas_sync.py, modules/promptlog.py, core/hyprbinds.py and
 modules/keybinds.py.
 
-Build everything in the Phase 13 Deliverables list, in checkpoint order. lum-vault must be byte-compatible with
-existing vaults: same files, PBKDF2 rounds, nonce layout and AAD strings as vault_store.py. Prove it both ways:
-the Python-made vault in luminescent-rs/fixtures opens in Rust, and add a small script under
-luminescent-rs/tools that opens a Rust-made vault with the Python code. Atlas frames must match the fixtures byte
-for byte given the same nonce. Hyprland config edits always back up first and undo themselves on a config error.
+Build everything in the Phase 13 Deliverables list, in checkpoint order. lum-vault must be byte-compatible with existing vaults:
+same files, PBKDF2 rounds, nonce layout and AAD strings as vault_store.py. Prove it both ways: the Python-made vault in
+luminescent-rs/fixtures/vault_fixture (with vault_cases.json) opens in Rust, and add a small script under luminescent-rs/tools that
+opens a Rust-made vault with the Python code. Atlas frames must match fixtures/atlas_cases.json byte for byte given the same nonce.
+Every case in fixtures/hyprbinds_cases passes; fixtures/promptlog_cases pins the history parsers. Hyprland config edits always back
+up first (data/hypr-backups) and undo themselves on a config error.
 
-Never point any test or manual check at a real vault, real shell history or real Hyprland config: use temp copies.
+Never point any test or manual check at a real vault, real shell history or real Hyprland config: use temp copies. `--smoke` must
+never open, write or delete a real vault, history file or config.
 
-Rules: follow luminescent-rs/CLAUDE.md. Use the RustCrypto crates (aes-gcm, pbkdf2, sha2) and zeroize keys. Same
-labels as the Python app. Never use em dashes anywhere. Code should read like a careful human wrote it. Commit
-after each checkpoint.
+What earlier sessions left for you:
+- lum-vault and lum-atlas are empty crates waiting for this phase; lum-hypr has the sockets, the LUMI Lua table, workspaces and a
+  pretend Hyprland (`fake.rs`) to test against, but no hyprbinds parser yet (the CLAUDE.md map says it lives there).
+- Slow work goes on a thread of its own that a module owns and talks to over a channel, publishing a snapshot behind a mutex and
+  waking the UI with `Services::wake` only when something changed: `lum_audio::service::Hearing` and `lum_audio::media::Media`
+  are small examples, and their tests show how to check "nobody watches, so nobody asks". Key derivation (480 000 PBKDF2 rounds)
+  and bulk encryption must run there, never on the UI thread; report progress through the snapshot.
+- A module that must do nothing real under `--smoke` and `--bench-startup` takes a `live` flag from `launcher::modules()` (see
+  `HearingModule::new(services, live)` and `MediaModule::new(services, live)`) and swaps in a stand-in; `smoke.rs` has a step per
+  module that opens its panel and page and counts meshes before and after.
+- A panel that remembers where it was saves `{x, y, w, h}` to its own JSON file through a `Writer`, 500 ms after the last move
+  (`SysmonModule` and `MediaModule`). The overlay's line boxes get their lines from `UiModule::overlay_lines(kind)`.
+- Dialogs: `dialog::rounded` for the body, `AskDialog` for confirms, a cover viewport with `crate::window::layer(ctx, viewport,
+  layer_spec)`, `window::shown`, `window::placer(ctx).focus` and `window::focus_layer` (see `audio::hearing::calibrate`, which
+  is a whole dialog with its own `LAYER`, `layer_spec` and tests). Password fields and the Forgot password? flow are new widgets:
+  put them in the gallery.
+- `Request::SetSetting` stores a setting quietly and does not call `apply_settings`; a module that needs its own settings applied
+  sends itself a command.
+- `SpinBox::special(text)` shows a word ("Off") at the bottom of a range.
+- Waiting on the user (leave them on the list, do not ask again unless the user brings them up): the F1, F2 and F3 checks of the
+  fix track, the Hello tray, Looks right, Dashboard, Settings, Daily-drivable alpha, two-monitor, automation, sampler, Performance
+  window, Boost / Game mode / Alerts / Startup, System Settings, and now the Hearing Guard and Media checks on a real desktop
+  (both built and tested here on a PulseAudio null sink and a pretend MPRIS player; the Windows side is clippy-clean and untried).
 
-Finish: fmt, clippy -D warnings, tests, --smoke. Update rust-rewrite-plan/PROGRESS.md and FEATURE_INVENTORY.md.
-Stop at a checkpoint boundary if you run low on room.
+Gotchas: the cloud container's disk allowance is far smaller than a debug `target/` with debug info (it filled at 46 GB while
+linking the test binaries): if a build fails with "No space left on device", remove `target/debug` and build with
+`CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`. Before adopting a crate, build it here and run `cargo
+deny check`; prefer pure-Rust crates (the RustCrypto ones for the vault and Atlas; `tts` and libpulse were dropped for needing C
+libraries, D86, D88); a crate can be yanked between sessions and fail `cargo deny check`: `cargo update -p <that crate>` and
+nothing wider. The `windows` crate does not re-export `windows-future` (add it to call `.join()` on WinRT operations) and needs
+`windows-core` as a direct dependency for its `interface` macro. In tests, `std::env::set_var` is unsafe in edition 2024: only
+set a variable no other test in that binary reads, with a `// SAFETY:` line. `Settings::get` takes `section.key` only;
+`ctx.data_mut` must not call other `ctx` methods inside; `IdTypeMap::remove_temp` needs `Default`, use `remove::<T>(id)`; egui
+0.37 has no `raw_scroll_delta` (read `Event::MouseWheel`), uses `egui::Role` (not `WidgetType`), `Context::egui_wants_keyboard_input`,
+`Ui::scope_id` (not `Ui::id`), `Id::unique((salt, ...))` (`Id::new` is deprecated); give widgets that a window and an overlay page
+can both draw in one pass ids from `ui.scope_id().with(...)` (`segmented` still keys by label, harmless while each copy has its own
+`View`); a closure passed to two `FloatingPanel::show_with` slots can not both borrow one `Vec` mutably, use one per slot and
+merge; `f32::clamp` panics when its bounds cross; `allocate_ui_with_layout` gives back only the room used, so call
+`ui.set_min_width` inside it for columns; give painted widgets and text `response.widget_info(...)`; fonts lack `＋`, `⧉`, `⌗`,
+`⏲`, `⏻`, `⏯`, `🧹`, `ⓘ`, `🗂`, `🕒` and `📶` (🎧, ⏮, ⏭, ⏸, ▶, 🎮, 🔔, ⚡, ▦, ▤, ◆, ✦, ✧, ☀, ♪, ℹ, ◷ and ◉ are there; the Media
+panel paints its ⏯), probe new characters with `ctx.fonts_mut(|f| f.has_glyph(&font, c))` after `lum_ui::headless_pass` and
+`crate::fonts::install` (as the Hearing Guard and Media tests do); kittest's `run()` lets timers fire, use `step()`; one harness per
+test when taking pictures, and paint the theme's background behind a page; worker threads need a wait loop with a generous limit;
+a clock the test moves by hand tests anything timed without sleeping; `AskDialog::set_message` changes a dialog's text while it
+shows; `--smoke` counts tessellated meshes, so compare before and after; `luminescent` has two binaries (`default-run` keeps
+`cargo run -p luminescent` working); `git stash` leaves new files behind; `lum-automation`'s throughput test can fail once when
+the whole workspace tests in parallel on a loaded machine (it passes alone). In a cloud container: `apt-get update`, then
+`apt-get install -y libasound2-dev pkg-config libxkbcommon-x11-0 mesa-vulkan-drivers xvfb gcc-mingw-w64-x86-64 dbus`,
+`cargo install cargo-deny --locked`, and `rustup target add x86_64-pc-windows-gnu` inside luminescent-rs/; run the tests under
+`xvfb-run -a`. The Python check script needs the repo's `.venv` (see the main README and `check.yml`). On the user's own desktop
+install nothing system-wide: run tests with `HYPRLAND_INSTANCE_SIGNATURE` unset and without `LUM_AUDIO_LIVE`, and if
+`x86_64-w64-mingw32-gcc` is missing run the Windows clippy only for crates without ureq or mlua.
 
-Last, give me the prompt for the next phase (the next phase from rust-rewrite-plan/PHASES.md, updated with anything you
-learned in this phase), say which model and effort level to set, and tell me if the branch needs merging first.
-Include this same last paragraph at the end of the prompt you give me, so every phase hands over the next one.
+Rules: follow luminescent-rs/CLAUDE.md. Use the RustCrypto crates (aes-gcm, pbkdf2, sha2) and zeroize keys. The vault never runs
+elevated and never goes into backups. Same labels as the Python app. Never use em dashes anywhere. Code should read like a careful
+human wrote it. Commit after each checkpoint.
+
+Finish the session: fmt, clippy -D warnings (and the Windows target), tests, --smoke, --idle-check, cargo deny check. Update
+rust-rewrite-plan/PROGRESS.md (checkpoints, percentages, handoff note naming the next checkpoint) and FEATURE_INVENTORY.md. When
+Phase 13 is at 100 %, the next phase is Phase 14 (Desktop integration: Caelestia, Glass, borders, terminal, wallpapers): update its
+prompt in PHASES.md with what this phase learned. Stop at a checkpoint boundary if you run low on room.
+
+Last, give me the prompt for the next phase (the next phase from rust-rewrite-plan/PHASES.md, updated with anything you learned in
+this phase) and say which model and effort level to set. You have my permission to merge: once the session's work is committed,
+every check passes and your branch is a fast-forward of main, push it to main yourself (`git push origin HEAD:main`) and tell me
+you did; if it is not a fast-forward, stop and ask me. Include this same last paragraph at the end of the prompt you give me, so
+every phase hands over the next one and keeps this permission.
 ```
 
 ---

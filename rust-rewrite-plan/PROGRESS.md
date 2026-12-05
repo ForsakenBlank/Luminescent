@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 84.75 %   [#################...]   Current phase: Phase 12 at 75 % (Hearing Guard built end to end; next Media controls and speech); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 86 % with them)
+Overall: 86 %   [#################...]   Current phase: Phase 12 at 100 % (Hearing Guard, Media controls and speech built; next Phase 13); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 87.25 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -27,7 +27,7 @@ Overall: 84.75 %   [#################...]   Current phase: Phase 12 at 75 % (Hea
 | 10 | Automation | 9 % | 62 % | 71 % | 100 % | done |
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
 | F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 3 of 3 items built (F3 waits on the user's check) | in progress |
-| 12 | Audio + media | 5 % | 81 % | 86 % | 75 % | in progress |
+| 12 | Audio + media | 5 % | 81 % | 86 % | 100 % (built, the real-desktop checks are waiting) | done |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
 | 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
@@ -125,7 +125,7 @@ Overall: 84.75 %   [#################...]   Current phase: Phase 12 at 75 % (Hea
 - [x] 25 %: capture on both systems, DSP with accuracy fixtures
 - [x] 50 %: limiter, cap, dose, history, APPS
 - [x] 75 %: Hearing Guard UI with calibration
-- [ ] 100 %: Media controls on both systems, speech
+- [x] 100 %: Media controls on both systems, speech
 
 ### Phase 13: Privacy, sync, keybinds
 - [ ] 25 %: lum-vault with cross-compatibility both ways, vault UI
@@ -149,6 +149,37 @@ Overall: 84.75 %   [#################...]   Current phase: Phase 12 at 75 % (Hea
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-05, Phase 12 at 100 %: Media controls and speech (overall 86 %; 87.25 % with the open checks)
+
+**What is built**: `lum_audio::media` (the "media" thread: asks once a second only while the panel, page or a box is on screen,
+once for the overlay's "Now playing" line at most once a second, sleeps on its channel otherwise; covers cut to a 168 px square
+and decoded there once per track), `mpris` (zbus straight to the session bus, no playerctl: player names as playerctl's
+`playerName`, playerctld left out, the bus connection dropped while nothing watches), `sessions` (Windows media sessions, the media
+keys when a session can not be told), `speech` (SSIP to speech-dispatcher's socket, waiting for its END event, with spd-say /
+espeak-ng / espeak as the fallback when the daemon is not running; SAPI's `ISpVoice` on Windows instead of PowerShell).
+`lum_ui::audio::media::MediaModule`: the panel (380 x 170 at the bottom right, `media.json`), its page and box, ⏮ ⏯ ⏭ (⏯ is
+painted: no bundled font has it), a click on the player's name switches player, the four hotkeys and actions, the overlay's "Now
+playing" line through the new `UiModule::overlay_lines`. Decisions D86 (Hearing Guard's thread and crash-safe dips), D87 (media
+without playerctl) and D88 (speech without the `tts` crate) are in ARCHITECTURE.md; CRATES.md and PLATFORM_MATRIX.md follow.
+
+**Tests**: media's thread asks only when asked or watched; MPRIS parsing and names; `tests/mpris_live.rs` (a pretend player served
+with zbus on a real session bus: listed, told to skip, `LUM_AUDIO_LIVE=1` under `dbus-run-session`); speech against a pretend
+speech-dispatcher; the Media lines like Python; glyph checks; smoke steps for both panels and pages. The Windows side of both is
+clippy-clean for x86_64-pc-windows-gnu and untried on Windows.
+
+**Checks**: fmt, clippy -D warnings (Linux and x86_64-pc-windows-gnu), the workspace tests under xvfb (76 binaries), the live
+lum-audio tests on a PulseAudio null sink and a pretend MPRIS player, `--smoke` (with Hearing Guard and Media steps) and `cargo deny`
+all OK. `--idle-check 20` is OVER BUDGET as in every phase since 11 in this container (7.1 to 7.3 wake-ups a second, 2 painted
+passes, 0.06 % CPU, 28 threads) and the same with a sound server and session bus present, so Hearing Guard and Media add nothing
+while idle. The debug `target/` filled the disk allowance at 46 GB; CLAUDE.md now says how to build without debug info.
+
+**Waiting on the user** (not blocking Phase 13): on the Hyprland desktop, open Hearing Guard with music playing and check the dB
+reading against the Python app on the same track (within 1 dB), that a limit dip comes back when the app quits and after `kill
+-9`, and the Media panel with Spotify or Firefox (title, cover, buttons, switching players); on Windows the same two, plus an
+automation "Say it out loud".
+
+**Next: Phase 13** (Ghost Vault, Metadata Stripper, Atlas Sync, Prompt Log, Keybinds; the prompt in PHASES.md, Opus 5.5 xhigh).
 
 ### 2026-12-05, Phase 12 at 75 %: the Hearing Guard UI (overall 84.75 %; 86 % with the open checks)
 

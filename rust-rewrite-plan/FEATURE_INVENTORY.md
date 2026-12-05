@@ -81,7 +81,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | The overlay's windows as layers of the desktop on Wayland with wlr-layer-shell: SUPER + drag can not move them, exact click-through, blur by a runtime layer rule (setting Draw the overlay as a desktop layer) *(fix track F3, new in Rust; F3.1: backdrop, doodle, dims, HUD; F3.2: every other overlay window; the user's two-monitor check is open)* | F3 | `lum-layer`, D83, D84, D85 |
 | [x] | Type on the Dashboard or Themes page to open the palette with what you typed | 5 | `ui/overlay.py` |
 | [x] | Chrome layer: logo, sparkle, title, clock, time, date, status chips, running timers; edit mode to drag, add, freeze, duplicate, resize, move to screen, remove, reset | 5 | `ui/chrome.py` |
-| [ ] | Status chips: running timers, Hearing Guard level, next reminder *(phase 5: the chips are drawn from `ChromeData`; running timers are in since phase 8, the rest come with phases 8 (reminder), 11, 12)* | 5 | `ui/chrome.py` |
+| [x] | Status chips: running timers, Hearing Guard level, next reminder *(phase 5: the chips are drawn from `ChromeData`; running timers are in since phase 8, the next reminder since phase 8, the Hearing Guard level since phase 12)* | 5 | `ui/chrome.py` |
 | [x] | Pages built lazily; prewarm after start; repair (rebuild) when a page breaks | 5 | `ui/overlay.py` |
 | [ ] | Command palette: actions, scripts, notes, themes, settings sections, colours, pins, reminders; sums; quick reminders; recent entries *(phase 5: pages, actions, themes, settings, Luminescent entries, recent; sums and quick reminders phase 8, notes 8, colours 9, pins 8; phase 6: dashboard items are in; phase 10: automation buttons and pause)* | 5 | `ui/palette.py` |
 | [x] | Hotkey cheat sheet while held | 5 | `ui/cheatsheet.py` |
@@ -286,12 +286,12 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 
 | Done | Feature | Phase | Spec |
 |---|---|---|---|
-| [ ] | Estimated dB(A) at the ear; calibration per device; headset's own volume | 12 | `modules/hearing.py` |
-| [ ] | Limit mode (dip and recover), hard cap up to 150 %, record mode | 12 | `modules/hearing.py` |
-| [ ] | NIOSH daily dose; DAY / WEEK / APPS views; per-app levels and volume sliders | 12 | `modules/hearing.py` |
-| [ ] | Panel, page, dashboard box, status chip, over-the-limit event | 12 | `modules/hearing.py` |
-| [ ] | Media controls for any MPRIS player / Windows media session: title, artist, cover, progress, switch player | 12 | `modules/media.py` |
-| [ ] | Optional play / next / previous hotkeys; page and box | 12 | `modules/media.py` |
+| [x] | Estimated dB(A) at the ear; calibration per device; headset's own volume *(phase 12: IIR A-weighting within 0.5 dB of IEC 61672; Windows untried on a real desktop)* | 12 | `modules/hearing.py` |
+| [x] | Limit mode (dip and recover), hard cap up to 150 %, record mode *(phase 12: dips come back on quit and after a crash, `hearing_dips.json`, D86)* | 12 | `modules/hearing.py` |
+| [x] | NIOSH daily dose; DAY / WEEK / APPS views; per-app levels and volume sliders *(phase 12: `hearing.json` byte for byte with Python)* | 12 | `modules/hearing.py` |
+| [x] | Panel, page, dashboard box, status chip, over-the-limit event | 12 | `modules/hearing.py` |
+| [x] | Media controls for any MPRIS player / Windows media session: title, artist, cover, progress, switch player *(phase 12: no playerctl needed, D87; the overlay's "Now playing" line too)* | 12 | `modules/media.py` |
+| [x] | Optional play / next / previous hotkeys; page and box *(phase 12: `media.json` keeps where the panel is)* | 12 | `modules/media.py` |
 
 ## System (phase 11)
 

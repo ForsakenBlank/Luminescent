@@ -22,7 +22,7 @@ adding a crate, check it is maintained, works on both Linux and Windows (or sits
 | segno | QR codes | `qrcode` (PNG and SVG output) | 8 |
 | requests / urllib | currency, link previews, updates, webhooks | `ureq` inside `spawn_blocking` (picked in phase 1, see D16) | 8 |
 | psutil | processes, CPU, disks, network, sensors | hand-written `/proc` readers (Linux) and `NtQuerySystemInformation` + PDH (Windows) in `lum-perf`, see D72 | 11 |
-| pulsectl | volumes, sinks | `libpulse-binding` (works with pipewire-pulse) or `pipewire` | 11, 12 |
+| pulsectl | volumes, sinks | the `pulseaudio` crate's protocol types over our own socket client (works with pipewire-pulse; D86) | 11, 12 |
 | keyboard (Windows) | global hook | `windows` crate: `SetWindowsHookExW(WH_KEYBOARD_LL)` on its own thread | 3 |
 | pycaw / comtypes | Core Audio | `windows` crate (`IAudioEndpointVolume`, `ISimpleAudioVolume`, `IAudioMeterInformation`), `wasapi` for loopback | 12 |
 | winrt-* | media sessions, OCR | `windows` crate (`Windows.Media.Control`, `Windows.Media.Ocr`) | 9, 12 |
@@ -57,8 +57,8 @@ adding a crate, check it is maintained, works on both Linux and Windows (or sits
 | SVG icons | `resvg` | if icon assets move to SVG |
 | Desktop entries and icon themes | `freedesktop-desktop-entry`, `freedesktop-icons` | Linux program icons |
 | Open with the default app | `open` | files, folders, URLs |
-| Speech | `tts` | speech-dispatcher on Linux, WinRT on Windows |
-| MPRIS | `mpris` or `zbus` directly | replaces `playerctl` |
+| Speech | none (D88) | SSIP to speech-dispatcher on Linux, SAPI through `windows` on Windows |
+| MPRIS | `zbus` directly (D87) | replaces `playerctl`; Windows media sessions through `windows` |
 | DDC/CI brightness | none: two packets by hand (D80) | `/dev/i2c-N` on Linux, dxva2 on Windows; replaces `ddcutil`. `ddc-hi` needs libudev to build and pulls in yaml-rust and winapi |
 | NVIDIA stats | `nvml-wrapper` | replaces spawning `nvidia-smi` every second |
 | Battery | `battery` (starship-battery fork if the original is stale) | |
@@ -78,8 +78,8 @@ adding a crate, check it is maintained, works on both Linux and Windows (or sits
 |---|---|---|
 | `hyprctl` | a few queries | **replaced** by the socket (already mostly the case) |
 | `nvidia-smi` | GPU stats, per-process GPU | **replaced** by NVML; kept only as a fallback |
-| `pactl` | sinks, volumes | **replaced** by libpulse / PipeWire |
-| `parec` | the monitor recording | **replaced** by libpulse / PipeWire capture |
+| `pactl` | sinks, volumes | **replaced** by our PulseAudio protocol client (kept as a fallback for volume actions) |
+| `parec` | the monitor recording | **replaced** by our PulseAudio protocol client |
 | `playerctl` | media | **replaced** by MPRIS over D-Bus |
 | `ddcutil` | monitor brightness | **replaced** by DDC/CI written in `lum-perf` (D80) |
 | `brightnessctl` | laptop backlight | **replaced** by `/sys/class/backlight` (through logind's SetBrightness, so no root) |

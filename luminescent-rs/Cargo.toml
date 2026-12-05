@@ -20,6 +20,7 @@ lum-automation = { path = "crates/lum-automation" }
 lum-perf = { path = "crates/lum-perf" }
 lum-helper = { path = "crates/lum-helper" }
 lum-layer = { path = "crates/lum-layer" }
+lum-audio = { path = "crates/lum-audio" }
 
 anyhow = "1"
 base64 = "0.22"

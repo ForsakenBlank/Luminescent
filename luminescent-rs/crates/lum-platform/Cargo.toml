@@ -29,6 +29,8 @@ rfd.workspace = true
 # the data-control protocol: the clipboard works without one of our windows having the keyboard
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 freedesktop-icons = "0.4"
+# the speakers' volume through the sound server's own protocol
+lum-audio.workspace = true
 ksni = { version = "0.3", features = ["blocking"] }
 libc = "0.2"
 mime_guess = "2"

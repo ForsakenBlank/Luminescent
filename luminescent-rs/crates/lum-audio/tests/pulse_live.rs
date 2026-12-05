@@ -9,6 +9,16 @@ use std::time::{Duration, Instant};
 use lum_audio::dsp;
 use lum_audio::pulse::{self, Conn};
 
+/// These tests play tones and move volumes, so they only run where that is wanted: a container with a null
+/// sink, started as CLAUDE.md shows, and `LUM_AUDIO_LIVE=1`. Never on someone's own desktop.
+fn live() -> bool {
+    let on = std::env::var_os("LUM_AUDIO_LIVE").is_some_and(|v| v == "1");
+    if !on {
+        eprintln!("LUM_AUDIO_LIVE is not 1; skipped");
+    }
+    on
+}
+
 fn server() -> Option<Conn> {
     match Conn::connect("Luminescent test") {
         Ok(c) => Some(c),
@@ -21,6 +31,9 @@ fn server() -> Option<Conn> {
 
 #[test]
 fn a_tone_reads_at_its_level() {
+    if !live() {
+        return;
+    }
     let Some(mut conn) = server() else { return };
     let sink = conn.default_sink().expect("a default output");
     let monitor = sink.monitor_source_name.clone().expect("a monitor");

@@ -64,6 +64,61 @@ pub trait Output {
 
     /// Reads the volumes again (and gives the dip to streams that started since).
     fn refresh(&mut self, now: f64) -> Result<(), String>;
+
+    /// The app streams we have turned down and the volume each goes back to, written down in case the app
+    /// stops before it can put them back (D86).
+    fn dipped_streams(&self) -> Vec<(String, Vec<f64>)> {
+        Vec::new()
+    }
+
+    /// After a crash: gives streams that are still below the volume they had it back; how many it changed.
+    fn restore_streams(&mut self, _saved: &[(String, Vec<f64>)]) -> Result<usize, String> {
+        Ok(0)
+    }
+}
+
+/// No output device: the guard still ticks, to let the display and the window go.
+#[derive(Debug, Default)]
+pub struct NoOutput;
+
+impl Output for NoOutput {
+    fn device(&self) -> Option<&Device> {
+        None
+    }
+
+    fn master_db(&self) -> f64 {
+        0.0
+    }
+
+    fn dip_db(&self) -> f64 {
+        0.0
+    }
+
+    fn volume_linear(&self) -> f64 {
+        0.0
+    }
+
+    fn set_volume_db(&mut self, _db: f64, _dip: bool, _now: f64) -> Result<f64, String> {
+        Err("no output device".into())
+    }
+
+    fn reset_dip(&mut self, _now: f64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn set_volume_percent(&mut self, _pct: f64) -> Result<(), String> {
+        Err("no output device".into())
+    }
+
+    fn refresh(&mut self, _now: f64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Whether a stream we turned down is still below the volume it should go back to (anything else means you
+/// have set it yourself since, and it is left alone).
+pub fn still_dipped(current: &[f64], base: &[f64]) -> bool {
+    current.iter().zip(base).any(|(c, b)| *c < b - 0.003)
 }
 
 /// One app stream's volume: a value per channel on PipeWire, one on Windows.
@@ -161,7 +216,13 @@ impl Dipper {
     /// What the streams we turned down should go back to (written down in case the app stops before it
     /// could put them back).
     pub fn bases(&self) -> Vec<(String, Vec<f64>, Vec<f64>)> {
-        self.streams.iter().map(|(k, (base, applied))| (k.clone(), base.clone(), applied.clone())).collect()
+        let mut out: Vec<_> = self
+            .streams
+            .iter()
+            .map(|(k, (base, applied))| (k.clone(), base.clone(), applied.clone()))
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 }
 
@@ -284,5 +345,22 @@ impl<S: Server> Output for CubicOutput<S> {
             self.apply_dip(self.dipper.dip_db, now)?;
         }
         Ok(())
+    }
+
+    fn dipped_streams(&self) -> Vec<(String, Vec<f64>)> {
+        self.dipper.bases().into_iter().map(|(key, base, _)| (key, base)).collect()
+    }
+
+    fn restore_streams(&mut self, saved: &[(String, Vec<f64>)]) -> Result<usize, String> {
+        let mut done = 0;
+        for s in self.server.streams(self.sink.index)? {
+            if let Some((_, base)) = saved.iter().find(|(key, _)| *key == s.key)
+                && still_dipped(&s.values, base)
+            {
+                self.server.set_stream(&s.key, base)?;
+                done += 1;
+            }
+        }
+        Ok(done)
     }
 }

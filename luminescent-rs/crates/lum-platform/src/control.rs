@@ -164,6 +164,11 @@ mod imp {
     }
 
     pub fn volume() -> Option<(f64, bool)> {
+        // the sound server's own protocol first; the programs stay for a PipeWire without its pulse server
+        #[cfg(target_os = "linux")]
+        if let Ok(v) = lum_audio::volume::get() {
+            return Some(v);
+        }
         if terminal::which("wpctl").is_some()
             && let Some(out) = output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"])
             // "Volume: 0.45 [MUTED]"
@@ -189,6 +194,12 @@ mod imp {
     }
 
     pub fn set_volume(mode: &str, amount: f64) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        match lum_audio::volume::set(mode, amount) {
+            Ok(()) => return Ok(()),
+            Err(lum_audio::pulse::Error::Unreachable) => {}
+            Err(e) => return Err(e.to_string()),
+        }
         let muting = matches!(mode, "mute" | "unmute" | "toggle_mute");
         let sign = match mode {
             "up" => "+",

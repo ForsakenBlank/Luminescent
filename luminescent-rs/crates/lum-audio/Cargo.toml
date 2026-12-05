@@ -8,10 +8,15 @@ publish = false
 
 [dependencies]
 lum-core.workspace = true
+crossbeam-channel.workspace = true
 indexmap.workspace = true
+jiff.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # the PulseAudio protocol in Rust (PipeWire speaks it too): no libpulse to link or install
@@ -19,6 +24,7 @@ pulseaudio = "0.3"
 
 [dev-dependencies]
 lum-fixtures.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -459,8 +459,6 @@ impl Guard {
         }
     }
 
-    // ── data ──────────────────────────────────────────────────────────────
-
     /// Takes hearing.json as read (`None`: missing or unreadable) and today's entry from it.
     pub fn load(&mut self, file: Option<Value>, today: &str) {
         self.data = match file {
@@ -568,6 +566,16 @@ impl Guard {
         self.dirty && now - self.last_save > SAVE_S
     }
 
+    /// When the record is next due, if anything changed.
+    pub fn next_save(&self) -> f64 {
+        self.last_save + SAVE_S
+    }
+
+    /// The guard starts ticking: the first save waits a minute, as Python's did.
+    pub fn started(&mut self, now: f64) {
+        self.last_save = now;
+    }
+
     pub fn reset_today(&mut self) {
         self.dose = 0.0;
         self.listen_seconds = 0.0;
@@ -602,8 +610,6 @@ impl Guard {
             })
             .collect()
     }
-
-    // ── calibration ───────────────────────────────────────────────────────
 
     fn calibration_entry(&self, device: &str) -> Option<&Map<String, Value>> {
         self.data.get("calibrations")?.get(device)?.as_object()

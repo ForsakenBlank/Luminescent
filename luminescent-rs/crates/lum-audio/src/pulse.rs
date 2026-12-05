@@ -322,6 +322,10 @@ impl Conn {
         }))
     }
 
+    pub fn sink_at(&mut self, index: u32) -> Result<SinkInfo> {
+        self.request(&Command::GetSinkInfo(protocol::GetSinkInfo { index: Some(index), name: None }))
+    }
+
     pub fn default_sink(&mut self) -> Result<SinkInfo> {
         self.sink(protocol::DEFAULT_SINK)
     }
@@ -450,6 +454,12 @@ impl Conn {
     /// The loudest sample of app stream `input` since the last call.
     pub fn take_peak(&mut self, input: u32) -> f32 {
         self.peaks.iter_mut().find(|p| p.input == input).map_or(0.0, |p| std::mem::take(&mut p.peak))
+    }
+}
+
+impl std::os::fd::AsRawFd for Conn {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.sock.as_raw_fd()
     }
 }
 

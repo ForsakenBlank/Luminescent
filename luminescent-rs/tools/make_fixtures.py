@@ -50,6 +50,7 @@ import random  # noqa: E402
 import hashlib  # noqa: E402
 import importlib  # noqa: E402
 import contextlib  # noqa: E402
+import math  # noqa: E402
 from datetime import datetime, date, timedelta  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 
@@ -771,6 +772,300 @@ def automation_cases():
                                                 "vars": eng.data["vars"], "cases": expands},
                "core/automation.py AutomationEngine.expand with a fixed clock and clipboard",
                "{input}, {var:name}, {date}, {time}, {now}, {newline}, {clipboard}; other braces left alone")
+
+
+# ── Hearing Guard ─────────────────────────────────────────────────────────────
+
+def _xorshift_pink(seed: int, frames: int, amp: float):
+    """Pink-ish noise both sides can make sample for sample: xorshift32 white noise through Paul Kellett's
+    economy filter, all in float64."""
+    s, b0, b1, b2 = seed, 0.0, 0.0, 0.0
+    out = []
+    for _ in range(frames):
+        s ^= (s << 13) & 0xFFFFFFFF
+        s ^= s >> 17
+        s ^= (s << 5) & 0xFFFFFFFF
+        w = s / 2.0 ** 31 - 1.0
+        b0 = 0.99765 * b0 + w * 0.0990460
+        b1 = 0.96300 * b1 + w * 0.2965164
+        b2 = 0.57000 * b2 + w * 1.0526913
+        out.append(amp * (b0 + b1 + b2 + w * 0.1848))
+    return out
+
+
+def _hearing_signal(case: dict):
+    """The left channel of a test signal (the right one is half of it), as float64."""
+    import numpy as np
+    rate, frames = case["rate"], case["frames"]
+    n = np.arange(frames, dtype=np.float64)
+    if case["kind"] == "sine":
+        return case["amp"] * np.sin(2.0 * np.pi * case["freq"] * n / rate)
+    if case["kind"] == "sweep":
+        f1, f2 = case["from"], case["to"]
+        length = frames / rate
+        k = np.log(f2 / f1)
+        t = n / rate
+        return case["amp"] * np.sin(2.0 * np.pi * f1 * length / k * (np.exp(t / length * k) - 1.0))
+    return np.array(_xorshift_pink(case["seed"], frames, case["amp"]))
+
+
+def hearing_cases():
+    """Hearing Guard: the A-weighting curve, what the FIR filter makes of test signals read in 200 ms chunks
+    (as Loopback.read does), the time helpers, the charts' numbers, hearing.json, and the guard itself driven
+    tick by tick against a pretend sound server."""
+    import numpy as np
+    from modules import hearing
+
+    freqs = [10, 12.5, 16, 20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000,
+             1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000]
+    curve = [[f, round(float(20 * np.log10(hearing.a_weighting([f])[0])), 4)] for f in freqs]
+
+    bands = [f for f in freqs if 31.5 <= f <= 16000]
+    cases = []
+    for rate in (48000, 44100):
+        for f in bands:
+            cases.append({"kind": "sine", "rate": rate, "freq": f, "amp": 0.5, "frames": rate})
+        cases.append({"kind": "pink", "rate": rate, "seed": 2463534242, "amp": 0.25, "frames": rate * 2})
+    cases.append({"kind": "sweep", "rate": 48000, "from": 31.5, "to": 16000.0, "amp": 0.5, "frames": 48000 * 18})
+    for case in cases:
+        rate = case["rate"]
+        left = _hearing_signal(case)
+        x = np.stack([left, left * 0.5], axis=1).astype(np.float32)
+        filt = hearing.AWeightingFilter(rate, 2)
+        chunk = rate // 5
+        levels = []
+        total = 0.0
+        for at in range(0, len(x), chunk):
+            part = x[at:at + chunk]
+            energy = float(filt.energy(part).max())
+            total += energy
+            levels.append(round(10.0 * math.log10(max(energy, 1e-30) / len(part)) + hearing.SINE_RMS_DB, 4))
+        case["chunk"] = chunk
+        case["levels"] = levels
+        case["level"] = round(10.0 * math.log10(total / len(x)) + hearing.SINE_RMS_DB, 4)
+        case["unweighted"] = round(10.0 * math.log10(float(np.mean(x[:, 0].astype(np.float64) ** 2)))
+                                   + hearing.SINE_RMS_DB, 4)
+
+    helpers = {
+        "safe_seconds": [[db, number(hearing.safe_seconds(db))] for db in (40, 70, 85, 88, 91, 94, 100, 106.5, 115)],
+        "fmt_duration": [[s, hearing.fmt_duration(s)] for s in (0, 0.9, 59.9, 60, 61, 599, 3599, 3600, 3660, 7322,
+                                                               86399, 172799, 172800, 1e9)],
+        "short_duration": [[s, hearing._short_duration(s)] for s in (0, 30.4, 59.6, 60, 90, 599, 600, 3599, 3600,
+                                                                     28800, 86400)],
+        "level_colour": [[db, lim, hearing.level_colour(db, lim)] for db, lim in
+                         ((70, 85), (79.9, 85), (80, 85), (84.9, 85), (85, 85), (99, 85), (60, 65))],
+        "db": [[e, s, number(hearing._db(e, s))] for e, s in ((0, 1), (1, 0), (1e9, 10), (3.16e8, 1.5))],
+    }
+
+    today = []
+    minute = NOW.hour * 60 + NOW.minute
+    raws = {
+        "empty": {},
+        "short": {minute - 20: [10 ** 7.5 * 30, 30.0], minute - 3: [10 ** 9 * 60, 60.0], minute: [10 ** 3 * 5, 5.0]},
+        "long": {m: [10 ** ((60 + (m % 37)) / 10) * 40, 40.0] for m in range(minute - 400, minute + 1, 7)},
+        "day": {m: [10 ** ((70 + (m % 11)) / 10) * 60, 60.0] for m in range(60, minute + 1, 13)},
+    }
+    with frozen_clock(hearing):
+        for name, raw in raws.items():
+            chart = hearing.TodayChart()
+            chart.set_data(raw, 85.0)
+            today.append({"name": name, "raw": {str(k): v for k, v in raw.items()}, "span": list(chart.span),
+                          "bucket": chart.bucket,
+                          "bars": [[b0, number(db), number(s)] for b0, db, s in chart._bars]})
+
+    cases_out = {"curve": curve, "signals": cases, "helpers": helpers, "today": today,
+                 "files": _hearing_files(hearing), "guard": _hearing_guard(hearing)}
+    write_json("hearing_cases.json", cases_out, "modules/hearing.py",
+               "A-weighting and levels of sines, pink noise and a sweep (200 ms chunks, the FIR filter), NIOSH "
+               "times, the TODAY chart's bars, hearing.json loading and saving, and the guard tick by tick: "
+               "limiter dips and release, the cap, warnings, dose and what stopping puts back")
+
+
+class _HearingSettings:
+    def __init__(self, values: dict):
+        self.values = values
+
+    def get(self, key, default=None):
+        section, _, name = key.partition(".")
+        return self.values.get(name, default) if section == "hearing" else default
+
+
+def _hearing_module(hearing, settings: dict, notes: list):
+    ctx = SimpleNamespace(settings=_HearingSettings(settings), hotkeys=None,
+                          notify=lambda title, msg, ms=4000: notes.append(["notify", msg]),
+                          toast=lambda title, msg, ms=8000, card=True: notes.append(["toast", msg]),
+                          open_settings=lambda section="": None, shows_on_start=lambda key: False)
+    return hearing.HearingModule(ctx)
+
+
+def _hearing_files(hearing):
+    """What _load makes of a hearing.json (old minutes, a day from the future, damage) and what _save writes."""
+    out = []
+    files = {
+        "today_and_old": {"days": {"2026-11-20": {"dose": 0.25, "listen": 600.0, "minutes": {"600": [80.0, 60.0]}},
+                                   "2026-11-23": {"dose": 0.4, "listen": 900.5,
+                                                  "minutes": {"840": [82.5, 60.0], "841": 79.0, "870": [90.0, 12.5]}},
+                                   "2026-12-01": {"dose": 9.0, "minutes": {}}},
+                          "calibrations": {"alsa_output.test": {"db": 98.5, "name": "Test", "headset": 60.0}},
+                          "extra": {"kept": True}},
+        "no_listen": {"days": {"2026-11-23": {"dose": 0.1, "minutes": {"10": [70.0, 30.0], "11": [71.0, 60.0]}}}},
+        "damaged": {"days": {"2026-11-23": {"dose": "lots", "minutes": {"10": [70.0, 30.0]}}}},
+        "not_a_dict": [1, 2, 3],
+    }
+    saved = hearing.save_json
+    for name, data in files.items():
+        written_out = []
+        hearing.save_json = lambda path, value: written_out.append(copy.deepcopy(value))
+        try:
+            with open(hearing.DATA_PATH, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            with frozen_clock(hearing):
+                m = _hearing_module(hearing, {}, [])
+                m._load()
+                minutes = {str(k): [round(e, 3), s] for k, (e, s) in sorted(m._minutes.items())}
+                week = [[d.isoformat(), number(None if a is None else round(a, 6)), number(round(dose, 6))]
+                        for d, a, dose in m.week()]
+                m._save()
+        finally:
+            hearing.save_json = saved
+        out.append({"name": name, "file": data, "dose": number(m.dose), "listen": number(m.listen_seconds),
+                    "minutes": minutes, "warned": sorted(m._warned_levels), "week": week,
+                    "saved": written_out[-1] if written_out else None})
+    os.remove(hearing.DATA_PATH)
+    return out
+
+
+class _FakeVolume:
+    def __init__(self, values):
+        self.values = list(values)
+
+    @property
+    def value_flat(self):
+        return sum(self.values) / len(self.values)
+
+
+class _FakePulse:
+    """Just enough of pulsectl for hearing.Endpoint: one sink and its app streams."""
+
+    def __init__(self, master: float, streams: dict):
+        self.sink = SimpleNamespace(name="alsa_output.test", description="Test headphones", index=1,
+                                    monitor_source_name="alsa_output.test.monitor", state="running", mute=False,
+                                    volume=_FakeVolume([master, master]))
+        self.inputs = [SimpleNamespace(index=i, sink=1, volume=_FakeVolume([v, v])) for i, v in streams.items()]
+
+    def get_sink_by_name(self, name):
+        return self.sink
+
+    def sink_input_list(self):
+        return list(self.inputs)
+
+    def volume_set(self, obj, vol):
+        obj.volume = _FakeVolume(vol.values)
+
+    def volume_set_all_chans(self, obj, value):
+        obj.volume = _FakeVolume([value] * len(obj.volume.values))
+
+
+def _hearing_guard(hearing):
+    """Each scenario: settings, the master volume and app streams it starts with, and steps of [ticks, signal
+    dBFS or null, action]. Ticks are 200 ms apart; the signal is the music before any volume, as the loopback
+    reading is once the dip is taken out."""
+    scenarios = [
+        {"name": "limit_dip_and_release", "settings": {"mode": "limit", "limit_db": 85, "calibration": 105},
+         "master": 1.0, "streams": {7: 1.0, 9: 0.6},
+         "steps": [[5, None, None], [25, -12.0, None], [15, -30.0, None], [10, None, None], [20, -30.0, None],
+                   [10, -12.0, None]]},
+        {"name": "limit_master_no_restore", "settings": {"mode": "limit", "limit_db": 80, "restore_volume": False},
+         "master": 0.9, "streams": {3: 1.0},
+         "steps": [[20, -10.0, None], [20, -40.0, None]]},
+        {"name": "you_take_over", "settings": {"mode": "limit", "limit_db": 85},
+         "master": 1.0, "streams": {4: 0.8},
+         "steps": [[15, -8.0, None], [1, -8.0, ["master", 0.5]], [20, -8.0, None], [20, -35.0, None]]},
+        {"name": "app_volume_moved_in_dip", "settings": {"mode": "limit", "limit_db": 85},
+         "master": 1.0, "streams": {4: 0.8, 5: 1.0},
+         "steps": [[15, -8.0, None], [1, -8.0, ["stream", 5, 0.3]], [10, -8.0, None], [25, -40.0, None]]},
+        {"name": "monitor_warns", "settings": {"mode": "monitor", "limit_db": 85},
+         "master": 1.0, "streams": {2: 1.0},
+         "steps": [[40, -15.0, None], [5, None, None], [10, -15.0, None]]},
+        {"name": "record_only", "settings": {"mode": "log", "limit_db": 70, "max_volume": 50},
+         "master": 1.0, "streams": {2: 1.0},
+         "steps": [[30, -5.0, None]]},
+        {"name": "cap", "settings": {"mode": "monitor", "max_volume": 100},
+         "master": 1.3, "streams": {2: 1.0},
+         "steps": [[3, -60.0, None], [1, -60.0, ["master", 1.25]], [3, -60.0, None]]},
+        {"name": "dose_warnings", "settings": {"mode": "monitor", "limit_db": 110, "calibration": 110},
+         "master": 1.0, "streams": {2: 1.0},
+         "steps": [[480, 0.0, None]]},
+        {"name": "headset_and_calibration", "settings": {"mode": "limit", "limit_db": 85, "headset_scale": "linear"},
+         "master": 0.8, "streams": {2: 1.0}, "calibration": {"db": 100.0, "headset": 50.0},
+         "steps": [[20, -6.0, None], [10, None, None]]},
+        {"name": "stop_restores", "settings": {"mode": "limit", "limit_db": 85},
+         "master": 1.0, "streams": {7: 1.0, 9: 0.5},
+         "steps": [[12, -8.0, None], [0, None, ["stop"]]]},
+    ]
+    out = []
+    saved = (hearing.save_json, hearing.events)
+    for sc in scenarios:
+        notes, ticks = [], []
+        hearing.save_json = lambda path, value: None
+        hearing.events = SimpleNamespace(emit=lambda name, text: notes.append(["event", name, text]))
+        clock = [1000.0]
+        try:
+            with frozen_clock(hearing):
+                hearing.time.monotonic = lambda: clock[0]
+                m = _hearing_module(hearing, sc["settings"], notes)
+                pulse = _FakePulse(sc["master"], sc["streams"])
+                ep = hearing.Endpoint(pulse, pulse.sink)
+                script = {"signal": None}
+
+                class Monitor:
+                    endpoint = ep
+                    error = ""
+
+                    def poll(self, now, dt):
+                        ep.refresh()
+                        return hearing.Reading(script["signal"], dt, "loopback" if script["signal"] is not None
+                                               else "", ep.volume_db(), ep.volume_linear * 100.0, ep.muted, ep.dip_db)
+
+                    def close(self):
+                        ep.close()
+
+                m.monitor = Monitor()
+                m._data = {"days": {}}
+                m._calibrations = {}
+                if "calibration" in sc:
+                    m._calibrations[ep.id] = dict(sc["calibration"], name=ep.name)
+                m._day = NOW.date().isoformat()
+                m._last_tick = clock[0]
+                m._last_save = clock[0]
+                for count, signal, action in sc["steps"]:
+                    if action and action[0] == "master":
+                        pulse.sink.volume = _FakeVolume([action[1]] * 2)
+                    elif action and action[0] == "stream":
+                        si = next(s for s in pulse.inputs if s.index == action[1])
+                        si.volume = _FakeVolume([action[2]] * 2)
+                    elif action and action[0] == "stop":
+                        m.stop()
+                    for _ in range(count):
+                        clock[0] += 0.2
+                        script["signal"] = signal
+                        before = len(notes)
+                        m._tick()
+                        ticks.append({
+                            "display": number(None if m.display_level is None else round(m.display_level, 4)),
+                            "dose": round(m.dose, 9), "listen": round(m.listen_seconds, 4),
+                            "restore_to": number(None if m.restore_to is None else round(m.restore_to, 4)),
+                            "master": round(pulse.sink.volume.value_flat, 6), "dip": round(ep.dip_db, 4),
+                            "streams": {str(s.index): round(s.volume.value_flat, 6) for s in pulse.inputs},
+                            "notes": notes[before:]})
+                end = {"master": round(pulse.sink.volume.value_flat, 6), "dip": round(ep.dip_db, 4),
+                       "streams": {str(s.index): round(s.volume.value_flat, 6) for s in pulse.inputs},
+                       "notes": notes[-3:] if not ticks else []}
+        finally:
+            hearing.save_json, hearing.events = saved
+        out.append({**{k: v for k, v in sc.items() if k != "streams"},
+                    "streams": {str(k): v for k, v in sc["streams"].items()}, "ticks": ticks, "end": end})
+    return out
 
 
 # ── formats ───────────────────────────────────────────────────────────────────
@@ -1959,6 +2254,7 @@ def main():
         promptlog_cases()
         hyprbinds_cases()
         terminal_cases()
+        hearing_cases()
         home = sample_home()
         backup_cases(home)
         readme()

@@ -7,7 +7,16 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-lum-core = { path = "../lum-core" }
+lum-core.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# the PulseAudio protocol in Rust (PipeWire speaks it too): no libpulse to link or install
+pulseaudio = "0.3"
+
+[dev-dependencies]
+lum-fixtures.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

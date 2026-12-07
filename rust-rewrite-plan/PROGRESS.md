@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 87.5 %   [#################...]   Current phase: Phase 13 at 25 % (Ghost Vault built; next the Metadata Stripper); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 88.75 % with them)
+Overall: 89 %   [#################...]   Current phase: Phase 13 at 50 % (Ghost Vault and the Metadata Stripper built; next Atlas Sync); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 90.25 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -28,7 +28,7 @@ Overall: 87.5 %   [#################...]   Current phase: Phase 13 at 25 % (Ghos
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
 | F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 3 of 3 items built (F3 waits on the user's check) | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 100 % (built, the real-desktop checks are waiting) | done |
-| 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 25 % | in progress |
+| 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 50 % | in progress |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
 | 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
 | 16 | Beyond parity (own track) | n/a | n/a | n/a | 0 of 0 ticked features | waiting for 2.0 |
@@ -150,6 +150,51 @@ Overall: 87.5 %   [#################...]   Current phase: Phase 13 at 25 % (Ghos
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
 
+### 2026-12-07, Phase 13 at 50 %: Metadata Stripper (overall 89 %; 90.25 % with the open checks)
+
+**What is built**: `lum-metadata` (D90): `read` makes the table with Pillow's keys and texts (`Image:` rows from the
+file's own blocks: JFIF, dpi, EXIF / ICC / XMP sizes, comments, PNG text, GIF loop and frames, WebP animation, BMP and
+TIFF headers; `EXIF:` from the first IFD with Pillow's tag names, pointers included; `GPS:`), `container` walks JPEG,
+PNG, WebP and GIF blocks, `strip` makes the clean copies (EXIF turn applied, JPEG at the chosen quality, GIFs and
+unturned WebPs keep their frames and lose only their metadata blocks), `media_in` / `strip_folder` / `strip_paths` /
+`summary` are Python's folder and command-line functions, `video` asks `ffprobe` and `ffmpeg` with Python's time limits.
+`luminescent --strip-metadata <paths>` reads settings.json directly, cleans into the save folder, shows a notification
+(`notify::show_now`, which waits so the process can exit) and prints the summary. `lum_platform::shell_menu` writes the
+Dolphin service menu (executable, for Plasma 6) or the Explorer keys under HKCU, and takes them away; the app syncs it only
+when the Metadata Stripper's settings are saved, never at start (D30's rule, so a Python app in use keeps its entry).
+`lum_ui::metadata::MetadataModule`: the panel (drop zone, Strip a whole folder…, preview, the table with Copy as text,
+the status line, Strip & copy to clipboard (the file itself), Strip & save file), the folder flow (Save clean copies /
+Replace the originals, then the danger confirm), the hotkey, tray entry and action. `lum_platform::frame::tool_command`
+finds ffmpeg / ffprobe and hides their console on Windows.
+
+**Proof**: `python3 luminescent-rs/tools/check_metadata_python.py` (needs Pillow only; it takes `read_image_meta`,
+`strip_image` and `read_video_meta` out of metadata.py without Qt) makes ten pictures with Pillow (a phone photo with EXIF,
+GPS, ICC and a comment, grey progressive and CMYK JPEGs, PNGs with text, XMP, ICC, EXIF and a palette, an animated GIF,
+still and animated WebPs, BMP, TIFF) and a clip with ffmpeg: every table row matches Python's, and the Rust copies have no
+metadata, the same size, the same frames and the same pixels give or take JPEG noise as Python's copies. Tests:
+`crates/lum-metadata/tests/strip.rs` (a hand-made EXIF JPEG, folders, the command line), the container and Python-text
+unit tests, `crates/lum-ui/tests/metadata.rs` (a dropped photo, Save, an unknown file, a dropped folder copied then
+replaced after the confirm, an empty folder) and the `metadata_panel_dark` picture; a smoke step opens and closes the panel.
+
+**Surprising**: kamadak-exif follows the EXIF and GPS pointers without listing them, but Pillow lists them as
+`ExifOffset` / `GPSInfo` with their offsets, so the first IFD is read by hand for those two. Pillow reads every WebP
+through its animation decoder, so even a still one has `background` and `loop` rows. Python's status after Strip & copy
+had an em dash before "paste it anywhere"; it is a colon here. 🧹 is not
+in the fonts, so "Strip & copy to clipboard" has ✨.
+
+**Waiting on the user** (with the earlier list): on the desktop, with a copy of a few photos (`cp -r ~/Pictures/some-trip
+/tmp/striptest`) and `LUMINESCENT_HOME=/tmp/lumhome`: open the panel (Ctrl+Shift+M), drop a photo from the file manager
+(drops onto a layer-surface panel are untried), Strip & copy to clipboard and paste it in a chat or the file manager, strip
+`/tmp/striptest` in place. Then turn on Settings → Metadata Stripper → Right-click → Strip metadata in Dolphin (Explorer on
+Windows) without `LUMINESCENT_HOME` only if the Python app's entry may be replaced, and right-click a picture.
+
+**Checks**: fmt, clippy `-D warnings` (Linux and `x86_64-pc-windows-gnu`), every workspace test under xvfb,
+`tools/check_metadata_python.py` OK, `--smoke` OK, `cargo deny` ok; `--idle-check 20` OVER BUDGET as since phase 11
+(7.0 wake-ups a second, 2 painted passes, 0.06 % CPU: the prewarm burst; the panel does nothing until it is opened).
+
+**Next: Phase 13, checkpoint 75 %** (Atlas Sync: the host on port 47830 passing `fixtures/atlas_cases.json` byte for byte,
+`tests/test_atlas_sync.py` ported, the "Let Atlas connect" UI and the calendar feed).
+
 ### 2026-12-07, Phase 13 at 25 %: Ghost Vault (overall 87.5 %; 88.75 % with the open checks)
 
 **What is built**: `lum-vault` (`crypto`, `files`, `store`, `thumbs`, `service`): `VaultStore` is `vault_store.py` line for
@@ -187,8 +232,7 @@ ok. `--idle-check 20` is OVER BUDGET in this container as in every phase since 1
 run): unlock, thumbnails, drop a file from the file manager onto the window (layer-surface panels may not get drops), open a file,
 lock, and open the same copy with the Python app afterwards.
 
-**Next: Phase 13, checkpoint 50 %** (Metadata Stripper: the metadata table, image stripping with Python's re-encode rules,
-`ffprobe` / `ffmpeg` for video, folders, `--strip-metadata`, the Dolphin service menu and the Explorer context menu).
+**Next**: done at 50 % (see above).
 
 ### 2026-12-05, Phase 12 at 100 %: Media controls and speech (overall 86 %; 87.25 % with the open checks)
 

@@ -2031,7 +2031,13 @@ What earlier sessions left for you:
 - Checkpoint 25 % is done (Ghost Vault): `lum-vault` (`store::VaultStore` is vault_store.py line for line, `service::Vault` is
   its thread), `lum_ui::password` (`PasswordDialog`, `RecoveryKeyDialog`), `lum_ui::vault` (`VaultModule`, the window), and
   `dialog::in_window`, which puts any dialog body in a window of its own. `python3 luminescent-rs/tools/check_vault_python.py`
-  needs only `cryptography` (the system python3 has it), not the `.venv`. Continue at 50 % (Metadata Stripper).
+  needs only `cryptography` (the system python3 has it), not the `.venv`.
+- Checkpoint 50 % is done (Metadata Stripper, D90): `lum-metadata`, `lum_ui::metadata`, `--strip-metadata`,
+  `lum_platform::shell_menu` (synced only when the Metadata settings are saved). `python3
+  luminescent-rs/tools/check_metadata_python.py` (Pillow only) compares tables and clean copies with Python's; it shows the
+  trick for Python files that import Qt: take the functions out with `ast` and run them alone. Continue at 75 % (Atlas Sync).
+- A job that is one call long (read a table, strip a file) runs on a short-lived thread that pushes its answer into the
+  module's `Inbox` (`MetadataModule::spawn`); a service thread like the vault's is for work with state between calls.
 - In kittest 0.37 a harness is `Harness::new_ui(|ui| ...)` or `Harness::builder()...build_ui_state(...)`; a text box needs
   `focus()` and a `step()` before `type_text`; a test drops files with `input_mut().dropped_files` (an `Arc<dyn DroppedFile>`).
 

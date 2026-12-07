@@ -29,7 +29,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [ ] | Export / import backup zip; weekly automatic backup keeping the last 5; vault never included | 1, 7 | `core/backup.py` |
 | [ ] | Old files are migrated on load: settings (nav bar, panel placement, animations, tray items, show on start), themes.json (first run from the old Appearance section, pre-redesign built-ins, theme pack), dashboard layouts 1 and 2, automation defaults *(added in phase 0)* | 1, 4, 6, 10 | `core/settings.py`, `core/themes.py`, `ui/dashboard.py`, `core/automation.py` |
 | [ ] | First start of a downloaded build copies settings and data from the source folder it was built from *(added in phase 0)* | 15 | `core/__init__.py` (`_first_frozen_run`) |
-| [ ] | `--smoke` self-test; `--strip-metadata <paths>` | 1, 13 | `Launcher.py` |
+| [x] | `--smoke` self-test; `--strip-metadata <paths>` *(phase 13: settings read straight from settings.json, the copies and a notification, exit 1 when a file failed)* | 1, 13 | `Launcher.py` |
 | [ ] | Tray icon: the sparkle in the accent colour; click opens the overlay; menu editable (Settings → General → Tray menu) | 3, 7 | `Launcher.py` |
 | [x] | Tray tooltip shows running timers (ticks only while a timer runs) | 3, 8 | `Launcher.py` |
 | [ ] | Run at login (autostart entry / Run key) | 3 | `core/autostart*.py` |
@@ -279,8 +279,8 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Encrypted vault with real and decoy passwords, recovery key, Forgot password? *(phase 13: lum-vault opens the Python-made fixture vaults and Python opens Rust-made ones, `tools/check_vault_python.py`; pre-rewrite vaults move over in place; D89)* | 13 | `modules/vault_store.py` |
 | [x] | File grid, breadcrumb, drop zone, progress, search names, thumbnails in memory only *(phase 13: every job on the "vault" thread; untried on a real desktop: file drops onto a layer-surface panel)* | 13 | `modules/vault.py` |
 | [x] | Never runs elevated; clear message when the folder is not writable *(phase 13: an elevated Luminescent refuses to open it)* | 13 | `modules/vault.py` |
-| [ ] | Metadata viewer / stripper for images and videos; folders to copies or in place after a confirm | 13 | `modules/metadata.py` |
-| [ ] | Right-click "Strip metadata" in Dolphin / Explorer | 13 | `modules/metadata.py` |
+| [x] | Metadata viewer / stripper for images and videos; folders to copies or in place after a confirm *(phase 13: lum-metadata; the table matches Pillow's row for row and the copies match Python's, `tools/check_metadata_python.py`; GIFs and unturned WebPs keep their frames and lose only the metadata blocks; D90)* | 13 | `modules/metadata.py` |
+| [x] | Right-click "Strip metadata" in Dolphin / Explorer *(phase 13: `lum_platform::shell_menu`; written or removed when the Metadata Stripper's settings are saved, never at start, as Run at login; untried in Dolphin and Explorer)* | 13 | `modules/metadata.py` |
 
 ## Hearing Guard and Media (phase 12)
 

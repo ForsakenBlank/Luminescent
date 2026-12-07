@@ -86,11 +86,7 @@ fn main() -> ExitCode {
 
     if let Some(paths) = cli.strip_metadata {
         // the Dolphin / Explorer menu: no window and no lock needed
-        eprintln!(
-            "The Metadata Stripper is not in this build yet, so nothing was changed ({} items).",
-            paths.len()
-        );
-        return ExitCode::from(1);
+        return strip_metadata(&paths);
     }
     if let Some(Command::Ctl { command }) = cli.command {
         return send_ctl(&command.join(" "));
@@ -118,6 +114,27 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// `--strip-metadata <files or folders>` (the Dolphin and Explorer right-click menus): clean copies into the
+/// save folder, then a desktop notification. No window, and no running Luminescent needed. Settings are read
+/// straight from settings.json, as the Python app did, so nothing is written but the copies.
+fn strip_metadata(paths: &[PathBuf]) -> ExitCode {
+    let saved: serde_json::Value = std::fs::read_to_string(Paths::from_env().settings_file())
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let section = saved.get("metadata").cloned().unwrap_or_default();
+    let out_root = match section.get("save_dir").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        Some(dir) => PathBuf::from(lum_platform::runner::expand(dir)),
+        None => lum_core::paths::user_home().join("Documents").join("MetaStripped"),
+    };
+    let quality = section.get("jpeg_quality").and_then(|v| v.as_u64()).unwrap_or(95).clamp(1, 100) as u8;
+    let (done, errors) = lum_metadata::strip_paths(paths, &out_root, quality);
+    let message = lum_metadata::summary(done, &errors, &out_root);
+    lum_platform::notify::show_now("Metadata Stripper", &message, 6000, None);
+    println!("{message}");
+    if errors.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
 fn send_ctl(line: &str) -> ExitCode {

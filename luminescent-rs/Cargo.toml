@@ -23,6 +23,7 @@ lum-layer = { path = "crates/lum-layer" }
 lum-audio = { path = "crates/lum-audio" }
 lum-vault = { path = "crates/lum-vault" }
 lum-atlas = { path = "crates/lum-atlas" }
+lum-metadata = { path = "crates/lum-metadata" }
 
 anyhow = "1"
 base64 = "0.22"
@@ -45,7 +46,7 @@ fastrand = "2"
 eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 egui = { version = "0.37", features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui_kittest = { version = "0.37", features = ["snapshot", "wgpu"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff"] }
 interprocess = { version = "2", features = ["tokio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

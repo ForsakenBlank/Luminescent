@@ -18,6 +18,7 @@ pub mod notify;
 pub mod ocr;
 pub mod process;
 pub mod runner;
+pub mod shell_menu;
 pub mod signals;
 pub mod snap;
 pub mod sound;

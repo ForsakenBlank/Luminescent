@@ -1123,7 +1123,7 @@ impl Card<'_> {
 }
 
 /// A dashed rounded border, as the drop zone's `2px dashed`.
-fn dashed(p: &egui::Painter, rect: Rect, radius: f32, colour: Color32) {
+pub(crate) fn dashed(p: &egui::Painter, rect: Rect, radius: f32, colour: Color32) {
     let r = rect.shrink(1.0);
     let stroke = Stroke::new(2.0, colour);
     let (dash, gap) = (6.0, 4.0);

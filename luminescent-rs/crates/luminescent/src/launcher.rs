@@ -198,6 +198,7 @@ fn modules(services: &Services, perf: &lum_perf::Perf, live: bool) -> Vec<Box<dy
         Box::new(lum_ui::tools::doodle::DoodleModule::new(services)),
         Box::new(lum_ui::tools::timer::TimerModule::new(services)),
         Box::new(lum_ui::vault::VaultModule::new(services, live)),
+        Box::new(lum_ui::metadata::MetadataModule::new(services, live)),
         Box::new(lum_ui::tools::reminders::RemindersModule::new(services)),
         Box::new(lum_ui::audio::hearing::HearingModule::new(services, live)),
         Box::new(lum_ui::tools::calculator::CalculatorModule::new(services)),

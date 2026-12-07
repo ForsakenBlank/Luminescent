@@ -121,6 +121,7 @@ crates/lum-platform    hotkeys, windows, tray, notifications, clipboard, capture
 crates/lum-automation  graph model, engine, node types
 crates/lum-calc        calculator, conversions, time parsing
 crates/lum-vault       Ghost Vault storage and crypto
+crates/lum-metadata    Metadata Stripper: the metadata table, clean copies, ffprobe / ffmpeg for videos
 crates/lum-atlas       Atlas Sync protocol and host
 crates/lum-perf        system sampling and tweaks
 crates/lum-helper      the allow-list of root writes; luminescent-helper (in crates/luminescent/src/bin) runs it under pkexec

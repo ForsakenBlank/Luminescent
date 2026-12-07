@@ -23,6 +23,7 @@ lum-calc.workspace = true
 lum-core.workspace = true
 lum-perf.workspace = true
 lum-helper.workspace = true
+lum-metadata.workspace = true
 lum-platform.workspace = true
 lum-theme.workspace = true
 lum-ui.workspace = true

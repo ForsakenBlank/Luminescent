@@ -112,6 +112,7 @@ impl App {
         self.automation_settings();
         self.refresh_tray();
         self.sync_autostart();
+        self.sync_shell_menu(changed);
         self.restyle();
         tracing::info!(
             "settings applied ({})",
@@ -128,6 +129,23 @@ impl App {
         let want = self.settings.get_bool("general.run_at_startup", false);
         if let Err(e) = lum_platform::autostart::sync(want) {
             tracing::warn!("could not update the startup entry: {e}");
+        }
+    }
+
+    /// The file manager's "Strip metadata" follows its setting, but only when the Metadata Stripper's settings
+    /// were the ones saved: a Python app still in use keeps its own entry until the switch is flipped here.
+    fn sync_shell_menu(&self, changed: &[String]) {
+        if self.paths.custom_home || !changed.iter().any(|c| c == "metadata") {
+            return;
+        }
+        let want = self.settings.get_bool("metadata.dolphin_menu", false)
+            && self.settings.get_bool("metadata.enabled", true);
+        if !want {
+            lum_platform::shell_menu::remove();
+        } else if let Err(e) = lum_platform::shell_menu::install() {
+            let what = if cfg!(windows) { "Explorer" } else { "Dolphin" };
+            tracing::warn!("could not add the {what} menu: {e}");
+            self.notifier.notify(APP_NAME, &format!("Could not add the {what} menu: {e}"), 4000);
         }
     }
 

@@ -37,6 +37,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("Hearing Guard: panel and page on a silent stand-in output", hearing_guard),
     ("Media controls: panel, page and buttons, with no players asked", media_controls),
     ("Ghost Vault: the create dialog on a stand-in folder, cancelled", ghost_vault),
+    ("Metadata Stripper: the panel opens and Esc closes it", metadata_stripper),
     ("System Settings: the window and its overlay page, nothing applied", system_settings),
 ];
 
@@ -806,6 +807,34 @@ fn ghost_vault(app: &mut App) -> Result<(), String> {
     let closed = (0..10).map(|_| painted(app, &[])).last().unwrap_or(0);
     if closed > before {
         return Err(format!("Esc left the dialog up ({before} meshes before, {closed} after)"));
+    }
+    Ok(())
+}
+
+/// The panel only reads and writes when someone drops or picks a file, so opening it touches nothing.
+fn metadata_stripper(app: &mut App) -> Result<(), String> {
+    if !app.host.is_running("metadata") {
+        return Err("metadata is not running".into());
+    }
+    let ctx = headless_context();
+    let painted = |app: &mut App, events: &[egui::Event]| -> usize {
+        let output = lum_ui::headless_pass(&ctx, input(events), |ui| app.show_modules(ui.ctx()));
+        ctx.tessellate(output.shapes, output.pixels_per_point).len()
+    };
+    let before = (0..3).map(|_| painted(app, &[])).last().unwrap_or(0);
+    let answer = app.run_action("metadata:toggle");
+    if answer != "ok" {
+        return Err(format!("metadata:toggle: {answer}"));
+    }
+    let after = (0..3).map(|_| painted(app, &[])).last().unwrap_or(0);
+    if after <= before {
+        return Err(format!("the panel drew nothing ({before} meshes before, {after} after)"));
+    }
+    let esc = key(egui::Key::Escape, egui::Modifiers::NONE);
+    painted(app, &[esc]);
+    let closed = (0..30).map(|_| painted(app, &[])).last().unwrap_or(0);
+    if closed > before {
+        return Err(format!("Esc left the panel up ({before} meshes before, {closed} after)"));
     }
     Ok(())
 }

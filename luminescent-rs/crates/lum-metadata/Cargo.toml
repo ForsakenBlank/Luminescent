@@ -1,0 +1,22 @@
+[package]
+name = "lum-metadata"
+description = "Metadata Stripper: reads and removes EXIF, GPS, ICC and XMP from pictures, and asks ffmpeg about videos."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+lum-platform.workspace = true
+image.workspace = true
+kamadak-exif = "0.6"
+miniz_oxide = "0.8"
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 90.5 %   [##################..]   Current phase: Phase 13 at 75 % (Ghost Vault, the Metadata Stripper and Atlas Sync built; next Prompt Log and Keybinds); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 91.75 % with them)
+Overall: 90.5 %   [##################..]   Current phase: Phase 13 at 75 % (Ghost Vault, the Metadata Stripper, Atlas Sync, Prompt Log and the hyprbinds engine built; next the Keybinds module); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 91.75 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -28,7 +28,7 @@ Overall: 90.5 %   [##################..]   Current phase: Phase 13 at 75 % (Ghos
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
 | F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 3 of 3 items built (F3 waits on the user's check) | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 100 % (built, the real-desktop checks are waiting) | done |
-| 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 75 % | in progress |
+| 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 75 % (Prompt Log and the hyprbinds engine of 100 % built too) | in progress |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
 | 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
 | 16 | Beyond parity (own track) | n/a | n/a | n/a | 0 of 0 ticked features | waiting for 2.0 |
@@ -149,6 +149,51 @@ Overall: 90.5 %   [##################..]   Current phase: Phase 13 at 75 % (Ghos
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-07, Phase 13 at 75 %, most of the way to 100 %: Prompt Log and the hyprbinds engine (overall 90.5 %; 91.75 % with the open checks)
+
+**What is built**: `lum_ui::promptlog::PromptLogModule` on `lum_core::history`: the panel (source list, Hide repeats from
+`promptlog.dedupe`, the search, the mono list newest first with pins on top and times right-aligned, multi-select with Ctrl and
+Shift, double-click copies, the right-click menu, Copy / Run in a terminal / 📌 Pin / unpin / Save to Dashboard… / Delete
+selected… / Clear all… with Python's confirms and messages), the hotkey and both actions ("open", "terminal"). Files are read
+and written on short threads (a serial number drops a stale read); with `live` off it looks in `data/smoke-home`, never at the
+real histories. Save to Dashboard asks the app for the boxes (`Request::DashboardBoxes`, a `Reply`), then which box and the
+name, then sends `Request::DashboardAdd`. `lum_hypr::hyprbinds` is `core/hyprbinds.py`: `lex` (the Lua tokenizer, byte
+offsets), `eval` (the expression evaluator with Python's quirks: 0 counts as false, `%` takes the divisor's sign), `parse` (the
+`hl.bind` calls, file-level variables, helpers and loop locals; locals count as globals too, as in Python), `list` (matching
+Hyprland's binds to calls in config order, `describe`, flags, clashes, `find_conf_line`, `runs_command`), `edit` (backup to
+`data/hypr-backups`, write, reload, undo on a config error; change keys keeping `mainMod .. "..."`, a new command, comment out,
+add under the "-- added with Luminescent" mark) and the `Hyprland` trait, implemented for `Hypr` with `runtime_binds` (the Lua
+registry dump through `repl`).
+
+**Proof**: `crates/lum-hypr/tests/hyprbinds.rs` passes every case in `fixtures/hyprbinds_cases` (tokens, parsed calls, all 21
+listed rows, the nine edits with their exact file text or error, `find_conf_line`) on temp copies of the sample config with a
+stand-in Hyprland that counts reloads and reports a config error when told to; each write leaves one backup, a refused edit none.
+`crates/lum-ui/tests/promptlog.rs` drives the panel on a temp home (repeats hidden, the search, deleting every copy of a command
+with its time line, a pin saved, Save to Dashboard through two dialogs). A smoke step opens and closes the panel.
+
+**Left for 100 %**: the Keybinds module (`modules/keybinds.py`): the panel (search, the five filters, Refresh, the Keys / Action /
+Details / Where table with ✎ and ✕ per row, red clashes, the count line, ＋ New keybind (the font lacks ＋: use "+"), Add to Hyprland
+config…, Edit…, Open in editor, Remove…, the two hints), the keys dialog (keys field, mouse pad and mouse button list, Runs, and
+for My keybinds Does / value / Name / "Works while other keys are held"), editing Luminescent's own hotkeys through their setting
+(`setting_path` over the schema), My keybinds in `keybinds.custom` registered under owner "mykeys" and run by `run_custom` (tool,
+app, command, keys through Hyprland's `send_shortcut`, media shortcuts through playerctl / wpctl, Windows media keys),
+`open_in_editor`, and on Windows the custom binds through the hook. The app has the hotkey list (`HotkeyManager::listing`,
+`owner_of`), so the module needs requests for it like Prompt Log's.
+
+**Surprising**: in kittest a row tooltip can make the next click need a few more `step()`s; this jiff is `jiff::ZonedDateTime`
+(no `Zoned`). Python's parser records `local NAME = ...` as a global too (the `local` token and the name both match the
+assignment rule), and the fixtures depend on it, so it stays.
+
+**Waiting on the user** (with the earlier list): with `LUMINESCENT_HOME=/tmp/lumhome`, open the Prompt Log (no hotkey by default:
+`luminescent ctl action promptlog:open` or the overlay), browse fish / bash / zsh, copy and pin; try Delete only on a copy (`cp
+~/.bash_history /tmp/h; HISTFILE=/tmp/h SHELL=/bin/bash`, then start the app from that shell).
+
+**Checks**: fmt, clippy `-D warnings` (Linux and `x86_64-pc-windows-gnu`), every workspace test under xvfb (73
+binaries, 981 tests), `--smoke` OK, `cargo deny` ok; `--idle-check 20` OVER BUDGET as since phase 11 (6.4 wake-ups a
+second, 2 painted passes, 0.06 % CPU: the prewarm burst; Prompt Log reads nothing until it is opened).
+
+**Next: Phase 13, checkpoint 100 %**: the Keybinds module and My keybinds as above, then Phase 13 is done.
 
 ### 2026-12-07, Phase 13 at 75 %: Atlas Sync (overall 90.5 %; 91.75 % with the open checks)
 

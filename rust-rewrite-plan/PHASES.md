@@ -2035,7 +2035,15 @@ What earlier sessions left for you:
 - Checkpoint 50 % is done (Metadata Stripper, D90): `lum-metadata`, `lum_ui::metadata`, `--strip-metadata`,
   `lum_platform::shell_menu` (synced only when the Metadata settings are saved). `python3
   luminescent-rs/tools/check_metadata_python.py` (Pillow only) compares tables and clean copies with Python's; it shows the
-  trick for Python files that import Qt: take the functions out with `ast` and run them alone. Continue at 75 % (Atlas Sync).
+  trick for Python files that import Qt: take the functions out with `ast` and run them alone.
+- Checkpoint 75 % is done (Atlas Sync, D91): `lum-atlas` (wire, records, store, host, notices) matches atlas_cases.json byte
+  for byte, `lum_ui::atlas::AtlasModule` reaches the notes through `Request::Atlas`. Prompt Log is done too (`lum_core::history`,
+  `lum_ui::promptlog`, `Request::DashboardBoxes` / `DashboardAdd` with a `Reply<T>` the app answers), and so is the hyprbinds
+  engine: `lum_hypr::hyprbinds` (lex, eval, parse, list, edit, the `Hyprland` trait with `Hypr`'s `runtime_binds`) passes every
+  case in fixtures/hyprbinds_cases. Continue at 100 % with the Keybinds module (`modules/keybinds.py`), My keybinds and the
+  Windows hook; PROGRESS.md's newest note lists what the panel and the keys dialog need.
+- A module that needs something only the app has (the boxes on the board, the hotkey list) sends a request carrying a
+  `Reply<T>` and looks for the answer on its next passes, asking for a repaint while it waits (`PromptLogModule::boxes_arrived`).
 - A job that is one call long (read a table, strip a file) runs on a short-lived thread that pushes its answer into the
   module's `Inbox` (`MetadataModule::spawn`); a service thread like the vault's is for work with state between calls.
 - In kittest 0.37 a harness is `Harness::new_ui(|ui| ...)` or `Harness::builder()...build_ui_state(...)`; a text box needs
@@ -2061,7 +2069,9 @@ merge; `f32::clamp` panics when its bounds cross; `allocate_ui_with_layout` give
 panel paints its ⏯), probe new characters with `ctx.fonts_mut(|f| f.has_glyph(&font, c))` after `lum_ui::headless_pass` and
 `crate::fonts::install` (as the Hearing Guard and Media tests do); kittest's `run()` lets timers fire, use `step()`; one harness per
 test when taking pictures, and paint the theme's background behind a page; worker threads need a wait loop with a generous limit;
-a clock the test moves by hand tests anything timed without sleeping; `AskDialog::set_message` changes a dialog's text while it
+a clock the test moves by hand tests anything timed without sleeping; in kittest a row with a tooltip can make the next click need
+a few more `step()`s, and `query_all_by_label` finds a dialog's label when its text box carries the same one; this jiff spells it
+`jiff::ZonedDateTime` (there is no `Zoned`); `AskDialog::set_message` changes a dialog's text while it
 shows; `--smoke` counts tessellated meshes, so compare before and after; `luminescent` has two binaries (`default-run` keeps
 `cargo run -p luminescent` working); `git stash` leaves new files behind; `lum-automation`'s throughput test can fail once when
 the whole workspace tests in parallel on a loaded machine (it passes alone). In a cloud container: `apt-get update`, then

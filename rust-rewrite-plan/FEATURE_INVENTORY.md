@@ -265,9 +265,9 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 
 | Done | Feature | Phase | Spec |
 |---|---|---|---|
-| [ ] | History from fish, bash, zsh, PowerShell and Luminescent's own launches, with times | 13 | `modules/promptlog.py` |
-| [ ] | Search, hide repeats, copy, run again in a terminal, delete lines, clear | 13 | `modules/promptlog.py` |
-| [ ] | Pin commands; Save to Dashboard | 13 | `modules/promptlog.py` |
+| [x] | History from fish, bash, zsh, PowerShell and Luminescent's own launches, with times | 13 | `modules/promptlog.py` |
+| [x] | Search, hide repeats, copy, run again in a terminal, delete lines, clear | 13 | `modules/promptlog.py` |
+| [x] | Pin commands; Save to Dashboard | 13 | `modules/promptlog.py` |
 | [ ] | Every Hyprland bind with what it really does, next to Luminescent's hotkeys; clashes in red | 13 | `core/hyprbinds.py` |
 | [ ] | Edit keys and action, remove, add; backups; undo on config error | 13 | `core/hyprbinds.py` |
 | [ ] | My keybinds: keys or mouse buttons (up to Extra button 12, raw key codes), open app / command / tool / media / keys, "works while other keys are held" | 13 | `modules/keybinds.py` |

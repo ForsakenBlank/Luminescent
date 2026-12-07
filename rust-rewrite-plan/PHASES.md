@@ -2005,7 +2005,7 @@ Never point any test or manual check at a real vault, real shell history or real
 never open, write or delete a real vault, history file or config.
 
 What earlier sessions left for you:
-- lum-vault and lum-atlas are empty crates waiting for this phase; lum-hypr has the sockets, the LUMI Lua table, workspaces and a
+- lum-atlas is an empty crate waiting for this phase; lum-hypr has the sockets, the LUMI Lua table, workspaces and a
   pretend Hyprland (`fake.rs`) to test against, but no hyprbinds parser yet (the CLAUDE.md map says it lives there).
 - Slow work goes on a thread of its own that a module owns and talks to over a channel, publishing a snapshot behind a mutex and
   waking the UI with `Services::wake` only when something changed: `lum_audio::service::Hearing` and `lum_audio::media::Media`
@@ -2067,7 +2067,7 @@ shows; `--smoke` counts tessellated meshes, so compare before and after; `lumine
 the whole workspace tests in parallel on a loaded machine (it passes alone). In a cloud container: `apt-get update`, then
 `apt-get install -y libasound2-dev pkg-config libxkbcommon-x11-0 mesa-vulkan-drivers xvfb gcc-mingw-w64-x86-64 dbus`,
 `cargo install cargo-deny --locked`, and `rustup target add x86_64-pc-windows-gnu` inside luminescent-rs/; run the tests under
-`xvfb-run -a`. The Python check script needs the repo's `.venv` (see the main README and `check.yml`). On the user's own desktop
+`xvfb-run -a`. The Python check scripts in luminescent-rs/tools need only the system python3 (`cryptography`, Pillow). On the user's own desktop
 install nothing system-wide: run tests with `HYPRLAND_INSTANCE_SIGNATURE` unset and without `LUM_AUDIO_LIVE`, and if
 `x86_64-w64-mingw32-gcc` is missing run the Windows clippy only for crates without ureq or mlua.
 

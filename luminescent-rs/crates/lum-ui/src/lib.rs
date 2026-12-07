@@ -12,6 +12,7 @@ pub mod dialog;
 pub mod fonts;
 pub mod gallery;
 pub mod gif;
+pub mod keybinds;
 pub mod metadata;
 pub mod module;
 pub mod overlay;
@@ -33,7 +34,9 @@ pub mod widgets;
 pub mod window;
 
 pub use anim::Motion;
-pub use module::{Bind, FixedBind, HoldEvent, Inbox, Request, Services, UiCx, UiModule};
+pub use module::{
+    Bind, CustomBind, FixedBind, HoldEvent, HotkeyRow, Inbox, MY_KEYS, Request, Services, UiCx, UiModule,
+};
 pub use theme::{Palette, Tokens, Tone};
 
 /// Gets a fresh context ready: the bundled fonts and the given look.

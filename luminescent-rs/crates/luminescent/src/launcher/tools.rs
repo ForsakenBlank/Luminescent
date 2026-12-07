@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use lum_core::APP_NAME;
 use lum_core::dashboard::MODULE_ICONS;
 use lum_core::module::Notifier;
 use lum_platform::hotkeys;
@@ -20,6 +21,7 @@ impl App {
         for key in self.host.keys() {
             self.hotkeys.unregister_all(key);
         }
+        self.hotkeys.unregister_all(lum_ui::MY_KEYS);
         let mut refused = Vec::new();
         let holds: Vec<_> = self
             .host
@@ -49,8 +51,10 @@ impl App {
         }
         let mut wanted = Vec::new();
         let mut fixed = Vec::new();
+        let mut custom = Vec::new();
         for module in self.host.running_refs() {
             fixed.extend(module.fixed_binds().into_iter().map(|b| (module.key(), b)));
+            custom.extend(module.custom_binds());
             for bind in module.binds() {
                 let combo =
                     self.settings.get_str(&format!("{}.{}", module.key(), bind.setting)).unwrap_or_default();
@@ -73,6 +77,54 @@ impl App {
                 self.notifier.notify(title, &format!("{} hotkey not registered: {e}", bind.label), 4000);
             }
         }
+        // your own keybinds come last, so they never take keys from a module
+        for bind in custom {
+            let label = if bind.always {
+                format!("{}  (works while other keys are held)", bind.name)
+            } else {
+                bind.name.clone()
+            };
+            let options = hotkeys::Options { always: bind.always, ..hotkeys::Options::default() };
+            let result = self.hotkeys.register(lum_ui::MY_KEYS, &bind.combo, &bind.id, &label, options);
+            if let Err(e) = result
+                && !bind.combo.is_empty()
+            {
+                let keys = hotkeys::pretty(&bind.combo, hotkeys::Os::current());
+                let text = format!("{keys} ({}) not bound: {e}", bind.name);
+                self.notifier.notify(lum_ui::keybinds::TITLE, &text, 4000);
+            }
+        }
+    }
+
+    /// Every hotkey registered, with who owns it, for the Keybinds panel.
+    fn hotkey_rows(&self) -> Vec<lum_ui::HotkeyRow> {
+        self.hotkeys
+            .listing()
+            .into_iter()
+            .map(|l| {
+                let owner_title = match l.owner.as_str() {
+                    "launcher" => APP_NAME.to_owned(),
+                    "dashboard" => "Dashboard".to_owned(),
+                    "automation" => "Automation".to_owned(),
+                    "themes" => "Themes".to_owned(),
+                    lum_ui::MY_KEYS => "My keybinds".to_owned(),
+                    other => self.host.title(other).unwrap_or(other).to_owned(),
+                };
+                lum_ui::HotkeyRow { combo: l.combo, owner: l.owner, label: l.label, owner_title }
+            })
+            .collect()
+    }
+
+    /// Every running module's actions, as ("notes:new", "Notes: New note").
+    fn tool_rows(&self) -> Vec<(String, String)> {
+        self.actions
+            .all()
+            .iter()
+            .filter_map(|r| {
+                let title = self.host.title(&r.owner)?;
+                Some((r.full_id(), format!("{title}: {}", r.action.label)))
+            })
+            .collect()
     }
 
     /// A key a module owns was pressed.
@@ -149,6 +201,23 @@ impl App {
                     reply.send(boxes);
                 }
                 Request::DashboardAdd { tab, item } => self.dashboard_add(tab, item),
+                Request::Hotkeys(reply) => reply.send(self.hotkey_rows()),
+                Request::Tools(reply) => reply.send(self.tool_rows()),
+                Request::RunAction(id) => {
+                    let answer = self.run_action(&id);
+                    if let Some(error) = answer.strip_prefix("error: ") {
+                        self.notifier.notify(APP_NAME, error, 4000);
+                    }
+                }
+                Request::SuspendKeys(on) => self.hotkeys.set_suspended(on),
+                Request::SaveSetting { key, value } => {
+                    self.settings.set(&key, value);
+                    if let Err(e) = self.settings.save_quiet() {
+                        tracing::warn!("could not save {key}: {e}");
+                    }
+                    let section = key.split('.').next().unwrap_or_default().to_owned();
+                    self.settings_saved(&[section]);
+                }
             }
         }
     }

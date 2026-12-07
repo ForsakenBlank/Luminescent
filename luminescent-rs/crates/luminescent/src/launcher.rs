@@ -206,6 +206,7 @@ fn modules(services: &Services, perf: &lum_perf::Perf, live: bool) -> Vec<Box<dy
         Box::new(lum_ui::tools::colorpicker::ColorPickerModule::new(services)),
         Box::new(lum_ui::tools::textgrab::TextGrabModule::new(services)),
         Box::new(lum_ui::promptlog::PromptLogModule::new(services, live)),
+        Box::new(lum_ui::keybinds::KeybindsModule::new(services, live)),
         Box::new(lum_ui::tools::snapper::SnapperModule::new(services)),
         Box::new(lum_ui::tools::ruler::RulerModule::new(services)),
         Box::new(lum_ui::audio::media::MediaModule::new(services, live)),
@@ -1211,6 +1212,8 @@ impl App {
                     self.run_dashboard_item(&id, None);
                 } else if owner == "automation" {
                     self.automation_hotkey(&id);
+                } else if owner == lum_ui::MY_KEYS {
+                    self.module_hotkey(lum_ui::keybinds::KEY, &id);
                 } else if self.host.keys().contains(&owner.as_str()) {
                     self.module_hotkey(&owner, &id);
                 }
@@ -1234,6 +1237,12 @@ impl App {
                     self.hotkey_refused(&combo, &reason);
                 } else if owner == "automation" {
                     self.automation_key_refused(&combo, &reason);
+                } else if owner == lum_ui::MY_KEYS {
+                    self.notifier.notify(
+                        lum_ui::keybinds::TITLE,
+                        &format!("{}: {reason}", hotkeys::pretty(&combo, hotkeys::Os::current())),
+                        4000,
+                    );
                 } else if owner == "dashboard" {
                     self.notifier.notify(
                         "Dashboard hotkeys",

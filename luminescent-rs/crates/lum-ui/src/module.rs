@@ -115,6 +115,44 @@ pub enum Request {
         tab: Option<String>,
         item: serde_json::Map<String, serde_json::Value>,
     },
+    /// Every hotkey Luminescent has registered, for the Keybinds panel.
+    Hotkeys(Reply<Vec<HotkeyRow>>),
+    /// Every module's actions as (`notes:new`, "Notes: New note"), for My keybinds' "Use a Luminescent tool".
+    Tools(Reply<Vec<(String, String)>>),
+    /// Run an action (`notes:new`), as the palette would.
+    RunAction(String),
+    /// Ignore every hotkey while a new one is being recorded, so the keys reach the recorder.
+    SuspendKeys(bool),
+    /// Store a setting and apply it, as Save & Apply would: modules bind their hotkeys again.
+    SaveSetting {
+        key: String,
+        value: serde_json::Value,
+    },
+}
+
+/// One of Luminescent's hotkeys: its combo, who registered it (`notes`, `launcher`, `mykeys`), what it does,
+/// and what that owner is called ("Notes").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotkeyRow {
+    pub combo: String,
+    pub owner: String,
+    pub label: String,
+    pub owner_title: String,
+}
+
+/// The owner Luminescent registers your own keybinds under (Keybinds → My keybinds).
+pub const MY_KEYS: &str = "mykeys";
+
+/// One of your own keybinds, registered under [`MY_KEYS`]; a press comes back to the module that offered it
+/// through `bind_pressed(id)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomBind {
+    pub combo: String,
+    pub id: String,
+    /// The list's name for it ("Open Firefox").
+    pub name: String,
+    /// Also fires while other keys are held.
+    pub always: bool,
 }
 
 /// An answer the app sends back to a module, which looks for it on its next pass.
@@ -310,6 +348,11 @@ pub trait UiModule: Module {
 
     /// Keys the module wants that are not settings (Esc while drawing).
     fn fixed_binds(&self) -> Vec<FixedBind> {
+        Vec::new()
+    }
+
+    /// Your own keybinds, registered under [`MY_KEYS`] (only Keybinds has them).
+    fn custom_binds(&self) -> Vec<CustomBind> {
         Vec::new()
     }
 

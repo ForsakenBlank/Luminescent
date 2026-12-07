@@ -244,6 +244,68 @@ fn spawn(cmd: &[String], cwd: Option<&Path>) -> std::io::Result<Child> {
     c.spawn()
 }
 
+/// Starts `cmd` and forgets it. A thread waits for it to end, so it does not linger as a zombie.
+pub fn start_detached(cmd: &[String]) -> Result<(), String> {
+    let child = spawn(cmd, None).map_err(|e| e.to_string())?;
+    reap(child);
+    Ok(())
+}
+
+/// Waits for `child` on a small thread of its own, for processes nobody tracks.
+pub fn reap(mut child: Child) {
+    let waiter = std::thread::Builder::new().name("reap".into()).stack_size(64 * 1024);
+    if let Err(e) = waiter.spawn(move || child.wait()) {
+        tracing::warn!("could not wait for a process: {e}");
+    }
+}
+
+/// Runs a line in the system's shell (`sh -c`, `cmd /c`), with no terminal.
+pub fn run_shell(line: &str) -> Result<(), String> {
+    let shell: [&str; 2] = if cfg!(windows) { ["cmd", "/c"] } else { ["sh", "-c"] };
+    let cmd: Vec<String> = shell.iter().map(|s| (*s).to_owned()).chain([line.to_owned()]).collect();
+    start_detached(&cmd)
+}
+
+/// Opens `path` at `line` in a code editor if one is installed, else with the default app.
+pub fn open_in_editor(path: &Path, line: usize) -> Result<(), String> {
+    let file = path.to_string_lossy().into_owned();
+    let (at, plus, number) = (format!("{file}:{line}"), format!("+{line}"), line.to_string());
+    let candidates: [(&str, [&str; 3]); 7] = [
+        ("code", ["code", "-g", &at]),
+        ("codium", ["codium", "-g", &at]),
+        ("zed", ["zed", &at, ""]),
+        ("kate", ["kate", "-l", &number]),
+        ("kwrite", ["kwrite", "-l", &number]),
+        ("gedit", ["gedit", &plus, &file]),
+        ("gnome-text-editor", ["gnome-text-editor", &plus, &file]),
+    ];
+    for (exe, args) in candidates {
+        if terminal::which(exe).is_none() {
+            continue;
+        }
+        let mut cmd: Vec<String> = args.iter().filter(|a| !a.is_empty()).map(|a| (*a).to_owned()).collect();
+        if matches!(exe, "kate" | "kwrite") {
+            cmd.push(file.clone());
+        }
+        if start_detached(&cmd).is_ok() {
+            return Ok(());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_default();
+        let mut argv: Vec<String> = editor.split_whitespace().map(str::to_owned).collect();
+        if argv.first().is_some_and(|e| terminal::which(e).is_some())
+            && let Some(term) = terminal::find("", "")
+        {
+            argv.extend([plus, file.clone()]);
+            let dir = path.parent().unwrap_or(Path::new(""));
+            return start_detached(&terminal::command(&term, "Edit", dir, &argv, &[]));
+        }
+    }
+    open_path(&file)
+}
+
 /// Opens a file, folder or URL with its default app.
 pub fn open_path(path: &str) -> Result<(), String> {
     #[cfg(windows)]

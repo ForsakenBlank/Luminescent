@@ -153,7 +153,8 @@ impl Bind {
         self.call.as_ref().is_some_and(|c| !c.in_loop)
     }
 
-    fn combo_id(&self) -> (Vec<String>, String, bool) {
+    /// What makes two binds clash: the same modifiers, key and press or release.
+    pub fn combo_id(&self) -> (Vec<String>, String, bool) {
         let mut mods = self.mods.clone();
         mods.sort();
         (mods, self.key.to_lowercase(), self.release)

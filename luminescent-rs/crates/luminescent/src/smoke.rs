@@ -40,6 +40,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("Metadata Stripper: the panel opens and Esc closes it", metadata_stripper),
     ("Atlas Sync: the panel opens without hosting and Esc closes it", atlas_sync),
     ("Prompt Log: the panel opens on a stand-in home and Esc closes it", prompt_log),
+    ("Keybinds: the panel opens on a stand-in config and Esc closes it", keybinds),
     ("System Settings: the window and its overlay page, nothing applied", system_settings),
 ];
 
@@ -849,6 +850,12 @@ fn atlas_sync(app: &mut App) -> Result<(), String> {
 /// The Prompt Log looks in a home of its own inside the data folder here, never at the real shell histories.
 fn prompt_log(app: &mut App) -> Result<(), String> {
     panel_opens_and_closes(app, "promptlog", "open")
+}
+
+/// Keybinds reads a config inside the data folder here and talks to no Hyprland, so nothing real is read or
+/// edited.
+fn keybinds(app: &mut App) -> Result<(), String> {
+    panel_opens_and_closes(app, "keybinds", "open")
 }
 
 /// A module's panel draws when its action opens it, and Esc closes it again.

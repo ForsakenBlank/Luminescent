@@ -189,7 +189,8 @@ label, so a kittest query takes the last match; rows below the fold are not buil
 (Ghost Vault, Metadata Stripper, Atlas on the phone, Prompt Log).
 
 **Checks**: fmt, clippy `-D warnings` (Linux and `x86_64-pc-windows-gnu`), every workspace test under xvfb (91 result lines,
-992 tests), `--smoke` OK (no smoke-home or hypr-backups left in the temp home), `cargo deny` ok; `--idle-check 20` still running when this note was written (see the next commit).
+992 tests), `--smoke` OK (no smoke-home or hypr-backups left in the temp home), `cargo deny` ok; `--idle-check 20` OVER BUDGET as since phase 11 (7.5 wake-ups a
+second, 2 painted passes, 0.07 % CPU: the prewarm burst; Keybinds reads nothing until it is opened).
 
 **Next: Phase 14, checkpoint 25 %**: the wallpaper backends wired into theme apply and the automation Set wallpaper node (the
 prompt in PHASES.md, Sonnet 5.5 high).

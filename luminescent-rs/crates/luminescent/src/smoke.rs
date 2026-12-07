@@ -39,6 +39,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("Ghost Vault: the create dialog on a stand-in folder, cancelled", ghost_vault),
     ("Metadata Stripper: the panel opens and Esc closes it", metadata_stripper),
     ("Atlas Sync: the panel opens without hosting and Esc closes it", atlas_sync),
+    ("Prompt Log: the panel opens on a stand-in home and Esc closes it", prompt_log),
     ("System Settings: the window and its overlay page, nothing applied", system_settings),
 ];
 
@@ -842,8 +843,18 @@ fn metadata_stripper(app: &mut App) -> Result<(), String> {
 
 /// Opening the panel listens on nothing: hosting starts only when Let Atlas connect is pressed.
 fn atlas_sync(app: &mut App) -> Result<(), String> {
-    if !app.host.is_running("atlas_sync") {
-        return Err("atlas_sync is not running".into());
+    panel_opens_and_closes(app, "atlas_sync", "open")
+}
+
+/// The Prompt Log looks in a home of its own inside the data folder here, never at the real shell histories.
+fn prompt_log(app: &mut App) -> Result<(), String> {
+    panel_opens_and_closes(app, "promptlog", "open")
+}
+
+/// A module's panel draws when its action opens it, and Esc closes it again.
+fn panel_opens_and_closes(app: &mut App, module: &str, action: &str) -> Result<(), String> {
+    if !app.host.is_running(module) {
+        return Err(format!("{module} is not running"));
     }
     let ctx = headless_context();
     let painted = |app: &mut App, events: &[egui::Event]| -> usize {
@@ -851,9 +862,9 @@ fn atlas_sync(app: &mut App) -> Result<(), String> {
         ctx.tessellate(output.shapes, output.pixels_per_point).len()
     };
     let before = (0..3).map(|_| painted(app, &[])).last().unwrap_or(0);
-    let answer = app.run_action("atlas_sync:open");
+    let answer = app.run_action(&format!("{module}:{action}"));
     if answer != "ok" {
-        return Err(format!("atlas_sync:open: {answer}"));
+        return Err(format!("{module}:{action}: {answer}"));
     }
     let after = (0..3).map(|_| painted(app, &[])).last().unwrap_or(0);
     if after <= before {

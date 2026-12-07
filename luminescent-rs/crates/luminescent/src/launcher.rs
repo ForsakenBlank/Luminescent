@@ -205,6 +205,7 @@ fn modules(services: &Services, perf: &lum_perf::Perf, live: bool) -> Vec<Box<dy
         Box::new(lum_ui::tools::calculator::CalculatorModule::new(services)),
         Box::new(lum_ui::tools::colorpicker::ColorPickerModule::new(services)),
         Box::new(lum_ui::tools::textgrab::TextGrabModule::new(services)),
+        Box::new(lum_ui::promptlog::PromptLogModule::new(services, live)),
         Box::new(lum_ui::tools::snapper::SnapperModule::new(services)),
         Box::new(lum_ui::tools::ruler::RulerModule::new(services)),
         Box::new(lum_ui::audio::media::MediaModule::new(services, live)),

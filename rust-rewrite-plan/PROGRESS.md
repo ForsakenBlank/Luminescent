@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 90.5 %   [##################..]   Current phase: Phase 13 at 75 % (Ghost Vault, the Metadata Stripper, Atlas Sync, Prompt Log and the hyprbinds engine built; next the Keybinds module); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 91.75 % with them)
+Overall: 92 %   [##################..]   Current phase: Phase 14 at 0 % (Phase 13 done: Ghost Vault, the Metadata Stripper, Atlas Sync, Prompt Log and Keybinds; next Phase 14's wallpaper backends); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 93.25 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -28,7 +28,7 @@ Overall: 90.5 %   [##################..]   Current phase: Phase 13 at 75 % (Ghos
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
 | F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 3 of 3 items built (F3 waits on the user's check) | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 100 % (built, the real-desktop checks are waiting) | done |
-| 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 75 % (Prompt Log and the hyprbinds engine of 100 % built too) | in progress |
+| 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 100 % (built, the real-desktop checks are waiting) | done |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
 | 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
 | 16 | Beyond parity (own track) | n/a | n/a | n/a | 0 of 0 ticked features | waiting for 2.0 |
@@ -131,7 +131,7 @@ Overall: 90.5 %   [##################..]   Current phase: Phase 13 at 75 % (Ghos
 - [x] 25 %: lum-vault with cross-compatibility both ways, vault UI
 - [x] 50 %: Metadata Stripper, CLI, file manager menus
 - [x] 75 %: Atlas host passing fixtures, UI, calendar feed
-- [ ] 100 %: Prompt Log and Keybinds, config edits verified on a copy
+- [x] 100 %: Prompt Log and Keybinds, config edits verified on a copy
 
 ### Phase 14: Desktop integration
 - [ ] 25 %: wallpaper backends wired into themes and automation
@@ -149,6 +149,50 @@ Overall: 90.5 %   [##################..]   Current phase: Phase 13 at 75 % (Ghos
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-07, Phase 13 at 100 %: Keybinds and My keybinds (overall 92 %; 93.25 % with the open checks)
+
+**What is built**: `lum_ui::keybinds::KeybindsModule` (D92), Python's `modules/keybinds.py`. The panel: the search, the five
+filters, Refresh, the Keys / Action / Details / Where table (a `virtual_list`, sorted by a header click) with ✎ and ✕ per row,
+clashes in red, the count line ("19 shown · 19 keybinds · 2 clashing"), "+  New keybind", Add to Hyprland config…, Edit…, Open in
+editor, Remove… and the two hints. Hyprland binds come from `lum_hypr::hyprbinds::load` on a short thread; Luminescent's hotkeys
+and tools come from the app (`Request::Hotkeys`, `Request::Tools`). Editing a Luminescent hotkey saves its setting
+(`setting_path` walks the schema's hotkey fields; `Request::SaveSetting` applies that section like Settings does). Hyprland edits
+(new keys, a new command, comment out, add under the mark) run on a thread, one at a time, through `hyprbinds::edit`: backup to
+`data/hypr-backups`, write, reload, undo on a config error. The keys dialog (`keybinds/dialog.rs`): the key caps (a click turns
+them into a text box for raw names like `code:94`), Record (pauses every hotkey through `Request::SuspendKeys`), the mouse pad
+(clicked with the middle or a side button) and the list up to Extra button 12, Runs, and for My keybinds Does (open an app with a search over the
+installed apps, run a command, a Luminescent tool, a media / video shortcut, press keys), the value, Name and "Works while other
+keys are held"; Enter saves when no field is being typed in. My keybinds live in `keybinds.custom` exactly as Python keeps them
+(old "volume" entries are read as shortcuts); the app registers them last under the owner "mykeys" (`UiModule::custom_binds`,
+`launcher/tools.rs`), and `keybinds/run.rs` does what they say (tools through `Request::RunAction`, keys through `SendKeys`, media
+through playerctl and the sound server, the microphone through wpctl, apps through `runner::launch`, commands through
+`runner::run_shell`, errors as a notification). On Windows the same binds go through the low-level keyboard hook, the mouse
+buttons and "press keys" are hidden as in Python, and the media shortcuts are sent as media keys. New in `lum_platform::runner`:
+`start_detached`, `reap`, `run_shell` and `open_in_editor` (VS Code, VSCodium, Zed, Kate, gedit at the line, then `$VISUAL` /
+`$EDITOR` in a terminal, then the file manager). `--smoke` opens and closes the panel on a stand-in config in `data/smoke-home`.
+
+**Proof**: `crates/lum-ui/tests/keybinds.rs` (7 tests) runs on a temp copy of `fixtures/hyprbinds_cases`' sample config with a
+stand-in Hyprland that counts reloads: the list with its clashes and a search; removing SUPER + SHIFT + E (commented out), new
+keys for SUPER + F (kept as `mainMod .. " + SHIFT + f"`) and a new bind under the mark, one backup each; a config error putting
+the file back after two reloads; a Luminescent hotkey changed through `notes.hotkey`; a My keybind from the dialog to the saved
+entry, with the clash message ("Super+C is already a Luminescent hotkey (Notes)."); a pressed bind sending the right requests; and
+the smoke stand-in reading no real config. The real `~/.config/hypr` was never read or written.
+
+**Surprising**: a danger confirm's yes button is not the default, so Enter does not confirm it (the tests click it); the hotkey
+field's label carries the raw combo ("Hotkey: windows+f"); the stand-in Hyprland's binds are fixed, so a removed or added bind does
+not leave or join the list in tests (the file text is checked instead); ALT + R in the sample can not be removed because a comment
+follows it on the same line (Python's SHARED_LINE refusal, kept); the column header "Keys" and the dialog's "Keys" text box share a
+label, so a kittest query takes the last match; rows below the fold are not built, so search before looking for one.
+
+**Waiting on the user** (with the earlier list): the Keybinds check below, and the Phase 13 checks in the notes before this one
+(Ghost Vault, Metadata Stripper, Atlas on the phone, Prompt Log).
+
+**Checks**: fmt, clippy `-D warnings` (Linux and `x86_64-pc-windows-gnu`), every workspace test under xvfb (91 result lines,
+992 tests), `--smoke` OK (no smoke-home or hypr-backups left in the temp home), `cargo deny` ok; `--idle-check 20` still running when this note was written (see the next commit).
+
+**Next: Phase 14, checkpoint 25 %**: the wallpaper backends wired into theme apply and the automation Set wallpaper node (the
+prompt in PHASES.md, Sonnet 5.5 high).
 
 ### 2026-12-07, Phase 13 at 75 %, most of the way to 100 %: Prompt Log and the hyprbinds engine (overall 90.5 %; 91.75 % with the open checks)
 
@@ -1818,6 +1862,22 @@ start phase 1.
 ## Waiting on the user
 
 Manual checks on real desktops that a session asked for and is waiting on.
+
+* **Phase 13, Keybinds and My keybinds (does not block Phase 14; edits go to a copy of your config, never the real one):**
+  quit the Python app first. Build with `cd luminescent-rs && cargo build --release -p luminescent`, copy your config with
+  `rm -rf /tmp/hyprcopy && mkdir -p /tmp/hyprcopy && cp -r ~/.config/hypr /tmp/hyprcopy/` and run
+  `XDG_CONFIG_HOME=/tmp/hyprcopy LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent`. Open Keybinds with Ctrl+Alt+K. The
+  list must show your Hyprland binds with what they do, Luminescent's hotkeys next to them and any clash in red; try the filters,
+  the search and a header click. Edits write to `/tmp/hyprcopy/hypr`, but the reload Hyprland does afterwards reads your real
+  config, which is unchanged, so after each edit look at the copy (`diff -r ~/.config/hypr /tmp/hyprcopy/hypr`) and at
+  `/tmp/lumhome/data/hypr-backups` (one backup per edit) rather than at the list. Do: ✎ on a Hyprland bind (new keys), Remove…
+  on another (commented out), Add to Hyprland config… (under "-- added with Luminescent"), Open in editor, and ✎ on a Luminescent
+  hotkey (it changes at once). Then + New keybind: an app (Super+Alt+J, foot or kitty), a command (`notify-send hi`), a tool, a
+  media shortcut (Play / pause with music playing, needs playerctl), Press keys, and one on a mouse side button with "Works while
+  other keys are held" ticked (hold another key and press it). Try a combo Luminescent already uses (it says which). Then
+  `LUMINESCENT_HOME=/tmp/lumhome ./target/release/luminescent ctl quit`. **Windows 11**: the same without the Hyprland part
+  (`$env:LUMINESCENT_HOME="$env:TEMP\lumhome"`): My keybinds with an app, a command, a tool and a media key, each pressed with
+  another app focused. Say what was wrong or different from the Python app.
 
 * **Fix track F3, every overlay window as a layer of the desktop (does not block Phase 12; F3 is done when this is in; it
   covers the F3.1 check below, so this one is enough; nothing is left on screen and nothing is written to `~/.config`):** build

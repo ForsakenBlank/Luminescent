@@ -2182,31 +2182,102 @@ Caelestia setup without surprises.
 ```text
 We are rewriting Luminescent (a Python + PyQt6 tray app in this repo) as a native Rust app. Read
 rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 14 section), rust-rewrite-plan/PROGRESS.md,
-rust-rewrite-plan/PLATFORM_MATRIX.md and luminescent-rs/CLAUDE.md first. If PROGRESS.md shows Phase 14 already
-started, continue from its handoff note.
+rust-rewrite-plan/PLATFORM_MATRIX.md, rust-rewrite-plan/ARCHITECTURE.md (the decision log, D92 is the newest) and
+luminescent-rs/CLAUDE.md first. If PROGRESS.md shows Phase 14 already started, continue from its handoff note. If your checkout
+has uncommitted work of the user's on another branch, leave it alone and work in a git worktree on a new branch cut from
+origin/main.
 
 This session is Phase 14: desktop integration. The spec is modules/caelestia.py, modules/caelestia_look.py,
 ui/theme_extras.py, the Caelestia page in ui/colour_tools.py, core/terminal.py, core/wallpaper.py,
 core/wallpaper_win.py and the border and glass parts of core/hypr.py.
 
-Build everything in the Phase 14 Deliverables list: wallpaper backends, terminal theming (kitty, Windows
-Terminal, fish, fastfetch), the Caelestia & Glass module, Caelestia looks and extras per theme, window borders,
-and the theme editor's desktop pages that phase 4 left as stubs. Then the "Asked for on 2026-12-02" list: cursor
-per theme, cava and cmatrix colours, glow on Caelestia, and GIF speed outside the app (each behind a setting).
+Build everything in the Phase 14 Deliverables list, in checkpoint order: wallpaper backends, terminal theming (kitty, Windows
+Terminal, fish, fastfetch), the Caelestia & Glass module, Caelestia looks and extras per theme, window borders, and the theme
+editor's desktop pages that phase 4 left as stubs. Then the "Asked for on 2026-12-02" list: cursor per theme, cava and cmatrix
+colours, glow on Caelestia, and GIF speed outside the app (each behind a setting).
 
-Every file outside Luminescent's data folder must be backed up before the first write and restored when the
-theme stops using it, exactly like the Python code. Test against temp copies of ~/.config, never the real one.
-Terminal output must match the fixtures in luminescent-rs/fixtures.
+Every file outside Luminescent's data folder must be backed up before the first write and restored when the theme stops using
+it, exactly like the Python code. Test against temp copies of ~/.config, never the real one: give every writer the folder it
+works in (as `hyprbinds::Places` and `keybinds::config_dir()` do with XDG_CONFIG_HOME) so tests and `--smoke` point it at a temp
+folder. `--smoke` must never write to the real ~/.config, start a wallpaper program or reload the real Hyprland. Terminal output
+must match the fixtures in luminescent-rs/fixtures/terminal_cases.
 
-Rules: follow luminescent-rs/CLAUDE.md. Same labels as the Python app. Never use em dashes anywhere. Code should
-read like a careful human wrote it. Commit after each checkpoint.
+What earlier sessions left for you:
+- Phase 13 is done (Ghost Vault, Metadata Stripper, Atlas Sync, Prompt Log, Keybinds). PROGRESS.md's newest note says what
+  Keybinds built.
+- Where this phase plugs in: `Launcher::theme_applied` in crates/luminescent/src/launcher.rs runs when a theme is applied
+  (lum-theme's store says `ThemeEvent::Applied` and leaves the wallpaper and the desktop to the app); the theme editor's
+  `Page::Desktop(key)` in crates/lum-ui/src/themes/editor/pages.rs shows "This page comes in a later build." for
+  `caelestia_colours`, `caelestia_look`, `glass`, `borders` and `terminal`; the automation Set wallpaper node is the
+  `Unavailable` runtime in crates/lum-automation/src/nodes/mod.rs; `lum_platform::terminal` has `which`, `wt`, `find` and
+  `command` (the terminal launch lines), not the theming; lum-hypr has the sockets (`Hypr`, keywords, `reload`) and a pretend
+  Hyprland to test against.
+- The backup-then-write-then-undo pattern for a config file is `lum_hypr::hyprbinds::edit` (a backup in a data folder, the
+  write, Hyprland's reload, the file put back on a config error); copy its shape for the kitty include line, the Caelestia files
+  and shell.json.
+- `lum_platform::runner` now has `start_detached` (spawn and reap a program on a small thread), `reap`, `run_shell` and
+  `open_in_editor` (an editor at a line, then `$VISUAL` / `$EDITOR` in a terminal): use them for swww, mpvpaper, `pkill -USR2
+  cava` and the like rather than spawning by hand.
+- A module that needs something only the app has sends a request carrying a `Reply<T>` and looks for the answer on its next
+  passes, asking for a repaint while it waits (`Request::Hotkeys`, `Request::Tools`, `Request::DashboardBoxes`). New in phase
+  13: `Request::SaveSetting { key, value }` stores a setting and applies its section like Settings does (`Request::SetSetting`
+  stays quiet), `Request::RunAction(id)` runs a palette action, `Request::SuspendKeys(bool)` pauses every hotkey while a combo is
+  recorded, and `UiModule::custom_binds` gives the app hotkeys to register for a module.
+- A job that is one call long (read a config, write a file) runs on a short thread that pushes its answer into the module's
+  `Inbox` with a serial number so a stale answer is dropped (`KeybindsModule`, `MetadataModule::spawn`); allow one write at a
+  time. A module that must do nothing real under `--smoke` takes a `live` flag from `launcher::modules()` and swaps in a
+  stand-in (`KeybindsModule::new(services, live)` reads `data/smoke-home/.config/hypr` and has no Hyprland); `smoke.rs` has
+  `panel_opens_and_closes(app, key, action)` for a step per panel.
+- Slow work with state between calls goes on a service thread a module owns (`lum_audio::service::Hearing`,
+  `lum_vault::service::Vault`), publishing a snapshot and waking the UI with `Services::wake` only on a change.
+- Dialogs: `dialog::rounded` for a body, `AskDialog` for confirms (a danger confirm's yes is not the default button, so Enter does
+  not confirm it), `dialog::in_window` for a dialog in a window of its own. `lum_ui::keybinds::dialog` has a text box with
+  suggestion rows (`Search`) that fits the app and font pickers here.
+- Waiting on the user (leave them on the list, do not ask again unless the user brings them up): the F1, F2 and F3 checks of the
+  fix track, the Hello tray, Looks right, Dashboard, Settings, Daily-drivable alpha, two-monitor, automation, sampler, Performance
+  window, Boost / Game mode / Alerts / Startup, System Settings, Hearing Guard, Media, Ghost Vault, Metadata Stripper, the Atlas
+  phone check, the Prompt Log desktop check and now the Keybinds desktop check.
+- In kittest 0.37 a harness is `Harness::new_ui(|ui| ...)` or `Harness::builder()...build_ui_state(...)`; a text box needs
+  `focus()` and a `step()` before `type_text`; rows of a `virtual_list` below the fold are not built, so search or scroll before
+  looking for one; when two nodes share a label (a column header and a text box) take the last match; a hotkey field's label
+  carries the raw combo ("Hotkey: windows+f"); a row tooltip can make the next click need a few more `step()`s; `run()` lets
+  timers fire, use `step()`.
 
-Finish: fmt, clippy -D warnings, tests, --smoke. Update rust-rewrite-plan/PROGRESS.md and FEATURE_INVENTORY.md.
-Stop at a checkpoint boundary if you run low on room.
+Gotchas: the cloud container's disk allowance is far smaller than a debug `target/` with debug info: build and test with
+`CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0` from the start (a run without them rebuilds
+everything with debug info), and if a build fails with "No space left on device", remove `target/debug`. Before adopting a crate,
+build it here and run `cargo deny check`; prefer pure-Rust crates (for the GIF re-timing, the workspace's `image` crate already decodes
+and encodes GIFs, see `lum_ui::gif`); a crate can be yanked between sessions and fail `cargo deny check`: `cargo update -p <that crate>`
+and nothing wider. A crate both systems use must be a plain dependency, not a unix-only one, or the Windows clippy fails (lum-hypr
+moved for this in phase 13). In tests, `std::env::set_var` is unsafe in edition 2024: pass folders in instead of setting
+XDG_CONFIG_HOME. `Settings::get` takes `section.key` only; egui 0.37 uses `egui::Role` (not `WidgetType`),
+`Context::egui_wants_keyboard_input`, `Ui::scope_id`, `Id::unique((salt, ...))`; give painted widgets and text
+`response.widget_info(...)`; fonts lack `＋`, `⧉`, `⌗`, `⏲`, `⏻`, `⏯`, `🧹`, `ⓘ`, `🗂`, `🕒`, `📶` and `🗜` (probe new
+characters with `ctx.fonts_mut(|f| f.has_glyph(&font, c))` after `lum_ui::headless_pass` and `crate::fonts::install`);
+`--smoke` counts tessellated meshes, so compare before and after; `luminescent` has two binaries (`default-run` keeps `cargo run
+-p luminescent` working); `git stash` leaves new files behind; `lum-automation`'s throughput test can fail once when the whole
+workspace tests in parallel on a loaded machine (it passes alone). In a cloud container: `apt-get update`, then `apt-get install
+-y libasound2-dev pkg-config libxkbcommon-x11-0 mesa-vulkan-drivers xvfb gcc-mingw-w64-x86-64 dbus`, `cargo install cargo-deny
+--locked`, and `rustup target add x86_64-pc-windows-gnu` inside luminescent-rs/; run the tests under `xvfb-run -a`. On the
+user's own desktop install nothing system-wide: run tests with `HYPRLAND_INSTANCE_SIGNATURE` unset and without
+`LUM_AUDIO_LIVE`. The checks on the user's real Caelestia setup are theirs to run: give exact commands with
+`XDG_CONFIG_HOME` pointing at a copy where the program allows it, and say plainly when a step changes the real desktop and how it
+goes back.
 
-Last, give me the prompt for the next phase (the next phase from rust-rewrite-plan/PHASES.md, updated with anything you
-learned in this phase), say which model and effort level to set, and tell me if the branch needs merging first.
-Include this same last paragraph at the end of the prompt you give me, so every phase hands over the next one.
+Rules: follow luminescent-rs/CLAUDE.md. Same labels as the Python app. Never use em dashes anywhere. Code should read like a
+careful human wrote it. Commit after each checkpoint.
+
+Finish the session: fmt, clippy -D warnings (and the Windows target), tests, --smoke, --idle-check (OVER BUDGET at about 6 to 7
+wake-ups a second is the baseline since phase 11: the prewarm burst), cargo deny check. Update rust-rewrite-plan/PROGRESS.md
+(checkpoints, percentages, handoff note naming the next checkpoint) and FEATURE_INVENTORY.md. When Phase 14 is at 100 %, the
+next phase is Phase 15 (Migration, packaging, updater, parity audit, release 2.0): update its prompt in PHASES.md with what this
+phase learned. Stop at a checkpoint boundary if you run low on room.
+
+Last, give me the prompt for the next phase (the next phase from rust-rewrite-plan/PHASES.md, updated with anything you learned in
+this phase) and say which model and effort level to set. You have my permission to merge: once the session's work is committed,
+every check passes and your branch is a fast-forward of main, push it to main yourself (`git push origin HEAD:main`) and tell me
+you did; if it is not a fast-forward, stop and ask me. Include this same last paragraph at the end of the prompt you give me, so
+every phase hands over the next one and keeps this permission.
 ```
 
 ---

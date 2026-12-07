@@ -137,8 +137,27 @@ impl App {
                 }
                 Request::ThemeAccent(colour) => self.accent_from_colour(&colour),
                 Request::ThemeFromColour { colour, light } => self.theme_from_colour(&colour, light),
+                Request::Atlas(call) => self.atlas_call(&call),
+                Request::DashboardBoxes(reply) => {
+                    let boxes = self
+                        .dashboard
+                        .tabs()
+                        .iter()
+                        .filter(|t| t.id() != "tools" && t.kind() == "items")
+                        .map(|t| (t.id().to_owned(), t.title().to_owned()))
+                        .collect();
+                    reply.send(boxes);
+                }
+                Request::DashboardAdd { tab, item } => self.dashboard_add(tab, item),
             }
         }
+    }
+
+    /// The Prompt Log's "Save to Dashboard…": the item goes into its box, or a new "Commands" box.
+    fn dashboard_add(&mut self, tab: Option<String>, item: serde_json::Map<String, serde_json::Value>) {
+        // adding saves the dashboard and the boxes draw from the store, so nothing else is needed
+        let tab = tab.unwrap_or_else(|| self.dashboard.add_tab("Commands", 96, 136, "", ""));
+        self.dashboard.add_item(&tab, item, -1);
     }
 
     /// The colour picker's "Use as the theme's accent".

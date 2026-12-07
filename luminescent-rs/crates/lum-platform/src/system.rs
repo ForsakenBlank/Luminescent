@@ -157,6 +157,17 @@ mod imp {
     }
 }
 
+/// This computer's name on the network, as `socket.gethostname()`; empty when it can not be told.
+pub fn hostname() -> String {
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").unwrap_or_default();
+    #[cfg(not(windows))]
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+        .unwrap_or_default();
+    name.trim().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -229,7 +229,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Today: what you did today, earlier days with ‹ › | 8 | `ui/today.py` |
 | [x] | Usage: most used items, hotkeys and tools; uses per day | 8 | `ui/stats.py` |
 | [x] | Calendar page: Atlas events and tasks (from the stored sync) next to reminders *(phase 8; the Sync with Atlas button opens its Settings until phase 13)* | 8 | `ui/calendar_page.py` |
-| [ ] | Calendar: Atlas sync from the page, and notifications on the PC for events about to start and tasks due | 13 | `modules/atlas_sync.py` |
+| [x] | Calendar: Atlas sync from the page, and notifications on the PC for events about to start and tasks due | 13 | `modules/atlas_sync.py` |
 
 ## Screen tools (phase 9)
 
@@ -316,7 +316,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 
 | Done | Feature | Phase | Spec |
 |---|---|---|---|
-| [ ] | Atlas Sync over Wi-Fi: notes both ways, timer time adds up, themes, calendar events and tasks, skipped dates; encrypted with the code | 13 | `core/atlas_sync.py` |
+| [x] | Atlas Sync over Wi-Fi: notes both ways, timer time adds up, themes, calendar events and tasks, skipped dates; encrypted with the code | 13 | `core/atlas_sync.py` |
 | [ ] | Caelestia & Glass module: shell config as forms or text with backups, scheme colours, glass per app, Add the app I click next, Lock the screen | 14 | `modules/caelestia.py` |
 | [ ] | Caelestia re-themes its apps (terminals, btop, GTK / Qt apps, Discord, Spotify) when a theme gives it colours; saved scheme colours come back when Caelestia rewrites its scheme *(added in phase 0)* | 14 | `modules/caelestia.py` |
 | [ ] | Wallpaper backends: Caelestia, Noctalia, swww, hyprpaper, swaybg, mpvpaper, linux-wallpaperengine, Windows; custom command | 14 | `core/wallpaper*.py` |

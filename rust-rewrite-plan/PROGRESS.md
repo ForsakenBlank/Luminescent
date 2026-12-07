@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 89 %   [#################...]   Current phase: Phase 13 at 50 % (Ghost Vault and the Metadata Stripper built; next Atlas Sync); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 90.25 % with them)
+Overall: 90.5 %   [##################..]   Current phase: Phase 13 at 75 % (Ghost Vault, the Metadata Stripper and Atlas Sync built; next Prompt Log and Keybinds); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 91.75 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -28,7 +28,7 @@ Overall: 89 %   [#################...]   Current phase: Phase 13 at 50 % (Ghost 
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
 | F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 3 of 3 items built (F3 waits on the user's check) | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 100 % (built, the real-desktop checks are waiting) | done |
-| 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 50 % | in progress |
+| 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 75 % | in progress |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
 | 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
 | 16 | Beyond parity (own track) | n/a | n/a | n/a | 0 of 0 ticked features | waiting for 2.0 |
@@ -129,8 +129,8 @@ Overall: 89 %   [#################...]   Current phase: Phase 13 at 50 % (Ghost 
 
 ### Phase 13: Privacy, sync, keybinds
 - [x] 25 %: lum-vault with cross-compatibility both ways, vault UI
-- [ ] 50 %: Metadata Stripper, CLI, file manager menus
-- [ ] 75 %: Atlas host passing fixtures, UI, calendar feed
+- [x] 50 %: Metadata Stripper, CLI, file manager menus
+- [x] 75 %: Atlas host passing fixtures, UI, calendar feed
 - [ ] 100 %: Prompt Log and Keybinds, config edits verified on a copy
 
 ### Phase 14: Desktop integration
@@ -149,6 +149,52 @@ Overall: 89 %   [#################...]   Current phase: Phase 13 at 50 % (Ghost 
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-07, Phase 13 at 75 %: Atlas Sync (overall 90.5 %; 91.75 % with the open checks)
+
+**What is built**: `lum-atlas` (D91): `wire` (the `ATLS` frames, PBKDF2-HMAC-SHA256 with "atlas-sync-1" and 120 000 rounds,
+AES-256-GCM with the nonce first and the tag last, zeroized keys, the six-digit code), `records` (canonical JSON with
+Python's float text, fingerprints, baseline digests, colours as Atlas ints, notes as checklists and back, themes both ways),
+`store` (`atlas_sync.json` kept as the raw map so unknown keys and Python's key order survive; shadow, peers, baselines,
+note and timer uids, the activity log as timer logs, `apply`, `remember`, the calendar from the stored records), `host`
+(`Answerer` answers hello / records / apply with Python's statuses; `Host` serves one connection at a time on a thread of
+its own, 300 s timeouts, ten wrong codes stop hosting, Stop frees the port at once) and `notices` (events about to start and
+tasks due, with the next time anything is due so the UI sleeps until then instead of Python's 30 s poll). The app side is
+`lum_ui::atlas::AtlasModule`: the "Sync with Atlas" panel ("Let Atlas connect" / Stop, the addresses, the code, the status,
+the last sync), the hotkey, tray entry and actions, Settings' Sync with Atlas button, notifications for a sync that brought
+something and for calendar notices. The host thread reaches notes, the activity log and themes through the app
+(`Request::Atlas`, answered on the UI thread against the Notes module or notes.json when Notes is off); incoming themes are
+saved as "Atlas: name".
+
+`lum_core::history` is in too (ahead of the 100 % checkpoint): fish, bash, zsh, PowerShell and Luminescent's command log
+read and written as Python's Prompt Log does, the sources list and the pins file, with `crates/lum-core/tests/history.rs`
+pinning `fixtures/promptlog_cases`. `Request::DashboardBoxes` / `DashboardAdd` are the app side of Prompt Log's
+Save to Dashboard….
+
+**Proof**: `crates/lum-atlas/tests/fixtures.rs` matches `fixtures/atlas_cases.json`: keys, sealed frames and the error
+frame byte for byte, bad frames, fingerprints, colours, notes, themes, and a whole hello / records / apply conversation
+with Python's seeded ids and clock (every reply, the notes after, the activity added, the themes and the saved
+`atlas_sync.json` byte for byte). `tests/socket.rs` is `tests/test_atlas_sync.py` over a real socket, plus ten wrong codes.
+`tests/notices.rs` checks the calendar notices; `crates/lum-ui/tests/atlas.rs` drives the panel through a full sync and Stop.
+A smoke step opens the panel without hosting.
+
+**Surprising**: PBKDF2 at 120 000 rounds takes seconds in a debug build, so `lum-atlas` is built with opt-level 3 in dev
+too. serde_json keeps insertion order here (preserve_order), so removing a key must use `shift_remove` to keep Python's
+order in the saved store. The key is derived on the host thread, so the panel never waits for it.
+
+**Waiting on the user** (with the earlier list): on the desktop with `LUMINESCENT_HOME=/tmp/lumhome` (a copy of the real
+home is fine) and the Atlas app on a phone on the same Wi-Fi: open Sync with Atlas, press Let Atlas connect, allow port
+47830 through the firewall if asked, type the code in Atlas and sync both ways (a note, a to-do list, timer time, a calendar
+event a few minutes ahead to see the notice). Never point it at the real home until 2.0.
+
+**Checks**: fmt, clippy `-D warnings` (Linux and `x86_64-pc-windows-gnu`), every workspace test under xvfb,
+`--smoke` OK, `cargo deny` ok after `serde_json` went to 1.0.157 (RUSTSEC-2026-0649 and 0650 came out today);
+`--idle-check 20` OVER BUDGET as since phase 11 (7.9 wake-ups a second, 2 painted passes, 0.07 % CPU: the prewarm
+burst; Atlas Sync sleeps until the next calendar notice is due).
+
+**Next: Phase 13, checkpoint 100 %** (Prompt Log: the panel on `lum_core::history`; Keybinds: the hyprbinds parser and
+edits passing `fixtures/hyprbinds_cases` with backups to `data/hypr-backups` and undo on a config error, the Keybinds
+module, My keybinds, Windows hooks).
 
 ### 2026-12-07, Phase 13 at 50 %: Metadata Stripper (overall 89 %; 90.25 % with the open checks)
 

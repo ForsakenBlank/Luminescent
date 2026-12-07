@@ -989,6 +989,33 @@ impl UiModule for NotesModule {
         true
     }
 
+    fn notes_raw(&mut self) -> Option<Vec<serde_json::Value>> {
+        self.notes.as_ref()?;
+        self.save_now();
+        self.notes.as_ref().map(Notes::raw)
+    }
+
+    /// Notes changed underneath the open windows (Atlas Sync), so they all show the new state: stickies of notes
+    /// that went are taken down and a note that went is no longer open.
+    fn change_notes(&mut self, change: &mut dyn FnMut(&mut Vec<serde_json::Value>)) -> bool {
+        if self.notes.is_none() {
+            return false;
+        }
+        self.save_now();
+        let Some(notes) = self.notes.as_mut() else { return false };
+        let mut raw = notes.raw();
+        change(&mut raw);
+        notes.set_raw(&raw);
+        notes.forget_lost_stickies();
+        let ids: Vec<String> = notes.notes.iter().map(|n| n.id.clone()).collect();
+        self.stickies.retain(|s| ids.contains(&s.id));
+        if self.current.as_ref().is_some_and(|id| !ids.contains(id)) {
+            self.current = None;
+        }
+        self.save_now();
+        true
+    }
+
     fn note_choices(&self) -> Vec<(String, String)> {
         let Some(notes) = &self.notes else { return Vec::new() };
         notes

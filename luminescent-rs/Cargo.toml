@@ -89,6 +89,10 @@ opt-level = 3
 [profile.dev.package.lum-vault]
 opt-level = 3
 
+# and into lum-atlas, whose code takes 120 000 rounds
+[profile.dev.package.lum-atlas]
+opt-level = 3
+
 [profile.dev.package.aes]
 opt-level = 3
 

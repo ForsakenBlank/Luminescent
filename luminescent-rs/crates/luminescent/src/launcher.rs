@@ -31,6 +31,7 @@ use lum_ui::{Services, Tokens, UiModule};
 use serde_json::json;
 use tokio::runtime::Runtime;
 
+mod atlas;
 mod automation;
 mod dashboard;
 mod settings;
@@ -209,6 +210,7 @@ fn modules(services: &Services, perf: &lum_perf::Perf, live: bool) -> Vec<Box<dy
         Box::new(lum_ui::audio::media::MediaModule::new(services, live)),
         Box::new(lum_ui::tools::qr::QrModule::new(services)),
         Box::new(lum_ui::system::sysmon::SysmonModule::new(services, perf.clone())),
+        Box::new(lum_ui::atlas::AtlasModule::new(services)),
         Box::new(lum_ui::system::settings::SystemModule::new(services)),
         Box::new(lum_ui::system::perf::PerformanceModule::new(services, perf.clone())),
     ]
@@ -1636,7 +1638,12 @@ impl App {
         self.settings_out(settings_result);
         self.themes_out(themes_out);
         if let Some(section) = self.overview.take_out().open_settings {
-            self.open_settings(&section);
+            // the Calendar's Sync with Atlas starts hosting when Atlas Sync runs, as Python's page does
+            if section == "atlas_sync" && self.host.is_running("atlas_sync") {
+                self.run_action("atlas_sync:host");
+            } else {
+                self.open_settings(&section);
+            }
         }
         if out.first_frame
             && let Some(asked) = self.open_asked.take()

@@ -106,6 +106,82 @@ pub enum Request {
         colour: String,
         light: bool,
     },
+    /// Atlas Sync wants the notes, the activity log and the theme, or has a change to make to them.
+    Atlas(AtlasCall),
+    /// The active board's boxes that take items, as (id, title), for "Save to Dashboard…".
+    DashboardBoxes(Reply<Vec<(String, String)>>),
+    /// An item for a box (`None`: a new "Commands" box, when there is none to put it in).
+    DashboardAdd {
+        tab: Option<String>,
+        item: serde_json::Map<String, serde_json::Value>,
+    },
+}
+
+/// An answer the app sends back to a module, which looks for it on its next pass.
+pub struct Reply<T>(Arc<Mutex<Option<std::sync::mpsc::Sender<T>>>>);
+
+impl<T> Reply<T> {
+    pub fn new() -> (Reply<T>, std::sync::mpsc::Receiver<T>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (Reply(Arc::new(Mutex::new(Some(tx)))), rx)
+    }
+
+    pub fn send(&self, value: T) {
+        if let Some(tx) = self.0.lock().ok().and_then(|mut slot| slot.take()) {
+            let _ = tx.send(value);
+        }
+    }
+}
+
+impl<T> Clone for Reply<T> {
+    fn clone(&self) -> Reply<T> {
+        Reply(self.0.clone())
+    }
+}
+
+impl<T> std::fmt::Debug for Reply<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reply")
+    }
+}
+
+impl<T> PartialEq for Reply<T> {
+    fn eq(&self, other: &Reply<T>) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// What Atlas Sync's host thread asks of the app, which keeps the notes and the activity log on the UI thread.
+pub enum AtlasJob {
+    Read(std::sync::mpsc::Sender<lum_atlas::Snapshot>),
+    Write(lum_atlas::Change, std::sync::mpsc::Sender<()>),
+}
+
+/// An [`AtlasJob`] in a request: the app takes it once and answers on the channel inside, while the host thread
+/// waits for that answer.
+#[derive(Clone)]
+pub struct AtlasCall(Arc<Mutex<Option<AtlasJob>>>);
+
+impl AtlasCall {
+    pub fn new(job: AtlasJob) -> AtlasCall {
+        AtlasCall(Arc::new(Mutex::new(Some(job))))
+    }
+
+    pub fn take(&self) -> Option<AtlasJob> {
+        self.0.lock().ok()?.take()
+    }
+}
+
+impl std::fmt::Debug for AtlasCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AtlasCall")
+    }
+}
+
+impl PartialEq for AtlasCall {
+    fn eq(&self, other: &AtlasCall) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// A key a module always wants, whatever the settings say (Doodle's Esc).
@@ -324,5 +400,17 @@ pub trait UiModule: Module {
     /// Notes only: every note's id and name, for the automation node that opens one.
     fn note_choices(&self) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    /// Notes only: every note as it is saved in `notes.json` (Atlas Sync reads them). `None` when this module is
+    /// not Notes.
+    fn notes_raw(&mut self) -> Option<Vec<serde_json::Value>> {
+        None
+    }
+
+    /// Notes only: lets `change` edit the notes as saved in `notes.json`, then saves and shows the result (what
+    /// Atlas Sync brought). `false` when this module is not Notes.
+    fn change_notes(&mut self, _change: &mut dyn FnMut(&mut Vec<serde_json::Value>)) -> bool {
+        false
     }
 }

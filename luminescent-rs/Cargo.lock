@@ -2631,7 +2631,23 @@ dependencies = [
 name = "lum-atlas"
 version = "2.0.0-dev"
 dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "jiff",
+ "lum-calc",
  "lum-core",
+ "lum-fixtures",
+ "pbkdf2",
+ "regex",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2870,6 +2886,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "jiff",
+ "lum-atlas",
  "lum-audio",
  "lum-automation",
  "lum-calc",
@@ -2920,6 +2937,7 @@ dependencies = [
  "eframe",
  "egui",
  "jiff",
+ "lum-atlas",
  "lum-automation",
  "lum-calc",
  "lum-core",
@@ -4535,9 +4553,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash 0.2.0",
  "indexmap",
@@ -4575,6 +4593,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]

@@ -17,6 +17,7 @@ jiff.workspace = true
 lum-core.workspace = true
 lum-vault.workspace = true
 lum-metadata.workspace = true
+lum-atlas.workspace = true
 zeroize = "1"
 lum-platform.workspace = true
 lum-screen.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "lum-atlas"
-description = "Atlas Sync wire protocol, records, shadow store and host (phase 13)."
+description = "Atlas Sync wire protocol, records, shadow store and host."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,24 @@ publish = false
 
 [dependencies]
 lum-core = { path = "../lum-core" }
+lum-calc = { path = "../lum-calc" }
+aes-gcm = "0.10"
+base64.workspace = true
+getrandom = "0.4"
+jiff.workspace = true
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+regex.workspace = true
+serde_json.workspace = true
+sha1 = "0.10"
+sha2 = "0.10"
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+zeroize = "1"
+
+[dev-dependencies]
+lum-fixtures.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

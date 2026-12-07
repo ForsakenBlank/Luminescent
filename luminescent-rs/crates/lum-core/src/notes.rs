@@ -599,6 +599,18 @@ impl Notes {
         self.dirty
     }
 
+    /// Every note as `notes.json` has it, unknown fields included.
+    pub fn raw(&self) -> Vec<Value> {
+        self.notes.iter().map(Note::to_value).collect()
+    }
+
+    /// The notes become `values` (what Atlas Sync made of them); anything that is not an object is dropped, as
+    /// when loading.
+    pub fn set_raw(&mut self, values: &[Value]) {
+        self.notes = values.iter().filter_map(Value::as_object).map(Note::from_map).collect();
+        self.dirty = true;
+    }
+
     pub fn to_text(&self) -> String {
         let mut root = self.root.clone();
         root.insert("notes".into(), Value::Array(self.notes.iter().map(Note::to_value).collect()));

@@ -38,6 +38,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("Media controls: panel, page and buttons, with no players asked", media_controls),
     ("Ghost Vault: the create dialog on a stand-in folder, cancelled", ghost_vault),
     ("Metadata Stripper: the panel opens and Esc closes it", metadata_stripper),
+    ("Atlas Sync: the panel opens without hosting and Esc closes it", atlas_sync),
     ("System Settings: the window and its overlay page, nothing applied", system_settings),
 ];
 
@@ -825,6 +826,34 @@ fn metadata_stripper(app: &mut App) -> Result<(), String> {
     let answer = app.run_action("metadata:toggle");
     if answer != "ok" {
         return Err(format!("metadata:toggle: {answer}"));
+    }
+    let after = (0..3).map(|_| painted(app, &[])).last().unwrap_or(0);
+    if after <= before {
+        return Err(format!("the panel drew nothing ({before} meshes before, {after} after)"));
+    }
+    let esc = key(egui::Key::Escape, egui::Modifiers::NONE);
+    painted(app, &[esc]);
+    let closed = (0..30).map(|_| painted(app, &[])).last().unwrap_or(0);
+    if closed > before {
+        return Err(format!("Esc left the panel up ({before} meshes before, {closed} after)"));
+    }
+    Ok(())
+}
+
+/// Opening the panel listens on nothing: hosting starts only when Let Atlas connect is pressed.
+fn atlas_sync(app: &mut App) -> Result<(), String> {
+    if !app.host.is_running("atlas_sync") {
+        return Err("atlas_sync is not running".into());
+    }
+    let ctx = headless_context();
+    let painted = |app: &mut App, events: &[egui::Event]| -> usize {
+        let output = lum_ui::headless_pass(&ctx, input(events), |ui| app.show_modules(ui.ctx()));
+        ctx.tessellate(output.shapes, output.pixels_per_point).len()
+    };
+    let before = (0..3).map(|_| painted(app, &[])).last().unwrap_or(0);
+    let answer = app.run_action("atlas_sync:open");
+    if answer != "ok" {
+        return Err(format!("atlas_sync:open: {answer}"));
     }
     let after = (0..3).map(|_| painted(app, &[])).last().unwrap_or(0);
     if after <= before {

@@ -7,6 +7,7 @@ pub mod clock;
 pub mod dashboard;
 pub mod events;
 pub mod guard;
+pub mod history;
 pub mod logging;
 pub mod module;
 pub mod notes;

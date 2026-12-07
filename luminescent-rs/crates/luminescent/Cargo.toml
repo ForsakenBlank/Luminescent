@@ -26,6 +26,7 @@ lum-helper.workspace = true
 lum-metadata.workspace = true
 lum-platform.workspace = true
 lum-theme.workspace = true
+lum-atlas.workspace = true
 lum-ui.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

@@ -2750,9 +2750,11 @@ version = "2.0.0-dev"
 dependencies = [
  "crossbeam-channel",
  "libc",
+ "lum-core",
  "lum-fixtures",
  "lum-hypr",
  "mlua",
+ "regex",
  "serde",
  "serde_json",
  "tempfile",

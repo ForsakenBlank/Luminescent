@@ -11,6 +11,7 @@
 //!
 //! Window titles carry invisible [`marker`]s so the rules can tell our windows apart.
 
+pub mod hyprbinds;
 pub mod lua;
 pub mod marker;
 pub mod workspaces;

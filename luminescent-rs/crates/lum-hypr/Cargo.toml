@@ -12,6 +12,8 @@ fake = ["dep:tempfile"]
 
 [dependencies]
 crossbeam-channel.workspace = true
+lum-core.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile = { workspace = true, optional = true }

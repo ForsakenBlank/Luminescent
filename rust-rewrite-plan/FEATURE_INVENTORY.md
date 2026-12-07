@@ -276,9 +276,9 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 
 | Done | Feature | Phase | Spec |
 |---|---|---|---|
-| [ ] | Encrypted vault with real and decoy passwords, recovery key, Forgot password? | 13 | `modules/vault_store.py` |
-| [ ] | File grid, breadcrumb, drop zone, progress, search names, thumbnails in memory only | 13 | `modules/vault.py` |
-| [ ] | Never runs elevated; clear message when the folder is not writable | 13 | `modules/vault.py` |
+| [x] | Encrypted vault with real and decoy passwords, recovery key, Forgot password? *(phase 13: lum-vault opens the Python-made fixture vaults and Python opens Rust-made ones, `tools/check_vault_python.py`; pre-rewrite vaults move over in place; D89)* | 13 | `modules/vault_store.py` |
+| [x] | File grid, breadcrumb, drop zone, progress, search names, thumbnails in memory only *(phase 13: every job on the "vault" thread; untried on a real desktop: file drops onto a layer-surface panel)* | 13 | `modules/vault.py` |
+| [x] | Never runs elevated; clear message when the folder is not writable *(phase 13: an elevated Luminescent refuses to open it)* | 13 | `modules/vault.py` |
 | [ ] | Metadata viewer / stripper for images and videos; folders to copies or in place after a confirm | 13 | `modules/metadata.py` |
 | [ ] | Right-click "Strip metadata" in Dolphin / Explorer | 13 | `modules/metadata.py` |
 

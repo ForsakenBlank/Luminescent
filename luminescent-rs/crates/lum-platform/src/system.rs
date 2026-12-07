@@ -68,9 +68,20 @@ pub fn process_names() -> BTreeSet<String> {
     imp::process_names()
 }
 
+/// Whether this program runs with administrator rights (root on Linux, an elevated token on Windows). The vault
+/// refuses to open then: files it decrypted would belong to the administrator.
+pub fn elevated() -> bool {
+    imp::elevated()
+}
+
 #[cfg(target_os = "linux")]
 mod imp {
     use std::collections::BTreeSet;
+
+    pub fn elevated() -> bool {
+        // SAFETY: geteuid has no preconditions and can not fail.
+        unsafe { libc::geteuid() == 0 }
+    }
 
     pub fn process_names() -> BTreeSet<String> {
         let mut names = BTreeSet::new();
@@ -102,6 +113,11 @@ mod imp {
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
 
+    pub fn elevated() -> bool {
+        // SAFETY: no arguments; it only looks at this process's token.
+        unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+    }
+
     pub fn process_names() -> BTreeSet<String> {
         let mut names = BTreeSet::new();
         // SAFETY: a snapshot handle we close below; the entry struct is sized as the calls want.
@@ -132,6 +148,10 @@ mod imp {
 
 #[cfg(not(any(target_os = "linux", windows)))]
 mod imp {
+    pub fn elevated() -> bool {
+        false
+    }
+
     pub fn process_names() -> std::collections::BTreeSet<String> {
         Default::default()
     }

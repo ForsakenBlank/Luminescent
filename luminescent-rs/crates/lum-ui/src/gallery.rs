@@ -41,6 +41,8 @@ pub struct Gallery {
     anchor: Option<Anchor>,
     pub panel: FloatingPanel,
     dialog: Option<AskDialog>,
+    password: Option<crate::password::PasswordDialog>,
+    recovery: Option<crate::password::RecoveryKeyDialog>,
     last_answer: String,
     dim: bool,
 }
@@ -79,6 +81,8 @@ impl Gallery {
                 Geometry { x: 820.0, y: 120.0, w: 340.0, h: 240.0 },
             ),
             dialog: None,
+            password: None,
+            recovery: None,
             last_answer: String::new(),
             dim: false,
         }
@@ -93,9 +97,21 @@ impl Gallery {
         gallery
     }
 
-    /// Opens one of the dialogs (0 to 4), for the smoke test and snapshots.
+    /// Opens one of the dialogs (0 to 6: the questions, then a password and a recovery key), for the smoke test
+    /// and snapshots.
     pub fn open_dialog(&mut self, which: usize) {
         let id = Id::unique("gallery-dialog");
+        if which == 5 {
+            let password =
+                crate::password::PasswordDialog::new("Unlock Ghost Vault", "Password:").forgot(true);
+            self.password = Some(password);
+            return;
+        }
+        if which == 6 {
+            let key = "B8F1-3DA2-C0C9-1830-CC7A-6E42-CFE8-E6B4";
+            self.recovery = Some(crate::password::RecoveryKeyDialog::new(key, "", None));
+            return;
+        }
         self.dialog = Some(match which {
             0 => AskDialog::message(
                 id,
@@ -200,6 +216,25 @@ impl Gallery {
                     self.dialog = None;
                 }
             }
+        }
+        if let Some(dialog) = self.password.as_mut() {
+            match dialog.show_here(&ctx) {
+                crate::password::Answer::Open => {}
+                answer => {
+                    let what = match answer {
+                        crate::password::Answer::Ok(_) => "A password",
+                        crate::password::Answer::Forgot => "Forgot password",
+                        _ => "Cancelled",
+                    };
+                    self.last_answer = what.to_owned();
+                    self.password = None;
+                }
+            }
+        }
+        if let Some(dialog) = self.recovery.as_mut()
+            && dialog.show_here(&ctx) != Outcome::Open
+        {
+            self.recovery = None;
         }
         if self.dim {
             let screen = ctx.content_rect();
@@ -497,7 +532,10 @@ impl Gallery {
             {
                 self.panel.toggle();
             }
-            for (i, name) in ["Message", "Error", "Confirm", "Choose", "Ask text"].iter().enumerate() {
+            for (i, name) in ["Message", "Error", "Confirm", "Choose", "Ask text", "Password", "Recovery key"]
+                .iter()
+                .enumerate()
+            {
                 if ui.add(Button::new(*name)).clicked() {
                     self.open_dialog(i);
                 }
@@ -515,7 +553,9 @@ pub fn build_headless() -> Result<(), String> {
     for light in [false, true] {
         let ctx = egui::Context::default();
         let mut gallery = Gallery::still(light);
-        for (frame, dialog) in [None, Some(0), Some(1), Some(2), Some(3), Some(4)].into_iter().enumerate() {
+        for (frame, dialog) in
+            [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)].into_iter().enumerate()
+        {
             if let Some(which) = dialog {
                 gallery.open_dialog(which);
             }

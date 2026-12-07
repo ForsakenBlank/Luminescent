@@ -36,6 +36,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("the Boost page and the root helper", boost_and_helper),
     ("Hearing Guard: panel and page on a silent stand-in output", hearing_guard),
     ("Media controls: panel, page and buttons, with no players asked", media_controls),
+    ("Ghost Vault: the create dialog on a stand-in folder, cancelled", ghost_vault),
     ("System Settings: the window and its overlay page, nothing applied", system_settings),
 ];
 
@@ -769,6 +770,43 @@ fn media_controls(app: &mut App) -> Result<(), String> {
     }
     app.hide_overlay();
     painted(app);
+    Ok(())
+}
+
+/// Opening the vault shows the create-password dialog (the stand-in folder in the throw-away data folder has no
+/// vault yet) and Esc cancels it. No real vault is opened, written or deleted, and no password is derived.
+fn ghost_vault(app: &mut App) -> Result<(), String> {
+    if !app.host.is_running("vault") {
+        return Err("vault is not running".into());
+    }
+    let ctx = headless_context();
+    let painted = |app: &mut App, events: &[egui::Event]| -> usize {
+        let output = lum_ui::headless_pass(&ctx, input(events), |ui| app.show_modules(ui.ctx()));
+        ctx.tessellate(output.shapes, output.pixels_per_point).len()
+    };
+    let before = (0..3).map(|_| painted(app, &[])).last().unwrap_or(0);
+    let answer = app.run_action("vault:open");
+    if answer != "ok" {
+        return Err(format!("vault:open: {answer}"));
+    }
+    // the vault thread looks at the folder first; the dialog comes once it has
+    let mut after = 0;
+    for _ in 0..200 {
+        after = painted(app, &[]);
+        if after > before {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if after <= before {
+        return Err(format!("the create dialog drew nothing ({before} meshes before, {after} after)"));
+    }
+    let esc = key(egui::Key::Escape, egui::Modifiers::NONE);
+    painted(app, &[esc]);
+    let closed = (0..10).map(|_| painted(app, &[])).last().unwrap_or(0);
+    if closed > before {
+        return Err(format!("Esc left the dialog up ({before} meshes before, {closed} after)"));
+    }
     Ok(())
 }
 

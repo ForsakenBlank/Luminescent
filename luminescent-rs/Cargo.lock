@@ -2857,12 +2857,14 @@ dependencies = [
  "lum-platform",
  "lum-screen",
  "lum-theme",
+ "lum-vault",
  "nucleo-matcher",
  "pulldown-cmark",
  "rqrr",
  "serde_json",
  "tempfile",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

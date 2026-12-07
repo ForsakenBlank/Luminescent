@@ -87,13 +87,15 @@ pub enum Job {
 /// The answers the window acts on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// `saved_to`: the copy of the key written to the output folder, empty when it could not be.
     Created {
         recovery_key: String,
+        saved_to: String,
     },
-    /// `upgraded` is the recovery key a pre-rewrite vault was given while it was moved over.
+    /// `upgraded` is the recovery key a pre-rewrite vault was given while it was moved over, and its copy.
     Unlocked {
         mode: Mode,
-        upgraded: Option<String>,
+        upgraded: Option<(String, String)>,
     },
     WrongPassword,
     Recovered,
@@ -120,6 +122,12 @@ pub enum Finished {
 
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
+    /// The thread has looked at the folder: the fields below are known.
+    pub ready: bool,
+    /// Why the vault folder can not be written to, when it can not.
+    pub not_writable: Option<String>,
+    pub exists: bool,
+    pub old_format: bool,
     pub mode: Option<Mode>,
     pub index: Index,
     pub has_decoy: bool,
@@ -212,6 +220,8 @@ struct Worker {
 
 impl Worker {
     fn run(mut self) {
+        let not_writable = self.store.check_writable().err().map(|e| e.to_string());
+        self.snapshot().not_writable = not_writable;
         self.publish(false);
         loop {
             // pictures wait behind every job: a click never queues behind a folder of thumbnails
@@ -244,8 +254,12 @@ impl Worker {
         let mode = self.store.mode();
         let index = self.store.index().clone();
         let (has_decoy, has_recovery) = (self.store.has_decoy(), self.store.has_recovery());
+        let (exists, old_format) = (self.store.exists(), self.store.is_old_format());
         let out = self.store.out().to_path_buf();
         let mut snap = self.snapshot();
+        snap.ready = true;
+        snap.exists = exists;
+        snap.old_format = old_format;
         snap.mode = mode;
         snap.index = index;
         snap.has_decoy = has_decoy;
@@ -321,10 +335,17 @@ impl Worker {
         let event = match job {
             Job::Create { password, decoy } => {
                 let recovery_key = store.create(&password, decoy.as_deref().map(String::as_str))?;
-                Some(Event::Created { recovery_key })
+                let saved_to = save_recovery_copy(store, &recovery_key);
+                Some(Event::Created { recovery_key, saved_to })
             }
             Job::Unlock(password) => match store.unlock(&password)? {
-                Some(mode) => Some(Event::Unlocked { mode, upgraded: store.pending_recovery_key.take() }),
+                Some(mode) => {
+                    let upgraded = store.pending_recovery_key.take().map(|key| {
+                        let saved_to = save_recovery_copy(store, &key);
+                        (key, saved_to)
+                    });
+                    Some(Event::Unlocked { mode, upgraded })
+                }
                 None => Some(Event::WrongPassword),
             },
             Job::Recover(key) => Some(if store.unlock_with_recovery(&key)? {
@@ -424,6 +445,21 @@ impl Worker {
         if let Some(thumb) = thumbs::make(&bytes) {
             self.snapshot().thumbs.insert(blob, Arc::new(thumb));
             (self.changed)();
+        }
+    }
+}
+
+/// A copy of a new recovery key in the output folder, as the Python app leaves one there to be moved somewhere
+/// safe. Gives back where it went, or nothing when it could not be written.
+fn save_recovery_copy(store: &VaultStore, key: &str) -> String {
+    let file = store.out().join("vault_recovery.key");
+    let written = std::fs::create_dir_all(store.out())
+        .and_then(|()| std::fs::write(&file, format!("GHOST VAULT RECOVERY KEY\n{key}\n")));
+    match written {
+        Ok(()) => file.to_string_lossy().into_owned(),
+        Err(e) => {
+            tracing::warn!("could not write a copy of the recovery key: {e}");
+            String::new()
         }
     }
 }

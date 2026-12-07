@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 86 %   [#################...]   Current phase: Phase 12 at 100 % (Hearing Guard, Media controls and speech built; next Phase 13); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 87.25 % with them)
+Overall: 87.5 %   [#################...]   Current phase: Phase 13 at 25 % (Ghost Vault built; next the Metadata Stripper); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 88.75 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -28,7 +28,7 @@ Overall: 86 %   [#################...]   Current phase: Phase 12 at 100 % (Heari
 | 11 | System modules | 10 % | 71 % | 81 % | 100 % (built, the real-desktop checks are waiting) | done |
 | F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 3 of 3 items built (F3 waits on the user's check) | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 100 % (built, the real-desktop checks are waiting) | done |
-| 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 0 % | not started |
+| 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 25 % | in progress |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
 | 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
 | 16 | Beyond parity (own track) | n/a | n/a | n/a | 0 of 0 ticked features | waiting for 2.0 |
@@ -128,7 +128,7 @@ Overall: 86 %   [#################...]   Current phase: Phase 12 at 100 % (Heari
 - [x] 100 %: Media controls on both systems, speech
 
 ### Phase 13: Privacy, sync, keybinds
-- [ ] 25 %: lum-vault with cross-compatibility both ways, vault UI
+- [x] 25 %: lum-vault with cross-compatibility both ways, vault UI
 - [ ] 50 %: Metadata Stripper, CLI, file manager menus
 - [ ] 75 %: Atlas host passing fixtures, UI, calendar feed
 - [ ] 100 %: Prompt Log and Keybinds, config edits verified on a copy
@@ -149,6 +149,46 @@ Overall: 86 %   [#################...]   Current phase: Phase 12 at 100 % (Heari
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-07, Phase 13 at 25 %: Ghost Vault (overall 87.5 %; 88.75 % with the open checks)
+
+**What is built**: `lum-vault` (`crypto`, `files`, `store`, `thumbs`, `service`): `VaultStore` is `vault_store.py` line for
+line (create, unlock real / decoy / pre-rewrite, recovery key, change password, decoy set / replace / remove, new recovery key,
+add files and folders by copy or move with secure delete after the index is saved, decrypt temp / keep, decrypt a folder, read
+into memory, re-encrypt, rename, move, unpack, new folder, delete, search names). `service::Vault` runs it on a "vault" thread
+(D89): jobs in, a snapshot and events out, thumbnails decoded there behind every other job. `lum_ui::password` has the new
+`PasswordDialog` (confirm box, Show password, "Forgot password? Use recovery key", a busy line while 480 000 rounds run) and
+`RecoveryKeyDialog` (Copy, Save to file…, the copy in the output folder), both in the gallery; `dialog::in_window` puts any
+dialog body in a window of its own (DialogWindow uses it now). `lum_ui::vault`: the opening flow (create, optional decoy,
+recovery key, unlock with five tries, Forgot password, upgrade note), the window (breadcrumb with search, four-wide card grid with
+thumbnails and lock marks, drag a card onto a folder or "..", drop zone and file drops, right-click menus, the action bar, the
+progress row, ⚙ options, auto-lock with "🔐 locks in N min", the dim that locks on a click), the hotkey and tray action.
+`lum_platform::system::elevated()` (root / an elevated token): the vault refuses to open then. `dialogs::open_files` (several).
+
+**Proof both ways**: `crates/lum-vault/tests/fixture_vault.rs` opens `fixtures/vault_fixture` (real, decoy, recovery key, the
+legacy index without AAD saved back with it, the pre-rewrite vault moved over on a temp copy) and checks the AAD strings;
+`python3 luminescent-rs/tools/check_vault_python.py` makes a vault with the `make_vault` example and opens it with
+`vault_store.py` (password, decoy, recovery key, then adds a file from Python): OK. The crypto primitives match
+`vault_cases.json`. UI: `crates/lum-ui/tests/vault.rs` (create, a dropped file, search, Esc locks, a wrong password, unlock) and
+the `vault_window_dark` picture; a smoke step opens the create dialog on the stand-in folder and cancels it.
+
+**Surprising**: pbkdf2 is generic, so its rounds compile into lum-vault itself: the dev profile now builds lum-vault, sha2, aes
+and ghash at opt-level 3 (a test unlock went from about a second to a few milliseconds). Python's `decrypt_folder` puts a
+sub-folder's files in the output folder under the sub-folder's own name, not inside its parent's copy; kept as it is (parity).
+No bundled font has 🗜, so archives show 📦.
+
+**Checks**: fmt, clippy `-D warnings` (Linux and `x86_64-pc-windows-gnu`), every workspace test under xvfb (the gallery
+pictures redone for the two new buttons, nothing else moved), `--smoke` OK (the stand-in vault folder stays empty), `cargo deny`
+ok. `--idle-check 20` is OVER BUDGET in this container as in every phase since 11 (6.8 wake-ups a second, 2 painted passes,
+0.06 % CPU, 133 MB): the same prewarm burst, nothing from the vault, whose thread only starts when it opens.
+
+**Waiting on the user** (with the earlier list): on the Hyprland desktop and on Windows, with a copy of a real vault
+(`cp -r ~/.local/share/.idx /tmp/vaultcopy` and Settings → Ghost Vault → Vault folder set to it in a `LUMINESCENT_HOME=/tmp/lumhome`
+run): unlock, thumbnails, drop a file from the file manager onto the window (layer-surface panels may not get drops), open a file,
+lock, and open the same copy with the Python app afterwards.
+
+**Next: Phase 13, checkpoint 50 %** (Metadata Stripper: the metadata table, image stripping with Python's re-encode rules,
+`ffprobe` / `ffmpeg` for video, folders, `--strip-metadata`, the Dolphin service menu and the Explorer context menu).
 
 ### 2026-12-05, Phase 12 at 100 %: Media controls and speech (overall 86 %; 87.25 % with the open checks)
 

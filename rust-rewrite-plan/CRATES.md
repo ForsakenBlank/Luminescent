@@ -18,7 +18,7 @@ adding a crate, check it is maintained, works on both Linux and Windows (or sits
 | Pillow | thumbnails, metadata, icons | `image`, `kamadak-exif` (read), `img-parts` (container edits) | 8, 13 |
 | opencv-python | video thumbnails | `ffmpeg` frame grab (external, optional) | 8 |
 | numpy | A-weighting FIR, RMS | hand-written IIR biquads; `realfft` only if needed | 12 |
-| cryptography | vault, Atlas | `aes-gcm`, `pbkdf2`, `sha2`, `hmac`, `zeroize`, `rand` / `getrandom` | 13 |
+| cryptography | vault, Atlas | `aes-gcm` 0.10, `pbkdf2` 0.12 (its `hmac` feature), `sha2` 0.10, `zeroize`, `getrandom` 0.4 (no `rand`: only random bytes are needed); the dev profile builds sha2, aes, ghash and lum-vault at opt-level 3, or every test unlock takes a second | 13 |
 | segno | QR codes | `qrcode` (PNG and SVG output) | 8 |
 | requests / urllib | currency, link previews, updates, webhooks | `ureq` inside `spawn_blocking` (picked in phase 1, see D16) | 8 |
 | psutil | processes, CPU, disks, network, sensors | hand-written `/proc` readers (Linux) and `NtQuerySystemInformation` + PDH (Windows) in `lum-perf`, see D72 | 11 |

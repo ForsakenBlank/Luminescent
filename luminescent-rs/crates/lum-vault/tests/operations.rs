@@ -219,7 +219,9 @@ fn the_vault_thread_answers_and_wakes_only_for_news() {
     .expect("started");
     vault.send(Job::Create { password: Zeroizing::new("pw".into()), decoy: None });
     let events = wait_for(&vault, |e| matches!(e, Event::Created { .. }));
-    assert!(matches!(&events[0], Event::Created { recovery_key } if recovery_key.len() == 39));
+    assert!(
+        matches!(&events[0], Event::Created { recovery_key, saved_to } if recovery_key.len() == 39 && saved_to.ends_with("vault_recovery.key"))
+    );
     assert_eq!(vault.snapshot().mode, Some(Mode::Real));
     assert!(vault.snapshot().busy.is_none());
 

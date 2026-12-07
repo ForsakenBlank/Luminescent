@@ -552,36 +552,56 @@ impl DialogWindow {
     }
 
     pub fn show(&mut self, ctx: &Context) -> Outcome {
-        if ctx.embed_viewports() {
-            return self.dialog.show(ctx);
-        }
-        let screen = self.screen.clone().unwrap_or_else(|| crate::window::fallback_screen(ctx));
-        let title = lum_platform::desktop::cover_title(COVER_PREFIX, &screen.name);
-        let builder = egui::ViewportBuilder::default()
-            .with_title(title.clone())
-            .with_app_id(lum_platform::desktop::APP_ID)
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_always_on_top()
-            .with_taskbar(false)
-            .with_resizable(false)
-            .with_active(true)
-            .with_position(screen.rect.min)
-            .with_inner_size(screen.rect.size());
-        let mut outcome = Outcome::Open;
         let dialog = &mut self.dialog;
-        let viewport = egui::ViewportId::from_hash_of(dialog.id());
-        let layered = crate::window::layer(ctx, viewport, layer_spec(&screen));
-        ctx.show_viewport_immediate(viewport, builder, |ui, _| {
-            outcome = dialog.show(ui.ctx());
-        });
-        let fresh = std::mem::take(&mut self.fresh);
-        if !layered {
-            crate::window::shown(ctx, &title, None, true);
-            if fresh {
-                crate::window::placer(ctx).focus(&title);
-            }
-        }
-        outcome
+        let id = dialog.id();
+        in_window(ctx, id, self.screen.as_ref(), &mut self.fresh, |ctx| dialog.show(ctx))
     }
+}
+
+/// Draws a dialog's body in a see-through window of its own over `screen` (the screen with the mouse when
+/// `None`), or straight into `ctx` where viewports are embedded (tests, the gallery). `fresh` is true until the
+/// first frame, which asks for the keyboard.
+pub fn in_window<R>(
+    ctx: &Context,
+    id: Id,
+    screen: Option<&crate::window::Screen>,
+    fresh: &mut bool,
+    body: impl FnOnce(&Context) -> R,
+) -> R {
+    if ctx.embed_viewports() {
+        *fresh = false;
+        return body(ctx);
+    }
+    let screen = screen.cloned().unwrap_or_else(|| crate::window::fallback_screen(ctx));
+    let title = lum_platform::desktop::cover_title(COVER_PREFIX, &screen.name);
+    let builder = egui::ViewportBuilder::default()
+        .with_title(title.clone())
+        .with_app_id(lum_platform::desktop::APP_ID)
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_always_on_top()
+        .with_taskbar(false)
+        .with_resizable(false)
+        .with_active(true)
+        .with_position(screen.rect.min)
+        .with_inner_size(screen.rect.size());
+    let viewport = egui::ViewportId::from_hash_of(id);
+    let layered = crate::window::layer(ctx, viewport, layer_spec(&screen));
+    let mut body = Some(body);
+    let mut answer = None;
+    ctx.show_viewport_immediate(viewport, builder, |ui, _| {
+        if let Some(body) = body.take() {
+            answer = Some(body(ui.ctx()));
+        }
+    });
+    let first = std::mem::take(fresh);
+    if !layered {
+        crate::window::shown(ctx, &title, None, true);
+        if first {
+            crate::window::placer(ctx).focus(&title);
+        }
+    } else if first {
+        crate::window::focus_layer(ctx, viewport);
+    }
+    answer.unwrap_or_else(|| body.take().map(|b| b(ctx)).expect("the body runs once"))
 }

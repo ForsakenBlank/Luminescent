@@ -2028,12 +2028,20 @@ What earlier sessions left for you:
   window, Boost / Game mode / Alerts / Startup, System Settings, and now the Hearing Guard and Media checks on a real desktop
   (both built and tested here on a PulseAudio null sink and a pretend MPRIS player; the Windows side is clippy-clean and untried).
 
+- Checkpoint 25 % is done (Ghost Vault): `lum-vault` (`store::VaultStore` is vault_store.py line for line, `service::Vault` is
+  its thread), `lum_ui::password` (`PasswordDialog`, `RecoveryKeyDialog`), `lum_ui::vault` (`VaultModule`, the window), and
+  `dialog::in_window`, which puts any dialog body in a window of its own. `python3 luminescent-rs/tools/check_vault_python.py`
+  needs only `cryptography` (the system python3 has it), not the `.venv`. Continue at 50 % (Metadata Stripper).
+- In kittest 0.37 a harness is `Harness::new_ui(|ui| ...)` or `Harness::builder()...build_ui_state(...)`; a text box needs
+  `focus()` and a `step()` before `type_text`; a test drops files with `input_mut().dropped_files` (an `Arc<dyn DroppedFile>`).
+
 Gotchas: the cloud container's disk allowance is far smaller than a debug `target/` with debug info (it filled at 46 GB while
 linking the test binaries): if a build fails with "No space left on device", remove `target/debug` and build with
 `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`. Before adopting a crate, build it here and run `cargo
 deny check`; prefer pure-Rust crates (the RustCrypto ones for the vault and Atlas; `tts` and libpulse were dropped for needing C
 libraries, D86, D88); a crate can be yanked between sessions and fail `cargo deny check`: `cargo update -p <that crate>` and
-nothing wider. The `windows` crate does not re-export `windows-future` (add it to call `.join()` on WinRT operations) and needs
+nothing wider. Generic crypto (pbkdf2) compiles into the crate that calls it, so the dev profile builds lum-vault, sha2, aes and
+ghash at opt-level 3; give lum-atlas the same if its 120 000 rounds make tests slow. The `windows` crate does not re-export `windows-future` (add it to call `.join()` on WinRT operations) and needs
 `windows-core` as a direct dependency for its `interface` macro. In tests, `std::env::set_var` is unsafe in edition 2024: only
 set a variable no other test in that binary reads, with a `// SAFETY:` line. `Settings::get` takes `section.key` only;
 `ctx.data_mut` must not call other `ctx` methods inside; `IdTypeMap::remove_temp` needs `Default`, use `remove::<T>(id)`; egui
@@ -2043,7 +2051,7 @@ can both draw in one pass ids from `ui.scope_id().with(...)` (`segmented` still 
 `View`); a closure passed to two `FloatingPanel::show_with` slots can not both borrow one `Vec` mutably, use one per slot and
 merge; `f32::clamp` panics when its bounds cross; `allocate_ui_with_layout` gives back only the room used, so call
 `ui.set_min_width` inside it for columns; give painted widgets and text `response.widget_info(...)`; fonts lack `＋`, `⧉`, `⌗`,
-`⏲`, `⏻`, `⏯`, `🧹`, `ⓘ`, `🗂`, `🕒` and `📶` (🎧, ⏮, ⏭, ⏸, ▶, 🎮, 🔔, ⚡, ▦, ▤, ◆, ✦, ✧, ☀, ♪, ℹ, ◷ and ◉ are there; the Media
+`⏲`, `⏻`, `⏯`, `🧹`, `ⓘ`, `🗂`, `🕒`, `📶` and `🗜` (🎧, ⏮, ⏭, ⏸, ▶, 🎮, 🔔, ⚡, ▦, ▤, ◆, ✦, ✧, ☀, ♪, ℹ, ◷ and ◉ are there; the Media
 panel paints its ⏯), probe new characters with `ctx.fonts_mut(|f| f.has_glyph(&font, c))` after `lum_ui::headless_pass` and
 `crate::fonts::install` (as the Hearing Guard and Media tests do); kittest's `run()` lets timers fire, use `step()`; one harness per
 test when taking pictures, and paint the theme's background behind a page; worker threads need a wait loop with a generous limit;

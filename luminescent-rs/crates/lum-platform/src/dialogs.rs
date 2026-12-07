@@ -57,6 +57,16 @@ pub fn open_file(request: Request, done: impl FnOnce(Option<PathBuf>) + Send + '
     spawn(move || request.build().pick_file(), done);
 }
 
+/// Asks for files to open (several at once). `done` gets them, empty when the dialog was cancelled.
+pub fn open_files(request: Request, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
+    let started = std::thread::Builder::new()
+        .name("file-dialog".into())
+        .spawn(move || done(request.build().pick_files().unwrap_or_default()));
+    if let Err(e) = started {
+        tracing::warn!("could not open a file dialog: {e}");
+    }
+}
+
 /// Asks for a folder.
 pub fn pick_folder(request: Request, done: impl FnOnce(Option<PathBuf>) + Send + 'static) {
     spawn(move || request.build().pick_folder(), done);

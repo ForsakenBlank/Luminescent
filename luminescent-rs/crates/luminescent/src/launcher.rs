@@ -189,13 +189,15 @@ impl Passes {
 
 /// The modules, in the order `modules/__init__.py` lists them. Each phase adds the ones it ports.
 // `live` is false for --smoke and --bench-startup: Hearing Guard then never listens to the real
-// output or dips its volume, and Media never asks or tells this computer's players
+// output or dips its volume, Media never asks or tells this computer's players, and the vault works in a stand-in
+// folder inside the data folder, never the real vault
 fn modules(services: &Services, perf: &lum_perf::Perf, live: bool) -> Vec<Box<dyn UiModule>> {
     vec![
         Box::new(lum_ui::tools::snippets::SnippetsModule::new(services)),
         Box::new(lum_ui::tools::notes::NotesModule::new(services)),
         Box::new(lum_ui::tools::doodle::DoodleModule::new(services)),
         Box::new(lum_ui::tools::timer::TimerModule::new(services)),
+        Box::new(lum_ui::vault::VaultModule::new(services, live)),
         Box::new(lum_ui::tools::reminders::RemindersModule::new(services)),
         Box::new(lum_ui::audio::hearing::HearingModule::new(services, live)),
         Box::new(lum_ui::tools::calculator::CalculatorModule::new(services)),

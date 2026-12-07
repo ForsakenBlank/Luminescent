@@ -16,6 +16,7 @@ pub mod overlay;
 pub mod paint;
 pub mod palette;
 pub mod panel;
+pub mod password;
 pub mod picker;
 pub mod settings;
 pub mod system;
@@ -24,6 +25,7 @@ pub mod theme;
 pub mod themes;
 pub mod toast;
 pub mod tools;
+pub mod vault;
 pub mod widgets;
 pub mod window;
 

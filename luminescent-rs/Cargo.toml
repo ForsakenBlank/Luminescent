@@ -78,6 +78,20 @@ strip = "symbols"
 [profile.dev.package."*"]
 opt-level = 1
 
+# a vault password is 480 000 rounds of SHA-256: at opt-level 1 each unlock in a test takes a second
+[profile.dev.package.sha2]
+opt-level = 3
+
+# pbkdf2 is generic, so its rounds are compiled into lum-vault itself
+[profile.dev.package.lum-vault]
+opt-level = 3
+
+[profile.dev.package.aes]
+opt-level = 3
+
+[profile.dev.package.ghash]
+opt-level = 3
+
 # eframe with one small change: the app can draw some immediate viewports itself (the layer-shell host, D83).
 # vendor/README.md says what changed and how to carry it over to a new version.
 [patch.crates-io]

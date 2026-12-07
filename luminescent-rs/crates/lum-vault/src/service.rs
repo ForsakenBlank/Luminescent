@@ -1,0 +1,429 @@
+//! The "vault" thread: owns the [`VaultStore`] and does everything slow with it (480 000 PBKDF2 rounds per
+//! password, encrypting and decrypting files, thumbnails), one job at a time, so the UI thread never waits on
+//! the vault. The UI reads a [`Snapshot`] behind a mutex and takes the [`Event`]s that answer its jobs; the
+//! thread wakes it only when one of those changed.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+
+use crossbeam_channel::{Receiver, Sender, TryRecvError};
+use zeroize::Zeroizing;
+
+use crate::store::{Index, Mode, VaultStore};
+use crate::thumbs::{self, Thumb};
+
+pub type Secret = Zeroizing<String>;
+pub type Path = Vec<String>;
+
+/// What the vault window asks of the vault thread.
+#[derive(Debug)]
+pub enum Job {
+    Create {
+        password: Secret,
+        decoy: Option<Secret>,
+    },
+    Unlock(Secret),
+    Recover(Secret),
+    SetPassword(Secret),
+    /// `None` removes the decoy.
+    SetDecoy(Option<Secret>),
+    NewRecoveryKey,
+    Add {
+        paths: Vec<PathBuf>,
+        at: Path,
+        move_them: bool,
+    },
+    Decrypt {
+        at: Path,
+        names: Vec<String>,
+        temp: bool,
+    },
+    DecryptFolder {
+        at: Path,
+        name: String,
+        temp: bool,
+    },
+    /// Decrypt to a temporary copy and open it.
+    Open {
+        at: Path,
+        name: String,
+    },
+    Reencrypt {
+        at: Path,
+        names: Vec<String>,
+    },
+    Delete {
+        at: Path,
+        names: Vec<String>,
+    },
+    Unpack {
+        at: Path,
+        name: String,
+    },
+    NewFolder {
+        at: Path,
+        name: String,
+    },
+    Rename {
+        at: Path,
+        name: String,
+        new_name: String,
+    },
+    Move {
+        from: Path,
+        name: String,
+        to: Path,
+    },
+    /// Thumbnails for these pictures in that folder; replaces any still waiting.
+    Thumbs {
+        at: Path,
+        names: Vec<String>,
+    },
+    Lock,
+}
+
+/// The answers the window acts on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Created {
+        recovery_key: String,
+    },
+    /// `upgraded` is the recovery key a pre-rewrite vault was given while it was moved over.
+    Unlocked {
+        mode: Mode,
+        upgraded: Option<String>,
+    },
+    WrongPassword,
+    Recovered,
+    RecoveryRefused,
+    PasswordChanged,
+    DecoySet,
+    DecoyRemoved,
+    RecoveryKey(String),
+    /// A long job finished; what follows it (opening the output folder) is up to the window.
+    Done(Finished),
+    Opened(PathBuf),
+    Failed(String),
+    Locked,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Finished {
+    Added,
+    Decrypted { folder: PathBuf, temp: bool },
+    Reencrypted,
+    Deleted,
+    Changed,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    pub mode: Option<Mode>,
+    pub index: Index,
+    pub has_decoy: bool,
+    pub has_recovery: bool,
+    /// The running job's label and how far it is, 0 to 100.
+    pub busy: Option<(String, u8)>,
+    /// Thumbnails by blob name, in memory only and gone when the vault locks.
+    pub thumbs: HashMap<String, Arc<Thumb>>,
+    pub out: PathBuf,
+    /// Goes up each time the index changes, so the window knows to look again.
+    pub revision: u64,
+}
+
+pub struct Vault {
+    tx: Sender<Job>,
+    snapshot: Arc<Mutex<Snapshot>>,
+    events: Arc<Mutex<Vec<Event>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for Vault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Vault")
+    }
+}
+
+impl Vault {
+    /// `changed` runs on the vault thread each time the snapshot changes or an event comes.
+    pub fn start(store: VaultStore, changed: Box<dyn Fn() + Send>) -> std::io::Result<Vault> {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let snapshot = Arc::new(Mutex::new(Snapshot::default()));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let worker = Worker {
+            store,
+            rx,
+            snapshot: snapshot.clone(),
+            events: events.clone(),
+            changed,
+            thumbs_due: VecDeque::new(),
+            thumbs_at: Vec::new(),
+        };
+        let thread = std::thread::Builder::new().name("vault".into()).spawn(move || worker.run())?;
+        Ok(Vault { tx, snapshot, events, thread: Some(thread) })
+    }
+
+    pub fn send(&self, job: Job) {
+        let _ = self.tx.send(job);
+    }
+
+    pub fn snapshot(&self) -> MutexGuard<'_, Snapshot> {
+        self.snapshot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn take_events(&self) -> Vec<Event> {
+        std::mem::take(&mut *self.events.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Locks after the jobs already sent and waits for the thread to end: the launcher quitting lets a running
+    /// operation finish first, as the Python app's `wait_and_close` does.
+    pub fn finish(mut self) {
+        self.close();
+    }
+
+    fn close(&mut self) {
+        let _ = self.tx.send(Job::Lock);
+        let (tx, _) = crossbeam_channel::bounded(0);
+        // dropping the only sender ends the thread's wait once the queue is empty
+        drop(std::mem::replace(&mut self.tx, tx));
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Vault {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+struct Worker {
+    store: VaultStore,
+    rx: Receiver<Job>,
+    snapshot: Arc<Mutex<Snapshot>>,
+    events: Arc<Mutex<Vec<Event>>>,
+    changed: Box<dyn Fn() + Send>,
+    thumbs_due: VecDeque<String>,
+    thumbs_at: Path,
+}
+
+impl Worker {
+    fn run(mut self) {
+        self.publish(false);
+        loop {
+            // pictures wait behind every job: a click never queues behind a folder of thumbnails
+            let job = if self.thumbs_due.is_empty() {
+                match self.rx.recv() {
+                    Ok(job) => job,
+                    Err(_) => break,
+                }
+            } else {
+                match self.rx.try_recv() {
+                    Ok(job) => job,
+                    Err(TryRecvError::Empty) => {
+                        self.next_thumb();
+                        continue;
+                    }
+                    Err(TryRecvError::Disconnected) => break,
+                }
+            };
+            self.handle(job);
+        }
+        self.store.lock();
+    }
+
+    fn snapshot(&self) -> MutexGuard<'_, Snapshot> {
+        self.snapshot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Copies the store's state into the snapshot; `index_changed` makes the window look again.
+    fn publish(&mut self, index_changed: bool) {
+        let mode = self.store.mode();
+        let index = self.store.index().clone();
+        let (has_decoy, has_recovery) = (self.store.has_decoy(), self.store.has_recovery());
+        let out = self.store.out().to_path_buf();
+        let mut snap = self.snapshot();
+        snap.mode = mode;
+        snap.index = index;
+        snap.has_decoy = has_decoy;
+        snap.has_recovery = has_recovery;
+        snap.out = out;
+        if mode.is_none() {
+            snap.thumbs.clear();
+        }
+        if index_changed {
+            snap.revision += 1;
+        }
+        drop(snap);
+        (self.changed)();
+    }
+
+    fn event(&self, event: Event) {
+        self.events.lock().unwrap_or_else(|e| e.into_inner()).push(event);
+        (self.changed)();
+    }
+
+    fn set_busy(&self, busy: Option<(String, u8)>) {
+        let mut snap = self.snapshot();
+        if snap.busy != busy {
+            snap.busy = busy;
+            drop(snap);
+            (self.changed)();
+        }
+    }
+
+    fn handle(&mut self, job: Job) {
+        let label = match &job {
+            Job::Create { .. } => "Creating the vault…",
+            Job::Unlock(_) | Job::Recover(_) => "Unlocking…",
+            Job::Add { .. } => "Encrypting…",
+            Job::Decrypt { .. } | Job::DecryptFolder { .. } | Job::Open { .. } => "Decrypting…",
+            Job::Reencrypt { .. } => "Re-encrypting…",
+            Job::Delete { .. } => "Deleting…",
+            Job::SetPassword(_) | Job::SetDecoy(_) => "Saving the password…",
+            _ => "",
+        };
+        let label = match &job {
+            Job::DecryptFolder { name, .. } => format!("Decrypting {name}…"),
+            _ => label.to_owned(),
+        };
+        if !label.is_empty() {
+            self.set_busy(Some((label.clone(), 0)));
+        }
+        let result = self.run_job(job, &label);
+        self.set_busy(None);
+        match result {
+            Ok(Some(event)) => self.event(event),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!("vault operation failed: {e}");
+                self.event(Event::Failed(e.to_string()));
+            }
+        }
+        self.publish(true);
+    }
+
+    fn run_job(&mut self, job: Job, label: &str) -> Result<Option<Event>, crate::VaultError> {
+        let snapshot = self.snapshot.clone();
+        let changed = &self.changed;
+        let mut progress = |p: u8| {
+            let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            if snap.busy.as_ref().is_some_and(|(_, at)| *at != p) {
+                snap.busy = Some((label.to_owned(), p));
+                drop(snap);
+                changed();
+            }
+        };
+        let store = &mut self.store;
+        let event = match job {
+            Job::Create { password, decoy } => {
+                let recovery_key = store.create(&password, decoy.as_deref().map(String::as_str))?;
+                Some(Event::Created { recovery_key })
+            }
+            Job::Unlock(password) => match store.unlock(&password)? {
+                Some(mode) => Some(Event::Unlocked { mode, upgraded: store.pending_recovery_key.take() }),
+                None => Some(Event::WrongPassword),
+            },
+            Job::Recover(key) => Some(if store.unlock_with_recovery(&key)? {
+                Event::Recovered
+            } else {
+                Event::RecoveryRefused
+            }),
+            Job::SetPassword(password) => {
+                store.set_password(&password)?;
+                Some(Event::PasswordChanged)
+            }
+            Job::SetDecoy(password) => {
+                let removing = password.is_none();
+                store.set_decoy_password(password.as_deref().map(String::as_str))?;
+                Some(if removing { Event::DecoyRemoved } else { Event::DecoySet })
+            }
+            Job::NewRecoveryKey => Some(Event::RecoveryKey(store.regenerate_recovery_key()?)),
+            Job::Add { paths, at, move_them } => {
+                store.add_files(&paths, &at, move_them, &mut progress)?;
+                Some(Event::Done(Finished::Added))
+            }
+            Job::Decrypt { at, names, temp } => {
+                for (i, n) in names.iter().enumerate() {
+                    store.decrypt_file(&at, n, temp, None)?;
+                    progress(((i + 1) * 100 / names.len().max(1)) as u8);
+                }
+                Some(Event::Done(Finished::Decrypted { folder: store.out().to_path_buf(), temp }))
+            }
+            Job::DecryptFolder { at, name, temp } => {
+                store.decrypt_folder(&at, &name, temp, &mut progress)?;
+                Some(Event::Done(Finished::Decrypted { folder: store.out().join(&name), temp }))
+            }
+            Job::Open { at, name } => Some(Event::Opened(store.decrypt_file(&at, &name, true, None)?)),
+            Job::Reencrypt { at, names } => {
+                for (i, n) in names.iter().enumerate() {
+                    store.reencrypt(&at, n)?;
+                    progress(((i + 1) * 100 / names.len().max(1)) as u8);
+                }
+                Some(Event::Done(Finished::Reencrypted))
+            }
+            Job::Delete { at, names } => {
+                store.delete(&at, &names, &mut progress)?;
+                Some(Event::Done(Finished::Deleted))
+            }
+            Job::Unpack { at, name } => {
+                store.unpack_folder(&at, &name)?;
+                Some(Event::Done(Finished::Changed))
+            }
+            Job::NewFolder { at, name } => {
+                store.new_folder(&at, &name)?;
+                Some(Event::Done(Finished::Changed))
+            }
+            Job::Rename { at, name, new_name } => {
+                store.rename(&at, &name, &new_name)?;
+                Some(Event::Done(Finished::Changed))
+            }
+            Job::Move { from, name, to } => {
+                store.move_item(&from, &name, &to)?;
+                Some(Event::Done(Finished::Changed))
+            }
+            Job::Thumbs { at, names } => {
+                let have = self.snapshot().thumbs.keys().cloned().collect::<Vec<_>>();
+                let index = self.store.index();
+                let folder = index.node(&at).ok();
+                self.thumbs_due = names
+                    .into_iter()
+                    .filter(|n| {
+                        folder
+                            .and_then(|f| f.get(n))
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|b| !have.iter().any(|h| h == b))
+                    })
+                    .collect();
+                self.thumbs_at = at;
+                None
+            }
+            Job::Lock => {
+                self.thumbs_due.clear();
+                self.store.lock();
+                Some(Event::Locked)
+            }
+        };
+        Ok(event)
+    }
+
+    fn next_thumb(&mut self) {
+        let Some(name) = self.thumbs_due.pop_front() else { return };
+        let Ok(Some(blob)) = self
+            .store
+            .index()
+            .node(&self.thumbs_at)
+            .map(|f| f.get(&name).and_then(|v| v.as_str()).map(str::to_owned))
+        else {
+            return;
+        };
+        let Ok(bytes) = self.store.read_bytes(&self.thumbs_at, &name) else { return };
+        if let Some(thumb) = thumbs::make(&bytes) {
+            self.snapshot().thumbs.insert(blob, Arc::new(thumb));
+            (self.changed)();
+        }
+    }
+}

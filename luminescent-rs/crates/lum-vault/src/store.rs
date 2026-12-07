@@ -1,0 +1,721 @@
+//! The vault folder, as `modules/vault_store.py` lays it out:
+//!
+//! ```text
+//! .salt      random salt for PBKDF2
+//! .master    file key wrapped with the real password's derived key
+//! .dmaster   decoy file key wrapped with the decoy password's derived key (optional)
+//! .recovery  file key wrapped with the recovery key
+//! .meta      real index   (JSON, encrypted with the real file key)
+//! .dmeta     decoy index  (JSON, encrypted with the decoy file key)
+//! <hex>      encrypted file blobs, nonce + AES-GCM ciphertext
+//! ```
+//!
+//! Real and decoy vaults are completely independent: the old Python version shared one index file between them,
+//! so opening the decoy and adding a file silently destroyed the real index.
+//!
+//! The index is `{"tree": {name: "<blob hex>" | {subfolder...}}, "perm": {"a/b/name": "/decrypted/copy"}}`.
+//! Pre-rewrite vaults (`.hash` / `.dhash` and a password-derived file key) are moved over in place the first
+//! time they are unlocked.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use lum_core::pyjson::{self, Style};
+use serde_json::{Map, Value};
+
+use crate::VaultError;
+use crate::crypto::{self, Key};
+use crate::files::{secure_delete, unique_name, unique_path, write_atomic};
+
+const AAD_MASTER: &[u8] = b"master";
+const AAD_DECOY: &[u8] = b"dmaster";
+const AAD_RECOVERY: &[u8] = b"recovery";
+const AAD_INDEX: &[u8] = b"index";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Real,
+    Decoy,
+}
+
+/// A folder of the index: names to blob names (files) or to more folders.
+pub type Folder = Map<String, Value>;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Index {
+    pub tree: Folder,
+    /// Kept decrypted copies: `a/b/name` to the copy's path.
+    pub perm: Map<String, Value>,
+}
+
+impl Index {
+    fn to_json(&self) -> String {
+        let mut v = Map::new();
+        v.insert("tree".into(), Value::Object(self.tree.clone()));
+        v.insert("perm".into(), Value::Object(self.perm.clone()));
+        // as Python's json.dumps writes it, so the two apps' indexes look alike
+        pyjson::to_string(&Value::Object(v), Style::COMPACT)
+    }
+
+    pub fn node(&self, path: &[String]) -> Result<&Folder, VaultError> {
+        let mut node = &self.tree;
+        for part in path {
+            node = match node.get(part) {
+                Some(Value::Object(sub)) => sub,
+                Some(_) => return Err(VaultError::NotAFolder(part.clone())),
+                None => return Err(VaultError::Missing(part.clone())),
+            };
+        }
+        Ok(node)
+    }
+
+    fn node_mut(&mut self, path: &[String]) -> Result<&mut Folder, VaultError> {
+        let mut node = &mut self.tree;
+        for part in path {
+            node = match node.get_mut(part) {
+                Some(Value::Object(sub)) => sub,
+                Some(_) => return Err(VaultError::NotAFolder(part.clone())),
+                None => return Err(VaultError::Missing(part.clone())),
+            };
+        }
+        Ok(node)
+    }
+
+    pub fn perm_copy(&self, path: &[String], name: &str) -> Option<PathBuf> {
+        let p = self.perm.get(&perm_key(path, name))?.as_str().filter(|p| !p.is_empty())?;
+        let p = PathBuf::from(p);
+        p.exists().then_some(p)
+    }
+
+    /// `(folder path, name, is a folder)` for every name in the vault that contains `query`, at most `limit`.
+    pub fn find(&self, query: &str, limit: usize) -> Vec<(Vec<String>, String, bool)> {
+        fn walk(
+            node: &Folder,
+            path: &[String],
+            q: &str,
+            limit: usize,
+            out: &mut Vec<(Vec<String>, String, bool)>,
+        ) {
+            let mut items: Vec<_> = node.iter().collect();
+            items.sort_by_key(|(name, _)| name.to_lowercase());
+            for (name, val) in items {
+                if out.len() >= limit {
+                    return;
+                }
+                if name.to_lowercase().contains(q) {
+                    out.push((path.to_vec(), name.clone(), val.is_object()));
+                }
+                if let Value::Object(sub) = val {
+                    let mut deeper = path.to_vec();
+                    deeper.push(name.clone());
+                    walk(sub, &deeper, q, limit, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.tree, &[], &query.trim().to_lowercase(), limit, &mut out);
+        out
+    }
+
+    fn rekey_perm(&mut self, old_prefix: &str, new_prefix: &str) {
+        let keys: Vec<String> = self
+            .perm
+            .keys()
+            .filter(|k| *k == old_prefix || k.starts_with(&format!("{old_prefix}/")))
+            .cloned()
+            .collect();
+        for k in keys {
+            if let Some(v) = self.perm.remove(&k) {
+                self.perm.insert(format!("{new_prefix}{}", &k[old_prefix.len()..]), v);
+            }
+        }
+    }
+}
+
+pub fn perm_key(path: &[String], name: &str) -> String {
+    let mut parts: Vec<&str> = path.iter().map(String::as_str).collect();
+    parts.push(name);
+    parts.join("/")
+}
+
+/// How far an operation has got, 0 to 100.
+pub type Progress<'a> = &'a mut dyn FnMut(u8);
+
+fn percent(done: usize, of: usize) -> u8 {
+    (done * 100 / of.max(1)) as u8
+}
+
+pub struct VaultStore {
+    folder: PathBuf,
+    out: PathBuf,
+    passes: u32,
+    key: Option<Key>,
+    mode: Option<Mode>,
+    index: Index,
+    temp_files: Vec<PathBuf>,
+    /// Set when unlocking a pre-rewrite vault made it a recovery key: show it once.
+    pub pending_recovery_key: Option<String>,
+}
+
+impl std::fmt::Debug for VaultStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultStore")
+            .field("folder", &self.folder)
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
+}
+
+impl VaultStore {
+    pub fn new(
+        folder: impl Into<PathBuf>,
+        decrypt_out: impl Into<PathBuf>,
+        delete_passes: u32,
+    ) -> VaultStore {
+        VaultStore {
+            folder: folder.into(),
+            out: decrypt_out.into(),
+            passes: delete_passes,
+            key: None,
+            mode: None,
+            index: Index::default(),
+            temp_files: Vec::new(),
+            pending_recovery_key: None,
+        }
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn out(&self) -> &Path {
+        &self.out
+    }
+
+    pub fn mode(&self) -> Option<Mode> {
+        self.mode
+    }
+
+    pub fn index(&self) -> &Index {
+        &self.index
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.folder.join(name)
+    }
+
+    fn salt_file(&self) -> PathBuf {
+        self.file(".salt")
+    }
+
+    fn master_file(&self) -> PathBuf {
+        self.file(".master")
+    }
+
+    fn dmaster_file(&self) -> PathBuf {
+        self.file(".dmaster")
+    }
+
+    pub fn recovery_file(&self) -> PathBuf {
+        self.file(".recovery")
+    }
+
+    fn index_file(&self) -> PathBuf {
+        self.file(if self.mode == Some(Mode::Decoy) { ".dmeta" } else { ".meta" })
+    }
+
+    fn salt(&self) -> Result<Vec<u8>, VaultError> {
+        Ok(fs::read(self.salt_file())?)
+    }
+
+    fn key(&self) -> Result<&Key, VaultError> {
+        self.key.as_ref().ok_or(VaultError::Locked)
+    }
+
+    /// `Ok` when the vault folder can be made and written to.
+    pub fn check_writable(&self) -> Result<(), std::io::Error> {
+        fs::create_dir_all(&self.folder)?;
+        let t = self.file(".writetest");
+        fs::write(&t, b"ok")?;
+        fs::remove_file(&t)
+    }
+
+    pub fn exists(&self) -> bool {
+        self.master_file().exists() || self.file(".hash").exists()
+    }
+
+    pub fn is_old_format(&self) -> bool {
+        self.file(".hash").exists() && !self.master_file().exists()
+    }
+
+    pub fn has_decoy(&self) -> bool {
+        self.dmaster_file().exists() || self.file(".dhash").exists()
+    }
+
+    pub fn has_recovery(&self) -> bool {
+        self.recovery_file().exists()
+    }
+
+    pub fn is_unlocked(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// A brand-new vault. Gives back the recovery key to show.
+    pub fn create(&mut self, password: &str, decoy_password: Option<&str>) -> Result<String, VaultError> {
+        fs::create_dir_all(&self.folder)?;
+        fs::create_dir_all(&self.out)?;
+        let salt = crypto::random_bytes::<32>();
+        write_atomic(&self.salt_file(), &salt)?;
+        let file_key = crypto::random_key();
+        write_atomic(
+            &self.master_file(),
+            &crypto::seal(&crypto::derive_key(password, &salt), file_key.as_ref(), AAD_MASTER),
+        )?;
+        let recovery = self.write_recovery(&file_key, &salt)?;
+        self.key = Some(file_key);
+        self.mode = Some(Mode::Real);
+        self.index = Index::default();
+        self.save_index()?;
+        if let Some(decoy) = decoy_password.filter(|d| !d.is_empty()) {
+            self.set_decoy_password(Some(decoy))?;
+        }
+        Ok(recovery)
+    }
+
+    fn write_recovery(&self, file_key: &Key, salt: &[u8]) -> Result<String, VaultError> {
+        // 32 hex characters, 128 bits
+        let text = crypto::format_recovery_key(&crypto::random_hex(16));
+        let rec_key = crypto::recovery_key_to_bytes(&text, salt).expect("hex is ASCII");
+        write_atomic(&self.recovery_file(), &crypto::seal(&rec_key, file_key.as_ref(), AAD_RECOVERY))?;
+        Ok(text)
+    }
+
+    /// Tries a password: the real vault, then the decoy, then the pre-rewrite hashes (which move the vault over).
+    pub fn unlock(&mut self, password: &str) -> Result<Option<Mode>, VaultError> {
+        if !self.salt_file().exists() {
+            return Ok(None);
+        }
+        let salt = self.salt()?;
+        let pw_key = crypto::derive_key(password, &salt);
+
+        if self.master_file().exists() {
+            if let Some(file_key) = unwrap_key(&pw_key, &fs::read(self.master_file())?, AAD_MASTER) {
+                self.set_unlocked(file_key, Mode::Real)?;
+                return Ok(Some(Mode::Real));
+            }
+            if self.dmaster_file().exists()
+                && let Some(file_key) = unwrap_key(&pw_key, &fs::read(self.dmaster_file())?, AAD_DECOY)
+            {
+                self.set_unlocked(file_key, Mode::Decoy)?;
+                return Ok(Some(Mode::Decoy));
+            }
+        }
+
+        // pre-rewrite vaults: sha256(salt + password) hashes, and the file key was the password-derived key
+        let old_hash = crypto::old_password_hash(password, &salt);
+        let matches = |file: PathBuf| {
+            fs::read_to_string(file)
+                .is_ok_and(|h| crypto::same_secret(h.trim().as_bytes(), old_hash.as_bytes()))
+        };
+        let (hash_file, dhash_file) = (self.file(".hash"), self.file(".dhash"));
+        if matches(hash_file.clone()) {
+            write_atomic(&self.master_file(), &crypto::seal(&pw_key, pw_key.as_ref(), AAD_MASTER))?;
+            self.pending_recovery_key = Some(self.write_recovery(&pw_key, &salt)?);
+            fs::remove_file(&hash_file)?;
+            self.set_unlocked(pw_key, Mode::Real)?;
+            return Ok(Some(Mode::Real));
+        }
+        if matches(dhash_file.clone()) {
+            let dkey = crypto::random_key();
+            write_atomic(&self.dmaster_file(), &crypto::seal(&pw_key, dkey.as_ref(), AAD_DECOY))?;
+            fs::remove_file(&dhash_file)?;
+            self.set_unlocked(dkey, Mode::Decoy)?;
+            return Ok(Some(Mode::Decoy));
+        }
+        Ok(None)
+    }
+
+    pub fn unlock_with_recovery(&mut self, recovery_key: &str) -> Result<bool, VaultError> {
+        if !(self.recovery_file().exists() && self.salt_file().exists()) {
+            return Ok(false);
+        }
+        let salt = self.salt()?;
+        let Some(rec_key) = crypto::recovery_key_to_bytes(recovery_key, &salt) else { return Ok(false) };
+        let Some(file_key) = unwrap_key(&rec_key, &fs::read(self.recovery_file())?, AAD_RECOVERY) else {
+            return Ok(false);
+        };
+        self.set_unlocked(file_key, Mode::Real)?;
+        Ok(true)
+    }
+
+    fn set_unlocked(&mut self, key: Key, mode: Mode) -> Result<(), VaultError> {
+        self.mode = Some(mode);
+        self.index = Index::default();
+        let mut resave = false;
+        let file = self.index_file();
+        if file.exists() {
+            let raw = match fs::read(&file) {
+                Ok(raw) => raw,
+                Err(e) => {
+                    self.mode = None;
+                    return Err(e.into());
+                }
+            };
+            let mut data = read_index(&key, &raw, AAD_INDEX);
+            if data.is_none() {
+                // the pre-rewrite format sealed the index without AAD
+                data = read_index(&key, &raw, b"");
+                resave = data.is_some();
+            }
+            match data {
+                Some(Value::Object(mut data)) => {
+                    let new_layout = data.contains_key("tree");
+                    let mut take = |k: &str| match data.remove(k) {
+                        Some(Value::Object(m)) => m,
+                        _ => Map::new(),
+                    };
+                    if new_layout {
+                        self.index = Index { tree: take("tree"), perm: take("perm") };
+                    } else {
+                        // the old layout: {"files": {...}, "decoy_files": {...}, "perm_decrypted": {...}}
+                        self.index = Index { tree: take("files"), perm: take("perm_decrypted") };
+                        resave = true;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    // unreadable (a decoy once overwrote it): start empty, but keep the old file instead of
+                    // overwriting it
+                    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let keep = file.with_file_name(format!("{name}.unreadable-{secs}"));
+                    if let Err(e) = fs::rename(&file, &keep) {
+                        tracing::warn!("could not keep the unreadable vault index aside: {e}");
+                    }
+                }
+            }
+        }
+        self.key = Some(key);
+        if resave {
+            self.save_index()?;
+        }
+        Ok(())
+    }
+
+    /// Wipes the temporary copies and forgets the key and the index.
+    pub fn lock(&mut self) {
+        self.cleanup_temp();
+        self.key = None;
+        self.mode = None;
+        self.index = Index::default();
+    }
+
+    fn require_real(&self) -> Result<&Key, VaultError> {
+        if self.mode != Some(Mode::Real) {
+            return Err(VaultError::NotReal);
+        }
+        self.key()
+    }
+
+    pub fn set_password(&mut self, new_password: &str) -> Result<(), VaultError> {
+        let key = self.require_real()?;
+        let salt = self.salt()?;
+        write_atomic(
+            &self.master_file(),
+            &crypto::seal(&crypto::derive_key(new_password, &salt), key.as_ref(), AAD_MASTER),
+        )?;
+        Ok(())
+    }
+
+    /// Sets or replaces the decoy password; `None` removes the decoy. A new decoy starts empty: the old decoy
+    /// key is gone, so its index could not be read any more.
+    pub fn set_decoy_password(&mut self, new_password: Option<&str>) -> Result<(), VaultError> {
+        self.require_real()?;
+        let dmeta = self.file(".dmeta");
+        let Some(password) = new_password.filter(|p| !p.is_empty()) else {
+            for f in [self.dmaster_file(), dmeta] {
+                if f.exists() {
+                    fs::remove_file(f)?;
+                }
+            }
+            return Ok(());
+        };
+        let salt = self.salt()?;
+        let dkey = crypto::random_key();
+        if dmeta.exists() {
+            fs::remove_file(&dmeta)?;
+        }
+        write_atomic(
+            &self.dmaster_file(),
+            &crypto::seal(&crypto::derive_key(password, &salt), dkey.as_ref(), AAD_DECOY),
+        )?;
+        write_atomic(&dmeta, &crypto::seal(&dkey, Index::default().to_json().as_bytes(), AAD_INDEX))?;
+        Ok(())
+    }
+
+    pub fn regenerate_recovery_key(&mut self) -> Result<String, VaultError> {
+        let key = self.require_real()?;
+        self.write_recovery(key, &self.salt()?)
+    }
+
+    pub fn save_index(&self) -> Result<(), VaultError> {
+        let key = self.key()?;
+        write_atomic(&self.index_file(), &crypto::seal(key, self.index.to_json().as_bytes(), AAD_INDEX))?;
+        Ok(())
+    }
+
+    fn write_blob(&self, data: &[u8]) -> Result<String, VaultError> {
+        let blob = crypto::random_hex(16);
+        write_atomic(&self.file(&blob), &crypto::seal(self.key()?, data, b""))?;
+        Ok(blob)
+    }
+
+    /// Encrypts files and whole folders into the folder at `path`. With `move_them` the originals are securely
+    /// deleted, each only once the index that records its copy is saved.
+    pub fn add_files(
+        &mut self,
+        sources: &[PathBuf],
+        path: &[String],
+        move_them: bool,
+        progress: Progress<'_>,
+    ) -> Result<Vec<String>, VaultError> {
+        self.index.node(path)?;
+        let mut added = Vec::new();
+        for (i, src) in sources.iter().enumerate() {
+            if src.is_dir() {
+                let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let node = self.index.node_mut(path)?;
+                let sub = unique_name(&name, |n| node.contains_key(n));
+                node.insert(sub.clone(), Value::Object(Map::new()));
+                let children: Vec<PathBuf> =
+                    fs::read_dir(src)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+                let mut inner = path.to_vec();
+                inner.push(sub.clone());
+                self.add_files(&children, &inner, move_them, &mut |_| {})?;
+                if move_them {
+                    let _ = fs::remove_dir_all(src);
+                }
+                added.push(sub);
+            } else if src.is_file() {
+                let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let data = zeroize::Zeroizing::new(fs::read(src)?);
+                let blob = self.write_blob(&data)?;
+                let node = self.index.node_mut(path)?;
+                let name = unique_name(&name, |n| node.contains_key(n));
+                node.insert(name.clone(), Value::String(blob));
+                added.push(name);
+                if move_them {
+                    // record the blob before the only other copy is destroyed
+                    self.save_index()?;
+                    secure_delete(src, self.passes);
+                }
+            }
+            progress(percent(i + 1, sources.len()));
+        }
+        self.save_index()?;
+        Ok(added)
+    }
+
+    fn blob_of(&self, path: &[String], name: &str) -> Result<String, VaultError> {
+        match self.index.node(path)?.get(name) {
+            Some(Value::String(blob)) => Ok(blob.clone()),
+            _ => Err(VaultError::NotAFile(name.to_owned())),
+        }
+    }
+
+    /// Decrypts a file into the output folder (or `out_dir`). A temporary copy is wiped when the vault locks; a
+    /// kept one is remembered in the index. A file that already has a kept copy gives that copy back.
+    pub fn decrypt_file(
+        &mut self,
+        path: &[String],
+        name: &str,
+        temp: bool,
+        out_dir: Option<&Path>,
+    ) -> Result<PathBuf, VaultError> {
+        let blob = self.blob_of(path, name)?;
+        if let Some(existing) = self.index.perm_copy(path, name) {
+            return Ok(existing);
+        }
+        let out_dir = out_dir.unwrap_or(&self.out).to_path_buf();
+        fs::create_dir_all(&out_dir)?;
+        let dst = unique_path(&out_dir.join(name));
+        let plain = zeroize::Zeroizing::new(crypto::open(self.key()?, &fs::read(self.file(&blob))?, b"")?);
+        fs::write(&dst, &*plain)?;
+        if temp {
+            self.temp_files.push(dst.clone());
+        } else {
+            self.index.perm.insert(perm_key(path, name), Value::String(dst.to_string_lossy().into_owned()));
+            self.save_index()?;
+        }
+        Ok(dst)
+    }
+
+    /// A file's contents decrypted in memory only (thumbnails). Nothing is written to disk.
+    pub fn read_bytes(&self, path: &[String], name: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, VaultError> {
+        let blob = self.blob_of(path, name)?;
+        Ok(zeroize::Zeroizing::new(crypto::open(self.key()?, &fs::read(self.file(&blob))?, b"")?))
+    }
+
+    /// Decrypts a folder into the output folder under its own name. As in the Python app, a folder inside it
+    /// lands in the output folder under its own name too, not inside its parent's copy.
+    pub fn decrypt_folder(
+        &mut self,
+        path: &[String],
+        name: &str,
+        temp: bool,
+        progress: Progress<'_>,
+    ) -> Result<(), VaultError> {
+        let mut inner = path.to_vec();
+        inner.push(name.to_owned());
+        let items: Vec<(String, bool)> =
+            self.index.node(&inner)?.iter().map(|(n, v)| (n.clone(), v.is_object())).collect();
+        let out = self.out.join(name);
+        for (i, (n, is_dir)) in items.iter().enumerate() {
+            if *is_dir {
+                self.decrypt_folder(&inner, n, temp, &mut |_| {})?;
+            } else {
+                self.decrypt_file(&inner, n, temp, Some(&out))?;
+            }
+            progress(percent(i + 1, items.len()));
+        }
+        Ok(())
+    }
+
+    /// Takes the kept decrypted copy back into the vault and securely deletes it.
+    pub fn reencrypt(&mut self, path: &[String], name: &str) -> Result<(), VaultError> {
+        if let Some(Value::String(p)) = self.index.perm.remove(&perm_key(path, name)) {
+            let copy = PathBuf::from(p);
+            if copy.exists() {
+                let data = zeroize::Zeroizing::new(fs::read(&copy)?);
+                let blob = match self.index.node(path)?.get(name) {
+                    Some(Value::String(b)) => b.clone(),
+                    _ => crypto::random_hex(16),
+                };
+                write_atomic(&self.file(&blob), &crypto::seal(self.key()?, &data, b""))?;
+                self.index.node_mut(path)?.insert(name.to_owned(), Value::String(blob));
+                secure_delete(&copy, self.passes);
+            }
+        }
+        self.save_index()
+    }
+
+    fn delete_tree(&mut self, val: &Value, prefix: &str) {
+        match val {
+            Value::Object(sub) => {
+                for (k, v) in sub {
+                    let inner = if prefix.is_empty() { k.clone() } else { format!("{prefix}/{k}") };
+                    self.delete_tree(v, &inner);
+                }
+            }
+            Value::String(blob) => secure_delete(&self.file(blob), self.passes),
+            _ => {}
+        }
+        if let Some(Value::String(p)) = self.index.perm.remove(prefix) {
+            let copy = PathBuf::from(p);
+            if copy.exists() {
+                secure_delete(&copy, self.passes);
+            }
+        }
+    }
+
+    pub fn delete(
+        &mut self,
+        path: &[String],
+        names: &[String],
+        progress: Progress<'_>,
+    ) -> Result<(), VaultError> {
+        for (i, n) in names.iter().enumerate() {
+            if let Some(val) = self.index.node_mut(path)?.shift_remove(n) {
+                self.delete_tree(&val, &perm_key(path, n));
+            }
+            progress(percent(i + 1, names.len()));
+        }
+        self.save_index()
+    }
+
+    /// Moves a folder's contents up one level and removes the folder.
+    pub fn unpack_folder(&mut self, path: &[String], name: &str) -> Result<(), VaultError> {
+        let Some(Value::Object(folder)) = self.index.node(path)?.get(name).cloned() else { return Ok(()) };
+        let mut inner = path.to_vec();
+        inner.push(name.to_owned());
+        for (k, v) in folder {
+            let node = self.index.node_mut(path)?;
+            let new = unique_name(&k, |n| node.contains_key(n));
+            node.insert(new.clone(), v);
+            let (old_key, new_key) = (perm_key(&inner, &k), perm_key(path, &new));
+            if let Some(copy) = self.index.perm.remove(&old_key) {
+                self.index.perm.insert(new_key, copy);
+            }
+        }
+        self.index.node_mut(path)?.shift_remove(name);
+        self.save_index()
+    }
+
+    pub fn new_folder(&mut self, path: &[String], name: &str) -> Result<String, VaultError> {
+        let node = self.index.node_mut(path)?;
+        let name = unique_name(name, |n| node.contains_key(n));
+        node.insert(name.clone(), Value::Object(Map::new()));
+        self.save_index()?;
+        Ok(name)
+    }
+
+    pub fn rename(&mut self, path: &[String], name: &str, new_name: &str) -> Result<(), VaultError> {
+        let node = self.index.node_mut(path)?;
+        if !node.contains_key(name) || new_name.is_empty() || new_name == name {
+            return Ok(());
+        }
+        let new_name = unique_name(new_name, |n| node.contains_key(n));
+        let Some(val) = node.shift_remove(name) else { return Ok(()) };
+        node.insert(new_name.clone(), val);
+        self.index.rekey_perm(&perm_key(path, name), &perm_key(path, &new_name));
+        self.save_index()
+    }
+
+    pub fn move_item(
+        &mut self,
+        src_path: &[String],
+        name: &str,
+        dst_path: &[String],
+    ) -> Result<(), VaultError> {
+        if !self.index.node(src_path)?.contains_key(name) || src_path == dst_path {
+            return Ok(());
+        }
+        self.index.node(dst_path)?;
+        let mut moved = src_path.to_vec();
+        moved.push(name.to_owned());
+        if dst_path.starts_with(&moved) {
+            return Err(VaultError::IntoItself);
+        }
+        let Some(val) = self.index.node_mut(src_path)?.shift_remove(name) else { return Ok(()) };
+        let dst = self.index.node_mut(dst_path)?;
+        let new_name = unique_name(name, |n| dst.contains_key(n));
+        dst.insert(new_name.clone(), val);
+        self.index.rekey_perm(&perm_key(src_path, name), &perm_key(dst_path, &new_name));
+        self.save_index()
+    }
+
+    pub fn cleanup_temp(&mut self) {
+        for p in std::mem::take(&mut self.temp_files) {
+            if p.exists() {
+                secure_delete(&p, self.passes);
+            }
+        }
+    }
+}
+
+impl Drop for VaultStore {
+    fn drop(&mut self) {
+        self.cleanup_temp();
+    }
+}
+
+fn unwrap_key(key: &[u8; 32], sealed: &[u8], aad: &[u8]) -> Option<Key> {
+    let plain = zeroize::Zeroizing::new(crypto::open(key, sealed, aad).ok()?);
+    let bytes: [u8; 32] = plain.as_slice().try_into().ok()?;
+    Some(zeroize::Zeroizing::new(bytes))
+}
+
+fn read_index(key: &[u8; 32], raw: &[u8], aad: &[u8]) -> Option<Value> {
+    serde_json::from_slice(&crypto::open(key, raw, aad).ok()?).ok()
+}

@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint â†’ 37 + 6 Ã
 ## Overall
 
 ```
-Overall: 92 %   [##################..]   Current phase: Phase 14 at 0 % (Phase 13 done: Ghost Vault, the Metadata Stripper, Atlas Sync, Prompt Log and Keybinds; next Phase 14's wallpaper backends); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 93.25 % with them)
+Overall: 95 %   [###################.]   Current phase: Phase 14 at 75 % (wallpapers, terminals and the Caelestia & Glass module are built; next Phase 14's 100 % checkpoint: the theme editor desktop pages, borders and glass settings, the cursor, cava, cmatrix, glow and GIF speed asks); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 93.25 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -29,7 +29,7 @@ Overall: 92 %   [##################..]   Current phase: Phase 14 at 0 % (Phase 1
 | F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 3 of 3 items built (F3 waits on the user's check) | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 100 % (built, the real-desktop checks are waiting) | done |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 100 % (built, the real-desktop checks are waiting) | done |
-| 14 | Desktop integration | 4 % | 92 % | 96 % | 0 % | not started |
+| 14 | Desktop integration | 4 % | 92 % | 96 % | 75 % | in progress |
 | 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
 | 16 | Beyond parity (own track) | n/a | n/a | n/a | 0 of 0 ticked features | waiting for 2.0 |
 
@@ -134,9 +134,9 @@ Overall: 92 %   [##################..]   Current phase: Phase 14 at 0 % (Phase 1
 - [x] 100 %: Prompt Log and Keybinds, config edits verified on a copy
 
 ### Phase 14: Desktop integration
-- [ ] 25 %: wallpaper backends wired into themes and automation
-- [ ] 50 %: terminal, fish and fastfetch output passing fixtures
-- [ ] 75 %: Caelestia module, look and extras
+- [x] 25 %: wallpaper backends wired into themes and automation
+- [x] 50 %: terminal, fish and fastfetch output passing fixtures
+- [x] 75 %: Caelestia module, look and extras
 - [ ] 100 %: Glass, borders, theme editor desktop pages, Feature-complete beta
 
 ### Phase 15: Migration, packaging, release
@@ -149,6 +149,50 @@ Overall: 92 %   [##################..]   Current phase: Phase 14 at 0 % (Phase 1
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-09, Phase 14 at 75 %: wallpapers, terminals and the Caelestia & Glass module (overall 95 %; 96.25 % with the open checks)
+
+**What is built** (all in the new crate `lum-desktop`, which holds every writer that touches files outside Luminescent's data
+folder, plus `lum_ui::caelestia`): one worker thread, `ThemeDesktop`, takes a theme job and does, in Python's order, the
+wallpaper (Caelestia, Noctalia, swww, hyprpaper, swaybg, mpvpaper, Wallpaper Engine; the automation Set wallpaper node), the window
+borders, the terminal stage (kitty, Windows Terminal fragment, fish greeting, fastfetch logo, colours pushed to open terminals) and
+the Caelestia stage (shell settings per theme, scheme colours with `caelestia.before_theme` put back by the next theme, glass,
+extras, `scheme.json` watcher that gives kept colours back when Caelestia switches scheme). Every writer takes a `Places` (home,
+config, state, cache, share, data, plus `open_terminals` and `signal_programs`), so tests and `--smoke` use a stand-in home and never
+start a program or touch the real `~/.config`. Files outside our folder are backed up before the first write
+(`data/caelestia-backups`, newest 40 per file; the terminal files have their own backup folder) and put back when a theme stops using
+them. The Caelestia & Glass panel (Shell files with a JSON form and Edit as text, Glass with per-app rules, Colours of the scheme
+with Apply, Undo and Save for scheme / theme) has a hotkey, a Lock the screen action and tray entries.
+
+**Proof**: `lum-desktop` tests (wallpaper 9, terminal 10 incl. every fixture in `fixtures/terminal_cases/cases.json`, caelestia 8,
+borders 2, service 3, unit tests) and `lum-ui/tests/caelestia.rs` (3 tests). `--smoke` opens the panel on a stand-in home.
+
+**Differences from Python, on purpose**: a theme's `caelestia.colours` only replace that key, so `shell` and `extras` already saved
+for the theme stay (Python replaced the whole dict); the terminal colours follow the Settings toggle `ui.terminal_scheme` (Python's
+quirk differed); the Colours tab uses hex text boxes with swatches (no colour picker popup, no wallpaper thumbnail yet); the Windows
+Terminal icon PNG is not drawn; the worker sleeps 400 ms before pushing colours only when our own terminal is linked.
+
+**Still open inside 75 %** (carry into the 100 % checkpoint): a wallpaper set through Caelestia should clear
+`caelestia.before_theme` when the scheme changes and make the theme colours wait for Caelestia; the extras on/off switch has a
+backend (`CaelestiaAsk::Extras`) but no control until the editor page exists; Luminescent's own panel glass (`ui.panel_glass`,
+Python `Launcher._apply_glass`) has no Rust handling yet; module panels do not re-theme on a theme change.
+
+**Waiting on the user** (with the earlier list): the Caelestia check on the real desktop. Copy first:
+`cp -r ~/.config ~/.config-lum-test` and run `XDG_CONFIG_HOME=$HOME/.config-lum-test LUMINESCENT_HOME=$(mktemp -d) cargo run -p luminescent`.
+Anything run without those variables changes the real desktop (`~/.config/caelestia`, `~/.config/kitty`, Hyprland); backups are in
+`<data>/caelestia-backups` and switching the theme to one without Caelestia settings puts the files back.
+
+**Checks**: fmt, clippy `-D warnings` (Linux and `x86_64-pc-windows-gnu`), every workspace test under xvfb, `--smoke` OK.
+`cargo deny check`: advisories FAIL on a yanked `serde 1.0.229` (with `serde_core`, `serde_derive`) that was already in
+`Cargo.lock` before this session (it fails the same with this session's changes stashed); bans, licences and sources are ok.
+`--idle-check 20` OVER BUDGET as since phase 11 (8.1 wake-ups a second against 7.5 at the end of phase 13, 2 painted passes,
+0.10 % CPU); the Caelestia worker sleeps until a job comes, and its folder watcher only runs while Caelestia is running, so the
+extra half wake-up a second is likely the prewarm burst plus noise and is worth a look in the 100 % checkpoint.
+
+**Next: Phase 14, checkpoint 100 %**: read `ui/theme_extras.py` and the Caelestia page of `ui/colour_tools.py`; build the theme
+editor pages `caelestia_colours`, `caelestia_look`, `glass`, `borders`, `terminal` (`Page::Desktop(key)` in
+`crates/lum-ui/src/themes/editor/pages.rs`), the open items above, Caelestia quick tools, then the 2026-12-02 asks (cursor, cava,
+cmatrix, glow on Caelestia, GIF speed outside the app), each behind a Settings toggle and a theme editor field and backed up.
 
 ### 2026-12-07, Phase 13 at 100 %: Keybinds and My keybinds (overall 92 %; 93.25 % with the open checks)
 

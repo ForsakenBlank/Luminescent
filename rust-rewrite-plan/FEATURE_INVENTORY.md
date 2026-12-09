@@ -138,7 +138,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Import / export `.lumtheme`; From a colour… | 4 | `core/themes.py` |
 | [x] | Next / previous theme hotkeys (round the folder); a key per theme; Back to the theme before | 4 | `core/themes.py` |
 | [x] | A theme switches its settings profile | 4, 7 | `core/themes.py` |
-| [ ] | Desktop wallpaper per theme (picture, GIF, video, Wallpaper Engine project); red line when the file is gone (the box and the red line are built; applying it is phase 14) | 4, 14 | `core/wallpaper.py` |
+| [x] | Desktop wallpaper per theme (picture, GIF, video, Wallpaper Engine project); red line when the file is gone (the box and the red line are built; applying it is phase 14) | 4, 14 | `core/wallpaper.py` |
 | [ ] | Caelestia colours per theme, grouped and named, searchable, favourites, hover / click preview | 14 | `ui/colour_tools.py` |
 | [ ] | Caelestia look per theme (transparency, fonts, sizes, pictures, logo, lock screen, desktop clock) | 14 | `modules/caelestia_look.py` |
 | [ ] | Caelestia extras: picture instead of lyrics, picture or GIF behind the lock screen | 14 | `modules/caelestia_look.py` |
@@ -317,8 +317,8 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | Done | Feature | Phase | Spec |
 |---|---|---|---|
 | [x] | Atlas Sync over Wi-Fi: notes both ways, timer time adds up, themes, calendar events and tasks, skipped dates; encrypted with the code | 13 | `core/atlas_sync.py` |
-| [ ] | Caelestia & Glass module: shell config as forms or text with backups, scheme colours, glass per app, Add the app I click next, Lock the screen | 14 | `modules/caelestia.py` |
-| [ ] | Caelestia re-themes its apps (terminals, btop, GTK / Qt apps, Discord, Spotify) when a theme gives it colours; saved scheme colours come back when Caelestia rewrites its scheme *(added in phase 0)* | 14 | `modules/caelestia.py` |
-| [ ] | Wallpaper backends: Caelestia, Noctalia, swww, hyprpaper, swaybg, mpvpaper, linux-wallpaperengine, Windows; custom command | 14 | `core/wallpaper*.py` |
-| [ ] | Your own terminal follows the theme (kitty include line, Windows Terminal profiles, Caelestia fish sequences) | 14 | `core/terminal.py` |
-| [ ] | Start-up text in fish and the fastfetch info box per theme | 14 | `core/terminal.py` |
+| [x] | Caelestia & Glass module: shell config as forms or text with backups, scheme colours, glass per app, Add the app I click next, Lock the screen | 14 | `modules/caelestia.py` |
+| [x] | Caelestia re-themes its apps (terminals, btop, GTK / Qt apps, Discord, Spotify) when a theme gives it colours; saved scheme colours come back when Caelestia rewrites its scheme *(added in phase 0)* | 14 | `modules/caelestia.py` |
+| [x] | Wallpaper backends: Caelestia, Noctalia, swww, hyprpaper, swaybg, mpvpaper, linux-wallpaperengine, Windows; custom command | 14 | `core/wallpaper*.py` |
+| [x] | Your own terminal follows the theme (kitty include line, Windows Terminal profiles, Caelestia fish sequences) | 14 | `core/terminal.py` |
+| [x] | Start-up text in fish and the fastfetch info box per theme | 14 | `core/terminal.py` |

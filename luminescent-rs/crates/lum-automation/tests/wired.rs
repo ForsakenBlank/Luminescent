@@ -207,6 +207,7 @@ fn reply_of(out: &Out) -> Reply {
         | Out::OpenNote { reply, .. }
         | Out::Open { reply, .. }
         | Out::Speak { reply, .. }
+        | Out::Wallpaper { reply, .. }
         | Out::KeepAwake { reply, .. }
         | Out::Volume { reply, .. }
         | Out::Power { reply, .. } => reply.clone(),
@@ -878,4 +879,38 @@ fn files_are_copied_moved_deleted_and_written() {
     assert_eq!(std::fs::read_to_string(d.join("logs/today.log")).unwrap(), "one\ntwo\n");
     r.pulse("over", "three");
     assert_eq!(std::fs::read_to_string(d.join("logs/today.log")).unwrap(), "three");
+}
+
+#[test]
+fn set_wallpaper_goes_through_a_folder_and_reports_back() {
+    let dir = tempfile::tempdir().expect("a temp folder");
+    for n in ["a.png", "b.jpg"] {
+        std::fs::write(dir.path().join(n), "x").expect("write");
+    }
+    let nodes = vec![
+        node("wp", "wallpaper", json!({"mode": "next", "path": dir.path().to_string_lossy()})),
+        node("show:done", "show", json!({})),
+    ];
+    let mut r = rig(nodes, vec![wire("wp", "out:done", "show:done", "in:in")]);
+    r.desk.take();
+    r.pulse("wp", "");
+    let out = r.desk.take().remove(0);
+    let Out::Wallpaper { path, .. } = &out else { panic!("{out:?}") };
+    assert!(path.ends_with("a.png"));
+    assert_eq!(r.status("wp"), "a.png");
+    r.answer(&reply_of(&out), Answer::Done(String::new()));
+    assert_eq!(r.status("show:done"), *path);
+
+    r.pulse("wp", "");
+    let out = r.desk.take().remove(0);
+    assert!(matches!(&out, Out::Wallpaper { path, .. } if path.ends_with("b.jpg")));
+    r.answer(&reply_of(&out), Answer::Failed("no wallpaper program answered".into()));
+    assert_eq!(r.status("wp"), "⚠ no wallpaper program answered");
+
+    let empty = tempfile::tempdir().expect("a temp folder");
+    let nodes =
+        vec![node("wp", "wallpaper", json!({"mode": "random", "path": empty.path().to_string_lossy()}))];
+    let mut r = rig(nodes, Vec::new());
+    r.pulse("wp", "");
+    assert_eq!(r.status("wp"), "⚠ no pictures in that folder");
 }

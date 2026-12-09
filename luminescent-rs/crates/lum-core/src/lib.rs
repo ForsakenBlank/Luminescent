@@ -19,5 +19,6 @@ pub mod settings;
 pub mod snippets;
 pub mod store;
 pub mod usage;
+pub mod wallpaper;
 
 pub use paths::{APP_NAME, Paths, VERSION};

@@ -200,6 +200,12 @@ pub enum Out {
         text: String,
         reply: Reply,
     },
+    /// Puts a picture, GIF, video or Wallpaper Engine project on the desktop: `Done` with the path, or `Failed`
+    /// with why.
+    Wallpaper {
+        path: String,
+        reply: Reply,
+    },
     /// Type into the window that has the keyboard.
     TypeText(String),
     PressKeys(String),

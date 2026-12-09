@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use serde_json::json;
+
 use crate::engine::{Answer, Cx, NodeRuntime, Out};
 use crate::spec::Choices;
 use crate::text::{self, MAX_TEXT, clip_chars, expand_user, last_chars};
@@ -557,6 +559,56 @@ impl NodeRuntime for Speak {
         match answer {
             Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
             _ => cx.fire("done", &input),
+        }
+    }
+}
+
+/// Set wallpaper: one file, or the next or a random one from a folder (a slideshow when a timer feeds it).
+#[derive(Default)]
+pub struct Wallpaper {
+    waiting: Waiting,
+}
+
+impl NodeRuntime for Wallpaper {
+    fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
+        let mut path = cx.f("path", input).trim().to_owned();
+        let mode = cx.raw_str("mode");
+        if mode == "next" || mode == "random" {
+            let given = expand_user(&path);
+            let folder = if given.is_dir() {
+                given
+            } else {
+                given.parent().map(Path::to_path_buf).unwrap_or_default()
+            };
+            let mut last = cx.state()["last"].as_str().unwrap_or_default().to_owned();
+            let Some(picked) = lum_core::wallpaper::pick_from_folder(&folder, &mode, &mut last) else {
+                cx.set_status("⚠ no pictures in that folder", None);
+                cx.fire("failed", input);
+                return;
+            };
+            cx.save_state("last", json!(last));
+            path = picked.to_string_lossy().into_owned();
+        }
+        if path.is_empty() {
+            cx.set_status("⚠ pick a picture", None);
+            cx.fire("failed", input);
+            return;
+        }
+        let shown =
+            Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        cx.set_status(shown, None);
+        let token = self.waiting.push(&path);
+        cx.send(Out::Wallpaper { path, reply: cx.reply(token) });
+    }
+
+    fn answer(&mut self, token: u64, answer: Answer, cx: &mut Cx<'_>) {
+        let Some(path) = self.waiting.take(token) else { return };
+        match answer {
+            Answer::Failed(e) => {
+                cx.set_status(format!("⚠ {e}"), None);
+                cx.fire("failed", &e);
+            }
+            _ => cx.fire("done", &path),
         }
     }
 }

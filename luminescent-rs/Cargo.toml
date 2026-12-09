@@ -24,6 +24,7 @@ lum-audio = { path = "crates/lum-audio" }
 lum-vault = { path = "crates/lum-vault" }
 lum-atlas = { path = "crates/lum-atlas" }
 lum-metadata = { path = "crates/lum-metadata" }
+lum-desktop = { path = "crates/lum-desktop" }
 
 anyhow = "1"
 base64 = "0.22"

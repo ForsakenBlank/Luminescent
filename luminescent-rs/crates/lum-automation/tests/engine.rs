@@ -458,9 +458,3 @@ fn value_nodes_read_like_python() {
     let dice: i64 = r.var("dice").parse().unwrap();
     assert!((1..=6).contains(&dice));
 }
-
-#[test]
-fn nodes_from_later_phases_say_they_are_not_here_yet() {
-    let r = rig(vec![node("paper", "wallpaper", json!({}))], vec![]);
-    assert_eq!(r.status("paper"), "not available yet");
-}

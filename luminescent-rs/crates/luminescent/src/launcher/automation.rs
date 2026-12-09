@@ -353,14 +353,14 @@ impl App {
         }
     }
 
-    fn answer_node(&self, reply: &Reply, answer: Answer) {
+    pub(super) fn answer_node(&self, reply: &Reply, answer: Answer) {
         if let Some(auto) = &self.automation {
             auto.handle().answer(reply, answer);
         }
     }
 
     /// Something for a worker thread that answers the node when it is done.
-    fn answer_later(&self, reply: Reply, work: impl FnOnce() -> Answer + Send + 'static) {
+    pub(super) fn answer_later(&self, reply: Reply, work: impl FnOnce() -> Answer + Send + 'static) {
         let Some(handle) = self.automation.as_ref().map(Automation::handle) else { return };
         let spawned = std::thread::Builder::new().name("automation-ask".into()).spawn(move || {
             let answer = work();
@@ -470,6 +470,7 @@ impl App {
                 Ok(()) => Answer::Done(String::new()),
                 Err(e) => Answer::Failed(e),
             }),
+            Out::Wallpaper { path, reply } => self.automation_wallpaper(path, reply),
             Out::TypeText(text) => {
                 let services = self.services.clone();
                 std::thread::spawn(move || match control::type_text(&text) {

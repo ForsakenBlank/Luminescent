@@ -34,6 +34,7 @@ use tokio::runtime::Runtime;
 mod atlas;
 mod automation;
 mod dashboard;
+mod desktop;
 mod settings;
 mod tools;
 
@@ -81,6 +82,8 @@ pub enum AppMsg {
     AutomationFile(lum_ui::automation::Browse, Option<std::path::PathBuf>),
     /// A `.lumflow` file was read for Import from a file… (or why it could not be).
     AutomationImport(Result<serde_json::Value, String>),
+    /// The desktop thread tells the app something (a notice, or what to remember in the settings).
+    ThemeDesktop(lum_desktop::Output),
 }
 
 /// Notifications go to the log, and once windows run, to Luminescent's own cards or to the desktop, as Settings
@@ -377,6 +380,8 @@ pub struct App {
     auto_alerts: Vec<(String, lum_automation::Reply)>,
     /// The Automation page.
     pub automation_ui: lum_ui::automation::AutomationUi,
+    /// What themes change outside Luminescent (wallpaper, terminal, Caelestia, borders), on a thread of its own.
+    theme_desktop: Option<lum_desktop::ThemeDesktop>,
 }
 
 impl App {
@@ -492,11 +497,13 @@ impl App {
             auto_dialogs: Vec::new(),
             auto_alerts: Vec::new(),
             automation_ui: lum_ui::automation::AutomationUi::new(),
+            theme_desktop: None,
             settings,
             paths,
         };
         app.with_modules(|host, cx, actions| host.start_enabled(cx, actions));
         app.start_automation(mailbox.clone());
+        app.start_theme_desktop(&mailbox, !(options.smoke || options.bench));
         app.start_services(mailbox, ctl_tx, options)?;
         let running = app.host.running();
         let running = if running.is_empty() { "no modules running".to_owned() } else { running.join(", ") };
@@ -590,6 +597,7 @@ impl App {
         self.register_dashboard_hotkeys();
         self.register_module_hotkeys();
         self.register_automation_hotkeys();
+        self.desktop_started();
         let mailbox = self.mailbox.clone();
         self.keep_awake =
             Some(KeepAwake::start(Arc::new(move |on, err| mailbox.send(AppMsg::KeepAwake(on, err)))));
@@ -721,6 +729,7 @@ impl App {
             }
         }
         self.restyle();
+        self.desktop_follows(id);
     }
 
     /// The theme after the active one (`step` -1: before it) in its folder.
@@ -1324,6 +1333,11 @@ impl App {
                     self.foreign_opened(addr);
                 }
                 self.hotkeys.desktop_event(&event);
+                if matches!(event, DesktopEvent::Reloaded)
+                    && let Some(desktop) = &self.theme_desktop
+                {
+                    desktop.config_reloaded();
+                }
                 if !matches!(event, DesktopEvent::Bind { .. }) {
                     for module in self.host.running_mut() {
                         module.desktop_event(&event);
@@ -1338,6 +1352,7 @@ impl App {
             AppMsg::SettingsFile(job, path) => self.settings_file_chosen(&job, path),
             AppMsg::Backup(done) => self.backup_done(done),
             AppMsg::Automation(out) => self.automation_out(out),
+            AppMsg::ThemeDesktop(out) => self.desktop_output(out),
             AppMsg::AutomationFile(browse, path) => self.automation_ui.file_chosen(&browse, path),
             AppMsg::AutomationImport(file) => self.automation_imported(file),
             AppMsg::KeepAwake(on, error) => {

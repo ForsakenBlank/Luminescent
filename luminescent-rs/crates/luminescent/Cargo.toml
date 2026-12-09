@@ -21,6 +21,7 @@ jiff.workspace = true
 lum-automation.workspace = true
 lum-calc.workspace = true
 lum-core.workspace = true
+lum-desktop.workspace = true
 lum-perf.workspace = true
 lum-helper.workspace = true
 lum-metadata.workspace = true
@@ -37,6 +38,9 @@ tracing.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 lum-layer.workspace = true
 raw-window-handle = "0.6"
+
+[target.'cfg(unix)'.dependencies]
+lum-hypr.workspace = true
 
 [lints]
 workspace = true

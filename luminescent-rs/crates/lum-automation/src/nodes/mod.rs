@@ -77,6 +77,8 @@ pub fn make(spec: &NodeSpec) -> Box<dyn NodeRuntime> {
         "change" => Box::new(values::Change),
         "random_num" => Box::new(values::RandomNum),
 
+        "wallpaper" => Box::<actions::Wallpaper>::default(),
+
         "comment" => Box::new(Plain),
         _ => Box::new(Unavailable),
     }
@@ -87,8 +89,7 @@ struct Plain;
 
 impl NodeRuntime for Plain {}
 
-/// A node type whose part of Luminescent is not in this version yet (Set wallpaper waits for the wallpaper
-/// backends). It says so and lets pulses stop there.
+/// A node type this version does not know (a file from a newer one). It says so and lets pulses stop there.
 struct Unavailable;
 
 impl NodeRuntime for Unavailable {

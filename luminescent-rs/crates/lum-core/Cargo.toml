@@ -10,6 +10,7 @@ publish = false
 jiff.workspace = true
 qrcode.workspace = true
 crossbeam-channel.workspace = true
+fastrand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

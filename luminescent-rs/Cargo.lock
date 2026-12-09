@@ -2716,6 +2716,7 @@ name = "lum-core"
 version = "2.0.0-dev"
 dependencies = [
  "crossbeam-channel",
+ "fastrand",
  "jiff",
  "lum-fixtures",
  "qrcode",
@@ -2728,6 +2729,27 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "lum-desktop"
+version = "2.0.0-dev"
+dependencies = [
+ "image",
+ "jiff",
+ "libc",
+ "lum-core",
+ "lum-fixtures",
+ "lum-hypr",
+ "lum-platform",
+ "lum-theme",
+ "regex",
+ "serde_json",
+ "shlex",
+ "tempfile",
+ "tracing",
+ "windows-sys 0.61.2",
+ "winreg",
 ]
 
 [[package]]
@@ -2943,7 +2965,9 @@ dependencies = [
  "lum-automation",
  "lum-calc",
  "lum-core",
+ "lum-desktop",
  "lum-helper",
+ "lum-hypr",
  "lum-layer",
  "lum-metadata",
  "lum-perf",

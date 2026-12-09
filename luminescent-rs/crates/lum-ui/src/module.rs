@@ -128,6 +128,38 @@ pub enum Request {
         key: String,
         value: serde_json::Value,
     },
+    /// Caelestia & Glass wants something done on the desktop or asks about the themes.
+    Caelestia(CaelestiaAsk),
+}
+
+/// What Caelestia & Glass asks of the app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CaelestiaAsk {
+    /// The glass rules, the blur or the every-app opacity changed (already stored): apply them now.
+    Glass,
+    /// Colours edited on the Colours page go into scheme.json.
+    Colours(Vec<(String, String)>),
+    /// The extras (pictures for the lyrics and the lock screen) on or off; Caelestia restarts once.
+    Extras(bool),
+    LockScreen,
+    /// The active theme's name and glass settings, and every theme as (id, name).
+    Themes(Reply<ThemeNotes>),
+    /// A theme keeps these colours for Caelestia, written whenever it is applied.
+    KeepForTheme {
+        id: String,
+        colours: Vec<(String, String)>,
+    },
+    /// A theme in Caelestia's colours, switched to.
+    ThemeFromScheme(Vec<(String, String)>),
+}
+
+/// What the Caelestia page needs to know about the themes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ThemeNotes {
+    pub active_name: String,
+    /// The active theme's own `glass` key.
+    pub glass: serde_json::Map<String, serde_json::Value>,
+    pub themes: Vec<(String, String)>,
 }
 
 /// One of Luminescent's hotkeys: its combo, who registered it (`notes`, `launcher`, `mykeys`), what it does,

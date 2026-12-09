@@ -195,7 +195,12 @@ impl Passes {
 // `live` is false for --smoke and --bench-startup: Hearing Guard then never listens to the real
 // output or dips its volume, Media never asks or tells this computer's players, and the vault works in a stand-in
 // folder inside the data folder, never the real vault
-fn modules(services: &Services, perf: &lum_perf::Perf, live: bool) -> Vec<Box<dyn UiModule>> {
+fn modules(
+    services: &Services,
+    perf: &lum_perf::Perf,
+    live: bool,
+    places: lum_desktop::Places,
+) -> Vec<Box<dyn UiModule>> {
     vec![
         Box::new(lum_ui::tools::snippets::SnippetsModule::new(services)),
         Box::new(lum_ui::tools::notes::NotesModule::new(services)),
@@ -210,6 +215,7 @@ fn modules(services: &Services, perf: &lum_perf::Perf, live: bool) -> Vec<Box<dy
         Box::new(lum_ui::tools::textgrab::TextGrabModule::new(services)),
         Box::new(lum_ui::promptlog::PromptLogModule::new(services, live)),
         Box::new(lum_ui::keybinds::KeybindsModule::new(services, live)),
+        Box::new(lum_ui::caelestia::CaelestiaModule::new(services, places, live)),
         Box::new(lum_ui::tools::snapper::SnapperModule::new(services)),
         Box::new(lum_ui::tools::ruler::RulerModule::new(services)),
         Box::new(lum_ui::audio::media::MediaModule::new(services, live)),
@@ -428,9 +434,10 @@ impl App {
             Services::new(paths.data.clone(), move || waker.wake())
         };
         let perf = lum_perf::Perf::new();
+        let live = !(options.smoke || options.bench);
         let mut app = App {
             usage: Usage::new(&paths, clock.clone()),
-            host: ModuleHost::new(modules(&services, &perf, !(options.smoke || options.bench))),
+            host: ModuleHost::new(modules(&services, &perf, live, desktop::places(&paths, live))),
             events: EventBus::new(),
             actions: ActionRegistry::new(),
             notifier: AppNotifier { waker: waker.clone(), ..AppNotifier::default() },

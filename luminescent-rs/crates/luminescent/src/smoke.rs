@@ -41,6 +41,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("Atlas Sync: the panel opens without hosting and Esc closes it", atlas_sync),
     ("Prompt Log: the panel opens on a stand-in home and Esc closes it", prompt_log),
     ("Keybinds: the panel opens on a stand-in config and Esc closes it", keybinds),
+    ("Caelestia & Glass: the panel opens on a stand-in home and Esc closes it", caelestia),
     ("System Settings: the window and its overlay page, nothing applied", system_settings),
 ];
 
@@ -859,6 +860,10 @@ fn keybinds(app: &mut App) -> Result<(), String> {
 }
 
 /// A module's panel draws when its action opens it, and Esc closes it again.
+fn caelestia(app: &mut App) -> Result<(), String> {
+    panel_opens_and_closes(app, "caelestia", "open")
+}
+
 fn panel_opens_and_closes(app: &mut App, module: &str, action: &str) -> Result<(), String> {
     if !app.host.is_running(module) {
         return Err(format!("{module} is not running"));

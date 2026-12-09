@@ -210,6 +210,7 @@ impl App {
                     }
                 }
                 Request::SuspendKeys(on) => self.hotkeys.set_suspended(on),
+                Request::Caelestia(ask) => self.caelestia_ask(ask),
                 Request::SaveSetting { key, value } => {
                     self.settings.set(&key, value);
                     if let Err(e) = self.settings.save_quiet() {

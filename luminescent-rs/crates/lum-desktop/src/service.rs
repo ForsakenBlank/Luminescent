@@ -2,7 +2,7 @@
 //! One job runs at a time, in the order themes were applied; a job whose theme was replaced meanwhile stops
 //! after the wallpaper, because the newer theme does the rest itself.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
 use std::path::PathBuf;
@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use crate::caelestia::glass;
+use crate::caelestia::look::Look;
 use crate::places::{Places, Tools};
 use crate::terminal::Terminal;
 use crate::wallpaper::{Options, Wallpapers};
@@ -17,6 +19,28 @@ use crate::wallpaper::{Options, Wallpapers};
 /// kitty reloads its config a moment after it is told to; the colours for the open terminals wait for that,
 /// or kitty would paint its own over them.
 const KITTY_SETTLES: Duration = Duration::from_millis(400);
+
+mod caelestia;
+
+/// The settings of Caelestia & Glass and what its writers remembered in them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CaelestiaConfig {
+    /// The module is switched on: themes give Caelestia their colours and shell settings, glass is applied.
+    pub running: bool,
+    /// `caelestia.theme_apps`: Caelestia re-colours its own apps after a colour change.
+    pub theme_apps: bool,
+    /// `caelestia.keep_scheme_colours`: colours kept for a Caelestia scheme come back with it.
+    pub keep_scheme_colours: bool,
+    /// `caelestia.before_shell`: shell.json as it was before themes changed it (`null`: it had no such key).
+    pub before_shell: Map<String, Value>,
+    /// `caelestia.before_theme`: the scheme colours as they were before a theme changed them.
+    pub before_theme: Map<String, Value>,
+    /// `caelestia.scheme_colours`: colours kept per Caelestia scheme.
+    pub scheme_colours: Map<String, Value>,
+    pub glass: glass::Settings,
+    /// `caelestia.extras`: the patched copy of the shell is in place.
+    pub extras: bool,
+}
 
 /// The terminal settings (Settings → Overlay & Interface) and what the writers remembered in them.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -40,6 +64,7 @@ pub struct Config {
     /// Settings → Overlay & Interface → Performance mode: no wallpaper changes.
     pub performance_mode: bool,
     pub terminal: TerminalConfig,
+    pub caelestia: CaelestiaConfig,
 }
 
 /// What a job tells the app.
@@ -61,8 +86,11 @@ pub enum Output {
         name: String,
         what: String,
     },
+    /// Caelestia's scheme.json changed: its Colours page shows the new ones.
+    SchemeChanged,
 }
 
+#[derive(Clone)]
 struct Job {
     generation: u64,
     theme: Map<String, Value>,
@@ -79,6 +107,15 @@ enum Msg {
     Settings(Config),
     /// The user said yes to colouring their own terminal.
     LinkOwn(Config),
+    /// Caelestia's scheme.json changed.
+    SchemeChanged,
+    /// Caelestia & Glass: the glass rules were changed or "Apply now" was pressed.
+    Glass(Config),
+    /// Caelestia & Glass: colours edited in the Colours page go into scheme.json.
+    Colours(Config, Vec<(String, String)>),
+    /// Caelestia & Glass: the extras (pictures for the lyrics and the lock screen) on or off.
+    Extras(Config, bool),
+    LockScreen,
 }
 
 type Sink = Arc<dyn Fn(Output) + Send + Sync>;
@@ -99,6 +136,8 @@ impl ThemeDesktop {
         out: impl Fn(Output) + Send + Sync + 'static,
     ) -> ThemeDesktop {
         let terminal = Terminal::new(places.clone(), tools.clone());
+        let look = Look::new(places.clone(), tools.clone());
+        let worker_places = places.clone();
         let wallpapers = Wallpapers::new(places, tools);
         #[cfg(unix)]
         let wallpapers = wallpapers.with_hypr(hypr);
@@ -111,6 +150,15 @@ impl ThemeDesktop {
             out: Arc::new(out),
             last: None,
             terminal,
+            look,
+            places: worker_places,
+            config: Config::default(),
+            tx: tx.clone(),
+            caelestia_on: false,
+            scheme_watch: None,
+            scheme_pending: Arc::new(AtomicBool::new(false)),
+            #[cfg(unix)]
+            glass: glass::Glass::default(),
             #[cfg(unix)]
             borders: crate::borders::Borders::default(),
             #[cfg(unix)]
@@ -124,6 +172,11 @@ impl ThemeDesktop {
                     Msg::Reloaded => worker.reloaded(),
                     Msg::Settings(config) => worker.settings(config),
                     Msg::LinkOwn(config) => worker.link_own(config),
+                    Msg::SchemeChanged => worker.scheme_changed(),
+                    Msg::Glass(config) => worker.glass_now(config),
+                    Msg::Colours(config, changes) => worker.apply_colours(config, &changes),
+                    Msg::Extras(config, on) => worker.set_extras(config, on),
+                    Msg::LockScreen => worker.lock_screen(),
                 }
             }
         });
@@ -164,6 +217,22 @@ impl ThemeDesktop {
         let _ = self.tx.send(Msg::Settings(config));
     }
 
+    pub fn glass_now(&self, config: Config) {
+        let _ = self.tx.send(Msg::Glass(config));
+    }
+
+    pub fn apply_colours(&self, config: Config, changes: Vec<(String, String)>) {
+        let _ = self.tx.send(Msg::Colours(config, changes));
+    }
+
+    pub fn set_extras(&self, config: Config, on: bool) {
+        let _ = self.tx.send(Msg::Extras(config, on));
+    }
+
+    pub fn lock_screen(&self) {
+        let _ = self.tx.send(Msg::LockScreen);
+    }
+
     /// The answer yes to [`Output::AskOwnTerminal`].
     pub fn link_own_terminal(&self, config: Config) {
         let _ = self.tx.send(Msg::LinkOwn(config));
@@ -177,6 +246,17 @@ struct Worker {
     /// The newest job that went all the way through, for what a reload undoes.
     last: Option<Job>,
     terminal: Terminal,
+    look: Look,
+    places: Places,
+    /// The settings of the newest job or settings change.
+    config: Config,
+    tx: mpsc::Sender<Msg>,
+    caelestia_on: bool,
+    scheme_watch: Option<notify::RecommendedWatcher>,
+    /// A scheme.json change is already waiting to be looked at (one save makes several events).
+    scheme_pending: Arc<AtomicBool>,
+    #[cfg(unix)]
+    glass: glass::Glass,
     #[cfg(unix)]
     borders: crate::borders::Borders,
     #[cfg(unix)]
@@ -185,26 +265,33 @@ struct Worker {
 
 impl Worker {
     fn run(&mut self, job: Job) {
+        self.config = job.config.clone();
         self.theme_wallpaper(&job);
         if self.latest.load(Ordering::SeqCst) != job.generation {
             return;
         }
         self.theme_borders(&job.theme);
         self.theme_terminal(&job);
-        self.last = Some(job);
+        self.last = Some(job.clone());
+        self.theme_caelestia(&job);
     }
 
     fn start(&mut self, job: Job) {
+        self.config = job.config.clone();
         self.theme_borders(&job.theme);
-        self.last = Some(job);
+        self.theme_terminal(&job);
+        self.last = Some(job.clone());
+        self.sync_caelestia(true);
     }
 
     fn settings(&mut self, config: Config) {
+        self.config = config.clone();
         self.sync_own_terminal(&config, true);
         let Some(job) = self.last.take() else { return };
         let job = Job { config, ..job };
         self.theme_terminal(&job);
         self.last = Some(job);
+        self.sync_caelestia(false);
     }
 
     fn link_own(&mut self, config: Config) {
@@ -219,6 +306,12 @@ impl Worker {
         #[cfg(unix)]
         {
             self.borders.forget();
+            self.glass.forget();
+            if self.caelestia_on {
+                // Hyprland is still starting its config again: give it a moment, as the Python app did
+                std::thread::sleep(Duration::from_millis(500));
+                self.apply_glass();
+            }
             if let Some(job) = self.last.take() {
                 self.theme_borders(&job.theme);
                 self.last = Some(job);

@@ -13,6 +13,7 @@ lum-core.workspace = true
 lum-hypr.workspace = true
 lum-platform.workspace = true
 lum-theme.workspace = true
+notify = { version = "8", default-features = false }
 regex.workspace = true
 shlex = "2"
 serde_json.workspace = true

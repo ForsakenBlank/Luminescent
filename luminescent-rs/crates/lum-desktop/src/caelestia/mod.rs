@@ -1,0 +1,121 @@
+//! The Caelestia shell: its colour scheme, its `shell.json`, the extras that need patched files, and the
+//! see-through (glass) window rules. Nothing of Caelestia's is edited without a copy in `data/caelestia-backups`
+//! first; Caelestia watches its files and reloads by itself.
+
+pub mod glass;
+pub mod look;
+pub mod patches;
+pub mod scheme;
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use lum_core::clock::{Clock, SystemClock};
+
+use crate::places::Places;
+
+/// How many copies of each file are kept: every theme switch can write one.
+const KEPT: usize = 40;
+
+pub fn config_dir(places: &Places) -> PathBuf {
+    places.config.join("caelestia")
+}
+
+pub fn state_dir(places: &Places) -> PathBuf {
+    places.state.join("caelestia")
+}
+
+/// Copies `path` to `data/caelestia-backups/<time>-<name>`, then drops all but the newest copies of that name.
+pub fn backup(places: &Places, path: &Path) -> io::Result<PathBuf> {
+    let dir = places.caelestia_backups();
+    fs::create_dir_all(&dir)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stamp = SystemClock.now().strftime("%Y%m%d-%H%M%S");
+    let to = dir.join(format!("{stamp}-{name}"));
+    if path.exists() {
+        fs::copy(path, &to)?;
+    }
+    let suffix = format!("-{name}");
+    let mut copies: Vec<String> = fs::read_dir(&dir)?
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(&suffix))
+        .collect();
+    copies.sort();
+    let drop = copies.len().saturating_sub(KEPT);
+    for old in &copies[..drop] {
+        let _ = fs::remove_file(dir.join(old));
+    }
+    Ok(to)
+}
+
+/// Written beside the target and moved over it in one step, so the shell never reads half a file.
+pub(crate) fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".lum-tmp");
+    let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, path)
+}
+
+const TEXT_EXT: [&str; 12] =
+    ["json", "conf", "txt", "toml", "ini", "lua", "qml", "css", "scss", "sh", "yaml", "yml"];
+
+/// Every text file in `~/.config/caelestia` (and one folder down), shell.json first.
+pub fn config_files(places: &Places) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                if depth < 1 {
+                    walk(&path, depth + 1, out);
+                }
+                continue;
+            }
+            let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let known = ext.is_empty() || TEXT_EXT.contains(&ext.as_str());
+            if known && fs::metadata(&path).is_ok_and(|m| m.len() < 2_000_000) {
+                out.push(path);
+            }
+        }
+    }
+    let root = config_dir(places);
+    let mut out = Vec::new();
+    walk(&root, 0, &mut out);
+    out.sort_by_key(|p| (p.file_name().is_none_or(|n| n != "shell.json"), p.clone()));
+    out
+}
+
+/// `showOnHover` as "Show on hover", `max_size` as "Max size".
+pub fn nice(key: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = key.replace('_', " ").chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if c.is_uppercase() && i > 0 && chars[i - 1].is_lowercase() {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(*c);
+        }
+    }
+    let mut it = out.chars();
+    it.next().map(|f| f.to_uppercase().collect::<String>() + it.as_str()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_read_like_words() {
+        assert_eq!(nice("showOnHover"), "Show on hover");
+        assert_eq!(nice("max_size"), "Max size");
+        assert_eq!(nice("a"), "A");
+    }
+}

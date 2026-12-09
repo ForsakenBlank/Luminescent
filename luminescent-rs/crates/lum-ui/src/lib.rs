@@ -6,6 +6,7 @@ pub mod anim;
 pub mod atlas;
 pub mod audio;
 pub mod automation;
+pub mod caelestia;
 pub mod cheatsheet;
 pub mod dashboard;
 pub mod dialog;
@@ -35,7 +36,8 @@ pub mod window;
 
 pub use anim::Motion;
 pub use module::{
-    Bind, CustomBind, FixedBind, HoldEvent, HotkeyRow, Inbox, MY_KEYS, Request, Services, UiCx, UiModule,
+    Bind, CaelestiaAsk, CustomBind, FixedBind, HoldEvent, HotkeyRow, Inbox, MY_KEYS, Request, Services, UiCx,
+    UiModule,
 };
 pub use theme::{Palette, Tokens, Tone};
 

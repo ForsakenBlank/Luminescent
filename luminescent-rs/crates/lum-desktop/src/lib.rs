@@ -5,6 +5,7 @@
 
 #[cfg(unix)]
 pub mod borders;
+pub mod caelestia;
 pub mod places;
 pub mod procs;
 pub mod service;
@@ -12,4 +13,4 @@ pub mod terminal;
 pub mod wallpaper;
 
 pub use places::{Places, Tools};
-pub use service::{Config, Output, TerminalConfig, ThemeDesktop};
+pub use service::{CaelestiaConfig, Config, Output, TerminalConfig, ThemeDesktop};

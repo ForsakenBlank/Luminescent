@@ -5,7 +5,10 @@ use lum_automation::{Answer, Reply};
 use lum_core::Paths;
 use lum_core::module::Notifier;
 
-use lum_desktop::{Config, Output, Places, TerminalConfig, Tools};
+use lum_desktop::caelestia::glass;
+use lum_desktop::{CaelestiaConfig, Config, Output, Places, TerminalConfig, Tools};
+use lum_ui::module::{CaelestiaAsk, ThemeNotes};
+use serde_json::{Map, Value, json};
 
 use super::{App, AppMsg, Mailbox};
 
@@ -54,6 +57,34 @@ impl App {
                 fastfetch_before: self.settings.get("ui.fastfetch_before").cloned().unwrap_or_default(),
                 icon_png: None,
             },
+            caelestia: self.caelestia_config(),
+        }
+    }
+
+    fn caelestia_config(&self) -> CaelestiaConfig {
+        let map = |key: &str| self.settings.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
+        let number = |key: &str| self.settings.get_f64(key).unwrap_or(0.0);
+        CaelestiaConfig {
+            running: !cfg!(windows) && self.settings.get_bool("caelestia.enabled", true),
+            theme_apps: self.settings.get_bool("caelestia.theme_apps", true),
+            keep_scheme_colours: self.settings.get_bool("caelestia.keep_scheme_colours", true),
+            before_shell: map("caelestia.before_shell"),
+            before_theme: map("caelestia.before_theme"),
+            scheme_colours: map("caelestia.scheme_colours"),
+            glass: glass::Settings {
+                rules: self
+                    .settings
+                    .get("caelestia.glass")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(glass::Rule::from_value).collect())
+                    .unwrap_or_default(),
+                all_active: number("caelestia.all_active"),
+                all_inactive: number("caelestia.all_inactive"),
+                blur_size: number("caelestia.blur_size") as i64,
+                blur_passes: number("caelestia.blur_passes") as i64,
+                theme: Map::new(),
+            },
+            extras: self.settings.get_bool("caelestia.extras", false),
         }
     }
 
@@ -88,6 +119,8 @@ impl App {
         match output {
             Output::Notify { title, text, ms } => self.notifier.notify(&title, &text, ms),
             Output::AskOwnTerminal { name, what } => self.ask_own_terminal(&name, &what),
+            // the Colours page notices the new file on its next pass; this makes sure there is one
+            Output::SchemeChanged => self.waker.wake(),
             Output::Setting { key, value } => {
                 self.settings.set(&key, value);
                 if let Err(e) = self.settings.save_quiet() {
@@ -165,5 +198,96 @@ impl App {
 
     fn own_terminal_declined(&mut self) {
         self.desktop_output(Output::Setting { key: "ui.own_terminal".into(), value: false.into() });
+    }
+}
+
+impl App {
+    /// What Caelestia & Glass asks for.
+    pub(super) fn caelestia_ask(&mut self, ask: CaelestiaAsk) {
+        match ask {
+            CaelestiaAsk::Glass => {
+                let config = self.desktop_config();
+                if let Some(d) = &self.theme_desktop {
+                    d.glass_now(config);
+                }
+            }
+            CaelestiaAsk::Colours(changes) => {
+                let config = self.desktop_config();
+                if let Some(d) = &self.theme_desktop {
+                    d.apply_colours(config, changes);
+                }
+            }
+            CaelestiaAsk::Extras(on) => {
+                let config = self.desktop_config();
+                if let Some(d) = &self.theme_desktop {
+                    d.set_extras(config, on);
+                }
+            }
+            CaelestiaAsk::LockScreen => {
+                if let Some(d) = &self.theme_desktop {
+                    d.lock_screen();
+                }
+            }
+            CaelestiaAsk::Themes(reply) => {
+                let active = self.themes.active();
+                reply.send(ThemeNotes {
+                    active_name: active.name().to_owned(),
+                    glass: active.0.get("glass").and_then(Value::as_object).cloned().unwrap_or_default(),
+                    themes: self
+                        .themes
+                        .themes()
+                        .iter()
+                        .map(|t| (t.id().to_owned(), t.name().to_owned()))
+                        .collect(),
+                });
+            }
+            CaelestiaAsk::KeepForTheme { id, colours } => self.caelestia_keep_for_theme(&id, colours),
+            CaelestiaAsk::ThemeFromScheme(colours) => self.theme_from_caelestia(&colours),
+        }
+    }
+
+    /// A theme keeps these colours for Caelestia: they are written whenever it is applied. Its shell settings and
+    /// extras stay as they are.
+    fn caelestia_keep_for_theme(&mut self, id: &str, colours: Vec<(String, String)>) {
+        let Some(mut theme) = self.themes.get(id).cloned() else { return };
+        let mut cael = theme.0.get("caelestia").and_then(Value::as_object).cloned().unwrap_or_default();
+        let map: Map<String, Value> = colours.into_iter().map(|(k, v)| (k, json!(v))).collect();
+        cael.insert("colours".into(), Value::Object(map));
+        theme.set("caelestia", Value::Object(cael));
+        self.themes.update_theme(theme);
+        self.theme_events();
+    }
+
+    /// "Luminescent theme from it": a theme in Caelestia's colours, switched to.
+    fn theme_from_caelestia(&mut self, colours: &[(String, String)]) {
+        let pick = |names: &[&str]| {
+            names
+                .iter()
+                .find_map(|n| colours.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()))
+                .unwrap_or_default()
+        };
+        if colours.is_empty() {
+            self.notifier.notify("Caelestia & Glass", "Caelestia's colour scheme was not found.", 4000);
+            return;
+        }
+        let roles: Map<String, Value> = [
+            ("primary", pick(&["primary", "accent", "blue"])),
+            ("bg", pick(&["surface", "background", "base"])),
+            ("card", pick(&["surfaceContainer", "surface_container", "mantle", "surfaceContainerLow"])),
+            ("text", pick(&["onSurface", "on_surface", "text"])),
+            ("muted", pick(&["onSurfaceVariant", "outline", "subtext0"])),
+            ("border", pick(&["outlineVariant", "outline_variant", "surface2", "outline"])),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), json!(v)))
+        .collect();
+        if let Some(id) = self.themes.from_colours("Caelestia", &roles) {
+            self.apply_theme(&id);
+            self.notifier.notify(
+                "Caelestia & Glass",
+                "Made a Caelestia theme from the shell's colours and switched to it.",
+                4000,
+            );
+        }
     }
 }

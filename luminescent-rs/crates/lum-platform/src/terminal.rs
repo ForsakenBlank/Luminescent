@@ -2,9 +2,12 @@
 //! Scripts, else `$TERMINAL`, else the first installed of a known list. On Windows, Windows Terminal (a new
 //! tab) when it is there, else a console window.
 //!
-//! The theme colours on the command line (kitty, alacritty, foot) come with phase 14; callers pass them in.
+//! The theme colours on the command line (kitty, alacritty, foot) are kept here by the desktop writers
+//! (`set_theme_colours`), so every caller that opens a terminal gets them without passing them in.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 pub const TERMINALS: [&str; 9] = [
     "kitty",
@@ -17,6 +20,28 @@ pub const TERMINALS: [&str; 9] = [
     "xfce4-terminal",
     "xterm",
 ];
+
+/// The colours new terminal windows are opened with: options by terminal name, and whether Windows Terminal has
+/// the Luminescent scheme.
+#[derive(Debug, Default, Clone)]
+struct ThemeColours {
+    options: HashMap<String, Vec<String>>,
+    windows_scheme: bool,
+}
+
+static THEME_COLOURS: RwLock<Option<ThemeColours>> = RwLock::new(None);
+
+/// What the theme gives new terminal windows (empty options and `false` while that is switched off).
+pub fn set_theme_colours(options: HashMap<String, Vec<String>>, windows_scheme: bool) {
+    let mut slot = THEME_COLOURS.write().unwrap_or_else(|e| e.into_inner());
+    *slot = Some(ThemeColours { options, windows_scheme });
+}
+
+fn theme_colours(name: &str) -> (Vec<String>, bool) {
+    let slot = THEME_COLOURS.read().unwrap_or_else(|e| e.into_inner());
+    slot.as_ref()
+        .map_or((Vec::new(), false), |c| (c.options.get(name).cloned().unwrap_or_default(), c.windows_scheme))
+}
 
 /// The program, found on PATH.
 pub fn which(program: &str) -> Option<PathBuf> {
@@ -74,6 +99,8 @@ pub fn command(term: &Path, title: &str, cwd: &Path, argv: &[String], colours: &
     let cwd = cwd.to_string_lossy().into_owned();
     let name = term.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     let s = |v: &str| v.to_owned();
+    let (own_colours, windows_scheme) = theme_colours(name.trim_end_matches(".exe"));
+    let colours = if colours.is_empty() { own_colours.as_slice() } else { colours };
     let mut out: Vec<String> = match name.as_str() {
         "kitty" => vec![t, s("--title"), s(title), s("--directory"), cwd],
         "alacritty" => vec![t, s("--title"), s(title), s("--working-directory"), cwd],
@@ -86,6 +113,9 @@ pub fn command(term: &Path, title: &str, cwd: &Path, argv: &[String], colours: &
         "wt" | "wt.exe" => {
             // ';' separates wt's sub-commands
             let mut args = vec![t, s("-w"), s("0"), s("new-tab"), s("--title"), title.replace(';', r"\;")];
+            if windows_scheme {
+                args.extend([s("--colorScheme"), s("Luminescent")]);
+            }
             args.extend([s("-d"), cwd]);
             args.extend(argv.iter().map(|a| a.replace(';', r"\;")));
             return args;

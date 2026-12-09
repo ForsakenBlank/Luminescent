@@ -113,6 +113,7 @@ impl App {
         self.refresh_tray();
         self.sync_autostart();
         self.sync_shell_menu(changed);
+        self.desktop_settings_applied();
         self.restyle();
         tracing::info!(
             "settings applied ({})",

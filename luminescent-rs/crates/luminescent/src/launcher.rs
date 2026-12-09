@@ -357,6 +357,8 @@ pub struct App {
     toast_look: lum_ui::toast::Look,
     pub alerts: lum_ui::alert::Alerts,
     quit_dialog: Option<lum_ui::dialog::DialogWindow>,
+    /// The question "Colour your kitty windows" while it is on screen.
+    own_terminal_dialog: Option<lum_ui::dialog::DialogWindow>,
     prewarm_due: bool,
     /// Start again once this copy has shut down (`Some(true)`: in safe mode).
     pub restart: Option<bool>,
@@ -482,6 +484,7 @@ impl App {
             toast_look: lum_ui::toast::Look::from_settings(&settings),
             alerts: lum_ui::alert::Alerts::default(),
             quit_dialog: None,
+            own_terminal_dialog: None,
             prewarm_due: false,
             restart: None,
             tray: None,
@@ -1441,6 +1444,7 @@ impl App {
         }
         self.show_automation_dialogs(ctx);
         self.show_ask_args(ctx);
+        self.show_own_terminal_dialog(ctx);
         if let Some(dialog) = &mut self.quit_dialog {
             match dialog.show(ctx) {
                 lum_ui::dialog::Outcome::Open => {}

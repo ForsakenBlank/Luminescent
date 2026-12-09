@@ -5,10 +5,33 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
-use serde_json::{Map, Value};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
 
 use crate::places::{Places, Tools};
+use crate::terminal::Terminal;
 use crate::wallpaper::{Options, Wallpapers};
+
+/// kitty reloads its config a moment after it is told to; the colours for the open terminals wait for that,
+/// or kitty would paint its own over them.
+const KITTY_SETTLES: Duration = Duration::from_millis(400);
+
+/// The terminal settings (Settings → Overlay & Interface) and what the writers remembered in them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TerminalConfig {
+    /// `ui.terminal_scheme`: new terminal windows open in the theme's colours.
+    pub scheme: bool,
+    /// `ui.own_terminal`: your own kitty (Windows Terminal) follows the theme.
+    pub own: bool,
+    /// `ui.terminal_pushed`: the theme's colours are in Caelestia's sequences file.
+    pub pushed: bool,
+    /// `ui.fastfetch_before`: `null`, or `{"value": ...}` with the logo fastfetch had before a theme set its own.
+    pub fastfetch_before: Value,
+    /// A picture of the star for the Windows Terminal profile.
+    pub icon_png: Option<PathBuf>,
+}
 
 /// Settings the jobs need, read when a theme is applied.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -16,6 +39,7 @@ pub struct Config {
     pub wallpaper: Options,
     /// Settings → Overlay & Interface → Performance mode: no wallpaper changes.
     pub performance_mode: bool,
+    pub terminal: TerminalConfig,
 }
 
 /// What a job tells the app.
@@ -31,6 +55,12 @@ pub enum Output {
         key: String,
         value: Value,
     },
+    /// "Your own terminal follows the theme" is on but not set up: the app asks, then calls
+    /// [`ThemeDesktop::link_own_terminal`] on a yes.
+    AskOwnTerminal {
+        name: String,
+        what: String,
+    },
 }
 
 struct Job {
@@ -45,6 +75,10 @@ enum Msg {
     Start(Job),
     /// Hyprland reloaded its config: what it threw away goes back.
     Reloaded,
+    /// Settings were saved: the terminal switches follow them.
+    Settings(Config),
+    /// The user said yes to colouring their own terminal.
+    LinkOwn(Config),
 }
 
 type Sink = Arc<dyn Fn(Output) + Send + Sync>;
@@ -64,6 +98,7 @@ impl ThemeDesktop {
         #[cfg(unix)] hypr: Option<lum_hypr::Hypr>,
         out: impl Fn(Output) + Send + Sync + 'static,
     ) -> ThemeDesktop {
+        let terminal = Terminal::new(places.clone(), tools.clone());
         let wallpapers = Wallpapers::new(places, tools);
         #[cfg(unix)]
         let wallpapers = wallpapers.with_hypr(hypr);
@@ -75,6 +110,7 @@ impl ThemeDesktop {
             latest: latest.clone(),
             out: Arc::new(out),
             last: None,
+            terminal,
             #[cfg(unix)]
             borders: crate::borders::Borders::default(),
             #[cfg(unix)]
@@ -86,6 +122,8 @@ impl ThemeDesktop {
                     Msg::Job(job) => worker.run(job),
                     Msg::Start(job) => worker.start(job),
                     Msg::Reloaded => worker.reloaded(),
+                    Msg::Settings(config) => worker.settings(config),
+                    Msg::LinkOwn(config) => worker.link_own(config),
                 }
             }
         });
@@ -120,6 +158,16 @@ impl ThemeDesktop {
     pub fn config_reloaded(&self) {
         let _ = self.tx.send(Msg::Reloaded);
     }
+
+    /// Settings were applied: your own terminal is linked or let go, and the colours for new windows follow.
+    pub fn settings_applied(&self, config: Config) {
+        let _ = self.tx.send(Msg::Settings(config));
+    }
+
+    /// The answer yes to [`Output::AskOwnTerminal`].
+    pub fn link_own_terminal(&self, config: Config) {
+        let _ = self.tx.send(Msg::LinkOwn(config));
+    }
 }
 
 struct Worker {
@@ -128,6 +176,7 @@ struct Worker {
     out: Sink,
     /// The newest job that went all the way through, for what a reload undoes.
     last: Option<Job>,
+    terminal: Terminal,
     #[cfg(unix)]
     borders: crate::borders::Borders,
     #[cfg(unix)]
@@ -141,12 +190,29 @@ impl Worker {
             return;
         }
         self.theme_borders(&job.theme);
+        self.theme_terminal(&job);
         self.last = Some(job);
     }
 
     fn start(&mut self, job: Job) {
         self.theme_borders(&job.theme);
         self.last = Some(job);
+    }
+
+    fn settings(&mut self, config: Config) {
+        self.sync_own_terminal(&config, true);
+        let Some(job) = self.last.take() else { return };
+        let job = Job { config, ..job };
+        self.theme_terminal(&job);
+        self.last = Some(job);
+    }
+
+    fn link_own(&mut self, config: Config) {
+        if let Err(e) = self.terminal.link_own() {
+            self.own_terminal_failed(&e);
+            return;
+        }
+        self.push_terminal_colours(&config.terminal, true);
     }
 
     fn reloaded(&mut self) {
@@ -172,6 +238,16 @@ impl Worker {
         let _ = theme;
     }
 
+    fn setting(&self, key: &str, value: Value) {
+        (self.out)(Output::Setting { key: key.to_owned(), value });
+    }
+
+    fn own_terminal_failed(&self, why: &str) {
+        let name = Terminal::own_name();
+        self.notify("Luminescent", format!("Could not change {name}: {why}"), 5000);
+        self.setting("ui.own_terminal", Value::Bool(false));
+    }
+
     fn notify(&self, title: &str, text: String, ms: u32) {
         (self.out)(Output::Notify { title: title.to_owned(), text, ms });
     }
@@ -194,6 +270,126 @@ impl Worker {
         }
         if let Err(e) = self.wallpapers.apply(&path, &job.config.wallpaper) {
             tracing::warn!("wallpaper: {e}");
+        }
+    }
+}
+
+/// The terminal side of a theme (`Launcher._write_terminal_scheme`).
+impl Worker {
+    fn theme_terminal(&mut self, job: &Job) {
+        let theme = lum_theme::Theme(job.theme.clone());
+        self.terminal.set_theme(theme.palette(), job.theme.get("terminal"));
+        self.terminal.set_icon(job.config.terminal.icon_png.clone());
+        self.fastfetch_logo(&job.config.terminal);
+        if !cfg!(windows)
+            && let Err(e) = self.terminal.write_greeting()
+        {
+            tracing::warn!("start-up text: {e}");
+        }
+        if job.config.terminal.own {
+            self.sync_own_terminal(&job.config, false);
+        }
+        self.push_terminal_colours(&job.config.terminal, true);
+        if job.config.terminal.scheme {
+            if let Err(e) = self.terminal.colours_on_now() {
+                tracing::warn!("Windows Terminal scheme: {e}");
+            }
+        } else {
+            self.terminal.colours_off();
+        }
+        lum_platform::terminal::set_theme_colours(
+            self.terminal.command_line_colours().into_iter().collect(),
+            self.terminal.windows_scheme_present(),
+        );
+    }
+
+    /// "Your own terminal follows the theme": linked (after asking) or let go.
+    fn sync_own_terminal(&mut self, config: &Config, asked: bool) {
+        let linked = self.terminal.own_linked();
+        let want = config.terminal.own;
+        let name = Terminal::own_name();
+        if want && !linked && asked {
+            if !self.terminal.own_installed() {
+                self.notify(
+                    "Luminescent",
+                    format!("{name} is not installed, so there is nothing to colour."),
+                    5000,
+                );
+                self.setting("ui.own_terminal", Value::Bool(false));
+                return;
+            }
+            let what = if cfg!(windows) {
+                "Luminescent will give your PowerShell and Command Prompt profiles in Windows Terminal its \\
+                 colours (through its own fragment file; your Terminal settings file is not edited)."
+                    .to_owned()
+            } else {
+                "Luminescent will add one line to ~/.config/kitty/kitty.conf:\n\n    include luminescent-theme.conf\n\n\\
+                 and keep luminescent-theme.conf in the theme's colours. A copy of your kitty.conf goes to \\
+                 data/terminal-backups first."
+                    .to_owned()
+            };
+            (self.out)(Output::AskOwnTerminal { name: name.to_owned(), what });
+        } else if want && linked {
+            if let Err(e) = self.terminal.write_own() {
+                tracing::warn!("{name}: {e}");
+            }
+        } else if !want
+            && linked
+            && asked
+            && let Err(e) = self.terminal.unlink_own()
+        {
+            self.own_terminal_failed(&e);
+        }
+    }
+
+    /// The theme's colours into the file Caelestia's fish config loads in every new shell and into every open
+    /// terminal, or Caelestia's own back when "your own terminal follows the theme" is off.
+    fn push_terminal_colours(&mut self, config: &TerminalConfig, wait: bool) {
+        if cfg!(windows) {
+            return;
+        }
+        if config.own {
+            if wait && self.terminal.own_linked() {
+                std::thread::sleep(KITTY_SETTLES);
+            }
+            match self.terminal.push_colours() {
+                Err(e) => tracing::warn!("terminal colours: {e}"),
+                Ok(()) if !config.pushed => self.setting("ui.terminal_pushed", Value::Bool(true)),
+                Ok(()) => {}
+            }
+        } else if config.pushed {
+            self.terminal.give_back_colours();
+            self.setting("ui.terminal_pushed", Value::Bool(false));
+        }
+    }
+
+    /// The theme's start-up picture goes into fastfetch's config; a theme without one puts back whatever was
+    /// there before a theme changed it.
+    fn fastfetch_logo(&mut self, config: &TerminalConfig) {
+        if cfg!(windows) {
+            return;
+        }
+        let wants = self.terminal.theme().get("logo").is_some();
+        let before = &config.fastfetch_before;
+        if wants {
+            if before.is_null() {
+                let was = self.terminal.fastfetch_logo();
+                if was.is_none() && !self.terminal.fastfetch_conf().is_file() {
+                    return;
+                }
+                self.setting("ui.fastfetch_before", json!({"value": was}));
+            }
+            let value = self.terminal.theme_logo_value();
+            if self.terminal.fastfetch_logo() != value
+                && let Err(e) = self.terminal.set_fastfetch_logo(value.as_deref())
+            {
+                tracing::warn!("fastfetch logo: {e}");
+            }
+        } else if let Some(before) = before.as_object() {
+            if let Err(e) = self.terminal.set_fastfetch_logo(before.get("value").and_then(Value::as_str)) {
+                tracing::warn!("fastfetch logo: {e}");
+            }
+            self.setting("ui.fastfetch_before", Value::Null);
         }
     }
 }

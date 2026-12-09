@@ -8,7 +8,8 @@ pub mod borders;
 pub mod places;
 pub mod procs;
 pub mod service;
+pub mod terminal;
 pub mod wallpaper;
 
 pub use places::{Places, Tools};
-pub use service::{Config, Output, ThemeDesktop};
+pub use service::{Config, Output, TerminalConfig, ThemeDesktop};

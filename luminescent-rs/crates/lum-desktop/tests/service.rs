@@ -76,3 +76,48 @@ fn a_missing_wallpaper_is_told_and_performance_mode_leaves_it_alone() {
     assert!(wait_for(&dir, "img"));
     assert_eq!(log(&dir).lines().count(), 1);
 }
+
+fn terminal_theme(terminal: Value) -> Map<String, Value> {
+    json!({"id": "t", "name": "Night", "terminal": terminal}).as_object().cloned().expect("an object")
+}
+
+fn settings_from(rx: &mpsc::Receiver<Output>, key: &str) -> Value {
+    loop {
+        match rx.recv_timeout(Duration::from_secs(5)).expect("a setting") {
+            Output::Setting { key: k, value } if k == key => return value,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_theme_with_a_logo_and_greeting_writes_them_and_the_next_one_puts_the_old_logo_back() {
+    let (dir, mut desktop, rx) = rig();
+    let home = dir.path().join("home");
+    let conf = home.join(".config/fastfetch/config.jsonc");
+    fs::create_dir_all(conf.parent().expect("parent")).expect("folder");
+    fs::create_dir_all(home.join(".config/fish")).expect("fish");
+    fs::write(&conf, "{\n    \"logo\": \"arch\"\n}\n").expect("config");
+
+    let night = terminal_theme(json!({"logo": "/pics/star.png", "greeting": {"on": true, "text": "hi"}}));
+    desktop.theme_applied(night, Config::default());
+    let before = settings_from(&rx, "ui.fastfetch_before");
+    assert_eq!(before, json!({"value": "\"arch\""}));
+    // the worker does the writes in order; the greeting is the last file of the stage
+    let greeting = home.join(".config/fish/conf.d/luminescent-greeting.fish");
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !greeting.exists() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(fs::read_to_string(&conf).expect("config").contains("/pics/star.png"));
+    assert!(fs::read_to_string(&greeting).expect("greeting").contains("fish_greeting"));
+
+    let config = Config {
+        terminal: lum_desktop::TerminalConfig { fastfetch_before: before, ..Default::default() },
+        ..Config::default()
+    };
+    desktop.theme_applied(terminal_theme(json!({})), config);
+    assert_eq!(settings_from(&rx, "ui.fastfetch_before"), Value::Null);
+    assert_eq!(fs::read_to_string(&conf).expect("config"), "{\n    \"logo\": \"arch\"\n}\n");
+    assert!(!greeting.exists());
+}

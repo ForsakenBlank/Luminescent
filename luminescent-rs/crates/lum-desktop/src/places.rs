@@ -17,6 +17,12 @@ pub struct Places {
     pub cache: PathBuf,
     /// `~/.local/share` (`$XDG_DATA_HOME`).
     pub share: PathBuf,
+    /// Windows: `%LOCALAPPDATA%`, where Windows Terminal looks for fragments.
+    pub local_app: PathBuf,
+    /// Where open terminals are (`/dev/pts`); `None` keeps colour codes from ever reaching a real terminal.
+    pub open_terminals: Option<PathBuf>,
+    /// Whether programs that are running may be told to reload (kitty gets SIGUSR1). Off for test copies.
+    pub signal_programs: bool,
     /// Luminescent's own data folder: backups of what is changed outside it go here.
     pub data: PathBuf,
 }
@@ -34,6 +40,9 @@ impl Places {
             state: env_dir("XDG_STATE_HOME").unwrap_or_else(|| home.join(".local").join("state")),
             cache: env_dir("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache")),
             share: env_dir("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local").join("share")),
+            local_app: env_dir("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local")),
+            open_terminals: cfg!(unix).then(|| PathBuf::from("/dev/pts")),
+            signal_programs: true,
             home,
             data: data.into(),
         }
@@ -47,9 +56,20 @@ impl Places {
             state: home.join(".local").join("state"),
             cache: home.join(".cache"),
             share: home.join(".local").join("share"),
+            local_app: home.join("AppData").join("Local"),
+            open_terminals: None,
+            signal_programs: false,
             home,
             data: data.into(),
         }
+    }
+
+    /// The same folders, but nothing running is touched: a test copy of the app (`LUMINESCENT_HOME`) pointed at a
+    /// copy of `~/.config` must not recolour the terminals that are open on the real desktop.
+    pub fn without_running_programs(mut self) -> Places {
+        self.open_terminals = None;
+        self.signal_programs = false;
+        self
     }
 
     pub fn terminal_backups(&self) -> PathBuf {

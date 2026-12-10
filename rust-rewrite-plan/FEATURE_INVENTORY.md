@@ -11,59 +11,67 @@ Phase 0 checked every line below against the code, README.md and CHANGELOG.md (1
 marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixture in `luminescent-rs/fixtures/`
 (see its README).
 
+**Phase 15's audit (2026-12-10)** went through every row again. 190 rows are ticked. The 23 open rows are built and
+tested here but can only be confirmed on a real desktop: they wait on the checks listed in PROGRESS.md (mostly phase 3's
+Hello tray: global hotkeys, the tray, Hyprland placement, sounds, the Windows hook; and the two-monitor check), and
+each says which. Fixed during the audit: Tray → Modules was missing, the tray's Recent colours did not follow its own
+tray item, a turned-off module's page did not use Python's wording and Clipboard had no "Turn it on", and
+Luminescent's own launcher entry and icons were never written. Written up as a gap on purpose: a build from source
+opens the release page instead of running `git pull` (row "Update check once a day").
+
 ## Base app (phases 1, 3, 15)
 
 | Done | Feature | Phase | Spec |
 |---|---|---|---|
-| [ ] | One process, one keyboard hook, everything a hotkey away | 1, 3 | `Launcher.py` |
-| [ ] | Data folder rules: `~/.local/share/Luminescent`, `%LOCALAPPDATA%\Luminescent`, `LUMINESCENT_HOME` override | 1 | `core/__init__.py` |
-| [ ] | Atomic JSON writes; unreadable files kept as `.bad` | 1 | `core/__init__.py` |
-| [ ] | Rotating log in `data/launcher.log`, crash log | 1 | `Launcher.py` |
-| [ ] | Single instance | 1 | `Launcher.py` |
-| [ ] | Module registry; a module that fails to load or start does not stop the rest (toast lists failures) | 1 | `modules/__init__.py`, `core/module.py` |
-| [ ] | A module with 6 errors in a minute is switched off for the session; Tray → Modules turns it back on | 1 | `core/guard.py` |
-| [ ] | Safe mode after two starts that did not get going; "Restart in safe mode"; "Safe mode: restart normally" | 1 | `core/guard.py` |
-| [ ] | Restart always restarts, even when a part is broken | 1 | `Launcher.py` |
-| [ ] | Event bus (started, overlay opened / closed, theme changed, dashboard switched, item ran, timer finished, reminder fired, over the limit, clipboard changed, keep awake changed) | 1 | `core/events.py` |
-| [ ] | Usage stats (`usage.json`) and today's activity log (`activity.jsonl`) | 1 | `core/usage.py` |
-| [ ] | Export / import backup zip; weekly automatic backup keeping the last 5; vault never included | 1, 7 | `core/backup.py` |
-| [ ] | Old files are migrated on load: settings (nav bar, panel placement, animations, tray items, show on start), themes.json (first run from the old Appearance section, pre-redesign built-ins, theme pack), dashboard layouts 1 and 2, automation defaults *(added in phase 0)* | 1, 4, 6, 10 | `core/settings.py`, `core/themes.py`, `ui/dashboard.py`, `core/automation.py` |
-| [ ] | First start of a downloaded build copies settings and data from the source folder it was built from *(added in phase 0)* | 15 | `core/__init__.py` (`_first_frozen_run`) |
+| [ ] | One process, one keyboard hook, everything a hotkey away *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 1, 3 | `Launcher.py` |
+| [x] | Data folder rules: `~/.local/share/Luminescent`, `%LOCALAPPDATA%\Luminescent`, `LUMINESCENT_HOME` override | 1 | `core/__init__.py` |
+| [x] | Atomic JSON writes; unreadable files kept as `.bad` | 1 | `core/__init__.py` |
+| [x] | Rotating log in `data/launcher.log`, crash log | 1 | `Launcher.py` |
+| [x] | Single instance | 1 | `Launcher.py` |
+| [x] | Module registry; a module that fails to load or start does not stop the rest (toast lists failures) *(phase 15 audit: modules are built in, so none can fail to load; a module whose start fails is reported and the rest start)* | 1 | `modules/__init__.py`, `core/module.py` |
+| [x] | A module with 6 errors in a minute is switched off for the session; Tray → Modules turns it back on *(phase 15 audit: Tray → Modules is built, with Enabled, the hotkeys and Settings… per module)* | 1 | `core/guard.py` |
+| [x] | Safe mode after two starts that did not get going; "Restart in safe mode"; "Safe mode: restart normally" | 1 | `core/guard.py` |
+| [x] | Restart always restarts, even when a part is broken | 1 | `Launcher.py` |
+| [x] | Event bus (started, overlay opened / closed, theme changed, dashboard switched, item ran, timer finished, reminder fired, over the limit, clipboard changed, keep awake changed) | 1 | `core/events.py` |
+| [x] | Usage stats (`usage.json`) and today's activity log (`activity.jsonl`) | 1 | `core/usage.py` |
+| [x] | Export / import backup zip; weekly automatic backup keeping the last 5; vault never included | 1, 7 | `core/backup.py` |
+| [x] | Old files are migrated on load: settings (nav bar, panel placement, animations, tray items, show on start), themes.json (first run from the old Appearance section, pre-redesign built-ins, theme pack), dashboard layouts 1 and 2, automation defaults *(added in phase 0)* | 1, 4, 6, 10 | `core/settings.py`, `core/themes.py`, `ui/dashboard.py`, `core/automation.py` |
+| [x] | First start of a downloaded build copies settings and data from the source folder it was built from *(added in phase 0)* *(phase 15 audit: replaced, as DATA_AND_MIGRATION.md plans: a fresh data folder is offered "Bring your setup over?", which copies settings and data from a folder you pick (`lum_core::migrate::copy_from_source`) after backing up what is there; the first start of 2.0 also zips the whole 1.9 setup into `data/backups/before-2.0-<date>.zip`)* | 15 | `core/__init__.py` (`_first_frozen_run`) |
 | [x] | `--smoke` self-test; `--strip-metadata <paths>` *(phase 13: settings read straight from settings.json, the copies and a notification, exit 1 when a file failed)* | 1, 13 | `Launcher.py` |
-| [ ] | Tray icon: the sparkle in the accent colour; click opens the overlay; menu editable (Settings → General → Tray menu) | 3, 7 | `Launcher.py` |
+| [ ] | Tray icon: the sparkle in the accent colour; click opens the overlay; menu editable (Settings → General → Tray menu) *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3, 7 | `Launcher.py` |
 | [x] | Tray tooltip shows running timers (ticks only while a timer runs) | 3, 8 | `Launcher.py` |
-| [ ] | Run at login (autostart entry / Run key) | 3 | `core/autostart*.py` |
-| [ ] | Keep awake (tray, palette, hotkey) | 3 | `core/keepawake.py` |
-| [ ] | Reset stuck keys (tray; also automatic) | 3 | `core/hotkeys*.py` |
-| [ ] | Quit everything hotkey with confirm | 3, 7 | `Launcher.py` |
-| [ ] | Update check once a day; Tray → Update now (download + swap + restart, or `git pull` from source); "what is new" after restart | 15 | `core/updates.py` |
-| [ ] | Launcher entry and icon on Linux; Dolphin service menu; Explorer context menu | 3, 13 | `core/desktop*.py` |
-| [ ] | Sounds for timers and reminders: none, chime, alarm, a custom file (pw-play / paplay, else Qt; Windows system sounds and winsound) *(added in phase 0)* | 3 | `core/sounds.py` |
+| [ ] | Run at login (autostart entry / Run key) *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/autostart*.py` |
+| [ ] | Keep awake (tray, palette, hotkey) *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/keepawake.py` |
+| [ ] | Reset stuck keys (tray; also automatic) *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/hotkeys*.py` |
+| [ ] | Quit everything hotkey with confirm *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3, 7 | `Launcher.py` |
+| [x] | Update check once a day; Tray → Update now (download + swap + restart, or `git pull` from source); "what is new" after restart *(phase 15 audit: `lum-update`; Settings → General → Updates lists every release with Update, Reinstall and Downgrade. Gap, on purpose: a build from source does not `git pull`, since a Rust checkout would need a rebuild as well; it opens the release page. The Windows update waits on a Windows run)* | 15 | `core/updates.py` |
+| [ ] | Launcher entry and icon on Linux; Dolphin service menu; Explorer context menu *(phase 15 audit: built. The launcher entry and the hicolor icons are written at start when **List Luminescent in app launchers and docks** is on (tested in a temp folder; `lum_platform::launcher_entry`), the Dolphin menu since phase 13. Waiting on a real desktop: the entry showing in a launcher, and the Start menu shortcut and Explorer menu on Windows)* | 3, 13 | `core/desktop*.py` |
+| [ ] | Sounds for timers and reminders: none, chime, alarm, a custom file (pw-play / paplay, else Qt; Windows system sounds and winsound) *(added in phase 0)* *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/sounds.py` |
 
 ## Hotkeys and windows (phase 3)
 
 | Done | Feature | Phase | Spec |
 |---|---|---|---|
-| [ ] | Hyprland binds added at runtime through LUMI Lua, callbacks through a FIFO; nothing written to the user's config | 3 | `core/hypr.py`, `core/hotkeys.py` |
-| [ ] | Binds and window rules come back after a Hyprland config reload (also two reloads in a row) | 3 | `core/hypr.py` |
-| [ ] | Windows global hook; stuck-key sanitising; 100 ms watchdog for hold keys | 3 | `core/hotkeys_win.py` |
-| [ ] | Hold keys (press + release binds, non-consuming), with a watchdog asking whether the key is still down | 3 | `core/hotkeys.py` |
-| [ ] | Duplicate combos refused; clashes with your own Hyprland binds detected | 3 | `core/hotkeys.py` |
-| [ ] | Key names: aliases, keysyms, media keys, numpad, mouse buttons, raw key codes | 3 | `core/hotkeys.py` |
-| [ ] | Window placement on Hyprland through the socket (invisible title markers, rules for no-focus, no-activate, pin, blur, glass) | 3 | `core/hypr.py` |
-| [ ] | Windows open on the right monitor even when Hyprland holds a new window for most of a second | 3 | `core/hypr.py` |
-| [ ] | Panels open in the middle of the screen with the mouse, or where you left them | 3, 5 | `core/settings.py` (`ui.panel_place`) |
-| [ ] | Floating panels: frameless, on top, translucent, drag by header, edge resize, edit look | 2 | `core/widgets.py` |
-| [ ] | Clipboard that works from a hotkey: wl-copy / wl-paste on Wayland (no focus needed), Qt's clipboard as the fallback *(added in phase 0)* | 3 | `core/clip.py` |
-| [ ] | App icons from the desktop's icon theme (qt6ct, KDE or GNOME theme read by hand); show a file in the file manager *(added in phase 0)* | 3 | `core/desktop.py` |
+| [ ] | Hyprland binds added at runtime through LUMI Lua, callbacks through a FIFO; nothing written to the user's config *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/hypr.py`, `core/hotkeys.py` |
+| [ ] | Binds and window rules come back after a Hyprland config reload (also two reloads in a row) *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/hypr.py` |
+| [ ] | Windows global hook; stuck-key sanitising; 100 ms watchdog for hold keys *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/hotkeys_win.py` |
+| [ ] | Hold keys (press + release binds, non-consuming), with a watchdog asking whether the key is still down *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/hotkeys.py` |
+| [ ] | Duplicate combos refused; clashes with your own Hyprland binds detected *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/hotkeys.py` |
+| [ ] | Key names: aliases, keysyms, media keys, numpad, mouse buttons, raw key codes *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/hotkeys.py` |
+| [ ] | Window placement on Hyprland through the socket (invisible title markers, rules for no-focus, no-activate, pin, blur, glass) *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/hypr.py` |
+| [ ] | Windows open on the right monitor even when Hyprland holds a new window for most of a second *(phase 15 audit: built; waiting on the two-monitor check, PROGRESS.md)* | 3 | `core/hypr.py` |
+| [ ] | Panels open in the middle of the screen with the mouse, or where you left them *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3, 5 | `core/settings.py` (`ui.panel_place`) |
+| [ ] | Floating panels: frameless, on top, translucent, drag by header, edge resize, edit look *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 2 | `core/widgets.py` |
+| [ ] | Clipboard that works from a hotkey: wl-copy / wl-paste on Wayland (no focus needed), Qt's clipboard as the fallback *(added in phase 0)* *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/clip.py` |
+| [ ] | App icons from the desktop's icon theme (qt6ct, KDE or GNOME theme read by hand); show a file in the file manager *(added in phase 0)* *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3 | `core/desktop.py` |
 
 ## Widget kit (phase 2) *(section added in phase 0)*
 
 | Done | Feature | Phase | Spec |
 |---|---|---|---|
-| [ ] | Every dialog and message box in Luminescent's look (vault password, keybind editor, item editor, calibration, variables, date picker) | 2 | `core/widgets.py` |
-| [ ] | Disabled buttons, fields and check boxes look disabled; long names end in "…" | 2 | `core/widgets.py`, `core/theme.py` |
-| [ ] | Sliders jump to where you click; the wheel scrolls the page and only changes a spin box, combo box or slider after it was clicked; spin box text has room from the border | 2 | `core/ux.py` |
+| [x] | Every dialog and message box in Luminescent's look (vault password, keybind editor, item editor, calibration, variables, date picker) | 2 | `core/widgets.py` |
+| [x] | Disabled buttons, fields and check boxes look disabled; long names end in "…" | 2 | `core/widgets.py`, `core/theme.py` |
+| [x] | Sliders jump to where you click; the wheel scrolls the page and only changes a spin box, combo box or slider after it was clicked; spin box text has room from the border | 2 | `core/ux.py` |
 
 ## Overlay and navigation (phase 5)
 
@@ -71,7 +79,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 |---|---|---|---|
 | [x] | Full-screen overlay on every monitor: dim, dot grid, optional background image, glow; painted once per screen *(each layer a texture made once, D33)* | 5 | `ui/overlay.py` |
 | [x] | Page switcher hanging from the top centre with sliding marker; order and extra pages set in Settings | 5 | `ui/overlay.py` |
-| [ ] | Pages: Dashboard, Automation, Themes, Clipboard, Settings; extra: Notes, Timers, Calculator, Today, Usage, Calendar, Hearing Guard, System Monitor, Media, System Settings, Performance *(phase 5: all in the switcher, Themes built, the rest placeholders until their phases)* | 5 | `core/settings.py` |
+| [x] | Pages: Dashboard, Automation, Themes, Clipboard, Settings; extra: Notes, Timers, Calculator, Today, Usage, Calendar, Hearing Guard, System Monitor, Media, System Settings, Performance *(phase 5: all in the switcher, Themes built, the rest placeholders until their phases)* *(phase 15 audit: every page is built)* | 5 | `core/settings.py` |
 | [x] | Esc / ✕ / click on the dimmed area hides; the Dashboard never closes it on click | 5, 6 | `ui/overlay.py` |
 | [x] | `Ctrl+1…9` switch pages; a jump hotkey per page | 5 | `ui/overlay.py` |
 | [x] | Opens on the screen with the mouse (or primary); optionally on the last page | 5 | `ui/overlay.py` |
@@ -83,7 +91,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Chrome layer: logo, sparkle, title, clock, time, date, status chips, running timers; edit mode to drag, add, freeze, duplicate, resize, move to screen, remove, reset | 5 | `ui/chrome.py` |
 | [x] | Status chips: running timers, Hearing Guard level, next reminder *(phase 5: the chips are drawn from `ChromeData`; running timers are in since phase 8, the next reminder since phase 8, the Hearing Guard level since phase 12)* | 5 | `ui/chrome.py` |
 | [x] | Pages built lazily; prewarm after start; repair (rebuild) when a page breaks | 5 | `ui/overlay.py` |
-| [ ] | Command palette: actions, scripts, notes, themes, settings sections, colours, pins, reminders; sums; quick reminders; recent entries *(phase 5: pages, actions, themes, settings, Luminescent entries, recent; sums and quick reminders phase 8, notes 8, colours 9, pins 8; phase 6: dashboard items are in; phase 10: automation buttons and pause)* | 5 | `ui/palette.py` |
+| [x] | Command palette: actions, scripts, notes, themes, settings sections, colours, pins, reminders; sums; quick reminders; recent entries *(phase 5: pages, actions, themes, settings, Luminescent entries, recent; sums and quick reminders phase 8, notes 8, colours 9, pins 8; phase 6: dashboard items are in; phase 10: automation buttons and pause)* *(phase 15 audit: all of these are in)* | 5 | `ui/palette.py` |
 | [x] | Hotkey cheat sheet while held | 5 | `ui/cheatsheet.py` |
 | [x] | Luminescent notification cards: position, width, accent style, duration, max on screen, opacity, text size, icon, hover keeps, ✕, right-click copies, grows to fit *(right-click copies at once and says so on the card: a menu can not leave a card's small window, D37)* | 5 | `ui/toast.py` |
 | [x] | Desktop notifications option; reminders and dose warnings always go to the desktop too | 5 | `ui/toast.py` |
@@ -93,10 +101,10 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 
 | Done | Feature | Phase | Spec |
 |---|---|---|---|
-| [ ] | Overlay fade, page fade, sliding marker, box glide, theme crossfade, notification and panel fades, automation zoom | 2, 5 | `core/anim.py` |
-| [ ] | Master switch, speed (Fast, Normal, Relaxed), a switch per animation | 2, 7 | `core/anim.py` |
-| [ ] | Styles: Caelestia (overshoot, rise), Smooth, Snappy | 2 | `core/anim.py` |
-| [ ] | Hover effects light up card and box edges | 2 | `core/theme.py` |
+| [x] | Overlay fade, page fade, sliding marker, box glide, theme crossfade, notification and panel fades, automation zoom | 2, 5 | `core/anim.py` |
+| [x] | Master switch, speed (Fast, Normal, Relaxed), a switch per animation | 2, 7 | `core/anim.py` |
+| [x] | Styles: Caelestia (overshoot, rise), Smooth, Snappy | 2 | `core/anim.py` |
+| [x] | Hover effects light up card and box edges | 2 | `core/theme.py` |
 
 ## Dashboard (phase 6)
 
@@ -119,7 +127,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Lock button, search box that highlights | 6 | `ui/dashboard.py` |
 | [x] | Item hotkeys work anywhere; every item in the tray menu and the palette | 6 | `ui/dashboard.py` |
 | [x] | Tools tab of Luminescent's own actions *(phase 6: made from the actions that are registered, so it fills up as modules arrive)* | 6 | `ui/dashboard.py` |
-| [ ] | Scripts open in your terminal (kitty, alacritty, foot get the theme colours) and stay open | 3, 6 | `core/runner.py`, `core/terminal.py` |
+| [ ] | Scripts open in your terminal (kitty, alacritty, foot get the theme colours) and stay open *(phase 15 audit: built; waiting on the Hello tray check, PROGRESS.md)* | 3, 6 | `core/runner.py`, `core/terminal.py` |
 
 ## Themes (phases 4, 14)
 
@@ -130,7 +138,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Folders with colours, collapse, drag themes into folders | 4 | `ui/themes_page.py` |
 | [x] | Theme editor: three resizable columns, every colour role, font, radius, glow, background image + opacity, card icon, wallpaper, settings profile | 4 | `ui/themes_page.py` |
 | [x] | Looks per module, for notifications and for on-screen warnings; Copy the look of…; Match all its colours to it | 4 | `ui/themes_page.py` |
-| [ ] | Colour picker dialog: SV square, hue strip, old / new, hex / rgb / hsl / names, eyedropper (the screen pick comes with phase 9), readability, recent and theme colours | 4, 9 | `core/colourpick.py` |
+| [x] | Colour picker dialog: SV square, hue strip, old / new, hex / rgb / hsl / names, eyedropper (the screen pick comes with phase 9), readability, recent and theme colours | 4, 9 | `core/colourpick.py` |
 | [x] | Gradients for any colour: stops, Linear / Radial / Sweep, angle, presets, Ideas, ◐ shortcut | 4 | `core/colourpick.py` |
 | [x] | Quick tools: Main colours, Harmony, From a picture, Surprise me, Adjust all, Follow the accent, Add variance, Light ⇄ dark, with before / after | 4 | `ui/colour_tools.py`, `core/tones.py` |
 | [x] | Shades keep the colour: headers, frames, card hover and muted text keep the hue and most of the chroma, text stays at 4.5 : 1 (setting Keep my colour in the shades; the old path stays for the fixtures) *(fix track F1, new in Rust)* | F1 | `core/tones.py`, `core/palette.py` |
@@ -265,7 +273,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Variables kept between restarts, and the Variables panel | 10 | `core/automation.py` |
 | [x] | Pause everything (Settings, tray, hotkey); safety stop for wire loops | 10 | `core/automation.py` |
 | [x] | Buttons in the palette and the tray | 10 | `core/automation.py` |
-| [ ] | System readings and controls the nodes use: volume, lock / sleep / screen off, temperatures, GPU load, the focused window, internet check (slow parts on a worker thread) *(added in phase 0)* | 10 | `core/system.py` |
+| [ ] | System readings and controls the nodes use: volume, lock / sleep / screen off, temperatures, GPU load, the focused window, internet check (slow parts on a worker thread) *(added in phase 0)* *(phase 15 audit: built in phase 10; lock, sleep, screen off and the volume wait on a real desktop, with the Hello tray check)* | 10 | `core/system.py` |
 
 ## Prompt Log and Keybinds (phase 13)
 
@@ -309,7 +317,7 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Boost: power mode, governor, EPP, boost, top speed, swappiness, cache pressure, THP, NVIDIA power, AMD level, Hyprland effects, free memory, clean temp (Windows equivalents) *(phase 11 at 75 %: `lum_perf::tweaks`; power modes over D-Bus (power-profiles-daemon), every root write through the helper's allow-list, NVML for the NVIDIA limits (`nvidia-smi` only without NVML), powercfg / registry / `SystemParametersInfo` on Windows; not tried on a real desktop yet)* | 11 | `core/perftweaks.py` |
 | [x] | Game mode (switch or key, auto when a game runs, puts everything back) *(phase 11 at 75 %: `game_saved` in Python's shape, put back at start after a crash and at once when the module stops; lower and close lists, do not disturb, the HUD)* | 11 | `modules/performance.py` |
 | [x] | Alerts & rules; Startup apps; gaming HUD *(phase 11 at 75 %: the alerts with Python's texts as cards, rules once per new process, the autostart folders and the Run keys with StartupApproved)* | 11 | `modules/performance.py` |
-| [ ] | GPUs: NVIDIA, AMD and Intel on Linux; any GPU on Windows; per-app GPU and VRAM *(phase 11 at 25 %: `lum-perf` reads them (NVML, DRM sysfs and fdinfo, PDH) with CPU, memory, disks, network, sensors, battery and every process; the pages that show them come at 50 %; Windows and NVIDIA wait for a real machine)* | 11 | `core/perfstats.py` |
+| [ ] | GPUs: NVIDIA, AMD and Intel on Linux; any GPU on Windows; per-app GPU and VRAM *(phase 11 at 25 %: `lum-perf` reads them (NVML, DRM sysfs and fdinfo, PDH) with CPU, memory, disks, network, sensors, battery and every process; the pages that show them come at 50 %; Windows and NVIDIA wait for a real machine)* *(phase 15 audit: built; Windows and NVIDIA still wait for a real machine)* | 11 | `core/perfstats.py` |
 | [x] | System Settings: displays (drag, resolution, refresh, scale, rotation, main, VRR, mirror, off, Identify, 15 s revert, Copy as config) *(phase 11: Hyprland, xrandr and Windows; the revert counts on the module's clock and goes back with nobody answering)* | 11 | `core/syscontrol.py` |
 | [x] | Brightness (DDC/CI, laptop backlight) and night light *(phase 11: DDC/CI by hand on /dev/i2c-N and dxva2, the backlight through logind, WMI on Windows; hyprsunset / gammastep / wlsunset, the gamma ramp on Windows)* | 11 | `core/syscontrol.py` |
 | [x] | Mouse, touchpad, keyboard; windows & desktop (Hyprland); Explorer & taskbar (Windows); appearance; power; sound; This computer | 11 | `core/syscontrol.py` |

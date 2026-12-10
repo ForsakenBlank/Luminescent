@@ -220,6 +220,13 @@ fn hello_tray(app: &mut App) -> Result<(), String> {
     if !menu.iter().any(|m| matches!(m, lum_platform::tray::MenuItem::Action { id, .. } if id == "open")) {
         return Err("the tray menu has no Open".into());
     }
+    let modules = menu.iter().find_map(|m| match m {
+        lum_platform::tray::MenuItem::Sub { text, items } if text.ends_with("Modules") => Some(items.len()),
+        _ => None,
+    });
+    if modules.unwrap_or(0) < 10 {
+        return Err(format!("Tray → Modules lists {modules:?} modules"));
+    }
     if lum_platform::tray::sparkle_icon(32, [0x7B, 0x6C, 0xF6]).rgba.iter().all(|&b| b == 0) {
         return Err("the tray icon is empty".into());
     }

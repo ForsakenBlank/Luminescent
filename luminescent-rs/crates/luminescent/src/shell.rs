@@ -152,7 +152,7 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
                     tracing::info!("drawing with {} on {}", renderer.name(), gpu.describe());
                     let mut core = app.borrow_mut();
                     core.mode = format!("hidden main window, {} on {}", renderer.name(), gpu.describe());
-                    core.software_renderer = gpu.software;
+                    core.driver_loaded = true;
                     core.waker.set(&cc.egui_ctx);
                     drop(core);
                     let layers = Layers::new(cc, renderer);

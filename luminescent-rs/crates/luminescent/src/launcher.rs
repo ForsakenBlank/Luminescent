@@ -369,8 +369,8 @@ pub struct App {
     pub quitting: bool,
     /// How it runs, for reports: "no windows" or the renderer of the hidden main window.
     pub mode: String,
-    /// The pixels are drawn by the CPU, whose driver memory then shows up in ours.
-    pub software_renderer: bool,
+    /// Windows are drawn, so a graphics driver's libraries show up in our memory.
+    pub driver_loaded: bool,
     /// Settings → Overlay & Interface → "Draw the overlay as a desktop layer" (the shell makes the host from it).
     pub layer_surfaces: bool,
     notifier: AppNotifier,
@@ -518,7 +518,7 @@ impl App {
             exit_code: 0,
             quitting: false,
             mode: "no windows".to_owned(),
-            software_renderer: false,
+            driver_loaded: false,
             layer_surfaces: true,
             clock,
             start_guard,
@@ -651,7 +651,12 @@ impl App {
                 });
             }
             let check = messages.clone();
+            // a daily network job, not idle work: --idle-check measures without it, as --smoke does
+            let updates = options.idle_check.is_none();
             runtime.spawn(async move {
+                if !updates {
+                    return;
+                }
                 // the first check half a minute in, then once a day for a copy that runs for days
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 loop {
@@ -1456,7 +1461,7 @@ impl App {
             }
             AppMsg::Emit { name, text } => self.emit(&name, &text),
             AppMsg::IdleReport(mut numbers) => {
-                numbers.software_renderer = self.software_renderer;
+                numbers.driver_loaded = self.driver_loaded;
                 numbers.overlay_ms = self.open_times.last().copied();
                 let text = numbers.report(&self.mode);
                 println!("{text}");

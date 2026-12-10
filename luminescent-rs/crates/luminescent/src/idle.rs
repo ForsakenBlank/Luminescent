@@ -32,9 +32,10 @@ pub struct Numbers {
     pub threads: Option<u32>,
     pub logic_passes: u64,
     pub ui_passes: u64,
-    /// The CPU draws the pixels (llvmpipe in CI and cloud machines). Its driver adds 50 MB or more of
-    /// libraries to the RSS, so memory over the limit is reported but does not fail the check.
-    pub software_renderer: bool,
+    /// Windows are drawn, so a graphics driver is loaded. Its libraries are in the RSS (50 MB or more for
+    /// llvmpipe in CI and cloud machines, about 110 MB for NVIDIA's), so over the limit the private part (anonymous
+    /// memory, ours alone) is what counts where the system gives it.
+    pub driver_loaded: bool,
     /// With windows, the overlay is opened and hidden again before measuring: its first frame took this long.
     pub overlay_ms: Option<f64>,
     /// What woke the UI thread while measuring, most first.
@@ -45,9 +46,14 @@ impl Numbers {
     pub fn ok(&self) -> bool {
         self.cpu_percent < CPU_BUDGET
             && self.wakeups_per_sec.is_none_or(|w| w < WAKEUP_BUDGET)
-            && (self.rss_mb <= RSS_LIMIT_MB || self.software_renderer)
+            && self.memory_ok()
             && self.ui_passes == 0
             && (self.logic_passes as f64) < self.secs * WAKEUP_BUDGET
+    }
+
+    fn memory_ok(&self) -> bool {
+        self.rss_mb <= RSS_LIMIT_MB
+            || (self.driver_loaded && self.private_mb.is_none_or(|p| p <= RSS_LIMIT_MB))
     }
 
     /// What `--idle-check` prints: a readable block and a table row for SPIKE_RESULTS.md / BASELINE.md.
@@ -55,8 +61,8 @@ impl Numbers {
         let wakeups = self.wakeups_per_sec.map_or("n/a".to_owned(), |w| format!("{w:.1}"));
         let threads = self.threads.map_or("n/a".to_owned(), |t| t.to_string());
         let private = self.private_mb.map_or(String::new(), |p| format!(", {p:.0} MB of it private"));
-        let software = if self.software_renderer && self.rss_mb > RSS_LIMIT_MB {
-            " (over, but a software renderer's libraries are in it, so it does not count)"
+        let software = if self.rss_mb > RSS_LIMIT_MB && self.memory_ok() {
+            " (over, but the graphics driver's libraries are in it, so the private part counts)"
         } else {
             ""
         };
@@ -117,7 +123,7 @@ pub async fn check(length: Duration, passes: Arc<Passes>, mailbox: Mailbox) {
         threads: after.threads,
         logic_passes: passes_after.0 - passes_before.0,
         ui_passes: passes_after.1 - passes_before.1,
-        software_renderer: false,
+        driver_loaded: false,
         overlay_ms: None,
         woken_by: passes.take_woken_by(),
     };
@@ -138,7 +144,7 @@ mod tests {
             threads: Some(5),
             logic_passes: 0,
             ui_passes: 0,
-            software_renderer: false,
+            driver_loaded: false,
             overlay_ms: None,
             woken_by: Vec::new(),
         }
@@ -152,7 +158,10 @@ mod tests {
         assert!(!Numbers { wakeups_per_sec: Some(1.2), ..quiet() }.ok());
         assert!(!Numbers { ui_passes: 1, ..quiet() }.ok(), "nothing may paint while nothing changes");
         assert!(!Numbers { rss_mb: 120.0, ..quiet() }.ok());
-        assert!(Numbers { rss_mb: 120.0, software_renderer: true, ..quiet() }.ok(), "llvmpipe's libraries");
+        assert!(Numbers { rss_mb: 150.0, driver_loaded: true, ..quiet() }.ok(), "the driver's libraries");
+        assert!(!Numbers { rss_mb: 150.0, private_mb: Some(120.0), driver_loaded: true, ..quiet() }.ok());
+        assert!(Numbers { rss_mb: 150.0, private_mb: None, driver_loaded: true, ..quiet() }.ok(), "Windows");
+        assert!(!Numbers { rss_mb: 150.0, private_mb: Some(20.0), ..quiet() }.ok(), "no windows, no driver");
         assert!(quiet().report("no windows").contains("result       OK"));
         assert!(!quiet().report("no windows").contains("woken by"));
         let busy =

@@ -183,21 +183,29 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
     (app, code)
 }
 
-/// Why the UI thread ran when no message came: who asked egui for the pass, or else the window system's
-/// first input event, or else a bare window event (a resize, a frame callback, the compositor's own asks).
+/// Why the UI thread ran when no message came: every place that asked egui for a pass during the last one
+/// (a delayed ask such as a module's next check is listed too), then the window system's input events, or
+/// else a bare window event (a resize, a frame callback, the compositor's own asks).
 fn quiet_cause(ctx: &egui::Context) -> String {
-    if let Some(cause) = ctx.repaint_causes().first() {
+    let mut parts: Vec<String> = Vec::new();
+    for cause in ctx.repaint_causes() {
         let file = cause.file.rsplit(['/', '\\']).next().unwrap_or(cause.file);
-        return format!("repaint from {file}:{}", cause.line);
-    }
-    ctx.input(|input| match input.raw.events.first() {
-        Some(event) => {
-            let debug = format!("{event:?}");
-            let name: String = debug.chars().take_while(|c| c.is_alphanumeric()).collect();
-            format!("input {name}")
+        let part = format!("{file}:{}", cause.line);
+        if !parts.contains(&part) {
+            parts.push(part);
         }
-        None => "window event".to_owned(),
-    })
+    }
+    ctx.input(|input| {
+        for event in &input.raw.events {
+            let debug = format!("{event:?}");
+            let part =
+                format!("input {}", debug.chars().take_while(|c| c.is_alphanumeric()).collect::<String>());
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
+    });
+    if parts.is_empty() { "window event".to_owned() } else { parts.join(" + ") }
 }
 
 struct Shell {

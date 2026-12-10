@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 95 %   [###################.]   Current phase: Phase 14 at 75 % (wallpapers, terminals and the Caelestia & Glass module are built; next Phase 14's 100 % checkpoint: the theme editor desktop pages, borders and glass settings, the cursor, cava, cmatrix, glow and GIF speed asks); fix track F1, F2 and F3 built, F3 waits on the two-monitor check) (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 93.25 % with them)
+Overall: 96 %   [###################.]   Current phase: Phase 15 at 0 % (Phase 14 is built to 100 %: wallpapers, terminals, Caelestia & Glass, the theme editor's desktop pages, glass, borders, cursor, cava, cmatrix, glow and GIF speed; next Phase 15's 25 % checkpoint: first-run migration, the safety backup and load checks); fix track F1, F2 and F3 built, F3 waits on the two-monitor check (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 97.25 % with them)
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -29,7 +29,7 @@ Overall: 95 %   [###################.]   Current phase: Phase 14 at 75 % (wallpa
 | F | Fix track (before 12, not in the overall %) | n/a | n/a | n/a | 3 of 3 items built (F3 waits on the user's check) | in progress |
 | 12 | Audio + media | 5 % | 81 % | 86 % | 100 % (built, the real-desktop checks are waiting) | done |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 100 % (built, the real-desktop checks are waiting) | done |
-| 14 | Desktop integration | 4 % | 92 % | 96 % | 75 % | in progress |
+| 14 | Desktop integration | 4 % | 92 % | 96 % | 100 % (built, the real-desktop checks are waiting) | done |
 | 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
 | 16 | Beyond parity (own track) | n/a | n/a | n/a | 0 of 0 ticked features | waiting for 2.0 |
 
@@ -137,7 +137,7 @@ Overall: 95 %   [###################.]   Current phase: Phase 14 at 75 % (wallpa
 - [x] 25 %: wallpaper backends wired into themes and automation
 - [x] 50 %: terminal, fish and fastfetch output passing fixtures
 - [x] 75 %: Caelestia module, look and extras
-- [ ] 100 %: Glass, borders, theme editor desktop pages, Feature-complete beta
+- [x] 100 %: Glass, borders, theme editor desktop pages, Feature-complete beta (built; the beta milestone waits on the real-desktop checks)
 
 ### Phase 15: Migration, packaging, release
 - [ ] 25 %: first-run migration, safety backup, load checks
@@ -149,6 +149,52 @@ Overall: 95 %   [###################.]   Current phase: Phase 14 at 75 % (wallpa
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-10, Phase 14 at 100 %: the theme editor's desktop pages, glass, borders, cursor, cava, cmatrix, glow and GIF speed (overall 96 %; 97.25 % with the open checks)
+
+**What is built**: the theme editor's DESKTOP pages (`crates/lum-ui/src/themes/editor/desktop/`, `Page::Desktop(key)`), each with
+its preview on the right: **Caelestia colours** (every colour grouped and named from `CAEL_GROUPS`, search with families and `#hex`,
+Only ones set, favourites, collapsible groups, recently changed with put-back, hover a row to light it up in the preview and click the
+preview to jump to its row, More: Match to this theme, fold groups, Caelestia's own colours back), **Caelestia look** (every option of
+`caelestia_look.OPTIONS`, the extras switch behind a question, glow and its strength, Try the lock screen), **Glass** (every app's
+focused and unfocused glass, Luminescent's own windows, Make these the default for every theme, blur strength), **Window borders**
+(active colour or gradient with angle, inactive, Use this theme's colours, Keep Hyprland's own), **Terminal** (where your terminal
+gets its colours with Make them follow and Put it right, every colour with Same as Caelestia's, opacity, start-up picture and the
+greeting with info lines and narrow rules) and **Cursor and more** (new in Rust: cursor theme, size and colour; cava on, steps and
+background; cmatrix colour; the theme's own GIF speed). The quick tools work on Caelestia's and the terminal's colours too
+(`tools::Scope`), with Python's groups, main colours, Variance ladder and pictures. The app reads a `DesktopNow` on the desktop thread
+while the editor is open (D94) and carries out the pages' `EditorAsk`s. Luminescent's own glass (`lum_ui::glass`, Python
+`_apply_glass`): panels, notes, notifications, dialogs and warnings follow the theme or Settings, off in performance mode. Module
+windows draw in the look the theme gives their module (Python's `module_colours`). New settings, each with its help text:
+`ui.theme_cursor`, `ui.theme_cava`, `ui.theme_cmatrix`, `caelestia.glow`, `appearance.gif_speed_desktop`; the cursor and cava keep
+what was there before in `ui.cursor_before` / `ui.cava_before` and get it back when a theme stops asking. Also done from the 75 % list:
+a wallpaper set through Caelestia clears `caelestia.before_theme`, the Windows Terminal icon is drawn, and on Windows the cursor
+schemes come from the registry.
+
+**Proof**: lum-desktop tests (cursor, cava, GIF speed and `DesktopNow` added; the service test waits for the greeting to go), lum-ui
+`tests/themes.rs` (snapshots of all six desktop pages; the quick tools on Caelestia's and the terminal's colours saved with the theme;
+every desktop page draws), a font test that every symbol the editor writes has a glyph, `--smoke` (every editor page including the
+desktop ones, every quick tool in all three scopes, panel glass on and off in performance mode).
+
+**Differences from Python, on purpose**: "Cursor and more" is a page of its own (the cursor, cava, cmatrix and GIF speed asks are new
+in Rust); the Caelestia picture uses `◉` for the power button and `🔍` for search, and cmatrix's preview uses Greek and Cyrillic letters
+(no bundled font has `⏻`, `⌕` or half-width katakana).
+
+**Waiting on the user** (with the earlier list): the Phase 14 desktop check. On Linux, copy first: `cp -r ~/.config
+~/.config-lum-test`, then `XDG_CONFIG_HOME=$HOME/.config-lum-test LUMINESCENT_HOME=$(mktemp -d) cargo run -p luminescent`. Open
+Themes, edit a theme, go through the six DESKTOP pages and switch themes. The cursor (`gsettings`, `hyprctl setcursor`), the window
+borders and a kitty colour push change the running desktop even with the copy; switching to a theme without those keys puts them
+back, and every file is in `<data>/desktop-backups` or `<data>/caelestia-backups`. On Windows: the cursor scheme in the registry and
+the Windows Terminal fragment.
+
+**Checks**: fmt, clippy `-D warnings` (Linux and `x86_64-pc-windows-gnu`), every workspace test under xvfb (99 test binaries), `--smoke`
+OK and nothing written outside the temp home. `cargo deny check`: the yanked serde 1.0.229 is fixed with `cargo update -p serde -p
+serde_derive -p serde_core` (1.0.230, nothing else moved). `--idle-check 20` OVER BUDGET
+as the baseline since phase 11 (7.8 wake-ups a second, down from 8.1 at 75 %, 0.08 % CPU, 2 painted passes): the desktop thread
+sleeps until a job comes and the editor's desktop read happens only while the editor is open.
+
+**Next: Phase 15, checkpoint 25 %**: first-run migration, the safety backup and load checks (see the Phase 15 prompt in PHASES.md,
+with what Phase 14 learned).
 
 ### 2026-12-09, Phase 14 at 75 %: wallpapers, terminals and the Caelestia & Glass module (overall 95 %; 96.25 % with the open checks)
 

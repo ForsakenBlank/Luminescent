@@ -79,6 +79,11 @@ impl Places {
     pub fn caelestia_backups(&self) -> PathBuf {
         self.data.join("caelestia-backups")
     }
+
+    /// Copies of the other files a theme changes (cava's config).
+    pub fn desktop_backups(&self) -> PathBuf {
+        self.data.join("desktop-backups")
+    }
 }
 
 /// The folders programs are looked for in. The system's `PATH` normally; tests give a folder of stand-ins.

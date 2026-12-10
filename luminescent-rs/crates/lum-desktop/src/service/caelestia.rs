@@ -54,9 +54,9 @@ impl Worker {
 
     fn caelestia_start(&mut self, _at_start: bool) {
         if self.look.available() {
-            let extras =
-                self.last.as_ref().and_then(|j| j.theme.get("caelestia")).and_then(|c| c.get("extras"));
-            if let Err(e) = self.look.write_state(extras) {
+            let theme = self.last.as_ref().map(|j| j.theme.clone());
+            let extras = theme.as_ref().and_then(|t| t.get("caelestia")).and_then(|c| c.get("extras"));
+            if let Err(e) = self.look.write_state(extras, &self.state_more(theme.as_ref())) {
                 tracing::warn!("{e}");
             }
             if self.look_extras_on() && self.look.mirror_outdated() {
@@ -193,7 +193,7 @@ impl Worker {
                 theme_name(job)
             );
         }
-        self.look.write_state(cael.and_then(|c| c.get("extras")))
+        self.look.write_state(cael.and_then(|c| c.get("extras")), &self.state_more(Some(&job.theme)))
     }
 
     #[cfg(unix)]
@@ -355,9 +355,9 @@ impl Worker {
     pub(super) fn set_extras(&mut self, config: super::Config, on: bool) {
         self.config = config;
         if on {
-            let extras =
-                self.last.as_ref().and_then(|j| j.theme.get("caelestia")).and_then(|c| c.get("extras"));
-            if let Err(e) = self.look.write_state(extras) {
+            let theme = self.last.as_ref().map(|j| j.theme.clone());
+            let extras = theme.as_ref().and_then(|t| t.get("caelestia")).and_then(|c| c.get("extras"));
+            if let Err(e) = self.look.write_state(extras, &self.state_more(theme.as_ref())) {
                 tracing::warn!("{e}");
             }
             match self.look.build_mirror() {

@@ -1,6 +1,6 @@
-//! The quick tools of the theme editor (`BulkDialog` in `ui/colour_tools.py`) for the theme's own colours:
-//! each one makes a new set of colours from a few choices, shows it next to the old one, and applies as a
-//! single step to undo.
+//! The quick tools of the theme editor (`BulkDialog` in `ui/colour_tools.py`) for the theme's own colours,
+//! Caelestia's and the terminal's: each one makes a new set of colours from a few choices, shows it next to the
+//! old one, and applies as a single step to undo.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -9,14 +9,16 @@ use std::sync::mpsc::{Receiver, channel};
 use egui::{Align, Context, Layout, Rect, Ui, pos2, vec2};
 use lum_theme::tones::{self, Adjust, Colours, Main, Rng};
 use lum_theme::{Palette as EnginePalette, Rgb};
-use serde_json::Map;
+use serde_json::{Map, Value};
 
 use crate::panel::{FloatingPanel, Geometry};
 use crate::picker::{ColourDialog, Picked, swatch};
 use crate::text::{caps, hint, label, mono};
 use crate::theme::{Palette, Tokens, Tone};
 use crate::themes::previews::{Canvas, Reg, paint_luminescent};
-use crate::widgets::{Button, Checkbox, Slider, segmented, tip};
+use crate::widgets::{Button, Checkbox, IconButton, Slider, segmented, tip};
+
+use super::desktop::preview;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -60,7 +62,7 @@ pub const TOOLS: [(Tool, &str, &str); 8] = [
 ];
 
 impl Tool {
-    fn entry(self) -> (&'static str, &'static str) {
+    pub(super) fn entry(self) -> (&'static str, &'static str) {
         TOOLS.iter().find(|t| t.0 == self).map_or(("", ""), |t| (t.1, t.2))
     }
 
@@ -82,6 +84,89 @@ const GROUPS: [(&str, &str, &[&str]); 4] = [
     ("folders", "Folders", &["folder_color", "folder_border"]),
 ];
 
+/// Which colours a tool works on: the theme's own, Caelestia's or the terminal's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Lum,
+    Cael,
+    Term,
+}
+
+impl Scope {
+    pub fn key(self) -> &'static str {
+        match self {
+            Scope::Lum => "lum",
+            Scope::Cael => "cael",
+            Scope::Term => "term",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Scope {
+        match key {
+            "cael" => Scope::Cael,
+            "term" => Scope::Term,
+            _ => Scope::Lum,
+        }
+    }
+
+    /// The colour that says whether the scheme is light.
+    fn background_key(self) -> &'static str {
+        match self {
+            Scope::Lum => "bg_base",
+            Scope::Cael => "surface",
+            Scope::Term => "background",
+        }
+    }
+
+    /// The main colours the Main colours tool shows a swatch for.
+    fn main_rows(self) -> &'static [&'static str] {
+        match self {
+            Scope::Lum => &["accent", "background", "text"],
+            Scope::Term => &["accent", "accent2", "accent3", "background", "text"],
+            Scope::Cael => &["accent", "accent2", "accent3", "background", "text", "success", "error"],
+        }
+    }
+}
+
+type Group = (&'static str, &'static str, Vec<String>);
+
+fn groups_of(scope: Scope, before: &Colours) -> Vec<Group> {
+    match scope {
+        Scope::Lum => GROUPS
+            .iter()
+            .map(|(id, title, roles)| {
+                let keys =
+                    roles.iter().filter(|r| before.contains_key(**r)).map(|r| (*r).to_owned()).collect();
+                (*id, *title, keys)
+            })
+            .collect(),
+        Scope::Cael => super::desktop::table::groups(before.keys().map(String::as_str))
+            .into_iter()
+            .map(|(id, title, _, keys)| (id, title, keys))
+            .collect(),
+        Scope::Term => super::desktop::table::TERM_GROUPS
+            .iter()
+            .map(|(id, title, keys)| (*id, *title, keys.iter().map(|k| (*k).to_owned()).collect()))
+            .collect(),
+    }
+}
+
+fn main_of(scope: Scope, before: &Colours) -> Main {
+    let get = |key: &str| before.get(key).cloned().unwrap_or_default();
+    match scope {
+        Scope::Lum => tones::main_from_roles(before),
+        Scope::Cael => tones::main_from_scheme(before),
+        Scope::Term => Main {
+            accent: get("colour16"),
+            accent2: get("colour17"),
+            accent3: get("colour18"),
+            background: get("background"),
+            text: get("foreground"),
+            ..Main::default()
+        },
+    }
+}
+
 const WIDTH: f32 = 1080.0;
 const HEIGHT: f32 = 720.0;
 const CONTROLS_WIDTH: f32 = 346.0;
@@ -93,6 +178,7 @@ struct Loading {
 
 pub struct BulkDialog {
     panel: FloatingPanel,
+    scope: Scope,
     tool: Tool,
     /// The colours as they are in the theme, each as a plain `#RRGGBB`.
     before: Colours,
@@ -100,7 +186,11 @@ pub struct BulkDialog {
     palette: EnginePalette,
     /// Shades made keep their colour ("Keep my colour in the shades").
     keep_shades: bool,
-    groups: Vec<(&'static str, &'static str, Vec<&'static str>)>,
+    groups: Vec<Group>,
+    /// How solid Caelestia's panels are, for its picture.
+    solid: f32,
+    /// The theme's `terminal` part, for the terminal's picture.
+    terminal: Map<String, Value>,
     ticks: Vec<bool>,
     light: bool,
     main: Main,
@@ -129,8 +219,8 @@ impl std::fmt::Debug for BulkDialog {
 }
 
 impl BulkDialog {
-    /// `before` has the theme's colours; `palette` is the theme's own look for the pictures (corner radius and
-    /// the like).
+    /// A tool on the theme's own colours. `before` has the colours; `palette` is the theme's own look for the
+    /// pictures (corner radius and the like).
     pub fn new(
         tool: Tool,
         before: Colours,
@@ -138,14 +228,25 @@ impl BulkDialog {
         picture: Option<PathBuf>,
         keep_shades: bool,
     ) -> BulkDialog {
-        let groups: Vec<_> = GROUPS
-            .iter()
-            .map(|(id, title, roles)| {
-                (*id, *title, roles.iter().copied().filter(|r| before.contains_key(*r)).collect())
-            })
-            .collect();
-        let light = tones::tone(color_of(&before, "bg_base", Rgb::from_u32(0x131317))) > 55.0;
-        let main = tones::main_from_roles(&before);
+        BulkDialog::new_in(Scope::Lum, tool, before, palette, picture, keep_shades)
+    }
+
+    /// A tool on the colours of `scope`; `before` has every colour as it is now.
+    pub fn new_in(
+        scope: Scope,
+        tool: Tool,
+        before: Colours,
+        palette: EnginePalette,
+        picture: Option<PathBuf>,
+        keep_shades: bool,
+    ) -> BulkDialog {
+        let groups = groups_of(scope, &before);
+        let light = tones::tone(color_of(&before, scope.background_key(), Rgb::from_u32(0x131317))) > 55.0;
+        let main = main_of(scope, &before);
+        // the big sets of extra colours stay as they are unless asked for, when everything shifts at once
+        let off: &[&str] =
+            if matches!(tool, Tool::Adjust | Tool::Flip) { &["named", "steps", "kde"] } else { &[] };
+        let ticks = groups.iter().map(|g| !off.contains(&g.0)).collect();
         let follow = Rgb::parse(&main.accent).unwrap_or(Rgb::from_u32(0x7B6CF6));
         let loading = picture.map(|path| {
             let (tx, rx) = channel();
@@ -162,17 +263,21 @@ impl BulkDialog {
             tool.name(),
             Geometry { x: 100.0, y: 60.0, w: WIDTH, h: HEIGHT },
         )
+        .glass("dialogs")
         .min_size(vec2(820.0, 520.0));
         panel.opacity = 1.0;
         BulkDialog {
             panel,
+            scope,
             tool,
             after: before.clone(),
             before,
             palette,
             keep_shades,
-            ticks: vec![true; groups.len()],
+            ticks,
             groups,
+            solid: 1.0,
+            terminal: Map::new(),
             light,
             main,
             adjust: Adjust::default(),
@@ -191,6 +296,17 @@ impl BulkDialog {
             applied: None,
             finished: false,
         }
+    }
+
+    /// How solid Caelestia's panels are and the theme's terminal part, for the pictures.
+    pub fn with_look(mut self, solid: f32, terminal: Map<String, Value>) -> BulkDialog {
+        self.solid = solid;
+        self.terminal = terminal;
+        self
+    }
+
+    pub fn scope(&self) -> Scope {
+        self.scope
     }
 
     pub fn open(&mut self, near: Rect) {
@@ -246,7 +362,15 @@ impl BulkDialog {
     }
 
     fn scheme(&self, main: &Main) -> Colours {
-        if self.keep_shades { tones::lum_roles_keeping(main) } else { tones::lum_roles(main) }
+        match self.scope {
+            Scope::Lum if self.keep_shades => tones::lum_roles_keeping(main),
+            Scope::Lum => tones::lum_roles(main),
+            Scope::Cael => {
+                let keys: Vec<&str> = self.before.keys().map(String::as_str).collect();
+                tones::caelestia_scheme(main, Some(&keys))
+            }
+            Scope::Term => super::desktop::table::term_from_caelestia(&tones::caelestia_scheme(main, None)),
+        }
     }
 
     fn compute(&self) -> Colours {
@@ -281,11 +405,11 @@ impl BulkDialog {
         for (_, _, keys) in &self.groups {
             let mut seen: Vec<(String, Vec<&str>)> = Vec::new();
             for key in keys {
-                let Some(value) = self.before.get(*key).filter(|v| Rgb::is_hex(v)) else { continue };
+                let Some(value) = self.before.get(key).filter(|v| Rgb::is_hex(v)) else { continue };
                 let value = value.to_uppercase();
                 match seen.iter_mut().find(|(v, _)| *v == value) {
-                    Some((_, same)) => same.push(key),
-                    None => seen.push((value, vec![key])),
+                    Some((_, same)) => same.push(key.as_str()),
+                    None => seen.push((value, vec![key.as_str()])),
                 }
             }
             for (_, same) in seen.iter().filter(|(_, same)| same.len() > 1) {
@@ -306,6 +430,27 @@ impl BulkDialog {
                 }
             }
         }
+        if self.scope == Scope::Cael {
+            // whatever still sits on the same colour as something it should stand out from moves a step
+            let ladder = [
+                "surface",
+                "surfaceContainerLow",
+                "surfaceContainer",
+                "surfaceContainerHigh",
+                "surfaceContainerHighest",
+            ];
+            let mut prev: Option<Rgb> = None;
+            for key in ladder {
+                let here = out.get(key).filter(|v| Rgb::is_hex(v)).and_then(|v| Rgb::parse(v));
+                if let (Some(c), Some(p)) = (here, prev)
+                    && (tones::tone(c) - tones::tone(p)).abs() < 1.5
+                {
+                    let by = if self.light { -step * 0.7 } else { step * 0.7 };
+                    out.insert(key.to_owned(), tones::shift_tone(p, by).hex());
+                }
+                prev = out.get(key).and_then(|v| Rgb::parse(v)).or(prev);
+            }
+        }
         out
     }
 
@@ -314,7 +459,7 @@ impl BulkDialog {
             .iter()
             .zip(&self.ticks)
             .filter(|(_, on)| **on)
-            .flat_map(|((_, _, keys), _)| keys.iter().copied())
+            .flat_map(|((_, _, keys), _)| keys.iter().map(String::as_str))
             .collect()
     }
 
@@ -480,6 +625,26 @@ impl BulkDialog {
         });
     }
 
+    /// A main colour that may be left empty, to be worked out from the others.
+    fn optional_row(&mut self, ui: &mut Ui, picker: &mut ColourDialog, near: Rect, text: &str, key: &str) {
+        let value = Rgb::parse(self.main.get(key)).filter(|_| Rgb::is_hex(self.main.get(key)));
+        ui.horizontal(|ui| {
+            ui.add_sized([110.0, 20.0], label(text).px(12.0));
+            let shown = value.map(Picked::Colour);
+            if swatch(ui, shown.as_ref(), "Worked out", 140.0, text).clicked() {
+                let start = value.unwrap_or_else(|| Rgb::parse(&self.main.accent).unwrap_or(Rgb::BLACK));
+                self.asked = Some((key.to_owned(), start));
+                picker.open(&format!("editor:tool:{key}"), text, Picked::Colour(start), false, near);
+            }
+            let clear =
+                IconButton::new("✕").size(24.0).ghost().tooltip("Let it be worked out from the others");
+            if value.is_some() && ui.add(clear).clicked() {
+                self.main.set(key, String::new());
+                self.stale = true;
+            }
+        });
+    }
+
     fn controls(&mut self, ui: &mut Ui, picker: &mut ColourDialog, near: Rect, tokens: &Tokens) {
         ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
         ui.add(hint(self.tool.entry().1).px(11.5).wrap());
@@ -500,14 +665,17 @@ impl BulkDialog {
         match self.tool {
             Tool::Main => {
                 self.mode_row(ui);
-                for (key, text) in
-                    tones::MAIN.iter().take(5).filter(|(k, _)| matches!(*k, "accent" | "background" | "text"))
-                {
-                    let value = Rgb::parse(self.main.get(key)).unwrap_or(Rgb::BLACK);
-                    self.colour_row(ui, picker, near, text, key, value);
+                let rows = self.scope.main_rows();
+                for (key, text) in tones::MAIN.iter().filter(|(k, _)| rows.contains(k)) {
+                    if matches!(*key, "accent" | "background" | "text") {
+                        let value = Rgb::parse(self.main.get(key)).unwrap_or(Rgb::BLACK);
+                        self.colour_row(ui, picker, near, text, key, value);
+                    } else {
+                        self.optional_row(ui, picker, near, text, key);
+                    }
                 }
                 ui.add(
-                    hint("Only the accent, background and text are needed; the rest are worked out.")
+                    hint("Only the accent, background and text are needed; the rest are worked out when left empty.")
                         .px(10.5)
                         .wrap(),
                 );
@@ -654,13 +822,29 @@ impl BulkDialog {
                 tokens.font(9.5, crate::fonts::Weight::SemiBold, true),
                 colour,
             );
-            let palette = self.palette_with(colours);
-            let painter = ui.painter().with_clip_rect(Rect::from_min_size(
-                pos2(x, view.min.y + 22.0),
-                vec2(half, view.height() - 22.0),
-            ));
-            let canvas = Canvas::new(&painter, &palette);
-            paint_luminescent(&canvas, pos2(x, view.min.y + 22.0), half, None, &mut Reg::default());
+            let area = Rect::from_min_size(pos2(x, view.min.y + 22.0), vec2(half, view.height() - 22.0));
+            let painter = ui.painter().with_clip_rect(area);
+            match self.scope {
+                Scope::Lum => {
+                    let palette = self.palette_with(colours);
+                    let canvas = Canvas::new(&painter, &palette);
+                    paint_luminescent(&canvas, area.min, half, None, &mut Reg::default());
+                }
+                Scope::Cael => {
+                    // scaled down to fit the height, as the whole desktop is taller than the dialog
+                    let tall = preview::caelestia_height(preview::CAEL_WIDTH, colours);
+                    let width = half.min(area.height() * preview::CAEL_WIDTH / tall.max(1.0));
+                    let mut reg = preview::KeyReg::default();
+                    let palette = tokens.p.clone();
+                    preview::paint_caelestia(
+                        &painter, area.min, width, colours, self.solid, &mut reg, None, &palette,
+                    );
+                }
+                Scope::Term => {
+                    let area = Rect::from_min_size(area.min, vec2(half, 300.0_f32.min(area.height())));
+                    preview::paint_terminal(&painter, area, colours, &self.terminal, "");
+                }
+            }
         }
     }
 

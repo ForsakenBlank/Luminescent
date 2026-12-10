@@ -107,4 +107,43 @@ mod tests {
         assert_eq!(Weight::from_css(500), Weight::Medium);
         assert_eq!(Weight::from_css(700), Weight::SemiBold);
     }
+
+    /// egui stops with "No glyph" on a symbol no font has, so every one the theme editor writes must be there.
+    #[test]
+    fn every_symbol_of_the_theme_editor_has_a_glyph() {
+        let sources = [
+            include_str!("themes/editor/mod.rs"),
+            include_str!("themes/editor/pages.rs"),
+            include_str!("themes/editor/tools.rs"),
+            include_str!("themes/editor/preview.rs"),
+            include_str!("themes/editor/desktop/mod.rs"),
+            include_str!("themes/editor/desktop/cael.rs"),
+            include_str!("themes/editor/desktop/look.rs"),
+            include_str!("themes/editor/desktop/borders.rs"),
+            include_str!("themes/editor/desktop/term.rs"),
+            include_str!("themes/editor/desktop/more.rs"),
+            include_str!("themes/editor/desktop/preview.rs"),
+            include_str!("themes/editor/desktop/table.rs"),
+        ];
+        let ctx = egui::Context::default();
+        install(&ctx);
+        crate::headless_pass(&ctx, egui::RawInput::default(), |_| {});
+        let mut missing: Vec<char> = Vec::new();
+        for text in sources {
+            // only what sits in quotes is drawn; comments may say anything
+            for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                for c in line.chars().filter(|c| !c.is_ascii()) {
+                    if missing.contains(&c) {
+                        continue;
+                    }
+                    let found = ctx.fonts_mut(|f| f.has_glyph(&font(12.0, Weight::SemiBold, false), c));
+                    if !found {
+                        missing.push(c);
+                    }
+                }
+            }
+        }
+        crate::headless_pass(&ctx, egui::RawInput::default(), |_| {});
+        assert!(missing.is_empty(), "no font has {missing:?}");
+    }
 }

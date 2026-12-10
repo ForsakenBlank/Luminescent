@@ -52,6 +52,73 @@ pub struct Env<'a> {
     pub toast_style: String,
     pub hyprland: bool,
     pub caelestia: bool,
+    /// The settings the desktop pages show as what there is now, and their defaults for every theme.
+    pub desktop: DesktopSettings,
+    /// What the desktop has now, once the desktop thread has read it.
+    pub now: Option<&'a lum_desktop::DesktopNow>,
+}
+
+/// Settings the editor's desktop pages need (what a theme leaves alone stays as these say).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesktopSettings {
+    /// Caelestia & Glass is switched on.
+    pub caelestia_running: bool,
+    /// `caelestia.extras`: the patched copy of the shell is in place.
+    pub extras: bool,
+    pub glow: bool,
+    pub panel_glass: bool,
+    pub glass_parts: Vec<String>,
+    pub glass_amount: f64,
+    pub all_active: f64,
+    pub all_inactive: f64,
+    pub blur_size: i64,
+    pub blur_passes: i64,
+    pub own_terminal: bool,
+    pub performance_mode: bool,
+    pub gif_speed: f64,
+    pub gif_speed_desktop: bool,
+    pub theme_cursor: bool,
+    pub theme_cava: bool,
+    pub theme_cmatrix: bool,
+}
+
+impl Default for DesktopSettings {
+    fn default() -> DesktopSettings {
+        DesktopSettings {
+            caelestia_running: false,
+            extras: false,
+            glow: true,
+            panel_glass: false,
+            glass_parts: crate::glass::DEFAULT_PARTS.iter().map(|p| (*p).to_owned()).collect(),
+            glass_amount: 0.82,
+            all_active: 0.0,
+            all_inactive: 0.0,
+            blur_size: 0,
+            blur_passes: 0,
+            own_terminal: false,
+            performance_mode: false,
+            gif_speed: 1.0,
+            gif_speed_desktop: false,
+            theme_cursor: true,
+            theme_cava: true,
+            theme_cmatrix: true,
+        }
+    }
+}
+
+/// What the editor asks of the rest of the app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EditorAsk {
+    /// The Caelestia extras on or off (asked first); Caelestia restarts once.
+    Extras(bool),
+    LockScreen,
+    /// A setting changed from the editor ("Make these the default for every theme").
+    Setting(String, serde_json::Value),
+    Notify(String, String),
+    /// "Make them follow" or "Put it right": your own terminal follows the theme, kitty.conf included.
+    LinkOwnTerminal,
+    /// Read what the desktop has now again (after the extras were switched).
+    ReadNow,
 }
 
 /// What the app has to do after a frame of the window.
@@ -62,6 +129,7 @@ pub struct Out {
     pub notify: Vec<(String, String)>,
     /// Hotkeys must not fire while the editor records a key (`Some(true)`), and may again afterwards.
     pub suspend_keys: Option<bool>,
+    pub asks: Vec<EditorAsk>,
 }
 
 impl Out {
@@ -153,6 +221,7 @@ impl ThemesUi {
             let result = editor.show(ctx, store, &mut self.picker, env);
             out.files.extend(result.files);
             out.suspend_keys = result.suspend_keys.or(out.suspend_keys);
+            out.asks.extend(result.asks);
             if editor.finished {
                 self.editor = None;
             }

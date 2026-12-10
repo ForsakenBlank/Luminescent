@@ -119,5 +119,10 @@ fn a_theme_with_a_logo_and_greeting_writes_them_and_the_next_one_puts_the_old_lo
     desktop.theme_applied(terminal_theme(json!({})), config);
     assert_eq!(settings_from(&rx, "ui.fastfetch_before"), Value::Null);
     assert_eq!(fs::read_to_string(&conf).expect("config"), "{\n    \"logo\": \"arch\"\n}\n");
+    // the greeting goes after the logo, so it may still be there for a moment
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while greeting.exists() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(!greeting.exists());
 }

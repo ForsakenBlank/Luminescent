@@ -390,6 +390,10 @@ pub struct App {
     pub automation_ui: lum_ui::automation::AutomationUi,
     /// What themes change outside Luminescent (wallpaper, terminal, Caelestia, borders), on a thread of its own.
     theme_desktop: Option<lum_desktop::ThemeDesktop>,
+    /// What the theme editor's desktop pages show (Caelestia's colours and look, the borders, the terminal), read
+    /// once while the editor is open; `desktop_now_asked` says a read is on its way.
+    desktop_now: Option<lum_desktop::DesktopNow>,
+    desktop_now_asked: bool,
 }
 
 impl App {
@@ -508,6 +512,8 @@ impl App {
             auto_alerts: Vec::new(),
             automation_ui: lum_ui::automation::AutomationUi::new(),
             theme_desktop: None,
+            desktop_now: None,
+            desktop_now_asked: false,
             settings,
             paths,
         };
@@ -683,6 +689,19 @@ impl App {
     pub fn tokens(&self) -> Tokens {
         let (palette, sections) = self.themes.active_look();
         Tokens::of_theme(&palette, &sections, &self.settings)
+    }
+
+    /// Glass on Luminescent's own windows: the active theme's choice, else the settings (`_apply_glass`).
+    pub fn glass(&self) -> lum_ui::glass::Glass {
+        let defaults = desktop::editor_settings(&self.settings);
+        let defaults = lum_ui::glass::Defaults {
+            on: defaults.panel_glass,
+            parts: defaults.glass_parts,
+            amount: defaults.glass_amount,
+            performance: defaults.performance_mode,
+        };
+        let active = self.themes.active();
+        lum_ui::glass::Glass::choose(active.0.get("glass").and_then(serde_json::Value::as_object), &defaults)
     }
 
     fn accent(&self) -> [u8; 3] {
@@ -1410,12 +1429,25 @@ impl App {
             }
         }
         if self.themes_ui.has_windows() {
+            self.read_desktop_for_editor();
             let out = self.with_themes_ui(|ui, store, env| ui.show_windows(ctx, store, env));
             self.themes_out(out);
         }
         let App { host, settings, .. } = self;
         let mut cx = lum_ui::UiCx::new(ctx, settings);
-        let failed = host.each_running("drawing", |module| module.show(&mut cx));
+        let base = lum_ui::Tokens::of(ctx);
+        let failed = host.each_running("drawing", |module| {
+            // a module the theme gives colours of its own draws its panels in them
+            let own = base.for_section(module.key());
+            let restore = own.is_some();
+            if let Some(tokens) = own {
+                tokens.install(ctx);
+            }
+            module.show(&mut cx);
+            if restore {
+                (*base).clone().install(ctx);
+            }
+        });
         for key in failed {
             if let Some(text) = self.with_modules(|host, cx, actions| host.report_fault(key, cx, actions)) {
                 self.notifier.toast("Luminescent error", &text, 6000);
@@ -1561,7 +1593,7 @@ impl App {
                 automation_ui,
                 ..
             } = self;
-            EnvData::of(settings).with(hotkeys, |env| {
+            EnvData::of(settings).with(hotkeys, None, |env| {
                 let is_running = |id: &str| dash.is_running(id);
                 let key_owner = |combo: &str| hotkeys.owner_of(combo).map(str::to_owned);
                 let key_user = |combo: &str| other_key_user(dashboard_keys, hotkeys, combo);
@@ -1712,8 +1744,8 @@ impl App {
         &mut self,
         f: impl FnOnce(&mut lum_ui::themes::ThemesUi, &mut ThemeStore, &lum_ui::themes::Env<'_>) -> R,
     ) -> R {
-        let App { themes_ui, themes, settings, hotkeys, .. } = self;
-        with_env(settings, hotkeys, |env| f(themes_ui, themes, env))
+        let App { themes_ui, themes, settings, hotkeys, desktop_now, .. } = self;
+        EnvData::of(settings).with(hotkeys, desktop_now.as_ref(), |env| f(themes_ui, themes, env))
     }
 
     /// File dialogs the Themes window wants (they answer through the mailbox) and its desktop notices.
@@ -1733,6 +1765,9 @@ impl App {
         }
         if let Some(suspended) = out.suspend_keys {
             self.hotkeys.set_suspended(suspended);
+        }
+        for ask in out.asks {
+            self.editor_ask(ask);
         }
     }
 
@@ -1894,6 +1929,7 @@ struct EnvData {
     profiles: Vec<lum_core::settings::Profile>,
     toast_style: String,
     hyprland: bool,
+    desktop: lum_ui::themes::DesktopSettings,
 }
 
 impl EnvData {
@@ -1902,10 +1938,17 @@ impl EnvData {
             profiles: settings.profiles(),
             toast_style: settings.get_str("general.toast_style").unwrap_or("glow").to_owned(),
             hyprland: lum_platform::desktop::places_windows_by_rule(),
+            desktop: desktop::editor_settings(settings),
         }
     }
 
-    fn with<R>(&self, hotkeys: &HotkeyManager, f: impl FnOnce(&lum_ui::themes::Env<'_>) -> R) -> R {
+    /// `now` is what the theme editor's desktop pages read from the desktop, once it has been read.
+    fn with<R>(
+        &self,
+        hotkeys: &HotkeyManager,
+        now: Option<&lum_desktop::DesktopNow>,
+        f: impl FnOnce(&lum_ui::themes::Env<'_>) -> R,
+    ) -> R {
         // the same answer as Settings::profile_name
         let profile_name = |id: &str| match self.profiles.iter().find(|p| p.id == id) {
             Some(p) if !p.name.is_empty() => p.name.clone(),
@@ -1925,18 +1968,13 @@ impl EnvData {
             key_owner: &key_owner,
             toast_style: self.toast_style.clone(),
             hyprland: self.hyprland,
-            caelestia: false,
+            // Caelestia is a Linux shell; Windows has no pages for it
+            caelestia: !cfg!(windows),
+            desktop: self.desktop.clone(),
+            now,
         };
         f(&env)
     }
-}
-
-fn with_env<R>(
-    settings: &Settings,
-    hotkeys: &HotkeyManager,
-    f: impl FnOnce(&lum_ui::themes::Env<'_>) -> R,
-) -> R {
-    EnvData::of(settings).with(hotkeys, f)
 }
 
 /// What other than the Settings page's own fields uses a hotkey: a dashboard item or a theme's key.

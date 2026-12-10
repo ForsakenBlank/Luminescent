@@ -188,6 +188,8 @@ pub struct FloatingPanel {
     min_size: Vec2,
     /// How opaque the background is (Settings has a slider per tool).
     pub opacity: f32,
+    /// Which kind of window it is for glass (`panels`, `notes`, `dialogs`).
+    glass: &'static str,
     resizable: bool,
     /// Only movable and resizable in edit mode (sticky notes).
     drag_needs_edit: bool,
@@ -235,6 +237,7 @@ impl FloatingPanel {
             geometry,
             min_size: vec2(200.0, 120.0),
             opacity: 0.85,
+            glass: "panels",
             resizable: true,
             drag_needs_edit: false,
             edit_mode: false,
@@ -248,6 +251,12 @@ impl FloatingPanel {
             flash: None,
             hold: None,
         }
+    }
+
+    /// The kind of window it is for glass (`crate::glass::PARTS`).
+    pub fn glass(mut self, kind: &'static str) -> FloatingPanel {
+        self.glass = kind;
+        self
     }
 
     pub fn min_size(mut self, size: Vec2) -> FloatingPanel {
@@ -528,7 +537,7 @@ impl FloatingPanel {
                 None => crate::window::layer_screen(g.rect().center()),
             }?;
             layer = Some(screen.name.clone());
-            Some(layer_spec(&screen, g.rect()))
+            Some(layer_spec(&screen, g.rect()).blur(crate::glass::on(ctx, self.glass)))
         });
         ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
             let rect = ui.max_rect();
@@ -576,7 +585,8 @@ impl FloatingPanel {
         let p = &tokens.p;
         let radius = tokens.r();
         let painter = ui.painter().clone();
-        paint::fill(&painter, panel, radius, &tokens, Role::BgBase, self.opacity);
+        let opacity = crate::glass::alpha(&ctx, self.glass, self.opacity);
+        paint::fill(&painter, panel, radius, &tokens, Role::BgBase, opacity);
         let border = if self.edit_mode { p.primary } else { p.border };
         let (border, border_width) =
             self.flashing(&ctx).map_or((border, 1.0), |on| (if on { p.primary } else { p.border }, 2.0));

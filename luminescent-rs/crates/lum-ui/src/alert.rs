@@ -156,7 +156,8 @@ impl Alerts {
                 let viewport = ViewportId::from_hash_of(id);
                 let rect = Rect::from_min_size(at, vec2(width, height));
                 let layered = crate::window::layer_with(ctx, viewport, || {
-                    crate::window::layer_screen(rect.center()).map(|s| layer_spec(&s, rect))
+                    let glass = crate::glass::on(ctx, "warnings");
+                    crate::window::layer_screen(rect.center()).map(|s| layer_spec(&s, rect).blur(glass))
                 });
                 ctx.show_viewport_immediate(viewport, builder, |ui, _| {
                     let rect = ui.max_rect();
@@ -262,7 +263,14 @@ fn draw(ui: &mut Ui, alert: &Alert, tokens: &Tokens, now: f64, screen_h: f32) ->
     ui.painter().set(
         background,
         egui::Shape::Vec(vec![
-            paint::fill_shape(ui.ctx(), frame, radius, tokens, Role::BgBase, 1.0),
+            paint::fill_shape(
+                ui.ctx(),
+                frame,
+                radius,
+                tokens,
+                Role::BgBase,
+                crate::glass::alpha(ui.ctx(), "warnings", 1.0),
+            ),
             egui::Shape::rect_stroke(frame.shrink(1.0), radius, Stroke::new(2.0, c), StrokeKind::Inside),
         ]),
     );

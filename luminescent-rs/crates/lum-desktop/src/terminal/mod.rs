@@ -3,6 +3,7 @@
 //! the start-up text fish prints. Every file outside Luminescent's data folder is copied to `data/terminal-backups`
 //! before the first change, and what a theme added goes again when the theme stops using it.
 
+pub mod cmatrix;
 mod fastfetch;
 mod greeting;
 mod theme;
@@ -338,7 +339,7 @@ impl Terminal {
         self.places.state.join("caelestia").join("sequences.txt")
     }
 
-    fn fish_loads_caelestia(&self) -> bool {
+    pub fn fish_loads_caelestia(&self) -> bool {
         fs::read_to_string(self.places.config.join("fish").join("config.fish"))
             .is_ok_and(|t| t.contains("caelestia/sequences.txt"))
     }

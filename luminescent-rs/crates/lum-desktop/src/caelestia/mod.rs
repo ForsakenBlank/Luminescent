@@ -28,8 +28,12 @@ pub fn state_dir(places: &Places) -> PathBuf {
 
 /// Copies `path` to `data/caelestia-backups/<time>-<name>`, then drops all but the newest copies of that name.
 pub fn backup(places: &Places, path: &Path) -> io::Result<PathBuf> {
-    let dir = places.caelestia_backups();
-    fs::create_dir_all(&dir)?;
+    backup_into(&places.caelestia_backups(), path)
+}
+
+/// Copies `path` into `dir` as `<time>-<name>` and keeps only the newest copies of that name.
+pub fn backup_into(dir: &Path, path: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let stamp = SystemClock.now().strftime("%Y%m%d-%H%M%S");
     let to = dir.join(format!("{stamp}-{name}"));
@@ -37,7 +41,7 @@ pub fn backup(places: &Places, path: &Path) -> io::Result<PathBuf> {
         fs::copy(path, &to)?;
     }
     let suffix = format!("-{name}");
-    let mut copies: Vec<String> = fs::read_dir(&dir)?
+    let mut copies: Vec<String> = fs::read_dir(dir)?
         .filter_map(Result::ok)
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.ends_with(&suffix))

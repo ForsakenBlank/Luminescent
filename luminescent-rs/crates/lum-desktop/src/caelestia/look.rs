@@ -153,7 +153,8 @@ fn shell_json(places: &Places) -> PathBuf {
     config_dir(places).join("shell.json")
 }
 
-fn lookup<'a>(d: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+/// A dotted key ("appearance.font.scale") in shell.json.
+pub fn lookup<'a>(d: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     let mut parts = key.split('.');
     let mut cur = d.get(parts.next()?)?;
     for part in parts {
@@ -253,13 +254,41 @@ pub fn clean_extras(values: Option<&Value>) -> Map<String, Value> {
             ("lyrics_image" | "lock_image", Value::String(s)) if !s.trim().is_empty() => {
                 out.insert(k.clone(), json!(s.trim()));
             }
-            ("lock_blur", Value::Number(n)) => {
+            ("lock_blur" | "glow_strength", Value::Number(n)) => {
                 out.insert(k.clone(), json!(n.as_f64().unwrap_or(1.0).clamp(0.0, 1.0)));
+            }
+            ("glow", Value::Bool(b)) => {
+                out.insert(k.clone(), json!(b));
             }
             _ => {}
         }
     }
     out
+}
+
+/// What the patched files take besides the theme's pictures.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateMore {
+    /// GIF speed for the pictures (1 as made, 0 paused).
+    pub gif_speed: f64,
+    /// The glow's colour (`#RRGGBB`) and strength (0 to 1), `None` for Caelestia's own shadow.
+    pub glow: Option<(String, f64)>,
+}
+
+impl Default for StateMore {
+    fn default() -> StateMore {
+        StateMore { gif_speed: 1.0, glow: None }
+    }
+}
+
+/// What a theme's `caelestia.extras` says about the glow: `glow` on, with `glow_strength` (0 to 1).
+pub fn glow_of(extras: Option<&Value>, colour: &str) -> Option<(String, f64)> {
+    let e = extras?.as_object()?;
+    if !e.get("glow").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    let strength = e.get("glow_strength").and_then(Value::as_f64).unwrap_or(0.5);
+    Some((colour.to_owned(), strength.clamp(0.0, 1.0)))
 }
 
 /// `~/.config/quickshell/caelestia`: the shell Quickshell uses before the system copy.
@@ -324,11 +353,17 @@ impl Look {
         self.places.state.join("luminescent").join("caelestia.json")
     }
 
-    /// What the patched files show now.
-    pub fn write_state(&self, extras: Option<&Value>) -> Result<(), String> {
+    /// What the patched files show now: the theme's pictures, and the glow and GIF speed.
+    pub fn write_state(&self, extras: Option<&Value>, more: &StateMore) -> Result<(), String> {
         let mut d = json!({"lyrics_image": "", "lock_image": "", "lock_blur": 1.0});
         for (k, v) in clean_extras(extras) {
             d[k] = v;
+        }
+        d["gif_speed"] = json!(more.gif_speed);
+        d["glow"] = json!(more.glow.is_some());
+        if let Some((colour, strength)) = &more.glow {
+            d["glow_colour"] = json!(colour.to_lowercase());
+            d["glow_strength"] = json!(strength.clamp(0.0, 1.0));
         }
         for k in ["lyrics_image", "lock_image"] {
             if let Some(p) = d[k].as_str().filter(|p| !p.is_empty()) {
@@ -378,10 +413,14 @@ impl Look {
         }
         let state = self.state_file();
         let mut patched: Vec<(&str, String)> = Vec::new();
-        for (rel, patch) in PATCHED {
+        let mut done: Vec<&str> = Vec::new();
+        for (part, rel, patch) in PATCHED {
             match fs::read_to_string(self.system_qs.join(rel)).ok().and_then(|t| patch(&t, &state)) {
-                Some(text) => patched.push((rel, text)),
-                None => tracing::warn!("caelestia extras: {rel} did not match, it stays as installed"),
+                Some(text) => {
+                    patched.push((rel, text));
+                    done.push(part);
+                }
+                None => tracing::info!("caelestia extras: {rel} did not match, it stays as installed"),
             }
         }
         if patched.is_empty() {
@@ -397,15 +436,21 @@ impl Look {
             let _ = fs::remove_dir_all(&tmp);
             format!("Could not build {}: {e}", mirror.display())
         })?;
-        let left: Vec<&str> = PATCHED
+        let mut left: Vec<&str> =
+            PATCHED.iter().map(|(part, _, _)| *part).filter(|part| !done.contains(part)).collect();
+        left.dedup();
+        let names: Vec<&str> = left
             .iter()
-            .map(|(rel, _)| *rel)
-            .filter(|rel| !patched.iter().any(|(p, _)| p == rel))
+            .map(|part| match *part {
+                "lyrics" => "the picture in place of the lyrics",
+                "lock" => "the lock screen picture",
+                _ => "the glow",
+            })
             .collect();
-        Ok(if left.is_empty() {
+        Ok(if names.is_empty() {
             String::new()
         } else {
-            format!("Not added (Caelestia's file changed): {}", left.join(", "))
+            format!("Not added (this version of Caelestia's files changed): {}", names.join(", "))
         })
     }
 
@@ -478,7 +523,7 @@ impl Look {
         }
         let stamp = |p: PathBuf| fs::metadata(p).and_then(|m| m.modified());
         let Ok(mark) = stamp(self.mirror().join(MARK)) else { return true };
-        for (rel, _) in PATCHED {
+        for (_, rel, _) in PATCHED {
             if stamp(self.system_qs.join(rel)).is_ok_and(|t| t > mark) {
                 return true;
             }

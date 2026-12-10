@@ -33,6 +33,108 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "ui",
+      "before": "fastfetch_before",
+      "field": {
+        "key": "theme_cursor",
+        "label": "Themes change the mouse cursor",
+        "type": "bool",
+        "default": true,
+        "help": "A theme can pick a cursor, its size and a colour (Theme editor, Terminal & more). Linux: Hyprland and GTK apps use it; a coloured copy goes to ~/.local/share/icons. Windows: the cursor scheme in Control Panel. A theme without one puts your own cursor back.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "fastfetch_before",
+      "field": {
+        "key": "theme_cava",
+        "label": "Themes colour cava",
+        "type": "bool",
+        "default": true,
+        "help": "A theme can give cava (the music bars in the terminal) its colours. The [color] part of ~/.config/cava/config is changed, a backup goes to data/desktop-backups first, and it is put back when the theme stops using it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "fastfetch_before",
+      "field": {
+        "key": "theme_cmatrix",
+        "label": "Themes colour cmatrix",
+        "type": "bool",
+        "default": true,
+        "help": "A theme can give cmatrix (the falling letters) a colour. Luminescent adds a small fish file, ~/.config/fish/conf.d/luminescent-cmatrix.fish, and removes it when the theme stops using it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "",
+      "field": {
+        "key": "cursor_before",
+        "label": "",
+        "type": "hidden",
+        "default": {},
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "",
+      "field": {
+        "key": "cava_before",
+        "label": "",
+        "type": "hidden",
+        "default": {},
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "caelestia",
+      "before": "keep_scheme_colours",
+      "field": {
+        "key": "glow",
+        "label": "Themes may give Caelestia's panels a glow",
+        "type": "bool",
+        "default": true,
+        "help": "Needs the Caelestia extras (Theme editor, Caelestia look). A theme with a glow turns the shadow around Caelestia's panels into a soft light in its colour. Off in performance mode.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [
@@ -60,18 +162,58 @@
           "label": "GIF speed",
           "type": "choice",
           "default": 1.0,
-          "help": "How fast GIFs play inside Luminescent: picture boxes on the dashboard and background pictures. A picture box can have its own speed in its options. Paused shows the first picture and nothing moves. GIFs played by other programs, like your wallpaper, are not changed.",
+          "help": "How fast GIFs play inside Luminescent: picture boxes on the dashboard and background pictures. A picture box can have its own speed in its options. Paused shows the first picture and nothing moves. The switch below takes it to your wallpaper and Caelestia's pictures too.",
           "choices": [
-            [0.0, "Paused"],
-            [0.25, "0.25x (very slow)"],
-            [0.5, "0.5x (slow)"],
-            [0.75, "0.75x"],
-            [1.0, "1x (as made)"],
-            [1.5, "1.5x"],
-            [2.0, "2x (fast)"],
-            [3.0, "3x"],
-            [4.0, "4x (very fast)"]
+            [
+              0.0,
+              "Paused"
+            ],
+            [
+              0.25,
+              "0.25x (very slow)"
+            ],
+            [
+              0.5,
+              "0.5x (slow)"
+            ],
+            [
+              0.75,
+              "0.75x"
+            ],
+            [
+              1.0,
+              "1x (as made)"
+            ],
+            [
+              1.5,
+              "1.5x"
+            ],
+            [
+              2.0,
+              "2x (fast)"
+            ],
+            [
+              3.0,
+              "3x"
+            ],
+            [
+              4.0,
+              "4x (very fast)"
+            ]
           ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "gif_speed_desktop",
+          "label": "GIF speed for the wallpaper and Caelestia too",
+          "type": "bool",
+          "default": false,
+          "help": "GIF wallpapers (a re-timed copy in Luminescent's cache folder; videos play at that speed in mpvpaper) and the Caelestia extras' pictures play at the GIF speed above. A theme can set its own speed (Theme editor, Terminal & more).",
+          "choices": [],
           "min": 0,
           "max": 9999,
           "step": 1,

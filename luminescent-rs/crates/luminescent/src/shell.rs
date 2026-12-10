@@ -144,6 +144,7 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
                     {
                         let core = app.borrow();
                         lum_ui::setup(&cc.egui_ctx, core.tokens());
+                        lum_ui::glass::install(&cc.egui_ctx, core.glass());
                         lum_ui::Motion::from_settings(&core.settings).install(&cc.egui_ctx);
                         lum_ui::window::install_placer(&cc.egui_ctx, core.desktop.placer());
                     }
@@ -196,6 +197,7 @@ impl eframe::App for Shell {
         // a theme switch: every window draws with the new tokens from this pass on
         if let Some(tokens) = app.take_restyle() {
             tokens.install(ctx);
+            lum_ui::glass::install(ctx, app.glass());
             ctx.request_repaint();
         }
         if app.quitting {

@@ -151,9 +151,36 @@ fn with_env(f: impl FnOnce(&Env<'_>)) {
         key_owner: &key_owner,
         toast_style: "glow".to_owned(),
         hyprland: true,
-        caelestia: false,
+        caelestia: true,
+        desktop: crate::themes::DesktopSettings { caelestia_running: true, ..Default::default() },
+        now: Some(&demo_now()),
     };
     f(&env);
+}
+
+/// What the desktop pages show without a desktop: a Caelestia scheme made from a purple accent, a few
+/// cursors and a mirror that is not there yet.
+fn demo_now() -> lum_desktop::DesktopNow {
+    let main = lum_theme::tones::Main {
+        accent: "#7B6CF6".into(),
+        background: "#131317".into(),
+        ..Default::default()
+    };
+    let mut scheme: Vec<(String, String)> = lum_theme::tones::caelestia_scheme(&main, None)
+        .into_iter()
+        .map(|(k, v)| (k, v.to_uppercase()))
+        .collect();
+    scheme.sort();
+    lum_desktop::DesktopNow {
+        shell_found: true,
+        scheme,
+        border_active: vec!["#7B6CF6".into(), "#3DBE96".into()],
+        border_inactive: vec!["#2A2A30".into()],
+        kitty_installed: true,
+        cursors: vec!["Adwaita".into(), "Bibata-Modern-Ice".into()],
+        cava_config: true,
+        ..Default::default()
+    }
 }
 
 /// Builds the window in all three looks with the page, every page of the editor, every quick tool and the
@@ -193,15 +220,17 @@ pub fn build_headless(dir: &Path) -> Result<(), String> {
             }
             run(&mut demo, &format!("the {key} page"))?;
         }
-        if let Some(editor) = demo.ui.editor() {
-            editor.show_page("colours");
-        }
-        for index in 0..crate::themes::editor::tools::TOOLS.len() {
+        for (scope, page) in [("lum", "colours"), ("cael", "caelestia_colours"), ("term", "terminal")] {
             if let Some(editor) = demo.ui.editor() {
-                editor.show_tool(index, Some(picture.clone()));
+                editor.show_page(page);
             }
-            run(&mut demo, &format!("quick tool {index}"))?;
-            run(&mut demo, &format!("quick tool {index} with its picture"))?;
+            for index in 0..crate::themes::editor::tools::TOOLS.len() {
+                if let Some(editor) = demo.ui.editor() {
+                    editor.show_tool_in(scope, index, Some(picture.clone()));
+                }
+                run(&mut demo, &format!("quick tool {index} ({scope})"))?;
+                run(&mut demo, &format!("quick tool {index} ({scope}) with its picture"))?;
+            }
         }
         let near = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(1360.0, 900.0));
         let stops = vec![(0.0, Rgb::from_u32(0xF0_6A_B8)), (1.0, Rgb::from_u32(0x3D_BE_96))];

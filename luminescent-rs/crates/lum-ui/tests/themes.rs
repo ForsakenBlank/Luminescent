@@ -181,8 +181,22 @@ mod editor {
         let dir = tempfile::tempdir().unwrap();
         let mut harness = editing(Look::Dark, &dir);
         harness.run();
-        harness.get_by_label_contains("Notes").click();
+        // the desktop pages push the modules below the fold of the list
+        harness.state_mut().ui.editor().unwrap().show_page("notes");
         photograph(&mut harness, "editor_module_dark");
+    }
+
+    #[test]
+    fn desktop_pages() {
+        let mut results = SnapshotResults::new();
+        for page in ["caelestia_colours", "caelestia_look", "glass", "borders", "terminal", "extras"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut harness = editing(Look::Dark, &dir);
+            harness.run();
+            harness.state_mut().ui.editor().unwrap().show_page(page);
+            photograph(&mut harness, &format!("editor_{page}_dark"));
+            results.extend_harness(&mut harness);
+        }
     }
 
     #[test]
@@ -346,5 +360,63 @@ mod behaviour {
         press_enter(&mut harness);
         assert!(harness.query_by_label("Use these colours").is_none(), "the tool closed");
         assert!(harness.query_by_label("Save").is_some(), "the editor did not save in the same breath");
+    }
+
+    fn saved_part(harness: &Harness<'_, Demo>, path: &[&str]) -> serde_json::Map<String, serde_json::Value> {
+        let mut at = harness.state().store.get("dark").unwrap().0.clone();
+        for key in path {
+            at = at.get(*key).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        }
+        at
+    }
+
+    fn open_page(harness: &mut Harness<'_, Demo>, title: &str) {
+        harness.run();
+        harness.get_all_by_label_contains(title).next().unwrap().click();
+        harness.run();
+    }
+
+    #[test]
+    fn a_quick_tool_on_caelestia_colours_saves_them_with_the_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = editing(&dir);
+        open_page(&mut harness, "Caelestia colours");
+        harness.get_by_label_contains("Light ⇄ dark").click();
+        harness.run();
+        harness.get_by_label("Use these colours").click();
+        harness.run();
+        harness.get_by_label("Save").click();
+        harness.run();
+        let colours = saved_part(&harness, &["caelestia", "colours"]);
+        assert!(colours.len() > 10, "the flipped colours are the theme's now ({} of them)", colours.len());
+        assert!(colours.get("surface").and_then(|v| v.as_str()).is_some_and(|v| v.starts_with('#')));
+    }
+
+    #[test]
+    fn a_quick_tool_on_the_terminal_colours_saves_them_with_the_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = editing(&dir);
+        open_page(&mut harness, "Terminal");
+        harness.get_by_label_contains("Light ⇄ dark").click();
+        harness.run();
+        harness.get_by_label("Use these colours").click();
+        harness.run();
+        harness.get_by_label("Save").click();
+        harness.run();
+        let colours = saved_part(&harness, &["terminal", "colours"]);
+        assert!(colours.contains_key("background"), "the terminal's colours were saved: {colours:?}");
+    }
+
+    #[test]
+    fn every_desktop_page_draws() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = editing(&dir);
+        for title in ["Caelestia look", "Glass", "Window borders", "Cursor and more"] {
+            open_page(&mut harness, title);
+            assert!(
+                harness.query_all_by_label_contains(title).count() >= 2,
+                "{title}: the page shows its title"
+            );
+        }
     }
 }

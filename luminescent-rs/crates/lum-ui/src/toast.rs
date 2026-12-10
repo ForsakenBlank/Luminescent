@@ -161,7 +161,8 @@ pub fn paint_card(
 ) {
     let rad = tokens.r();
     let shape = rect.shrink(0.5);
-    paint::fill(painter, shape, rad, tokens, Role::BgBase, opacity);
+    let background = crate::glass::alpha(painter.ctx(), "notifications", opacity);
+    paint::fill(painter, shape, rad, tokens, Role::BgBase, background);
     let clip = painter.with_clip_rect(shape.intersect(painter.clip_rect()));
     match style {
         "glow" => {
@@ -346,7 +347,9 @@ impl Toasts {
                     .with_inner_size(size);
                 let id = ViewportId::from_hash_of(("lum-toast", card.serial));
                 let layered = crate::window::layer_with(ctx, id, || {
-                    crate::window::layer_screen(at).map(|s| layer_spec(&s, Rect::from_min_size(at, size)))
+                    let glass = crate::glass::on(ctx, "notifications");
+                    crate::window::layer_screen(at)
+                        .map(|s| layer_spec(&s, Rect::from_min_size(at, size)).blur(glass))
                 });
                 ctx.show_viewport_immediate(id, builder, |ui, _| {
                     let rect = ui.max_rect();

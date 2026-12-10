@@ -95,6 +95,45 @@ pub fn run(program: &Path, args: &[String], limit: Duration) -> Result<(), Strin
     }
 }
 
+/// Runs a program to its end for at most `limit` and gives back what it printed.
+pub fn output(program: &Path, args: &[String], limit: Duration) -> Result<String, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", program.display()))?;
+    let end = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let out = child.wait_with_output().map_err(|e| e.to_string())?;
+                return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+            Ok(None) if Instant::now() >= end => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{} took too long", program.display()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+/// Sends `signal` to every program of this user called `name` (Linux). Gives back how many were told.
+#[cfg(unix)]
+pub fn signal_named(name: &str, signal: i32) -> usize {
+    my_processes()
+        .iter()
+        .filter(|p| p.args.first().is_some_and(|a| Path::new(a).file_name().is_some_and(|n| n == name)))
+        // SAFETY: a plain signal to a process id; at worst the process is already gone.
+        .filter(|p| unsafe { libc::kill(p.pid as libc::pid_t, signal) == 0 })
+        .count()
+}
+
 fn tail(text: &str, n: usize) -> String {
     let count = text.chars().count();
     text.chars().skip(count.saturating_sub(n)).collect()

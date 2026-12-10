@@ -47,7 +47,7 @@ const SECTION_CARDS: [(&str, &[Role]); 3] = [
 
 const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "bmp", "gif", "webp"];
 
-fn card<R>(ui: &mut Ui, title: &str, text: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn card<R>(ui: &mut Ui, title: &str, text: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let tokens = Tokens::of(ui.ctx());
     let margin = Margin { left: 16, right: 16, top: 12, bottom: 14 };
     Surface::card(&tokens)
@@ -65,7 +65,7 @@ fn card<R>(ui: &mut Ui, title: &str, text: &str, add: impl FnOnce(&mut Ui) -> R)
         .inner
 }
 
-fn head(ui: &mut Ui, title: &str, text: &str) {
+pub(super) fn head(ui: &mut Ui, title: &str, text: &str) {
     ui.add(label(title).px(18.0).semibold());
     if !text.is_empty() {
         ui.add(hint(text).px(12.0).wrap());
@@ -92,10 +92,7 @@ impl ThemeEditor {
                         Page::General => self.general(ui, store, env, out),
                         Page::Colours => self.colours(ui, store, picker, out),
                         Page::Applied => self.applied(ui, env, out),
-                        Page::Desktop(key) => {
-                            head(ui, &self.section_title(key), "");
-                            ui.add(hint("This page comes in a later build.").px(12.0));
-                        }
+                        Page::Desktop(key) => self.desktop_page(ui, key, store, picker, env, out),
                         Page::Section(key) => self.section_page(ui, picker, &key),
                     }
                 });
@@ -253,10 +250,17 @@ impl ThemeEditor {
     }
 
     fn tool_bar(&mut self, ui: &mut Ui, out: &mut EditorOut) {
+        if let Some(tool) = self.tool_grid(ui, "lum") {
+            self.open_tool(tool, out);
+        }
+    }
+
+    /// Every quick tool as a button, as many to a row as fit; gives back the one clicked.
+    pub(super) fn tool_grid(&mut self, ui: &mut Ui, salt: &str) -> Option<Tool> {
         let columns = (((ui.available_width() + 6.0) / 146.0).floor() as usize).clamp(1, 4);
         let width = ((ui.available_width() - 6.0 * (columns - 1) as f32) / columns as f32).floor();
         let mut chosen: Option<Tool> = None;
-        egui::Grid::new("theme-editor-tools").spacing([6.0, 6.0]).show(ui, |ui| {
+        egui::Grid::new(("theme-editor-tools", salt)).spacing([6.0, 6.0]).show(ui, |ui| {
             for (i, (tool, text, description)) in TOOLS.iter().enumerate() {
                 let button = if *tool == Tool::Main { Button::primary(*text) } else { Button::ghost(*text) };
                 if tip(ui.add(button.min_width(width)), *description).clicked() {
@@ -267,20 +271,22 @@ impl ThemeEditor {
                 }
             }
         });
-        if let Some(tool) = chosen {
-            self.open_tool(tool, out);
-        }
+        chosen
     }
 
-    /// The last changes, old → new, each with a button to put the old colours back.
     fn recent_card(&mut self, ui: &mut Ui) {
+        self.recent_card_in(ui, "lum");
+    }
+
+    /// The last changes of one scope (`lum`, `cael`), old → new, each with a button to put the old colours back.
+    pub(super) fn recent_card_in(&mut self, ui: &mut Ui, scope: &str) {
         let tokens = Tokens::of(ui.ctx());
         let mut back: Option<usize> = None;
         let mut undo = false;
         let mut redo = false;
         let (can_undo, can_redo) = (self.history.can_undo(), self.history.can_redo());
         let entries: Vec<(usize, lum_theme::history::Recent)> =
-            self.recents.iter().cloned().enumerate().filter(|(_, r)| r.scope == "lum").take(8).collect();
+            self.recents.iter().cloned().enumerate().filter(|(_, r)| r.scope == scope).take(8).collect();
         card(ui, "RECENTLY CHANGED", "", |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {

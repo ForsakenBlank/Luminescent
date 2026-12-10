@@ -2323,32 +2323,60 @@ every feature is checked off; the numbers beat the baseline; the Python app reti
 **Done when.** A 1.9.21 install on Windows and on Linux updates itself to 2.0 and everything is still there; the
 inventory is complete; every budget in PERFORMANCE.md is met or explained.
 
+**Learned in Phase 14** (for whoever runs Phase 15):
+
+* Everything that writes outside the data folder lives in `lum-desktop` behind `Places` and `Tools` (D93). The first-run migration
+  and the updater should follow the same shape: a crate or module that takes its folders as arguments, so tests and `--smoke` run
+  in a temp folder and can prove they never touch the real data folder or `~/.config`.
+* Backups before the first write already exist in three places (`data/backups` zips from `lum-core::backup`, `data/desktop-backups`,
+  `data/caelestia-backups`). The "before 2.0" zip should use `lum_core::backup` and leave the other two alone.
+* `cargo deny check` can fail between sessions on a crate that was yanked upstream (serde 1.0.229 in this phase): `cargo update -p
+  <that crate>` and nothing wider, then build and test again.
+* The settings schema for Rust-only settings is `crates/lum-core/src/settings/rust_only.json` (`section`, `before`, `field`);
+  a new setting there changes the Settings snapshots, so update them on purpose with `UPDATE_SNAPSHOTS=1` and look at the pictures.
+* Fonts lack some symbols (`⏻`, `⌕`, half-width katakana and the ones listed in the Phase 14 prompt): `lum_ui::fonts` has a test
+  that every symbol in the theme editor's files has a glyph; add any new UI file with symbols to it.
+* `FEATURE_INVENTORY.md` rows marked *(new in Rust)* are features the Python app never had: the parity audit ticks them against the
+  Rust app alone. The real-desktop checks still open are listed in PROGRESS.md; the audit should name each one as waiting, not
+  fail it.
+
 **Prompt.**
 
 ```text
 We are rewriting Luminescent (a Python + PyQt6 tray app in this repo) as a native Rust app, and this is the last
-phase. Read rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 15 section),
-rust-rewrite-plan/PROGRESS.md, rust-rewrite-plan/DATA_AND_MIGRATION.md, rust-rewrite-plan/PERFORMANCE.md,
-rust-rewrite-plan/BASELINE.md, rust-rewrite-plan/FEATURE_INVENTORY.md and luminescent-rs/CLAUDE.md first. If
-PROGRESS.md shows Phase 15 already started, continue from its handoff note.
+phase. Read rust-rewrite-plan/README.md, rust-rewrite-plan/PHASES.md (Phase 15 section, including "Learned in
+Phase 14"), rust-rewrite-plan/PROGRESS.md, rust-rewrite-plan/DATA_AND_MIGRATION.md, rust-rewrite-plan/PERFORMANCE.md,
+rust-rewrite-plan/BASELINE.md, rust-rewrite-plan/FEATURE_INVENTORY.md, rust-rewrite-plan/ARCHITECTURE.md (the decision
+log, D93 and D94 are the newest) and luminescent-rs/CLAUDE.md first. If PROGRESS.md shows Phase 15 already started,
+continue from its handoff note. Work in /home/user/Luminescent/luminescent-rs on branch claude/kind-keller-skgq38.
 
 This session is Phase 15: migration, packaging, the updater, the parity audit and the 2.0 release. The spec is
 core/updates.py, build.py, .github/workflows/release.yml, core/__init__.py (_first_frozen_run) and
 core/backup.py.
 
-Build everything in the Phase 15 Deliverables list. The release archives must keep their names and executable
-paths so the 1.9.x updater can install 2.0 by itself. The first run of 2.0 must back up everything before it
-writes anything. Then go through FEATURE_INVENTORY.md line by line: tick what works, fix what does not, and write
-up any gap with a reason. Measure every number in PERFORMANCE.md and write a short comparison with BASELINE.md.
+Build everything in the Phase 15 Deliverables list, one checkpoint at a time, committing after each. The release
+archives must keep their names and executable paths so the 1.9.x updater can install 2.0 by itself. The first run
+of 2.0 must back up everything before it writes anything (use lum_core::backup). Give the migration and the updater
+the folders they work in, as lum-desktop does with Places, so tests and --smoke run on temp copies and never touch
+the real data folder, ~/.config or the network. Then go through FEATURE_INVENTORY.md line by line: tick what works,
+fix what does not, and write up any gap with a reason; the real-desktop checks still waiting in PROGRESS.md stay
+listed as waiting. Measure every number in PERFORMANCE.md and write a short comparison with BASELINE.md.
 
-Ask me before deleting or moving the Python app, before changing the release workflow on main, and before
-publishing a release.
+Ask me before deleting or moving the Python app, before the changed release workflow reaches main, and before
+publishing a release or a tag.
 
 Rules: follow luminescent-rs/CLAUDE.md. Never use em dashes anywhere. Code and docs should read like a careful
-human wrote them. Commit after each checkpoint.
+human wrote them. Test only on temp copies (give every writer the folder it works in); --smoke must never write the
+real data folder or ~/.config, start a program outside the app or reach the network. Commit when each checkpoint is
+done.
 
-Finish: fmt, clippy -D warnings, tests, --smoke, and a dry run of the release workflow. Update
-rust-rewrite-plan/PROGRESS.md to 100 % with a final note.
+Finish with cargo fmt, clippy -D warnings (Linux and --target x86_64-pc-windows-gnu), the tests under xvfb-run -a,
+--smoke, --idle-check 20, cargo deny check (if a crate was yanked, cargo update -p that crate and nothing wider, or
+tell me) and a dry run of the release workflow. Update rust-rewrite-plan/PROGRESS.md and FEATURE_INVENTORY.md; at
+100 % write the final note. If the phase ends before 100 %, write the handoff note and give me the prompt to carry
+on with the model and effort to set.
+
+Last: you may merge. Once the work is committed, every check passes and the branch is a fast-forward of main, run git push origin HEAD:main yourself and tell me. If it is not a fast-forward, stop and ask. Also push git push -u origin claude/kind-keller-skgq38. Put this same last paragraph at the end of the prompt you give for the next phase.
 ```
 
 ---

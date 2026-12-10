@@ -366,6 +366,26 @@ fn themes(app: &mut App) -> Result<(), String> {
     if !answer.starts_with("error:") {
         return Err(format!("an unknown theme answered {answer:?}"));
     }
+    panel_glass(app)
+}
+
+/// Luminescent's own glass follows the setting, and performance mode turns it off.
+fn panel_glass(app: &mut App) -> Result<(), String> {
+    let before =
+        (app.settings.get("ui.panel_glass").cloned(), app.settings.get("ui.performance_mode").cloned());
+    app.settings.set("ui.panel_glass", true.into());
+    let on = app.glass();
+    app.settings.set("ui.performance_mode", true.into());
+    let performance = app.glass();
+    for (key, value) in [("ui.panel_glass", before.0), ("ui.performance_mode", before.1)] {
+        app.settings.set(key, value.unwrap_or(false.into()));
+    }
+    if !on.on("panels") || on.alpha("panels", 1.0) >= 1.0 {
+        return Err(format!("panel glass on made no glass panels: {on:?}"));
+    }
+    if !performance.kinds.is_empty() {
+        return Err(format!("performance mode left glass on: {performance:?}"));
+    }
     Ok(())
 }
 

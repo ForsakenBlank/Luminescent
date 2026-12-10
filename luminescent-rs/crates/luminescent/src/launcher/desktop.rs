@@ -5,12 +5,43 @@ use lum_automation::{Answer, Reply};
 use lum_core::Paths;
 use lum_core::module::Notifier;
 
+use lum_core::settings::Settings;
 use lum_desktop::caelestia::glass;
-use lum_desktop::{CaelestiaConfig, Config, Output, Places, TerminalConfig, Tools};
+use lum_desktop::{CaelestiaConfig, Config, ExtrasConfig, Output, Places, TerminalConfig, Tools};
 use lum_ui::module::{CaelestiaAsk, ThemeNotes};
+use lum_ui::themes::{DesktopSettings, EditorAsk};
 use serde_json::{Map, Value, json};
 
 use super::{App, AppMsg, Mailbox};
+
+/// The settings the theme editor's desktop pages show next to the theme's own values.
+pub(super) fn editor_settings(settings: &Settings) -> DesktopSettings {
+    let number = |key: &str, default: f64| settings.get_f64(key).unwrap_or(default);
+    let defaults = DesktopSettings::default();
+    DesktopSettings {
+        caelestia_running: !cfg!(windows) && settings.get_bool("caelestia.enabled", true),
+        extras: settings.get_bool("caelestia.extras", false),
+        glow: settings.get_bool("caelestia.glow", true),
+        panel_glass: settings.get_bool("ui.panel_glass", false),
+        glass_parts: settings
+            .get("ui.glass_parts")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or(defaults.glass_parts),
+        glass_amount: number("ui.glass_amount", defaults.glass_amount),
+        all_active: number("caelestia.all_active", 0.0),
+        all_inactive: number("caelestia.all_inactive", 0.0),
+        blur_size: number("caelestia.blur_size", 0.0) as i64,
+        blur_passes: number("caelestia.blur_passes", 0.0) as i64,
+        own_terminal: settings.get_bool("ui.own_terminal", false),
+        performance_mode: settings.get_bool("ui.performance_mode", false),
+        gif_speed: number("appearance.gif_speed", 1.0),
+        gif_speed_desktop: settings.get_bool("appearance.gif_speed_desktop", false),
+        theme_cursor: settings.get_bool("ui.theme_cursor", true),
+        theme_cava: settings.get_bool("ui.theme_cava", true),
+        theme_cmatrix: settings.get_bool("ui.theme_cmatrix", true),
+    }
+}
 
 /// The folders the desktop writers work in. A real run uses the user's own; a test copy (`LUMINESCENT_HOME`)
 /// gets a stand-in home inside the data folder unless `XDG_CONFIG_HOME` says where to work, and `--smoke` always
@@ -55,14 +86,26 @@ impl App {
                 own: self.settings.get_bool("ui.own_terminal", false),
                 pushed: self.settings.get_bool("ui.terminal_pushed", false),
                 fastfetch_before: self.settings.get("ui.fastfetch_before").cloned().unwrap_or_default(),
-                icon_png: None,
+                // the star in the theme's colour for the Windows Terminal profile, as the Python app keeps it
+                icon_png: Some(self.paths.data.join("luminescent.png")),
             },
             caelestia: self.caelestia_config(),
+            extras: ExtrasConfig {
+                cursor: self.settings.get_bool("ui.theme_cursor", true),
+                cursor_before: self.setting_map("ui.cursor_before"),
+                cava: self.settings.get_bool("ui.theme_cava", true),
+                cava_before: self.setting_map("ui.cava_before"),
+                cmatrix: self.settings.get_bool("ui.theme_cmatrix", true),
+            },
         }
     }
 
+    fn setting_map(&self, key: &str) -> Map<String, Value> {
+        self.settings.get(key).and_then(Value::as_object).cloned().unwrap_or_default()
+    }
+
     fn caelestia_config(&self) -> CaelestiaConfig {
-        let map = |key: &str| self.settings.get(key).and_then(Value::as_object).cloned().unwrap_or_default();
+        let map = |key: &str| self.setting_map(key);
         let number = |key: &str| self.settings.get_f64(key).unwrap_or(0.0);
         CaelestiaConfig {
             running: !cfg!(windows) && self.settings.get_bool("caelestia.enabled", true),
@@ -85,6 +128,7 @@ impl App {
                 theme: Map::new(),
             },
             extras: self.settings.get_bool("caelestia.extras", false),
+            glow: self.settings.get_bool("caelestia.glow", true),
         }
     }
 
@@ -92,6 +136,10 @@ impl App {
         lum_desktop::wallpaper::Options {
             custom_command: self.settings.get_str("ui.wallpaper_command").unwrap_or_default().to_owned(),
             engine_exe: self.settings.get_str("ui.wallpaper_engine_exe").unwrap_or_default().to_owned(),
+            gif_speed: self
+                .settings
+                .get_bool("appearance.gif_speed_desktop", false)
+                .then(|| self.settings.get_f64("appearance.gif_speed").unwrap_or(1.0)),
         }
     }
 
@@ -126,6 +174,55 @@ impl App {
                 if let Err(e) = self.settings.save_quiet() {
                     tracing::warn!("could not save {key}: {e}");
                 }
+            }
+            Output::Now(now) => {
+                self.desktop_now = Some(*now);
+                self.desktop_now_asked = false;
+                self.waker.wake();
+            }
+        }
+    }
+
+    /// While the theme editor is open its desktop pages need what the desktop has now; it is read once on
+    /// the desktop thread and forgotten when the editor closes, so the next one starts fresh.
+    pub(super) fn read_desktop_for_editor(&mut self) {
+        if self.themes_ui.editor().is_none() {
+            self.desktop_now = None;
+            self.desktop_now_asked = false;
+            return;
+        }
+        if self.desktop_now.is_none()
+            && !self.desktop_now_asked
+            && let Some(d) = &self.theme_desktop
+        {
+            d.read_now();
+            self.desktop_now_asked = true;
+        }
+    }
+
+    /// What the theme editor asks of the app.
+    pub(super) fn editor_ask(&mut self, ask: EditorAsk) {
+        match ask {
+            EditorAsk::Extras(on) => self.caelestia_ask(CaelestiaAsk::Extras(on)),
+            EditorAsk::LockScreen => self.caelestia_ask(CaelestiaAsk::LockScreen),
+            EditorAsk::Setting(key, value) => {
+                self.settings.set(&key, value);
+                if let Err(e) = self.settings.save_quiet() {
+                    tracing::warn!("could not save {key}: {e}");
+                }
+                let section = key.split('.').next().unwrap_or_default().to_owned();
+                self.settings_saved(&[section]);
+            }
+            EditorAsk::Notify(title, text) => self.notifier.notify(&title, &text, 4000),
+            EditorAsk::LinkOwnTerminal => {
+                let config = self.desktop_config();
+                if let Some(d) = &self.theme_desktop {
+                    d.link_own_terminal(config);
+                }
+            }
+            EditorAsk::ReadNow => {
+                self.desktop_now = None;
+                self.desktop_now_asked = false;
             }
         }
     }

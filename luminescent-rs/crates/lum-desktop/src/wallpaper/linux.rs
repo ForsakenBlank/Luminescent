@@ -9,6 +9,9 @@ use regex::Regex;
 use super::{Options, Wallpapers};
 use crate::procs::{self, Proc};
 
+/// What mpvpaper is started with; a speed goes after it, and only programs started with it are ours to stop.
+const MPV_OPTIONS: &str = "no-audio --loop";
+
 /// The programs this run started.
 #[derive(Debug, Default)]
 pub struct Running {
@@ -26,11 +29,20 @@ impl Wallpapers {
         // a picture replaces a running video or Wallpaper Engine project, and so does anything else
         self.stop_animated(true);
         if super::is_image(path) {
-            let name = self.set_picture(path)?;
+            let retimed = match opts.gif_speed {
+                Some(speed) if crate::gif_speed::is_gif(path) => {
+                    crate::gif_speed::file_for(&self.places(), path, speed).unwrap_or_else(|e| {
+                        tracing::warn!("GIF speed: {e}");
+                        path.to_path_buf()
+                    })
+                }
+                _ => path.to_path_buf(),
+            };
+            let name = self.set_picture(&retimed)?;
             tracing::info!("wallpaper set to {} ({name})", path.display());
             Ok(name.to_owned())
         } else if lum_core::wallpaper::is_video(path) {
-            self.set_video(path)?;
+            self.set_video(path, opts.gif_speed)?;
             Ok("mpvpaper".to_owned())
         } else {
             let exe = self
@@ -115,7 +127,7 @@ impl Wallpapers {
         Err("No wallpaper program answered (Noctalia, swww, hyprpaper or swaybg).".to_owned())
     }
 
-    fn set_video(&self, path: &Path) -> Result<(), String> {
+    fn set_video(&self, path: &Path, speed: Option<f64>) -> Result<(), String> {
         let exe = self
             .tools
             .which("mpvpaper")
@@ -127,8 +139,13 @@ impl Wallpapers {
             procs::stop_child(child);
         }
         for name in names {
-            let args =
-                ["-o".to_owned(), "no-audio --loop".to_owned(), name, path.to_string_lossy().into_owned()];
+            let mut mpv = MPV_OPTIONS.to_owned();
+            if let Some(speed) =
+                speed.map(crate::gif_speed::clean).filter(|s| *s > 0.0 && (s - 1.0).abs() > 1e-6)
+            {
+                mpv.push_str(&format!(" --speed={speed}"));
+            }
+            let args = ["-o".to_owned(), mpv, name, path.to_string_lossy().into_owned()];
             running.video.push(procs::spawn_quiet(&exe, &args).map_err(|e| e.to_string())?);
         }
         tracing::info!("video wallpaper set to {}", path.display());
@@ -230,7 +247,7 @@ pub(crate) fn is_own_swaybg(p: &Proc) -> bool {
 pub(crate) fn is_animated(p: &Proc) -> bool {
     let Some(first) = p.args.first() else { return false };
     match base_name(first) {
-        "mpvpaper" => p.args.get(1..3).is_some_and(|a| a == ["-o", "no-audio --loop"]),
+        "mpvpaper" => p.args.get(1..3).is_some_and(|a| a[0] == "-o" && a[1].starts_with(MPV_OPTIONS)),
         "linux-wallpaperengine" => {
             p.args.iter().any(|a| a == "--bg") && p.args.iter().any(|a| a == "--screen-root")
         }
@@ -282,6 +299,7 @@ mod tests {
         assert!(!is_own_swaybg(&proc(&["swaybg", "-c", "#000000"])));
         assert!(is_animated(&proc(&["/usr/bin/mpvpaper", "-o", "no-audio --loop", "DP-1", "/a.mp4"])));
         assert!(!is_animated(&proc(&["mpvpaper", "-o", "loop", "DP-1", "/a.mp4"])));
+        assert!(is_animated(&proc(&["mpvpaper", "-o", "no-audio --loop --speed=2", "DP-1", "/a.mp4"])));
         assert!(is_animated(&proc(&["linux-wallpaperengine", "--screen-root", "DP-1", "--bg", "/p"])));
         assert!(!is_animated(&proc(&["linux-wallpaperengine", "/p"])));
     }

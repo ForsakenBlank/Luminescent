@@ -36,6 +36,8 @@ pub struct Options {
     pub custom_command: String,
     /// Settings → Overlay & Interface → the linux-wallpaperengine program (Windows: Wallpaper Engine's).
     pub engine_exe: String,
+    /// GIF speed outside Luminescent (Settings → Appearance), `None` to play wallpapers as made.
+    pub gif_speed: Option<f64>,
 }
 
 /// The wallpaper programs this run started, so a picture can stop a moving wallpaper.

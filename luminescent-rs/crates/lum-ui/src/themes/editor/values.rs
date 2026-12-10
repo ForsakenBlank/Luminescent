@@ -205,6 +205,7 @@ impl ThemeEditor {
         t.0.insert("modules".into(), Value::Object(sections));
         let gradients = t.gradients();
         t.set_gradients(&gradients);
+        super::desktop::tidy(&mut t.0);
         t
     }
 }

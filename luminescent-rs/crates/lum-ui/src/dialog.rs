@@ -149,7 +149,14 @@ pub fn rounded<R>(
             ui.painter().set(
                 background,
                 Shape::Vec(vec![
-                    paint::fill_shape(ui.ctx(), frame, radius, &tokens, Role::BgBase, 1.0),
+                    paint::fill_shape(
+                        ui.ctx(),
+                        frame,
+                        radius,
+                        &tokens,
+                        Role::BgBase,
+                        crate::glass::alpha(ui.ctx(), "dialogs", 1.0),
+                    ),
                     Shape::rect_stroke(frame, radius, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside),
                 ]),
             );

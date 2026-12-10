@@ -114,7 +114,8 @@ fn the_mirror_links_everything_and_patches_two_files() {
     let look = Look::new(r.places.clone(), Tools::in_dirs(Vec::new())).with_system_files(&system);
     assert_eq!(look.mirror_state(), MirrorState::Off);
     let msg = look.build_mirror().expect("built");
-    assert!(msg.contains("modules/lock/LockSurface.qml"), "{msg}");
+    assert!(msg.contains("the lock screen picture"), "{msg}");
+    assert!(msg.contains("the glow"), "{msg}");
     assert_eq!(look.mirror_state(), MirrorState::On);
     let mirror = look.mirror();
     assert!(fs::symlink_metadata(mirror.join("shell.qml")).expect("link").file_type().is_symlink());
@@ -131,6 +132,23 @@ fn the_mirror_links_everything_and_patches_two_files() {
     look.remove_mirror().expect("removed");
     assert_eq!(look.mirror_state(), MirrorState::Off);
     assert!(system.join("shell.qml").exists(), "Caelestia's own files are never touched");
+
+    // newer Caelestia draws its drawers' shadow in ContentWindow.qml: the glow goes there
+    write(
+        &system.join("modules/drawers/ContentWindow.qml"),
+        "import Quickshell\nStyledWindow {\n    Item {\n        layer.effect: MultiEffect {\n            blurMax: 15\n            shadowColor: Qt.alpha(Colours.palette.m3shadow, 0.7)\n        }\n    }\n}\n",
+    );
+    write(&system.join("modules/drawers/Drawers.qml"), "import Quickshell\nVariants {}\n");
+    let msg = look.build_mirror().expect("built");
+    assert!(!msg.contains("glow"), "{msg}");
+    let glow = fs::read_to_string(mirror.join("modules/drawers/ContentWindow.qml")).expect("patched");
+    assert!(glow.contains("lum.glow_colour"));
+    assert!(
+        fs::symlink_metadata(mirror.join("modules/drawers/Drawers.qml"))
+            .expect("link")
+            .file_type()
+            .is_symlink()
+    );
 }
 
 #[test]

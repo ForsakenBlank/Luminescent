@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use egui::{Align, Context, Id, Key, Layout, Modifiers, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use lum_theme::history::{History, Recent, note_change};
 use lum_theme::{Role, Theme, ThemeStore};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::dialog::{AskDialog, Outcome};
 use crate::panel::{FloatingPanel, Geometry};
@@ -17,11 +17,13 @@ use crate::text::caps;
 use crate::theme::{Palette, Tokens, Tone};
 use crate::themes::page::{FileAsk, FileJob};
 use crate::themes::previews::Reg;
-use crate::themes::{Env, MODULES};
+use crate::themes::{EditorAsk, Env, MODULES};
 use crate::widgets::{Button, IconButton, tip};
+use desktop::put as desktop_put;
 use tools::{BulkDialog, Tool};
 use values::{Fields, picked_from_value, value_of};
 
+mod desktop;
 mod pages;
 mod preview;
 pub mod tools;
@@ -39,19 +41,20 @@ enum Page {
     General,
     Colours,
     Applied,
-    /// A page of the desktop integration (`caelestia_colours`, `caelestia_look`, `glass`, `borders`,
-    /// `terminal`), which comes in a later build.
+    /// A page of the desktop around Luminescent (`caelestia_colours`, `caelestia_look`, `glass`, `borders`,
+    /// `terminal`, `extras`).
     Desktop(&'static str),
     /// The look of one module, or of `toasts` or `alerts`.
     Section(String),
 }
 
-pub(super) const DESKTOP: [(&str, &str, &str); 5] = [
+pub(super) const DESKTOP: [(&str, &str, &str); 6] = [
     ("caelestia_colours", "◐", "Caelestia colours"),
     ("caelestia_look", "◐", "Caelestia look"),
     ("glass", "▢", "Glass"),
     ("borders", "▭", "Window borders"),
     ("terminal", "▣", "Terminal"),
+    ("extras", "✧", "Cursor and more"),
 ];
 
 /// Parts of a theme that can have their own look besides the modules: key, title, icon, what it covers.
@@ -66,9 +69,12 @@ enum Ask {
     Reset(String),
     Discard,
     Message,
+    /// The Caelestia extras on (`true`) or off.
+    Extras(bool),
+    Lock,
 }
 
-/// A colour being picked in the shared dialog, and what it was before, for Cancel.
+/// A colour being picked in the shared dialog, and what it was before, for Cancel (`None`: it was not set).
 #[derive(Debug)]
 struct Picking {
     target: String,
@@ -81,6 +87,7 @@ pub struct EditorOut {
     pub files: Vec<FileAsk>,
     /// Hotkeys must not fire while a key is being recorded (`Some(true)`), and may again afterwards.
     pub suspend_keys: Option<bool>,
+    pub asks: Vec<EditorAsk>,
 }
 
 #[derive(Debug)]
@@ -117,6 +124,19 @@ pub struct ThemeEditor {
     right: f32,
     /// "Keep my colour in the shades", read from the store every frame.
     keep_shades: bool,
+    /// What the desktop pages ask of the app, handed over at the end of the frame.
+    asks: Vec<EditorAsk>,
+    /// The colours of the scheme Caelestia uses now.
+    cael_now: Vec<(String, String)>,
+    cael_search: String,
+    cael_only_set: bool,
+    /// The Caelestia colour the pointer is on (lit up in the preview), one the preview was clicked on, and one
+    /// that flashes after the jump.
+    cael_hover: Option<String>,
+    cael_jump: Option<String>,
+    cael_flash: Option<(String, f64)>,
+    /// How solid Caelestia's panels are with this theme, for the quick tools' picture.
+    cael_solid_now: f32,
     /// Closed by Save or by giving up.
     pub finished: bool,
 }
@@ -137,6 +157,7 @@ impl ThemeEditor {
             "Theme settings",
             Geometry::from_rect(Rect::from_center_size(near.center(), size)),
         )
+        .glass("dialogs")
         .min_size(vec2(820.0, 540.0));
         panel.opacity = 1.0;
         let mut editor = ThemeEditor {
@@ -166,6 +187,14 @@ impl ThemeEditor {
             left: 210.0,
             right: 380.0,
             keep_shades: false,
+            asks: Vec::new(),
+            cael_now: Vec::new(),
+            cael_search: String::new(),
+            cael_only_set: false,
+            cael_hover: None,
+            cael_jump: None,
+            cael_flash: None,
+            cael_solid_now: 1.0,
             finished: false,
         };
         let first = editor.snapshot();
@@ -207,9 +236,14 @@ impl ThemeEditor {
 
     /// Opens quick tool number `index` of the Colours page (for `--smoke`); the picture tool reads `picture`.
     pub fn show_tool(&mut self, index: usize, picture: Option<PathBuf>) {
+        self.show_tool_in("lum", index, picture);
+    }
+
+    /// The same for the quick tools of the Caelestia colours (`cael`) and terminal (`term`) pages.
+    pub fn show_tool_in(&mut self, scope: &str, index: usize, picture: Option<PathBuf>) {
         if let Some((tool, _, _)) = tools::TOOLS.get(index) {
             let near = self.panel.geometry.rect();
-            self.open_tool_with(*tool, picture, near);
+            self.open_tool_in(tools::Scope::from_key(scope), *tool, picture, near);
         }
     }
 
@@ -259,8 +293,14 @@ impl ThemeEditor {
     }
 
     /// Many colours at once (a quick tool, putting one back): one step to undo and one entry in recent changes.
-    fn apply_bulk(&mut self, changes: Map<String, Value>, label: &str) {
+    /// `scope` is the theme's own colours (`lum`), Caelestia's (`cael`) or the terminal's (`term`). In the
+    /// last two a `null` gives the colour back to Caelestia or to the theme.
+    fn apply_bulk_in(&mut self, scope: &str, changes: Map<String, Value>, label: &str) {
         if changes.is_empty() {
+            return;
+        }
+        if scope != "lum" {
+            self.apply_desktop_colours(scope, changes, label);
             return;
         }
         self.commit("Change");
@@ -284,9 +324,52 @@ impl ThemeEditor {
         self.commit(label);
     }
 
+    fn apply_desktop_colours(&mut self, scope: &str, changes: Map<String, Value>, label: &str) {
+        let path: &[&str] =
+            if scope == "cael" { &["caelestia", "colours"] } else { &["terminal", "colours"] };
+        let own = self.part(path);
+        let new: Map<String, Value> = changes
+            .into_iter()
+            .map(|(k, v)| {
+                let v =
+                    v.as_str().and_then(lum_theme::Rgb::parse_strict).map_or(Value::Null, |c| json!(c.hex()));
+                (k, v)
+            })
+            .filter(|(k, v)| own.get(k).unwrap_or(&Value::Null) != v)
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        self.commit("Change");
+        let old: Map<String, Value> =
+            new.keys().map(|k| (k.clone(), own.get(k).cloned().unwrap_or(Value::Null))).collect();
+        let base: Map<String, Value> = if scope == "cael" {
+            new.keys()
+                .filter_map(|k| {
+                    self.cael_now.iter().find(|(n, _)| n == k).map(|(_, v)| (k.clone(), json!(v)))
+                })
+                .collect()
+        } else {
+            Map::new()
+        };
+        self.edit_part(path, |d| {
+            for (k, v) in &new {
+                desktop_put(d, k, v.clone());
+            }
+        });
+        if let Some(top) = self.recents.first_mut() {
+            top.live = false;
+        }
+        note_change(&mut self.recents, scope, old, new, label, base);
+        if let Some(top) = self.recents.first_mut() {
+            top.live = false;
+        }
+        self.commit(label);
+    }
+
     fn reset_recent(&mut self, index: usize) {
         let Some(r) = self.recents.get(index).cloned() else { return };
-        self.apply_bulk(r.old, &format!("Back: {}", r.label));
+        self.apply_bulk_in(&r.scope, r.old, &format!("Back: {}", r.label));
     }
 
     // ── the colour dialog ──────────────────────────────────────────────────
@@ -302,6 +385,19 @@ impl ThemeEditor {
     ) {
         picker.open(&target, title, start.clone(), gradient, self.panel.geometry.rect());
         self.picking = Some(Picking { target, before: Some(start) });
+    }
+
+    /// Opens the colour dialog for a colour that may be unset (`was_set` false): Cancel unsets it again.
+    fn pick_optional(
+        &mut self,
+        picker: &mut ColourDialog,
+        target: String,
+        title: &str,
+        start: Picked,
+        was_set: bool,
+    ) {
+        picker.open(&target, title, start.clone(), false, self.panel.geometry.rect());
+        self.picking = Some(Picking { target, before: was_set.then_some(start) });
     }
 
     /// What the colour dialog said; false when the colour was not asked for by the editor.
@@ -343,6 +439,23 @@ impl ThemeEditor {
                     tool.picked(key, value.first());
                 }
             }
+            (Some("cael"), Some(key), _) => self.set_cael(key, value.map(|v| v.first())),
+            (Some("term"), Some(key), _) => self.set_term_colour(key, value.map(|v| v.first())),
+            (Some("border"), Some(key), _) => {
+                let v = value.map_or(Value::Null, |v| json!(v.first().hex()));
+                let key = key.to_owned();
+                self.edit_part(&["borders"], |d| {
+                    desktop_put(d, &key, v);
+                    if d.contains_key("active2") && !d.contains_key("angle") {
+                        d.insert("angle".into(), json!(45));
+                    }
+                });
+            }
+            (Some(part @ ("cursor" | "cmatrix")), Some(key), _) => {
+                let v = value.map_or(Value::Null, |v| json!(v.first().hex()));
+                let key = key.to_owned();
+                self.edit_part(&[part], |d| desktop_put(d, &key, v));
+            }
             _ => {}
         }
     }
@@ -350,6 +463,15 @@ impl ThemeEditor {
     /// A file dialog the editor asked for came back.
     pub fn file_chosen(&mut self, field: &str, path: Option<PathBuf>, near: Rect) {
         let Some(path) = path else { return };
+        if let Some(field) = field.strip_prefix("desktop:") {
+            self.desktop_file(field, &path);
+            return;
+        }
+        if let Some(scope) = field.strip_prefix("tool:picture:") {
+            let scope = tools::Scope::from_key(scope);
+            self.open_tool_in(scope, Tool::Picture, Some(path), near);
+            return;
+        }
         let text = path.to_string_lossy().into_owned();
         match field {
             "background_image" => self.fields.background_image = text,
@@ -381,12 +503,40 @@ impl ThemeEditor {
     }
 
     fn open_tool_with(&mut self, tool: Tool, picture: Option<PathBuf>, near: Rect) {
-        let before = lum_theme::tones::Colours::from_iter(
-            Role::ALL.iter().map(|role| (role.key().to_owned(), self.t.role_value(*role).solid().hex())),
-        );
-        let mut dialog = BulkDialog::new(tool, before, self.t.palette(), picture, self.keep_shades);
+        self.open_tool_in(tools::Scope::Lum, tool, picture, near);
+    }
+
+    /// A quick tool on the theme's own colours, Caelestia's or the terminal's.
+    fn open_tool_in(&mut self, scope: tools::Scope, tool: Tool, picture: Option<PathBuf>, near: Rect) {
+        let before = match scope {
+            tools::Scope::Lum => lum_theme::tones::Colours::from_iter(
+                Role::ALL.iter().map(|role| (role.key().to_owned(), self.t.role_value(*role).solid().hex())),
+            ),
+            tools::Scope::Cael => self.cael_values(),
+            tools::Scope::Term => self.term_values(),
+        };
+        let terminal = self.t.0.get("terminal").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+        let mut dialog = BulkDialog::new_in(scope, tool, before, self.t.palette(), picture, self.keep_shades)
+            .with_look(self.cael_solid_now, terminal);
         dialog.open(near);
         self.tool = Some(dialog);
+    }
+
+    /// A quick tool of a desktop page; the picture tool asks for its picture first.
+    fn open_scoped_tool_out(&mut self, scope: tools::Scope, tool: Tool, out: &mut EditorOut) {
+        if tool == Tool::Picture {
+            let request = lum_platform::dialogs::Request::new("Choose a picture")
+                .folder(Some(lum_core::paths::user_home()))
+                .filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp", "gif"]);
+            let job = FileJob::Browse(format!("tool:picture:{}", scope.key()));
+            out.files.push(FileAsk { job, save: false, request });
+        } else {
+            self.open_tool_in(scope, tool, None, self.panel.geometry.rect());
+        }
+    }
+
+    fn open_scoped_tool(&mut self, scope: tools::Scope, tool: Tool) {
+        self.open_tool_in(scope, tool, None, self.panel.geometry.rect());
     }
 
     // ── closing ────────────────────────────────────────────────────────────
@@ -436,6 +586,11 @@ impl ThemeEditor {
     ) -> EditorOut {
         let mut out = EditorOut::default();
         self.keep_shades = store.keep_shades();
+        if let Some(now) = env.now
+            && now.scheme != self.cael_now
+        {
+            self.cael_now = now.scheme.clone();
+        }
         let mut panel = self.panel.clone();
         panel.set_title(&format!("Theme settings · {}", self.fields.name), "");
         let response = panel.show(ctx, |ui| self.body(ui, store, picker, env, &mut out));
@@ -459,6 +614,7 @@ impl ThemeEditor {
         self.tool_frame(ctx, picker);
         self.ask_frame(ctx);
         self.after_frame(ctx, picker);
+        out.asks.append(&mut self.asks);
         out
     }
 
@@ -467,8 +623,9 @@ impl ThemeEditor {
         tool.show(ctx, picker);
         let applied = tool.applied.take();
         let finished = tool.finished;
+        let scope = tool.scope().key();
         if let Some((changes, label)) = applied {
-            self.apply_bulk(changes, &label);
+            self.apply_bulk_in(scope, changes, &label);
         }
         if finished {
             self.tool = None;
@@ -487,6 +644,11 @@ impl ThemeEditor {
                     self.finished = true;
                 }
                 Ask::Message => {}
+                Ask::Extras(on) => {
+                    self.asks.push(EditorAsk::Extras(on));
+                    self.asks.push(EditorAsk::ReadNow);
+                }
+                Ask::Lock => self.asks.push(EditorAsk::LockScreen),
             },
         }
     }
@@ -507,6 +669,14 @@ impl ThemeEditor {
                 ctx.request_repaint();
             } else {
                 ctx.request_repaint_after_secs((BURST - (now - at)) as f32);
+            }
+        }
+        if let Some((_, until)) = &self.cael_flash {
+            if now >= *until {
+                self.cael_flash = None;
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after_secs((until - now) as f32);
             }
         }
         if let Some((_, until)) = self.flash {
@@ -541,6 +711,7 @@ impl ThemeEditor {
         let middle = Rect::from_min_max(pos2(side.max.x, main.min.y), pos2(preview.min.x, main.max.y));
 
         self.hover = None;
+        self.cael_hover = None;
         ui.scope_builder(UiBuilder::new().max_rect(side.shrink2(vec2(10.0, 0.0))), |ui| {
             self.sidebar(ui, env)
         });
@@ -664,7 +835,7 @@ impl ThemeEditor {
                 for (key, icon, title) in DESKTOP {
                     let shown = match key {
                         "caelestia_colours" | "caelestia_look" | "glass" => env.caelestia && !cfg!(windows),
-                        "borders" => env.hyprland,
+                        "borders" => env.hyprland && !cfg!(windows),
                         _ => true,
                     };
                     if shown {

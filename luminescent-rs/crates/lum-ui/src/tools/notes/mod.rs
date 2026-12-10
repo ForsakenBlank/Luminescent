@@ -114,7 +114,7 @@ impl NotesModule {
             inbox: Inbox::new(services),
             notes: None,
             known: HashMap::new(),
-            panel: FloatingPanel::new("notes", "Notes", geometry).drag_needs_edit_mode(false),
+            panel: FloatingPanel::new("notes", "Notes", geometry).glass("notes").drag_needs_edit_mode(false),
             panel_state: State::new("panel"),
             current: None,
             stickies: Vec::new(),
@@ -338,6 +338,7 @@ impl NotesModule {
             }
         };
         let mut panel = FloatingPanel::new(&format!("sticky-{id}"), "Sticky", geometry)
+            .glass("notes")
             .min_size(vec2(180.0, 120.0))
             .header_height(32.0)
             .drag_needs_edit_mode(false);

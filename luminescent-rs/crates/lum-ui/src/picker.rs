@@ -107,6 +107,7 @@ impl ColourDialog {
             "Pick a colour",
             Geometry { x: 200.0, y: 120.0, w: WIDTH, h: SOLID_HEIGHT },
         )
+        .glass("dialogs")
         .resizable(false)
         .min_size(vec2(WIDTH, 300.0));
         // the colour dialog sits over other windows, so it must not show them through

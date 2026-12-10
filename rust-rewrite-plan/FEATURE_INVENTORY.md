@@ -138,13 +138,19 @@ marked *(added in phase 0)*. The behaviour behind many rows is pinned by a fixtu
 | [x] | Import / export `.lumtheme`; From a colour… | 4 | `core/themes.py` |
 | [x] | Next / previous theme hotkeys (round the folder); a key per theme; Back to the theme before | 4 | `core/themes.py` |
 | [x] | A theme switches its settings profile | 4, 7 | `core/themes.py` |
-| [x] | Desktop wallpaper per theme (picture, GIF, video, Wallpaper Engine project); red line when the file is gone (the box and the red line are built; applying it is phase 14) | 4, 14 | `core/wallpaper.py` |
-| [ ] | Caelestia colours per theme, grouped and named, searchable, favourites, hover / click preview | 14 | `ui/colour_tools.py` |
-| [ ] | Caelestia look per theme (transparency, fonts, sizes, pictures, logo, lock screen, desktop clock) | 14 | `modules/caelestia_look.py` |
-| [ ] | Caelestia extras: picture instead of lyrics, picture or GIF behind the lock screen | 14 | `modules/caelestia_look.py` |
-| [ ] | Glass per theme: app transparency, which Luminescent windows are glass, blur strength | 14 | `ui/theme_extras.py` |
-| [ ] | Window borders per theme (active colour or gradient, inactive colour) | 14 | `ui/theme_extras.py` |
-| [ ] | Terminal per theme: colours, kitty opacity, fastfetch picture and position, start-up text, info lines, narrow rules | 14 | `core/terminal.py` |
+| [x] | Desktop wallpaper per theme (picture, GIF, video, Wallpaper Engine project); red line when the file is gone *(phase 14: applied by `lum-desktop`; a wallpaper set through Caelestia lets its new scheme come first)* | 4, 14 | `core/wallpaper.py` |
+| [x] | Caelestia colours per theme, grouped and named, searchable, favourites, hover / click preview *(phase 14: with the quick tools on Caelestia's colours, Match to this theme and Caelestia's own colours back)* | 14 | `ui/colour_tools.py` |
+| [x] | Caelestia look per theme (transparency, fonts, sizes, pictures, logo, lock screen, desktop clock) | 14 | `modules/caelestia_look.py` |
+| [x] | Caelestia extras: picture instead of lyrics, picture or GIF behind the lock screen *(phase 14: switched on and off from the editor's Caelestia look page, which asks first)* | 14 | `modules/caelestia_look.py` |
+| [x] | Glass per theme: app transparency, which Luminescent windows are glass, blur strength *(phase 14: Luminescent's own panels, notes, notifications, dialogs and warnings follow it, off in performance mode)* | 14 | `ui/theme_extras.py` |
+| [x] | Window borders per theme (active colour or gradient, inactive colour) | 14 | `ui/theme_extras.py` |
+| [x] | Terminal per theme: colours, kitty opacity, fastfetch picture and position, start-up text, info lines, narrow rules *(phase 14: with the quick tools on the terminal's colours)* | 14 | `core/terminal.py` |
+| [x] | Module windows in the look the theme gives that module (`module_colours`), changing with the theme | 4, 14 | `core/theme.py` |
+| [x] | Mouse cursor per theme: a cursor theme, its size and a coloured copy; the desktop's own comes back (setting Themes may change the mouse cursor) *(phase 14, new in Rust)* | 14 | `lum-desktop/src/cursor.rs` |
+| [x] | cava's bar colours per theme, with gradient steps and the background; only `[color]` changes, backed up first (setting Themes may colour cava) *(phase 14, new in Rust)* | 14 | `lum-desktop/src/cava.rs` |
+| [x] | cmatrix in a colour per theme, lent to kitty while it runs (setting Themes may colour cmatrix) *(phase 14, new in Rust)* | 14 | `lum-desktop/src/terminal/cmatrix.rs` |
+| [x] | A glow around Caelestia's panels in the theme's colour (needs the extras; setting Themes may give Caelestia's panels a glow) *(phase 14, new in Rust)* | 14 | `lum-desktop/src/caelestia/patches.rs` |
+| [x] | GIF speed for the wallpaper and the Caelestia extras' pictures, per theme or from Settings (setting GIF speed for the wallpaper and Caelestia too) *(phase 14, new in Rust)* | 14 | `lum-desktop/src/gif_speed.rs` |
 
 ## Settings (phase 7)
 

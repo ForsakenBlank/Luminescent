@@ -178,15 +178,33 @@ fn your_own_command_replaces_everything_and_quotes_the_file() {
     rig.program("mytool", 0);
     let log = rig.dir.path().join("own.log");
     let pic = rig.file("my pic.png");
-    let opts = Options {
-        custom_command: format!("echo {{file}} >> '{}'", log.display()),
-        engine_exe: String::new(),
-    };
+    let opts =
+        Options { custom_command: format!("echo {{file}} >> '{}'", log.display()), ..Options::default() };
     assert_eq!(rig.wallpapers().apply(&pic, &opts), Ok("your own command".to_owned()));
     assert_eq!(fs::read_to_string(&log).expect("the command ran").trim(), pic);
     assert!(rig.calls().is_empty(), "swww must not be asked");
 
-    let failing = Options { custom_command: "echo nope >&2; exit 3".into(), engine_exe: String::new() };
+    let failing = Options { custom_command: "echo nope >&2; exit 3".into(), ..Options::default() };
     assert_eq!(rig.wallpapers().apply(&pic, &failing), Err("nope".to_owned()));
     let _ = Path::new("");
+}
+
+#[test]
+fn a_gif_wallpaper_plays_at_the_gif_speed() {
+    let rig = Rig::new(&["swww"]);
+    let pic = rig.dir.path().join("loop.gif");
+    let frames = (0..2).map(|i| {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([i * 90, 0, 0, 255]));
+        image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(100, 1))
+    });
+    let file = fs::File::create(&pic).expect("a gif");
+    image::codecs::gif::GifEncoder::new(file).encode_frames(frames).expect("encoded");
+    let opts = Options { gif_speed: Some(2.0), ..Options::default() };
+    assert_eq!(rig.wallpapers().apply(&pic.to_string_lossy(), &opts), Ok("swww".to_owned()));
+    let calls = rig.calls();
+    let cache = rig.dir.path().join("home").join(".cache").join("luminescent").join("gif-speed");
+    assert!(calls[0].starts_with(&format!("swww img {}", cache.display())), "{calls:?}");
+    let as_made = Options { gif_speed: Some(1.0), ..Options::default() };
+    assert_eq!(rig.wallpapers().apply(&pic.to_string_lossy(), &as_made), Ok("swww".to_owned()));
+    assert_eq!(rig.calls()[1], format!("swww img {}", pic.display()));
 }

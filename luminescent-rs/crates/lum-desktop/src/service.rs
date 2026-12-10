@@ -11,7 +11,8 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use crate::caelestia::glass;
-use crate::caelestia::look::Look;
+use crate::caelestia::look::{Look, StateMore};
+use crate::cursor::Cursor;
 use crate::places::{Places, Tools};
 use crate::terminal::Terminal;
 use crate::wallpaper::{Options, Wallpapers};
@@ -40,6 +41,23 @@ pub struct CaelestiaConfig {
     pub glass: glass::Settings,
     /// `caelestia.extras`: the patched copy of the shell is in place.
     pub extras: bool,
+    /// `caelestia.glow`: a theme may give Caelestia's panels a glow (it needs the extras).
+    pub glow: bool,
+}
+
+/// The 2026-12-02 extras (Settings → Overlay & Interface) and what their writers remembered.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExtrasConfig {
+    /// `ui.theme_cursor`: themes may change the mouse cursor.
+    pub cursor: bool,
+    /// `ui.cursor_before`: the cursor from before a theme changed it.
+    pub cursor_before: Map<String, Value>,
+    /// `ui.theme_cava`: themes may colour cava.
+    pub cava: bool,
+    /// `ui.cava_before`: what cava's colour keys said before a theme changed them.
+    pub cava_before: Map<String, Value>,
+    /// `ui.theme_cmatrix`: themes may colour cmatrix.
+    pub cmatrix: bool,
 }
 
 /// The terminal settings (Settings → Overlay & Interface) and what the writers remembered in them.
@@ -65,6 +83,7 @@ pub struct Config {
     pub performance_mode: bool,
     pub terminal: TerminalConfig,
     pub caelestia: CaelestiaConfig,
+    pub extras: ExtrasConfig,
 }
 
 /// What a job tells the app.
@@ -88,6 +107,8 @@ pub enum Output {
     },
     /// Caelestia's scheme.json changed: its Colours page shows the new ones.
     SchemeChanged,
+    /// What the desktop has now, asked for by [`ThemeDesktop::read_now`] for the theme editor.
+    Now(Box<crate::DesktopNow>),
 }
 
 #[derive(Clone)]
@@ -116,6 +137,7 @@ enum Msg {
     /// Caelestia & Glass: the extras (pictures for the lyrics and the lock screen) on or off.
     Extras(Config, bool),
     LockScreen,
+    Now,
 }
 
 type Sink = Arc<dyn Fn(Output) + Send + Sync>;
@@ -136,8 +158,10 @@ impl ThemeDesktop {
         out: impl Fn(Output) + Send + Sync + 'static,
     ) -> ThemeDesktop {
         let terminal = Terminal::new(places.clone(), tools.clone());
+        let cursor = Cursor::new(places.clone(), tools.clone());
         let look = Look::new(places.clone(), tools.clone());
         let worker_places = places.clone();
+        let worker_tools = tools.clone();
         let wallpapers = Wallpapers::new(places, tools);
         #[cfg(unix)]
         let wallpapers = wallpapers.with_hypr(hypr);
@@ -150,8 +174,10 @@ impl ThemeDesktop {
             out: Arc::new(out),
             last: None,
             terminal,
+            cursor,
             look,
             places: worker_places,
+            tools: worker_tools,
             config: Config::default(),
             tx: tx.clone(),
             caelestia_on: false,
@@ -177,6 +203,7 @@ impl ThemeDesktop {
                     Msg::Colours(config, changes) => worker.apply_colours(config, &changes),
                     Msg::Extras(config, on) => worker.set_extras(config, on),
                     Msg::LockScreen => worker.lock_screen(),
+                    Msg::Now => worker.read_now(),
                 }
             }
         });
@@ -233,6 +260,11 @@ impl ThemeDesktop {
         let _ = self.tx.send(Msg::LockScreen);
     }
 
+    /// Reads what the desktop has now; the answer comes back as [`Output::Now`].
+    pub fn read_now(&self) {
+        let _ = self.tx.send(Msg::Now);
+    }
+
     /// The answer yes to [`Output::AskOwnTerminal`].
     pub fn link_own_terminal(&self, config: Config) {
         let _ = self.tx.send(Msg::LinkOwn(config));
@@ -246,8 +278,10 @@ struct Worker {
     /// The newest job that went all the way through, for what a reload undoes.
     last: Option<Job>,
     terminal: Terminal,
+    cursor: Cursor,
     look: Look,
     places: Places,
+    tools: Tools,
     /// The settings of the newest job or settings change.
     config: Config,
     tx: mpsc::Sender<Msg>,
@@ -264,14 +298,15 @@ struct Worker {
 }
 
 impl Worker {
-    fn run(&mut self, job: Job) {
+    fn run(&mut self, mut job: Job) {
         self.config = job.config.clone();
-        self.theme_wallpaper(&job);
+        self.theme_wallpaper(&mut job);
         if self.latest.load(Ordering::SeqCst) != job.generation {
             return;
         }
         self.theme_borders(&job.theme);
         self.theme_terminal(&job);
+        self.theme_extras(&job);
         self.last = Some(job.clone());
         self.theme_caelestia(&job);
     }
@@ -280,6 +315,7 @@ impl Worker {
         self.config = job.config.clone();
         self.theme_borders(&job.theme);
         self.theme_terminal(&job);
+        self.theme_cursor(&job);
         self.last = Some(job.clone());
         self.sync_caelestia(true);
     }
@@ -292,6 +328,16 @@ impl Worker {
         self.theme_terminal(&job);
         self.last = Some(job);
         self.sync_caelestia(false);
+    }
+
+    fn read_now(&self) {
+        let now = crate::now::gather(
+            &self.places,
+            &self.tools,
+            #[cfg(unix)]
+            self.hypr.as_ref(),
+        );
+        (self.out)(Output::Now(Box::new(now)));
     }
 
     fn link_own(&mut self, config: Config) {
@@ -314,6 +360,8 @@ impl Worker {
             }
             if let Some(job) = self.last.take() {
                 self.theme_borders(&job.theme);
+                // a reload gives Hyprland the config's cursor again
+                self.theme_cursor(&job);
                 self.last = Some(job);
             }
         }
@@ -346,7 +394,7 @@ impl Worker {
     }
 
     /// The theme's wallpaper. A theme with none stops only the moving wallpaper this run started.
-    fn theme_wallpaper(&self, job: &Job) {
+    fn theme_wallpaper(&mut self, job: &mut Job) {
         if job.config.performance_mode {
             return;
         }
@@ -361,9 +409,49 @@ impl Worker {
             self.notify("Luminescent", format!("The wallpaper of {name} was not found:\n{path}"), 6000);
             return;
         }
-        if let Err(e) = self.wallpapers.apply(&path, &job.config.wallpaper) {
-            tracing::warn!("wallpaper: {e}");
+        let scheme_before = crate::caelestia::scheme::colours(&self.places);
+        let opts = self.wallpaper_options(job);
+        match self.wallpapers.apply(&path, &opts) {
+            Err(e) => tracing::warn!("wallpaper: {e}"),
+            Ok(by)
+                if by == "Caelestia" && crate::caelestia::scheme::colours(&self.places) != scheme_before =>
+            {
+                // Caelestia made new colours from the picture: those are now what a theme without colours of its
+                // own shows, not the ones from the old wallpaper
+                self.config.caelestia.before_theme = Map::new();
+                job.config.caelestia.before_theme = Map::new();
+                self.setting("caelestia.before_theme", json!({}));
+            }
+            Ok(_) => {}
         }
+    }
+
+    /// The wallpaper settings with the theme's own GIF speed, when it has one and GIF speed reaches the desktop.
+    fn wallpaper_options(&self, job: &Job) -> Options {
+        let mut opts = job.config.wallpaper.clone();
+        if opts.gif_speed.is_some()
+            && let Some(own) = job.theme.get("gif_speed").and_then(Value::as_f64)
+        {
+            opts.gif_speed = Some(crate::gif_speed::clean(own));
+        }
+        opts
+    }
+
+    /// What the patched Caelestia files take besides the pictures: the GIF speed and the glow.
+    pub(super) fn state_more(&self, theme: Option<&Map<String, Value>>) -> StateMore {
+        let speed = theme
+            .and_then(|t| {
+                let job = Job { generation: 0, theme: t.clone(), config: self.config.clone() };
+                self.wallpaper_options(&job).gif_speed
+            })
+            .or(self.config.wallpaper.gif_speed)
+            .unwrap_or(1.0);
+        let glow =
+            theme.filter(|_| self.config.caelestia.glow && !self.config.performance_mode).and_then(|t| {
+                let colour = lum_theme::Theme(t.clone()).palette().get(lum_theme::Role::Primary).hex();
+                crate::caelestia::look::glow_of(t.get("caelestia").and_then(|c| c.get("extras")), &colour)
+            });
+        StateMore { gif_speed: speed, glow }
     }
 }
 
@@ -372,7 +460,18 @@ impl Worker {
     fn theme_terminal(&mut self, job: &Job) {
         let theme = lum_theme::Theme(job.theme.clone());
         self.terminal.set_theme(theme.palette(), job.theme.get("terminal"));
-        self.terminal.set_icon(job.config.terminal.icon_png.clone());
+        let icon = job.config.terminal.icon_png.clone();
+        if let Some(png) = icon.as_ref().filter(|_| job.config.terminal.scheme) {
+            // the star in the theme's accent, for the Windows Terminal profile
+            let accent = theme.palette().get(lum_theme::Role::Primary);
+            let star = lum_platform::tray::sparkle_icon(256, [accent.r, accent.g, accent.b]);
+            let saved = image::RgbaImage::from_raw(star.size, star.size, star.rgba)
+                .map(|img| img.save(png).map_err(|e| e.to_string()));
+            if let Some(Err(e)) = saved {
+                tracing::warn!("the terminal's icon: {e}");
+            }
+        }
+        self.terminal.set_icon(icon);
         self.fastfetch_logo(&job.config.terminal);
         if !cfg!(windows)
             && let Err(e) = self.terminal.write_greeting()
@@ -483,6 +582,67 @@ impl Worker {
                 tracing::warn!("fastfetch logo: {e}");
             }
             self.setting("ui.fastfetch_before", Value::Null);
+        }
+    }
+}
+
+/// The extras a theme can change besides the terminal and Caelestia: the cursor, cava and cmatrix. Each one is
+/// behind its own setting; with the setting off, what a theme changed goes back as if the theme had none.
+impl Worker {
+    fn theme_extras(&mut self, job: &Job) {
+        self.theme_cursor(job);
+        self.theme_cava(job);
+        self.theme_cmatrix(job);
+    }
+
+    fn theme_cursor(&mut self, job: &Job) {
+        let want = job.config.extras.cursor.then(|| crate::cursor::wanted(job.theme.get("cursor"))).flatten();
+        let before = self.config.extras.cursor_before.clone();
+        match self.cursor.apply(
+            #[cfg(unix)]
+            self.hypr.as_ref(),
+            want.as_ref(),
+            &before,
+        ) {
+            Ok(Some(memory)) => {
+                self.config.extras.cursor_before = memory.clone();
+                self.setting("ui.cursor_before", Value::Object(memory));
+            }
+            Ok(None) => {}
+            Err(e) => self.notify("Luminescent", format!("Cursor: {e}"), 5000),
+        }
+    }
+
+    fn theme_cava(&mut self, job: &Job) {
+        if cfg!(windows) {
+            return;
+        }
+        let palette = lum_theme::Theme(job.theme.clone()).palette();
+        let want =
+            job.config.extras.cava.then(|| crate::cava::wanted(job.theme.get("cava"), &palette)).flatten();
+        let before = self.config.extras.cava_before.clone();
+        match crate::cava::apply(&self.places, want.as_deref(), &before) {
+            Ok(crate::cava::Done::Remember(memory)) => {
+                self.config.extras.cava_before = memory.clone();
+                self.setting("ui.cava_before", Value::Object(memory));
+            }
+            Ok(crate::cava::Done::Nothing) => {}
+            Err(e) => tracing::warn!("cava: {e}"),
+        }
+    }
+
+    fn theme_cmatrix(&mut self, job: &Job) {
+        if cfg!(windows) {
+            return;
+        }
+        let want = job
+            .config
+            .extras
+            .cmatrix
+            .then(|| crate::terminal::cmatrix::wanted(job.theme.get("cmatrix")))
+            .flatten();
+        if let Err(e) = crate::terminal::cmatrix::write(&self.places, want, &self.terminal.scheme()) {
+            tracing::warn!("cmatrix: {e}");
         }
     }
 }

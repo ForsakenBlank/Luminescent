@@ -4,6 +4,8 @@
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 use lum_theme::Role;
 
+use super::desktop::preview as desk;
+use super::desktop::table;
 use super::{Page, ThemeEditor};
 use crate::fonts::Weight;
 use crate::text::caps;
@@ -45,7 +47,10 @@ impl ThemeEditor {
         ui.add(caps("PREVIEW").px(10.5).semibold().spacing(0.14).tone(Tone::Muted));
         ui.add_space(8.0);
         let width = ui.available_width();
-        let height = height_of(&self.page, width);
+        let height = match &self.page {
+            Page::Desktop(key) => self.desktop_height(key, width),
+            page => height_of(page, width),
+        };
         if height <= 0.0 {
             return;
         }
@@ -69,7 +74,11 @@ impl ThemeEditor {
                         let panel = Rect::from_min_size(at + vec2(0.0, h + 16.0), vec2(width, 250.0));
                         paint_panel(&canvas, panel, "A PANEL", &mut reg);
                     }
-                    Page::Desktop(_) => {}
+                    Page::Desktop(key) => {
+                        let mut keys = desk::KeyReg::default();
+                        self.paint_desktop(&painter, rect, key, &base, env, &mut keys);
+                        self.point_at_caelestia(ui, &response, &keys);
+                    }
                     Page::Section(key) => self.paint_section(&painter, rect, &key, &base, env, &tokens),
                 }
                 self.point_at_preview(ui, &response, &reg);
@@ -123,6 +132,171 @@ impl ThemeEditor {
                 );
             }
         }
+    }
+
+    fn desktop_height(&self, key: &str, w: f32) -> f32 {
+        match key {
+            "caelestia_colours" | "caelestia_look" => {
+                let cols = self.cael_values();
+                if cols.is_empty() { 24.0 } else { desk::caelestia_height(w, &cols) }
+            }
+            "glass" => 374.0,
+            "borders" => 230.0,
+            "terminal" => {
+                let greeting = self.part(&["terminal", "greeting"]);
+                if greeting.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+                    300.0 + 14.0 + 18.0 + 260.0
+                } else {
+                    300.0
+                }
+            }
+            "extras" => 102.0 * 2.0 + 122.0,
+            _ => 0.0,
+        }
+    }
+
+    /// The pictures of the desktop pages (`paint_caelestia`, `paint_terminal`, `paint_glass` and
+    /// `paint_borders` in the Python app).
+    fn paint_desktop(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        key: &str,
+        base: &Palette,
+        env: &Env<'_>,
+        keys: &mut desk::KeyReg,
+    ) {
+        let (at, w) = (rect.min, rect.width());
+        match key {
+            "caelestia_colours" | "caelestia_look" => {
+                let cols = self.cael_values();
+                if cols.is_empty() {
+                    let font = crate::fonts::font(11.5, Weight::Regular, false);
+                    painter.text(
+                        at,
+                        Align2::LEFT_TOP,
+                        "Caelestia's colours were not found.",
+                        font,
+                        base.text_muted,
+                    );
+                    return;
+                }
+                let lit = if key == "caelestia_colours" { self.cael_hover.as_deref() } else { None };
+                desk::paint_caelestia(painter, at, w, &cols, self.cael_solid(env), keys, lit, base);
+            }
+            "terminal" => {
+                let term = self.part(&["terminal"]);
+                let s = self.term_values();
+                let h = desk::paint_terminal(painter, Rect::from_min_size(at, vec2(w, 300.0)), &s, &term, "");
+                let greeting = self.part(&["terminal", "greeting"]);
+                if greeting.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+                    let narrow = self.part(&["terminal", "narrow"]);
+                    let below = narrow.get("below").and_then(serde_json::Value::as_i64).unwrap_or(90);
+                    let then = narrow.get("then").and_then(serde_json::Value::as_str).unwrap_or("hide");
+                    let y = at.y + h + 14.0;
+                    painter.text(
+                        pos2(at.x, y),
+                        Align2::LEFT_TOP,
+                        format!("NARROWER THAN {below} COLUMNS"),
+                        crate::fonts::font(10.0, Weight::Regular, true),
+                        base.text_muted,
+                    );
+                    let nw = w.min((w * 0.6).max(180.0));
+                    desk::paint_terminal(
+                        painter,
+                        Rect::from_min_size(pos2(at.x, y + 18.0), vec2(nw, 260.0)),
+                        &s,
+                        &term,
+                        then,
+                    );
+                }
+            }
+            "glass" => {
+                let g = self.part(&["glass"]);
+                let num = |key: &str, default: f64| {
+                    g.get(key).and_then(serde_json::Value::as_f64).unwrap_or(default) as f32
+                };
+                let d = &env.desktop;
+                let or_solid = |v: f64| if v > 0.0 { v } else { 1.0 };
+                let active = num("active", or_solid(d.all_active));
+                let inactive = num("inactive", or_solid(d.all_inactive));
+                let lum = g.get("luminescent").and_then(serde_json::Value::as_bool).unwrap_or(d.panel_glass);
+                let amount = num("amount", d.glass_amount);
+                desk::paint_glass(painter, at, w, base, active, inactive, lum, amount);
+            }
+            "borders" => {
+                let b = self.part(&["borders"]);
+                let colour = |v: Option<&serde_json::Value>| {
+                    v.and_then(serde_json::Value::as_str)
+                        .and_then(lum_theme::Rgb::parse)
+                        .map(crate::theme::colour)
+                };
+                let now = env.now;
+                let hypr = |list: Option<&Vec<String>>, i: usize| {
+                    list.and_then(|l| l.get(i))
+                        .and_then(|v| lum_theme::Rgb::parse(v))
+                        .map(crate::theme::colour)
+                };
+                let own = colour(b.get("active"));
+                let first = own.or_else(|| hypr(now.map(|n| &n.border_active), 0)).unwrap_or(base.primary);
+                let second = if own.is_some() {
+                    colour(b.get("active2"))
+                } else {
+                    hypr(now.map(|n| &n.border_active), 1)
+                };
+                let angle = if own.is_some() {
+                    b.get("angle").and_then(serde_json::Value::as_f64).unwrap_or(45.0) as f32
+                } else {
+                    45.0
+                };
+                let other = colour(b.get("inactive"))
+                    .or_else(|| hypr(now.map(|n| &n.border_inactive), 0))
+                    .unwrap_or(base.border);
+                desk::paint_borders(painter, at, w, base, (first, second, angle), other);
+            }
+            "extras" => {
+                let colour_of = |part: &str| {
+                    self.part(&[part])
+                        .get("colour")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(lum_theme::Rgb::parse)
+                        .map(crate::theme::colour)
+                };
+                let palette = self.palette();
+                let cava = lum_desktop::cava::wanted(self.t.0.get("cava"), &palette).map(|want| {
+                    let parse = |v: &str| {
+                        lum_theme::Rgb::parse(v.trim_matches(['\'', '"'])).map(crate::theme::colour)
+                    };
+                    let steps: Vec<_> = want
+                        .iter()
+                        .filter(|(k, _)| k.starts_with("gradient_color"))
+                        .filter_map(|(_, v)| parse(v))
+                        .collect();
+                    let fore = want.iter().find(|(k, _)| *k == "foreground").and_then(|(_, v)| parse(v));
+                    let back = want.iter().find(|(k, _)| *k == "background").and_then(|(_, v)| parse(v));
+                    (if steps.is_empty() { fore.into_iter().collect() } else { steps }, back)
+                });
+                desk::paint_more(painter, at, w, base, colour_of("cursor"), cava, colour_of("cmatrix"));
+            }
+            _ => {}
+        }
+    }
+
+    /// The Caelestia colours page: the pointer on the picture shows which colour it is, and a click finds it
+    /// on the left.
+    fn point_at_caelestia(&mut self, ui: &Ui, response: &egui::Response, keys: &desk::KeyReg) {
+        if self.page != Page::Desktop("caelestia_colours") {
+            return;
+        }
+        let Some(pos) = response.hover_pos() else { return };
+        let Some(key) = keys.at(pos) else { return };
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        let (_, name, place) = table::info(&key);
+        response.clone().on_hover_text(format!("{name}\n{place}\nClick to find it on the left"));
+        if response.clicked() {
+            self.cael_jump = Some(key.clone());
+        }
+        self.cael_hover = Some(key);
     }
 
     /// The colours page: the pointer on something shows what it is, and a click goes to its row.

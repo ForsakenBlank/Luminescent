@@ -213,7 +213,7 @@ impl Passes {
         (self.logic.load(Ordering::Relaxed), self.ui.load(Ordering::Relaxed))
     }
 
-    fn woken_by(&self, what: impl FnOnce() -> String) {
+    pub fn woken_by(&self, what: impl FnOnce() -> String) {
         if self.recording.load(Ordering::Relaxed) {
             let mut counts = self.woken_by.lock().unwrap_or_else(|e| e.into_inner());
             *counts.entry(what()).or_default() += 1;
@@ -361,6 +361,8 @@ pub struct App {
     pub safe_mode: bool,
     pub waker: Waker,
     pub passes: Arc<Passes>,
+    /// The last `poll` found no message, request or hotkey: something else asked for the pass.
+    pub woke_quietly: bool,
     /// What the process exits with (`--idle-check` sets 1 when over budget).
     pub exit_code: u8,
     /// Something asked to quit; the loop that runs the app stops.
@@ -512,6 +514,7 @@ impl App {
             safe_mode,
             waker,
             passes: Arc::new(Passes::default()),
+            woke_quietly: false,
             exit_code: 0,
             quitting: false,
             mode: "no windows".to_owned(),
@@ -1306,10 +1309,7 @@ impl App {
             quiet = false;
             self.hotkey(event);
         }
-        if quiet {
-            // a repaint asked for by a window, a module or egui itself rather than a message
-            self.passes.woken_by(|| "no message".to_owned());
-        }
+        self.woke_quietly = quiet;
         self.theme_events();
         self.dashboard_tick();
         self.handle_requests();

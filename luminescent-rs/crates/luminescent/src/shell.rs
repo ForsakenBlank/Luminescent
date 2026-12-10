@@ -183,6 +183,23 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
     (app, code)
 }
 
+/// Why the UI thread ran when no message came: who asked egui for the pass, or else the window system's
+/// first input event, or else a bare window event (a resize, a frame callback, the compositor's own asks).
+fn quiet_cause(ctx: &egui::Context) -> String {
+    if let Some(cause) = ctx.repaint_causes().first() {
+        let file = cause.file.rsplit(['/', '\\']).next().unwrap_or(cause.file);
+        return format!("repaint from {file}:{}", cause.line);
+    }
+    ctx.input(|input| match input.raw.events.first() {
+        Some(event) => {
+            let debug = format!("{event:?}");
+            let name: String = debug.chars().take_while(|c| c.is_alphanumeric()).collect();
+            format!("input {name}")
+        }
+        None => "window event".to_owned(),
+    })
+}
+
 struct Shell {
     app: Rc<RefCell<App>>,
     /// The overlay's windows as layers of the desktop, where it can (D83).
@@ -194,6 +211,9 @@ impl eframe::App for Shell {
         let mut app = self.app.borrow_mut();
         app.passes.logic.fetch_add(1, Ordering::Relaxed);
         let next = app.poll();
+        if app.woke_quietly {
+            app.passes.woken_by(|| quiet_cause(ctx));
+        }
         // a theme switch: every window draws with the new tokens from this pass on
         if let Some(tokens) = app.take_restyle() {
             tokens.install(ctx);

@@ -210,6 +210,39 @@ pub fn clean_old(program: &Program) {
     }
 }
 
+/// Packs a program folder the way the release workflow does: `Luminescent/...` inside a zip (Windows) or a
+/// gzipped tar (Linux). `--smoke` and the tests make their stand-in releases with it.
+pub fn pack(folder: &Path, archive: &Path, windows: bool) -> io::Result<()> {
+    if windows {
+        let mut zip = zip::ZipWriter::new(File::create(archive)?);
+        for (name, path) in files_in(folder, "Luminescent")? {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).map_err(io::Error::other)?;
+            io::copy(&mut File::open(path)?, &mut zip)?;
+        }
+        zip.finish().map_err(io::Error::other)?.sync_all()
+    } else {
+        let gz = flate2::write::GzEncoder::new(File::create(archive)?, flate2::Compression::default());
+        let mut tar = tar::Builder::new(gz);
+        tar.append_dir_all("Luminescent", folder)?;
+        tar.into_inner()?.finish()?.sync_all()
+    }
+}
+
+fn files_in(dir: &Path, prefix: &str) -> io::Result<Vec<(String, PathBuf)>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+        if entry.file_type()?.is_dir() {
+            out.extend(files_in(&entry.path(), &name)?);
+        } else {
+            out.push((name, entry.path()));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,28 +251,18 @@ mod tests {
     /// A release archive laid out as the release workflow packs it: `Luminescent/<exe>` plus a helper.
     fn archive(dir: &Path, windows: bool, version: &str) -> PathBuf {
         let exe = if windows { "Luminescent.exe" } else { "Luminescent" };
-        if windows {
-            let path = dir.join("Luminescent-windows.zip");
-            let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
-            let options = zip::write::SimpleFileOptions::default();
-            zip.start_file(format!("Luminescent/{exe}"), options).unwrap();
-            io::Write::write_all(&mut zip, version.as_bytes()).unwrap();
-            zip.finish().unwrap();
-            path
-        } else {
-            let path = dir.join("Luminescent-linux.tar.gz");
-            let gz = flate2::write::GzEncoder::new(File::create(&path).unwrap(), flate2::Compression::fast());
-            let mut tar = tar::Builder::new(gz);
-            for (name, mode) in [(exe, 0o755), ("luminescent-helper", 0o755)] {
-                let mut header = tar::Header::new_gnu();
-                header.set_size(version.len() as u64);
-                header.set_mode(mode);
-                header.set_cksum();
-                tar.append_data(&mut header, format!("Luminescent/{name}"), version.as_bytes()).unwrap();
-            }
-            tar.into_inner().unwrap().finish().unwrap();
-            path
+        let folder = dir.join(format!("build-{windows}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(exe), version).unwrap();
+        fs::write(folder.join("luminescent-helper"), version).unwrap();
+        #[cfg(unix)]
+        for name in [exe, "luminescent-helper"] {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder.join(name), fs::Permissions::from_mode(0o755)).unwrap();
         }
+        let path = dir.join(if windows { "Luminescent-windows.zip" } else { "Luminescent-linux.tar.gz" });
+        pack(&folder, &path, windows).unwrap();
+        path
     }
 
     fn installed_copy(root: &Path, windows: bool) -> Program {

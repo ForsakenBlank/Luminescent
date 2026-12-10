@@ -1,7 +1,9 @@
-# Builds the Windows and Linux downloads and publishes them as a GitHub release.
-# Run it from the Actions tab (Release → Run workflow), or push a tag like v1.0.1.
-# The version comes from VERSION in core/__init__.py; bump it first for a new release.
-# The builds are clean: nobody's settings, notes or data are in them.
+# Builds the Windows and Linux downloads of the Rust app (luminescent-rs/) and publishes them as a GitHub release.
+# Run it from the Actions tab (Release → Run workflow), or push a tag like v2.0.1.
+# The version comes from [workspace.package] in luminescent-rs/Cargo.toml; bump it first for a new release.
+# The archives keep the names and the layout of the 1.9.x downloads (Luminescent/Luminescent.exe in
+# Luminescent-windows.zip, Luminescent/Luminescent in Luminescent-linux.tar.gz), so a 1.9.x copy installs this
+# one with its own updater. The builds are clean: nobody's settings, notes or data are in them.
 name: release
 
 on:
@@ -12,6 +14,9 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   build:
     strategy:
@@ -20,34 +25,49 @@ jobs:
         include:
           - os: windows-latest
             archive: Luminescent-windows.zip
+          # 22.04 for glibc 2.35, so the download runs on older distributions too
           - os: ubuntu-22.04
             archive: Luminescent-linux.tar.gz
     runs-on: ${{ matrix.os }}
-    env:
-      QT_QPA_PLATFORM: offscreen
-      PYTHONIOENCODING: utf-8
+    defaults:
+      run:
+        working-directory: luminescent-rs
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Qt's system libraries
+      - name: Toolchain (the version in rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: System libraries (winit needs libxkbcommon-x11, rodio the ALSA headers)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
-      - name: Install
-        run: python -m pip install -r requirements.txt
-      - name: Build and self-test
-        run: python build.py --release --test
-      - name: Pack (Windows)
-        if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/Luminescent -DestinationPath ${{ matrix.archive }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libxkbcommon-x11-0 libasound2-dev pkg-config
+      - name: Build
+        run: cargo build --release --locked -p luminescent
       - name: Pack (Linux)
         if: runner.os == 'Linux'
-        run: tar -czf ${{ matrix.archive }} -C dist Luminescent
+        run: tools/package.sh dist
+      - name: Pack (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Luminescent | Out-Null
+          Copy-Item target/release/luminescent.exe dist/Luminescent/Luminescent.exe
+          Compress-Archive -Path dist/Luminescent -DestinationPath dist/${{ matrix.archive }} -Force
+      - name: Self-test the packed program
+        shell: bash
+        run: |
+          export LUMINESCENT_HOME="$RUNNER_TEMP/lumhome"
+          exe=dist/Luminescent/Luminescent
+          [ "$RUNNER_OS" = Windows ] && exe=dist/Luminescent/Luminescent.exe
+          code=0
+          "$exe" --smoke || code=$?
+          echo "--- warnings and errors in launcher.log ---"
+          grep -E "WARNING|ERROR|panicked" "$LUMINESCENT_HOME/data/launcher.log" || echo "(none)"
+          exit $code
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.archive }}
-          path: ${{ matrix.archive }}
+          path: luminescent-rs/dist/${{ matrix.archive }}
 
   publish:
     needs: build
@@ -56,7 +76,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Version
         id: v
-        run: echo "tag=v$(python3 -c "import re;print(re.search(r'VERSION = \"([^\"]+)\"', open('core/__init__.py').read()).group(1))")" >> "$GITHUB_OUTPUT"
+        run: |
+          v=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' luminescent-rs/Cargo.toml)
+          case "$v" in
+            ""|*-*) echo "::error::luminescent-rs/Cargo.toml has version '$v'; set a release version first"; exit 1 ;;
+          esac
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           path: out
@@ -78,5 +103,6 @@ jobs:
 
             A download starts fresh. Your settings and notes live in your own data folder
             (`%LOCALAPPDATA%\Luminescent` on Windows, `~/.local/share/Luminescent` on Linux), so to update you
-            just replace the program folder with the new one and everything is kept.
+            just replace the program folder with the new one and everything is kept. Luminescent 1.9.x finds
+            this release by itself: Settings → General → Updates, or tray → Update now.
           files: out/*

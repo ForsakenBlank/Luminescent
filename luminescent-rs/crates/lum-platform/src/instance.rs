@@ -35,7 +35,11 @@ pub fn acquire(path: &Path, wait: Duration) -> io::Result<Option<InstanceLock>> 
 /// Starts this program again, on its own, after this copy has let go of the lock (tray → Restart, or Restart in
 /// safe mode from the palette). The new copy outlives this one.
 pub fn relaunch(safe_mode: bool) -> io::Result<()> {
-    let exe = std::env::current_exe()?;
+    relaunch_from(&std::env::current_exe()?, safe_mode)
+}
+
+/// Starts `exe` the same way: after an update, the new program in the swapped folder.
+pub fn relaunch_from(exe: &Path, safe_mode: bool) -> io::Result<()> {
     let mut command = std::process::Command::new(exe);
     command.env_remove("LUMINESCENT_SAFE_MODE");
     if safe_mode {
@@ -56,6 +60,48 @@ pub fn relaunch(safe_mode: bool) -> io::Result<()> {
     command.stdin(std::process::Stdio::null()).spawn().map(drop)
 }
 
+/// May this process make and rename folders in `dir`? The same question as Python's `os.access(dir, W_OK)`:
+/// the permission bits on Linux, the read-only flag on Windows.
+pub fn can_write(dir: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c_path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return false };
+        // SAFETY: access only reads the NUL-terminated path for the length of the call
+        unsafe { libc::access(c_path.as_ptr(), libc::W_OK) == 0 }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::fs::metadata(dir).is_ok_and(|m| !m.permissions().readonly())
+    }
+}
+
+/// Windows: runs the update's swap script on its own, with no window, so it outlives this process (which has
+/// to quit before its folder can be moved).
+pub fn start_swap_script(script: &Path) -> io::Result<()> {
+    let mut command = std::process::Command::new("cmd");
+    command.arg("/c").arg(script).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        command.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    }
+    command.spawn().map(drop)
+}
+
+/// A release build on Windows has no console of its own, so `ctl`, `--smoke` and the other command lines borrow
+/// the one they were started from, if any, for what they print.
+pub fn attach_parent_console() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        // SAFETY: plain call with a constant; failing (no parent console) is fine and leaves things as they were
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +115,12 @@ mod tests {
         assert!(acquire(&path, Duration::from_millis(150)).unwrap().is_none());
         drop(first);
         assert!(acquire(&path, Duration::ZERO).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_temp_folder_can_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(can_write(dir.path()));
+        assert!(!can_write(&dir.path().join("missing")));
     }
 }

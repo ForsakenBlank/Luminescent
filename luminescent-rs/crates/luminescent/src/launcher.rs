@@ -37,8 +37,10 @@ mod dashboard;
 mod desktop;
 mod settings;
 mod tools;
+pub(crate) mod updates;
 mod welcome;
 
+pub use updates::Updates;
 pub use welcome::first_2_0_text as welcome_text;
 
 use crate::ctl::{self, CtlCommand};
@@ -91,6 +93,16 @@ pub enum AppMsg {
     SourceFolder(Option<std::path::PathBuf>),
     /// The setup from that folder was copied in (how many files), or why not.
     SourceCopied(Result<usize, String>),
+    /// Time for the daily update check.
+    CheckUpdates,
+    /// GitHub's latest release when it is newer (`true`: someone asked, so "you have the latest" is said too).
+    UpdateFound(Result<Option<lum_update::Release>, String>, bool),
+    /// The list of releases for Settings → Updates.
+    Releases(Result<Vec<lum_update::Release>, String>),
+    /// How far a download got, for a notification.
+    UpdateProgress(String),
+    /// An update was downloaded and unpacked (or why not), with the program folder it went into.
+    UpdateInstalled(Result<lum_update::Installed, String>, lum_update::Program),
 }
 
 /// Notifications go to the log, and once windows run, to Luminescent's own cards or to the desktop, as Settings
@@ -283,7 +295,11 @@ pub fn run(options: Options, started: Instant) -> anyhow::Result<u8> {
     drop(lock);
     if let Some(safe) = app.restart {
         tracing::info!("restarting{}", if safe { " in safe mode" } else { "" });
-        if let Err(e) = instance::relaunch(safe) {
+        let started = match &app.restart_into {
+            Some(exe) => instance::relaunch_from(exe, safe),
+            None => instance::relaunch(safe),
+        };
+        if let Err(e) = started {
             eprintln!("Luminescent could not start again: {e}");
             return Ok(1);
         }
@@ -381,6 +397,10 @@ pub struct App {
     prewarm_due: bool,
     /// Start again once this copy has shut down (`Some(true)`: in safe mode).
     pub restart: Option<bool>,
+    /// The program to start again, when it is not this one (an update put a new version in its place).
+    pub restart_into: Option<std::path::PathBuf>,
+    /// The update check and the one-click update.
+    pub updates: updates::Updates,
     tray: Option<Tray>,
     keep_awake: Option<KeepAwake>,
     mailbox: Mailbox,
@@ -514,6 +534,8 @@ impl App {
             own_terminal_dialog: None,
             prewarm_due: false,
             restart: None,
+            restart_into: None,
+            updates: updates::Updates::new(live),
             tray: None,
             keep_awake: None,
             mailbox: mailbox.clone(),
@@ -537,10 +559,14 @@ impl App {
         if !options.bench {
             app.greet(options.smoke);
         }
+        app.updates.clean_old();
         app.with_modules(|host, cx, actions| host.start_enabled(cx, actions));
         app.start_automation(mailbox.clone());
         app.start_theme_desktop(&mailbox, !(options.smoke || options.bench));
         app.start_services(mailbox, ctl_tx, options)?;
+        if !(options.smoke || options.bench) {
+            app.sync_desktop_entries();
+        }
         let running = app.host.running();
         let running = if running.is_empty() { "no modules running".to_owned() } else { running.join(", ") };
         tracing::info!("ready: {running}");
@@ -597,6 +623,15 @@ impl App {
                     start_guard.ok();
                 });
             }
+            let check = messages.clone();
+            runtime.spawn(async move {
+                // the first check half a minute in, then once a day for a copy that runs for days
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                loop {
+                    check.send(AppMsg::CheckUpdates);
+                    tokio::time::sleep(Duration::from_secs(86_400)).await;
+                }
+            });
             // a test copy with its own LUMINESCENT_HOME makes no weekly backups, as in Python
             if self.settings.get_bool("general.auto_backup", true) && !self.paths.custom_home {
                 runtime.spawn(weekly_backups(self.paths.clone(), self.clock.clone()));
@@ -832,6 +867,10 @@ impl App {
         };
         let safe = if self.safe_mode { "   (safe mode)" } else { "" };
         let mut menu = vec![MenuItem::Label(format!("{APP_NAME} {VERSION}{safe}"))];
+        if let Some(release) = &self.updates.latest {
+            menu.push(MenuItem::action("update", format!("⬆  Update now to {}", release.tag)));
+            menu.push(MenuItem::action("update-page", "    What changed (release page)"));
+        }
         if has("open") {
             menu.push(MenuItem::action(
                 "open",
@@ -851,9 +890,11 @@ impl App {
         if has("automation") {
             menu.push(self.automation_tray_menu());
         }
-        if has("actions") {
-            menu.extend(self.module_tray_items());
+        if has("modules") {
+            menu.push(self.modules_tray_menu());
         }
+        menu.extend(self.module_tray_items(has("actions"), has("colours")));
+        menu.push(MenuItem::Separator);
         if has("keepawake") {
             let combo = self.settings.get_str("general.keep_awake_hotkey").unwrap_or_default();
             let hint = if combo.is_empty() {
@@ -1012,6 +1053,8 @@ impl App {
             "Previous theme" => self.next_theme(-1),
             "Back to the theme before (undo a theme switch)" => self.last_theme(),
             "Reset stuck keys" => self.reset_keys(),
+            "Check for updates" => self.check_updates(true),
+            "Update Luminescent now" => self.install_update(),
             "Keep awake on / off" => self.toggle_keep_awake(),
             // from the palette there is no key to hold
             "Show the hotkey cheat sheet" => self.cheat_sheet("", true),
@@ -1152,6 +1195,8 @@ impl App {
                 "settings" => self.open_settings(""),
                 "restart" => self.restart_app(false),
                 "quit" => self.confirm_quit(),
+                "update" => self.install_update(),
+                "update-page" => self.open_update_page(),
                 "dash-edit" => self.open_overlay("dashboard"),
                 other => {
                     if let Some(id) = other.strip_prefix("dash:") {
@@ -1162,6 +1207,11 @@ impl App {
                         self.run_module_row(row);
                     } else if let Some(what) = other.strip_prefix("auto:") {
                         self.automation_tray(what);
+                    } else if let Some(key) = other.strip_prefix("mod-on:") {
+                        let on = !self.host.is_running(key);
+                        self.set_module_on(key, on);
+                    } else if let Some(key) = other.strip_prefix("mod-settings:") {
+                        self.open_settings(key);
                     } else {
                         tracing::debug!("tray: {other}");
                     }
@@ -1341,6 +1391,20 @@ impl App {
         }
     }
 
+    /// Handles messages as they come until `done` says so or `timeout` passes (how `--smoke` waits for a
+    /// service's answer). Returns whether `done` came true.
+    pub(crate) fn pump_until(&mut self, timeout: Duration, done: impl Fn(&App) -> bool) -> bool {
+        let end = Instant::now() + timeout;
+        while !done(self) {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(left) {
+                Ok(message) => self.handle(message),
+                Err(_) => return done(self),
+            }
+        }
+        true
+    }
+
     fn answer(&mut self, request: CtlRequest) {
         let (answer, quit) = self.handle_ctl(&request.line);
         let _ = request.reply.send(answer);
@@ -1404,6 +1468,16 @@ impl App {
             AppMsg::ThemeDesktop(out) => self.desktop_output(out),
             AppMsg::SourceFolder(path) => self.source_folder(path),
             AppMsg::SourceCopied(result) => self.source_copied(result),
+            AppMsg::CheckUpdates => self.check_updates(false),
+            AppMsg::UpdateFound(found, force) => self.update_found(found, force),
+            AppMsg::Releases(got) => {
+                self.settings_ui.releases_got(got);
+                self.waker.wake();
+            }
+            AppMsg::UpdateProgress(text) => {
+                self.notifier.notify(&format!("Updating {APP_NAME}"), &text, 2500)
+            }
+            AppMsg::UpdateInstalled(done, program) => self.update_installed(done, program),
             AppMsg::AutomationFile(browse, path) => self.automation_ui.file_chosen(&browse, path),
             AppMsg::AutomationImport(file) => self.automation_imported(file),
             AppMsg::KeepAwake(on, error) => {
@@ -1580,6 +1654,7 @@ impl App {
         let tools = self.tool_sources();
         let (snap, tidy_style, tidy_order, show_icons) = self.dashboard_env_values();
         let today = now.strftime("%Y-%m-%d").to_string();
+        let can_update = self.updates.can_install();
         // a module's page needs the module for itself, so what Settings shows about modules is made first
         let infos: std::collections::HashMap<&str, lum_ui::settings::ModuleInfo> = self
             .host
@@ -1595,6 +1670,7 @@ impl App {
             Default::default()
         };
         let auto_snap = self.settings.get_f64("dashboard.snap").unwrap_or(8.0).max(0.0) as f32;
+        let mut turn_on: Option<String> = None;
         let out = {
             let App {
                 overlay,
@@ -1630,6 +1706,7 @@ impl App {
                     themes: &theme_list,
                     version: VERSION,
                     today: &today,
+                    can_update,
                 };
                 let dashboard_env = lum_ui::dashboard::Env {
                     snap,
@@ -1707,7 +1784,11 @@ impl App {
                                         module.page(ui, rect, &mut cx)
                                     }
                                     None => {
-                                        lum_ui::overlay::pages::placeholder(ui, other);
+                                        let module_key = lum_ui::overlay::pages::page_module(other);
+                                        let module = host.title(module_key);
+                                        if lum_ui::overlay::pages::placeholder(ui, other, module) {
+                                            turn_on = Some(module_key.to_owned());
+                                        }
                                         PageFrame::default()
                                     }
                                 }
@@ -1723,6 +1804,9 @@ impl App {
                 overlay.show(ctx, overlay_config, &data, &mut page)
             })
         };
+        if let Some(key) = turn_on {
+            self.set_module_on(&key, true);
+        }
         let dashboard_out = self.dashboard_ui.take_out();
         self.dashboard_out(dashboard_out);
         self.automation_page_out();
@@ -1935,13 +2019,14 @@ impl App {
     }
 }
 
-/// The palette's own entries (`lum:` ids), with the Python labels. Check for updates and Update now come with
-/// the updater in phase 15.
+/// The palette's own entries (`lum:` ids), with the Python labels.
 const LUMINESCENT_ENTRIES: &[&str] = &[
     "Next theme",
     "Previous theme",
     "Back to the theme before (undo a theme switch)",
     "Reset stuck keys",
+    "Check for updates",
+    "Update Luminescent now",
     "Keep awake on / off",
     "Show the hotkey cheat sheet",
     "Open the log file",

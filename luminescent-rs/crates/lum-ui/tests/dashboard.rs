@@ -123,7 +123,7 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
                     if key == "themes" {
                         demo.page(ui, rect);
                     } else {
-                        pages::placeholder(ui, key);
+                        pages::placeholder(ui, key, None);
                     }
                     PageFrame::default()
                 };

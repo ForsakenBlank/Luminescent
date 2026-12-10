@@ -14,6 +14,7 @@ pub mod hotkeys;
 pub mod instance;
 pub mod ipc;
 pub mod keepawake;
+pub mod launcher_entry;
 pub mod notify;
 pub mod ocr;
 pub mod process;

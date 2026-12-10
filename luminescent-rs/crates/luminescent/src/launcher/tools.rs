@@ -304,18 +304,65 @@ impl App {
         self.tooltip_at
     }
 
-    /// The modules' own entries in the tray menu (`Settings → General → Tray menu → actions`).
-    pub(super) fn module_tray_items(&self) -> Vec<MenuItem> {
+    /// The modules' own entries in the tray menu: their actions (`Settings → General → Tray menu → actions`)
+    /// and their own submenus, such as the colour picker's recent colours (`colours`).
+    pub(super) fn module_tray_items(&self, actions: bool, colours: bool) -> Vec<MenuItem> {
         self.host
             .running_refs()
             .flat_map(|m| {
-                let icon = MODULE_ICONS.iter().find(|(k, _)| *k == m.key()).map_or("", |(_, i)| *i);
-                let actions = m.tray_actions().into_iter().map(move |(id, label)| {
+                let icon = module_icon(m.key());
+                let rows = if actions { m.tray_actions() } else { Vec::new() };
+                let rows = rows.into_iter().map(move |(id, label)| {
                     MenuItem::action(&format!("act:{}:{id}", m.key()), format!("{icon}  {label}"))
                 });
-                actions.chain(m.tray_menu()).collect::<Vec<_>>()
+                let extra = if colours { m.tray_menu() } else { Vec::new() };
+                rows.chain(extra).collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    /// Tray → Modules: every module with an Enabled tick, its hotkeys and a way to its settings (Python's
+    /// `_modules_menu`; every module is built in, so none can fail to load).
+    pub(super) fn modules_tray_menu(&self) -> MenuItem {
+        let schema = self.settings.schema();
+        let items: Vec<MenuItem> = self
+            .host
+            .keys()
+            .into_iter()
+            .map(|key| {
+                let title = self.host.title(key).unwrap_or(key);
+                let mut sub = vec![MenuItem::Check {
+                    id: format!("mod-on:{key}"),
+                    text: "Enabled".to_owned(),
+                    checked: self.host.is_running(key),
+                }];
+                let keys: Vec<MenuItem> = schema
+                    .sections
+                    .iter()
+                    .filter(|s| s.key == key)
+                    .flat_map(|s| &s.fields)
+                    .filter(|f| f.kind == lum_core::settings::FieldType::Hotkey)
+                    .filter_map(|f| {
+                        let combo =
+                            self.settings.get_str(&format!("{key}.{}", f.key)).filter(|c| !c.is_empty())?;
+                        let pretty = hotkeys::pretty(combo, hotkeys::Os::current());
+                        Some(MenuItem::Action {
+                            id: String::new(),
+                            text: format!("{}:  {pretty}", f.label),
+                            enabled: false,
+                        })
+                    })
+                    .collect();
+                if !keys.is_empty() {
+                    sub.push(MenuItem::Separator);
+                    sub.extend(keys);
+                }
+                sub.push(MenuItem::Separator);
+                sub.push(MenuItem::action(&format!("mod-settings:{key}"), "Settings…"));
+                MenuItem::Sub { text: format!("{}  {title}", module_icon(key)), items: sub }
+            })
+            .collect();
+        MenuItem::Sub { text: "⚙  Modules".to_owned(), items }
     }
 
     /// The rows the modules add to the palette whatever is typed.
@@ -342,4 +389,8 @@ impl App {
             }
         });
     }
+}
+
+fn module_icon(key: &str) -> &'static str {
+    MODULE_ICONS.iter().find(|(k, _)| *k == key).map_or("", |(_, i)| *i)
 }

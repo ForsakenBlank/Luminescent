@@ -10,6 +10,9 @@
 //!                                       theme <name>, notify <title> | <text>, alert <title> | <text>, quit)
 //!     luminescent --strip-metadata <paths>   clean copies into the Metadata save folder (Dolphin / Explorer menu)
 
+// a release build on Windows starts without a console window, as the PyInstaller build did
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod ctl;
 mod idle;
 mod launcher;
@@ -82,6 +85,9 @@ enum Command {
 
 fn main() -> ExitCode {
     let started = Instant::now();
+    if std::env::args_os().len() > 1 {
+        lum_platform::instance::attach_parent_console();
+    }
     let cli = Cli::parse();
 
     if let Some(paths) = cli.strip_metadata {

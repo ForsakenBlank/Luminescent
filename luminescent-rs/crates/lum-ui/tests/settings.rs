@@ -66,6 +66,7 @@ fn harness_with(state: State, size: [f32; 2], render: bool) -> Harness<'static, 
                 themes: &|| vec![("light".to_owned(), "Light".to_owned())],
                 version: "2.0.0-test",
                 today: "2026-11-27",
+                can_update: false,
             };
             // the overlay's panel is what paints behind the page
             let tokens = lum_ui::Tokens::of(&ctx);

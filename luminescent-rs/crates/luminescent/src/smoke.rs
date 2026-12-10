@@ -44,6 +44,8 @@ const CHECKS: &[(&str, Check)] = &[
     ("Keybinds: the panel opens on a stand-in config and Esc closes it", keybinds),
     ("Caelestia & Glass: the panel opens on a stand-in home and Esc closes it", caelestia),
     ("System Settings: the window and its overlay page, nothing applied", system_settings),
+    ("updates: the check, the tray, the Settings list and an install, all from stand-in files", updater),
+    ("the launcher entry and its icons, written into a stand-in folder", launcher_entry),
 ];
 
 pub fn run(app: &mut App) -> u8 {
@@ -1034,5 +1036,100 @@ fn system_settings(app: &mut App) -> Result<(), String> {
     (0..6).for_each(|_| {
         painted(app);
     });
+    Ok(())
+}
+
+/// The update check and the list read GitHub's answers from stand-in files, and a release is installed into a
+/// stand-in program folder. The app's own program folder stays unknown, so nothing is swapped, started or opened.
+fn updater(app: &mut App) -> Result<(), String> {
+    use lum_update::{Files, Installed, Program};
+    let err = |e: std::io::Error| e.to_string();
+    let dir = tempfile::tempdir().map_err(err)?;
+    let windows = cfg!(windows);
+    let build = dir.path().join("build");
+    std::fs::create_dir_all(&build).map_err(err)?;
+    let program_name = if windows { "Luminescent.exe" } else { "Luminescent" };
+    std::fs::write(build.join(program_name), "99.0.0").map_err(err)?;
+    let archive = dir.path().join(lum_update::ASSET);
+    lum_update::pack(&build, &archive, windows).map_err(err)?;
+    let asset = "https://downloads.invalid/Luminescent";
+    let release = |tag: &str| {
+        serde_json::json!({"tag_name": tag, "published_at": "2026-12-10T10:00:00Z", "body": "**Smoke**",
+            "assets": [{"name": lum_update::ASSET, "browser_download_url": asset}]})
+    };
+    let latest = dir.path().join("latest.json");
+    let list = dir.path().join("list.json");
+    std::fs::write(&latest, release("v99.0.0").to_string()).map_err(err)?;
+    std::fs::write(&list, serde_json::json!([release("v1.9.21"), release("v99.0.0")]).to_string())
+        .map_err(err)?;
+    let net = Files::default()
+        .with(lum_update::latest_api(), &latest)
+        .with(lum_update::all_api(), &list)
+        .with(asset, &archive);
+    let net = std::sync::Arc::new(net);
+    app.updates = crate::launcher::Updates::with(net.clone(), None, dir.path().to_owned());
+
+    app.check_updates(true);
+    if !app.pump_until(Duration::from_secs(10), |app| app.updates.latest.is_some()) {
+        return Err("the check did not find v99.0.0".into());
+    }
+    let menu = format!("{:?}", app.tray_menu());
+    if !menu.contains("Update now to v99.0.0") {
+        return Err("the tray has no Update now entry".into());
+    }
+    app.list_releases();
+    let listed =
+        |app: &App| matches!(app.settings_ui.releases(), lum_ui::settings::Releases::Got(l) if l.len() == 2);
+    if !app.pump_until(Duration::from_secs(10), listed) {
+        return Err(format!("the Settings list did not fill in: {:?}", app.settings_ui.releases()));
+    }
+
+    let program = Program::at(dir.path().join("apps").join("Luminescent"), windows);
+    std::fs::create_dir_all(&program.dir).map_err(err)?;
+    std::fs::write(program.exe(), "2.0.0").map_err(err)?;
+    let done =
+        lum_update::install(&program, asset, net.as_ref(), dir.path(), std::process::id(), &mut |_| {})
+            .map_err(|e| e.to_string())?;
+    let new_exe = match done {
+        Installed::Swapped => program.exe(),
+        Installed::Script(_) => program.stage().join("new").join("Luminescent").join(program_name),
+    };
+    if std::fs::read_to_string(&new_exe).map_err(err)? != "99.0.0" {
+        return Err("the new version did not land in the program folder".into());
+    }
+    app.updates = crate::launcher::Updates::new(false);
+    Ok(())
+}
+
+/// The entry and every icon size land in a temp folder, nothing is written twice, and no cache program runs.
+/// On Windows the Start menu shortcut needs PowerShell, so the check only proves nothing is started.
+fn launcher_entry(_app: &mut App) -> Result<(), String> {
+    use lum_platform::launcher_entry::Entry;
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let entry = Entry {
+        dir: dir.path().join("share"),
+        exe,
+        state: dir.path().join("desktop_win.json"),
+        run_tools: false,
+    };
+    let first = entry.install()?;
+    let again = entry.install()?;
+    if cfg!(windows) {
+        return if first || again { Err("a shortcut was made without PowerShell".into()) } else { Ok(()) };
+    }
+    if !first || again {
+        return Err(format!("written {first}, then again {again}"));
+    }
+    for size in [16, 48, 512] {
+        let icon = entry.dir.join(format!("icons/hicolor/{size}x{size}/apps/luminescent.png"));
+        if !icon.is_file() {
+            return Err(format!("no {size} px icon"));
+        }
+    }
+    entry.remove();
+    if entry.dir.join("applications/luminescent.desktop").exists() {
+        return Err("the entry was not taken away".into());
+    }
     Ok(())
 }

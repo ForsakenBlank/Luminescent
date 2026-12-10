@@ -11,6 +11,9 @@ mod custom;
 mod fields;
 pub mod model;
 mod reminders;
+mod updates;
+
+pub use updates::{InstallAsk, Releases};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -54,6 +57,8 @@ pub struct Env<'a> {
     pub version: &'a str,
     /// Today as `2026-11-27`, for the name of an exported backup.
     pub today: &'a str,
+    /// This copy can replace itself with a release (a download in a folder it may write to).
+    pub can_update: bool,
 }
 
 /// What a file dialog is for; the answer comes back with it.
@@ -106,6 +111,10 @@ pub struct Out {
     pub restore: Option<PathBuf>,
     /// Go off as a test (the reminders editor's "Test this reminder now").
     pub preview_reminder: Option<Value>,
+    /// Ask GitHub for the list of releases (Settings → General → Updates).
+    pub check_releases: bool,
+    /// Install this release and restart into it.
+    pub install: Option<InstallAsk>,
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +127,7 @@ enum Ask {
     Hotkeys,
     Restart,
     Import(PathBuf),
+    Downgrade(lum_update::Release),
 }
 
 /// What waits behind the "discard your changes?" question.
@@ -149,6 +159,7 @@ pub struct SettingsUi {
     out: Out,
     /// The fields drawn since the page last started, with what each was drawn as (for the tests).
     drawn: Vec<(String, model::Control)>,
+    updates: updates::UpdatesView,
 }
 
 fn dialog_id() -> Id {
@@ -189,6 +200,7 @@ impl SettingsUi {
             note: String::new(),
             out: Out::default(),
             drawn: Vec::new(),
+            updates: updates::UpdatesView::default(),
         }
     }
 
@@ -455,6 +467,7 @@ impl SettingsUi {
             Ask::Delete(id) => self.delete_profile(settings, &id),
             Ask::Restart => self.out.restart = true,
             Ask::Import(path) => self.out.restore = Some(path),
+            Ask::Downgrade(release) => self.install(release),
         }
     }
 

@@ -36,6 +36,9 @@ tokio.workspace = true
 tracing.workspace = true
 
 # The layer-shell host (F3): its crate, and winit's display handle to give it.
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 lum-layer.workspace = true
 raw-window-handle = "0.6"

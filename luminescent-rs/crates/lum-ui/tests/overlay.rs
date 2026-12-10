@@ -1,5 +1,5 @@
-//! Pictures of the overlay (the backdrop, the switcher, the panel with the Themes page in it, a page that is not
-//! built yet) and checks of how it opens, switches and closes. Pictures are compared on Linux only, like
+//! Pictures of the overlay (the backdrop, the switcher, the panel with the Themes page in it, the page of a
+//! module that is off) and checks of how it opens, switches and closes. Pictures are compared on Linux only, like
 //! `snapshots.rs`.
 
 #![allow(clippy::unwrap_used)]
@@ -37,7 +37,7 @@ fn harness(dir: &tempfile::TempDir, look: Look, page: &str) -> Harness<'static, 
                 if slot.key == "themes" {
                     demo.page(ui, slot.on_desktop);
                 } else if slot.extra_screen.is_none() {
-                    pages::placeholder(ui, slot.key);
+                    pages::placeholder(ui, slot.key, None);
                 }
                 PageFrame::default()
             };
@@ -93,9 +93,17 @@ fn themes_page_gradient() {
 }
 
 #[test]
-fn a_page_that_is_not_built_yet() {
+fn the_page_of_a_module_that_is_off() {
     let dir = tempfile::tempdir().unwrap();
-    photograph(&mut harness(&dir, Look::Dark, "settings"), "overlay_settings_placeholder");
+    photograph(&mut harness(&dir, Look::Dark, "notes"), "overlay_module_off");
+}
+
+#[test]
+fn the_clipboard_page_offers_to_turn_snippets_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = harness(&dir, Look::Dark, "clipboard");
+    harness.run();
+    harness.get_by_label("Turn it on");
 }
 
 #[test]

@@ -2,8 +2,7 @@
 //! program or command shows in the file manager, and "show this file in the file manager"
 //! (`core/desktop.py`, `core/desktop_win.py`).
 //!
-//! Installing Luminescent's own launcher entry and icons waits for phase 15: the Python app writes the same
-//! `luminescent.desktop`, and both may run until then.
+//! Luminescent's own launcher entry and icons are in `launcher_entry`.
 
 use crate::runner::Kind;
 use std::path::PathBuf;

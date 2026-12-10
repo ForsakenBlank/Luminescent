@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 crc32fast.workspace = true
 crossbeam-channel.workspace = true
+image.workspace = true
 interprocess.workspace = true
 lum-core.workspace = true
 tokio.workspace = true
@@ -47,6 +48,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Power",
     "Win32_System_SystemInformation",

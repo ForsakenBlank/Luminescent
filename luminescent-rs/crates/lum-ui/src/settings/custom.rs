@@ -10,7 +10,7 @@ use super::model::{START_PANELS, TRAY_ITEMS, ticked};
 use super::{Env, FileAsk, FileJob, SettingsUi, full_key, strings};
 use crate::overlay::pages::{REQUIRED_PAGES, title};
 use crate::paint;
-use crate::text::{Text, hint, label};
+use crate::text::{Text, hint};
 use crate::theme::{Role, Tokens, Tone};
 use crate::widgets::{Button, Checkbox, IconButton};
 
@@ -24,7 +24,7 @@ impl SettingsUi {
             "general.tray_items" => self.check_list(ui, section, field, TRAY_ITEMS),
             "general.backup" => self.backup_buttons(ui, env),
             "general.quit" => self.quit_buttons(ui),
-            "general.updates" => updates(ui, env),
+            "general.updates" => self.updates(ui, env),
             "general.toast_test" => self.toast_buttons(ui),
             "reminders.items" => self.reminders_editor(ui, section, field, env),
             other => {
@@ -188,15 +188,4 @@ impl SettingsUi {
             }
         });
     }
-}
-
-/// The version you have. Checking GitHub and installing a release come with the packaging phase.
-fn updates(ui: &mut Ui, env: &Env<'_>) {
-    ui.horizontal(|ui| {
-        ui.add(label(format!("You have Luminescent {}", env.version)).px(14.0).semibold());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_enabled(false, Button::primary("Check for updates"));
-        });
-    });
-    ui.add(hint("Updating from inside the app arrives with the 2.0 release.").px(12.0).wrap());
 }

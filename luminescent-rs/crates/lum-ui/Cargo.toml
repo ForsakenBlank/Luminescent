@@ -20,6 +20,7 @@ lum-metadata.workspace = true
 lum-atlas.workspace = true
 lum-hypr.workspace = true
 lum-desktop.workspace = true
+lum-update.workspace = true
 zeroize = "1"
 lum-platform.workspace = true
 lum-screen.workspace = true

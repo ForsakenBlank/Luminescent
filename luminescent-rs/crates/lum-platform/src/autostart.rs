@@ -31,6 +31,9 @@ pub fn command() -> String {
 }
 
 #[cfg(not(windows))]
+pub use imp::quote;
+
+#[cfg(not(windows))]
 mod imp {
     use super::exe;
     use std::path::PathBuf;

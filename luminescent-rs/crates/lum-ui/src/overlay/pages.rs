@@ -67,19 +67,55 @@ pub fn hotkey_setting(key: &str) -> String {
     if key == "settings" { "ui.hotkey_settings_page".to_owned() } else { format!("ui.hotkey_{key}") }
 }
 
-/// A page that is not built yet: a line in the middle of its space, so the switcher still goes everywhere.
-pub fn placeholder(ui: &mut egui::Ui, key: &str) {
-    let name = title(key).unwrap_or(key);
+/// The page of a module that is turned off: a line in the middle of its space saying so, as Python's message
+/// page did. `module` is the module's title when there is one. The Clipboard page also has Python's
+/// "Turn it on" button; the answer is whether it was clicked.
+pub fn placeholder(ui: &mut egui::Ui, key: &str, module: Option<&str>) -> bool {
     let rect = ui.max_rect();
     let tokens = crate::Tokens::of(ui.ctx());
-    let text = format!("{name} is not in this build yet.");
+    let clipboard = key == "clipboard";
+    let text = if clipboard {
+        "The Clipboard (Snippets) module is turned off.".to_owned()
+    } else if MODULE_PAGES.contains(&key) {
+        let title = module.map(str::to_owned).unwrap_or_else(|| capitalised(key));
+        let section = module.unwrap_or(key);
+        format!("{title} is turned off (Settings → {section}).")
+    } else {
+        key.to_owned()
+    };
     let galley = ui.painter().layout(
         text,
         tokens.font(12.0, crate::fonts::Weight::Regular, false),
         tokens.p.text_muted,
         (rect.width() - 48.0).max(40.0),
     );
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, tokens.p.text_muted);
+    let at = rect.center() - galley.size() / 2.0;
+    let below = at.y + galley.size().y;
+    ui.painter().galley(at, galley, tokens.p.text_muted);
+    if !clipboard {
+        return false;
+    }
+    let button =
+        egui::Rect::from_center_size(egui::pos2(rect.center().x, below + 30.0), egui::vec2(120.0, 32.0));
+    ui.put(button, crate::widgets::Button::primary("Turn it on")).clicked()
+}
+
+/// The pages a module draws (`_build_page` in Python's overlay).
+const MODULE_PAGES: &[&str] =
+    &["notes", "timers", "calculator", "hearing", "sysmon", "media", "syscontrol", "performance"];
+
+fn capitalised(key: &str) -> String {
+    let mut chars = key.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// The module whose page `key` is, as Python's overlay named them.
+pub fn page_module(key: &str) -> &str {
+    match key {
+        "timers" => "timer",
+        "clipboard" => "snippets",
+        other => other,
+    }
 }
 
 #[cfg(test)]

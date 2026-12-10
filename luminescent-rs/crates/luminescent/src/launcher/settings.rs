@@ -73,6 +73,12 @@ impl App {
                 )
             });
         }
+        if out.check_releases {
+            self.list_releases();
+        }
+        if let Some(ask) = out.install {
+            self.install_release(ask.release);
+        }
         if out.quit {
             self.confirm_quit();
         }
@@ -112,7 +118,12 @@ impl App {
         self.automation_settings();
         self.refresh_tray();
         self.sync_autostart();
-        self.sync_shell_menu(changed);
+        if changed.iter().any(|c| c == "general") {
+            self.sync_launcher_entry();
+        }
+        if changed.iter().any(|c| c == "metadata") {
+            self.sync_shell_menu();
+        }
         self.desktop_settings_applied();
         self.restyle();
         tracing::info!(
@@ -120,6 +131,39 @@ impl App {
             if changed.is_empty() { "nothing changed".to_owned() } else { changed.join(", ") }
         );
         self.waker.wake();
+    }
+
+    /// What Luminescent puts on the desktop follows its settings at start, as Python's `_sync_desktop_entry`:
+    /// the launcher entry and icons, Run at login and the file manager's menu, so all of them point at the
+    /// program that runs now, after an update too. Up to 2.0 only a change in Settings wrote them, while the
+    /// Python app was still the one in use (D30). A test copy never touches the real entries.
+    pub(super) fn sync_desktop_entries(&self) {
+        self.sync_launcher_entry();
+        self.sync_autostart();
+        self.sync_shell_menu();
+    }
+
+    /// The launcher entry is written on a service thread: the icons are scaled from the mark the first time,
+    /// and the launcher and icon caches are refreshed by their own programs.
+    fn sync_launcher_entry(&self) {
+        if self.paths.custom_home {
+            return;
+        }
+        let Some(entry) = lum_platform::launcher_entry::Entry::for_user(&self.paths.data) else {
+            return;
+        };
+        let want = self.settings.get_bool("general.desktop_entry", true);
+        let job = move || {
+            if !want {
+                entry.remove();
+            } else if let Err(e) = entry.install() {
+                tracing::warn!("could not install the launcher entry: {e}");
+            }
+        };
+        match &self.runtime {
+            Some(runtime) => drop(runtime.spawn_blocking(job)),
+            None => job(),
+        }
     }
 
     /// Run at login follows the setting. A test copy with its own data folder never touches the real entry.
@@ -133,10 +177,10 @@ impl App {
         }
     }
 
-    /// The file manager's "Strip metadata" follows its setting, but only when the Metadata Stripper's settings
-    /// were the ones saved: a Python app still in use keeps its own entry until the switch is flipped here.
-    fn sync_shell_menu(&self, changed: &[String]) {
-        if self.paths.custom_home || !changed.iter().any(|c| c == "metadata") {
+    /// The file manager's "Strip metadata" follows its setting, at start and when the Metadata Stripper's
+    /// settings are saved.
+    fn sync_shell_menu(&self) {
+        if self.paths.custom_home {
             return;
         }
         let want = self.settings.get_bool("metadata.dolphin_menu", false)
@@ -152,9 +196,14 @@ impl App {
 
     /// "Turn it on" on a module's page: it starts now and stays on.
     fn turn_module_on(&mut self, key: &str) {
-        self.settings.set(&format!("{key}.enabled"), Value::Bool(true));
+        self.set_module_on(key, true);
+    }
+
+    /// A module switched on or off (its page, or Tray → Modules → Enabled), for good.
+    pub(super) fn set_module_on(&mut self, key: &str, on: bool) {
+        self.settings.set(&format!("{key}.enabled"), Value::Bool(on));
         if let Err(e) = self.settings.save_quiet() {
-            tracing::warn!("could not store that {key} is on: {e}");
+            tracing::warn!("could not store that {key} is {}: {e}", if on { "on" } else { "off" });
         }
         self.with_modules(|host, cx, actions| host.apply_changed(cx, actions, &[]));
         self.register_module_hotkeys();

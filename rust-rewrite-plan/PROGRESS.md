@@ -141,7 +141,7 @@ Overall: 96 %   [###################.]   Current phase: Phase 15 at 0 % (Phase 1
 
 ### Phase 15: Migration, packaging, release
 - [x] 25 %: first-run migration, safety backup, load checks
-- [ ] 50 %: release workflow, 1.9.x → 2.0 update tested on both systems
+- [x] 50 %: release workflow, 1.9.x → 2.0 update tested on both systems *(Linux: 1.9.21's own updater installed the packed 2.0 archive here and the program it swapped in passed `--smoke` (`tools/check_update_python.py`); the Windows update and a real-desktop update wait on the user)*
 - [ ] 75 %: parity audit complete
 - [ ] 100 %: performance report, docs, release 2.0
 

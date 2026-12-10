@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased (Rust rewrite)
+## 2.0.0
+
+**Luminescent is now a native app.** Every part was rebuilt in Rust, so there is no Python, no Qt and no
+interpreter any more: it starts in a few milliseconds, needs a fraction of the memory, and stays quiet while
+nothing is on screen. The Linux download is a sixth of the size of 1.9.21's. Everything 1.9.21 does is still here,
+with the same settings, files, hotkeys, themes, dashboards, notes and automations, so you can go back and forth.
+
+* **Updating from 1.9.x works as always**: tray → Update now, or Settings → General → Updates. Windows and Linux
+  downloads keep their names and their folder layout.
+* **Your setup is backed up first.** The first start of 2.0 zips settings.json and your whole data folder (not the
+  Ghost Vault) into `data/backups/before-2.0-<date>.zip` before it writes anything, then checks every file can be
+  read and tells you about any that can not. To go back, install 1.9.21 from the releases page, or restore the zip
+  with Settings → General → Backup.
+* **Bring your setup over**: a fresh data folder offers to copy settings and data from a folder you pick, for
+  example the one a source checkout of 1.9 used.
+* **Settings → General → Updates** lists every release with what changed, and can update, reinstall or go back to
+  an older one.
+* **Luminescent lists itself in app launchers** again (Start menu on Windows), with its icon, and keeps the entry,
+  Run at login and the file manager's Strip metadata pointing at the program after every update.
+
+Also new or changed since 1.9.21:
 
 * **Shades keep your colour.** Changing Background (or any main colour) in the theme editor used to turn the headers,
   frames, card hover and muted text a dull grey. They are now darker or lighter shades of the same colour, and the

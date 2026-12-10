@@ -16,6 +16,9 @@ Calculator, Today and Usage pages), plus
 **Screen Ruler**, **Media Controls**, a **QR Code** maker, a **System Monitor**, **Performance**, **System Settings** and **Atlas Sync**. Everything runs in one process with
 one keyboard hook.
 
+Since 2.0 Luminescent is a native program written in Rust (it was Python and Qt up to 1.9.21). It has the same
+settings, files, hotkeys and look, starts in a few milliseconds and needs a fraction of 1.9's memory and disk space.
+
 ## Download
 
 The [Releases page](https://github.com/ForsakenBlank/Luminescent/releases/latest) has ready-made builds:
@@ -30,29 +33,36 @@ folder, not next to the program: `~/.local/share/Luminescent` on Linux, `%LOCALA
 **Updating**: Luminescent tells you when a new version is out. Tray → **Update now** downloads it, swaps it in and
 restarts (also in the command palette: "Update Luminescent now"). Your data folder is not touched, so everything is
 still there, and a short "what is new" message shows after the restart. If the program folder is read-only, the
-release page opens instead and you replace the folder by hand.
+release page opens instead and you replace the folder by hand. **Settings → General → Updates** lists every release
+and can also reinstall one or go back to an older one.
 
-## Run it from source
+**Coming from 1.9.x**: update as always (tray → Update now). The first start of 2.0 zips your settings and whole data
+folder (not the Ghost Vault) into `data/backups/before-2.0-<date>.zip` before it changes anything, and tells you if a
+file could not be read. To go back, download 1.9.21 from the releases page; your data still works with it. If you
+ran 1.9 from source, its setup is in that source folder: start 2.0 once, answer **Pick the folder…** to "Bring your
+setup over?" and choose the folder.
+
+## Build it from source
+
+You need Rust (rustup picks the pinned toolchain from `luminescent-rs/rust-toolchain.toml` by itself). On Linux also
+`pkg-config` and the ALSA headers (`libasound2-dev` / `alsa-lib`).
 
 ```
-./start.sh           (Linux; first run makes .venv and installs requirements.txt)
-Start.bat            (Windows)
+cd luminescent-rs
+cargo build --release -p luminescent
+target/release/luminescent
 ```
 
-From source, your setup lives in this folder (`settings.json` and `data/`), which git ignores: `git pull` updates
-the code and leaves your notes and settings alone.
+A program built from source keeps its data in the same folder as a download (`~/.local/share/Luminescent` on
+Linux, `%LOCALAPPDATA%\Luminescent` on Windows). Tray → **Update now** opens the release page for a build from source;
+to update the source, `git pull` and build again.
 
-**Windows**: needs Python 3.11+ from python.org (tick "Add python.exe to PATH"). The first `Start.bat` sets
-everything up. Hotkeys are a global keyboard hook, so nothing needs administrator rights.
+**Windows**: hotkeys are a global keyboard hook, so nothing needs administrator rights.
 
 **Linux**: run it inside a Hyprland session. Hotkeys are Hyprland binds that Luminescent adds while it runs (nothing
 is written to your config), and Hyprland places its windows, so it needs Hyprland; under another compositor the
-windows work but there are no global hotkeys. Optional system packages are listed at the end of requirements.txt
-(Tesseract for Text Grab, ffmpeg for video metadata, playerctl for Media Controls).
-
-Tray → **Update now** works here too: it runs `git pull` and installs the requirements, then restarts. By hand:
-`git pull`, then `.venv/bin/pip install -r requirements.txt` (`.venv\Scripts\pip install -r requirements.txt` on
-Windows).
+windows work but there are no global hotkeys. Optional system packages: Tesseract for Text Grab and ffmpeg for video
+metadata.
 
 A few things are Linux-only: the Keybinds panel can edit Hyprland binds (on Windows it lists Luminescent's hotkeys),
 the frosted overlay background, and apps opening above the overlay. "Super" in hotkeys is the Windows key.
@@ -63,16 +73,16 @@ Settings → General → **Run at login** starts it when you sign in (an autosta
 
 ## Which Linux?
 
-Luminescent is made for **Hyprland** and tested on **CachyOS**. It is plain Python + Qt 6, so it starts on any
+Luminescent is made for **Hyprland** and tested on **CachyOS**. It is one native program, so it starts on any
 distro (Arch, Fedora, Ubuntu, Debian, openSUSE…) and on any desktop (KDE, GNOME, Sway, X11…), but some parts lean on
 Hyprland:
 
 | Works everywhere | Needs Hyprland | Needs a wlroots compositor (Hyprland, Sway…) or X11 |
 |---|---|---|
-| The overlay, Dashboard, Automation, Themes, Clipboard, Settings, every panel opened from the tray or the command palette, Notes, Timers, Calculator, Reminders, Hearing Guard (PipeWire / PulseAudio), Media Controls (playerctl), QR codes, System Monitor, Vault, Metadata | **Global hotkeys** (they are Hyprland binds), so also Doodle's hold-Alt, the Automation **Hotkey** node and hotkeys on dashboard items; windows placed exactly where they belong; the frosted background; apps opening above the overlay; the Keybinds editor | Colour Picker, Text Grab and Doodle's "copy the screen" (they take a screenshot with `grim` on Wayland); the Automation **Type text** node (`wtype`, or `ydotool` anywhere) |
+| The overlay, Dashboard, Automation, Themes, Clipboard, Settings, every panel opened from the tray or the command palette, Notes, Timers, Calculator, Reminders, Hearing Guard (PipeWire / PulseAudio), Media Controls (any MPRIS player), QR codes, System Monitor, Vault, Metadata | **Global hotkeys** (they are Hyprland binds), so also Doodle's hold-Alt, the Automation **Hotkey** node and hotkeys on dashboard items; windows placed exactly where they belong; the frosted background; apps opening above the overlay; the Keybinds editor | Colour Picker, Text Grab and Doodle's "copy the screen" (they read the screen through the wlr-screencopy protocol on Wayland); the Automation **Type text** node (`wtype`, or `ydotool` anywhere) |
 
 So on another desktop you use it from the **tray icon** (click = overlay, right-click = everything else) instead
-of hotkeys. Running from source needs Python 3.11+; the ready-made Linux download needs glibc 2.35 or newer. Only
+of hotkeys. The ready-made Linux download needs glibc 2.35 or newer. Only
 CachyOS + Hyprland is tested, so other setups may have rough edges.
 
 ## The overlay
@@ -303,7 +313,7 @@ Alt-only shortcuts belong to Doodle (Alt is its draw key); Ctrl+Alt combos never
   (Windows, under Show more options).
 * **Window Snapper**: the active window to a half, third or corner of its screen (on Hyprland it floats while
   snapped). The undo hotkey puts it back into the tiling layout (Linux) or where it was (Windows).
-* **Screen Ruler**, **Media Controls** (any MPRIS player, needs `playerctl`), **QR Code** (the clipboard as a QR code;
+* **Screen Ruler**, **Media Controls** (any MPRIS player), **QR Code** (the clipboard as a QR code;
   copy it as a picture or save PNG / SVG) and **System Monitor** (CPU, RAM, GPU, network with a minute of history).
 * **System Settings**: the computer's own settings in one panel (tray, command palette, or add it to the overlay's
   navigation bar).
@@ -384,10 +394,11 @@ Alt-only shortcuts belong to Doodle (Alt is its draw key); Ctrl+Alt combos never
 
 ## Performance
 
-Nothing polls while hidden: the overlay, palette and cheat sheet only exist while shown, the tray tooltip only ticks
-while a timer runs, and work that can block (OCR, wallpaper changes) runs on worker threads so the keyboard hook stays
-responsive. Settings take a moment to build only for the section you open (the rest follow in the background), a
-theme change throws the old overlay away before restyling, and the dotted background is painted once per screen.
+Nothing runs, polls or repaints for what is not on screen: the overlay, palette and cheat sheet only draw while shown,
+the tray tooltip only ticks while a timer runs, and anything that can wait on the disk, a socket, a program or the
+network (OCR, wallpapers, updates, the desktop's files) runs on a thread of its own, so the window never stalls.
+Expensive pictures (the dotted background, the glow, thumbnails) are painted once and kept, and long lists only draw
+the rows you can see.
 **Performance mode** (Settings → Overlay & Interface) drops the glow, every animation and background images.
 
 ## Animations
@@ -403,8 +414,8 @@ place), **Smooth** or **Snappy**. **Hover effects** light up the edge of cards a
 ## When something breaks
 
 * An error shows a small "Luminescent error" card and goes into `data/launcher.log`.
-* If the overlay itself gets into a bad state (the "wrapped C/C++ object ... has been deleted" kind of error), it is
-  thrown away and built again on the spot instead of staying blank.
+* A page that crashes is thrown away and built again on the spot instead of taking the app down, and so is the
+  overlay itself if it keeps failing.
 * A module that keeps failing (6 errors in a minute) is switched off until the next start, so the rest keeps
   working; Tray → Modules turns it back on.
 * **Restart** always restarts, even when a part of Luminescent is broken.
@@ -418,35 +429,37 @@ Settings → General → **Export backup…** zips settings, notes, timers, remi
 profiles and calculator. **Import backup…** zips your current files to `data/backups/` first, then restarts.
 The vault is never included.
 
-## A standalone build
+## Release builds
 
 ```
-.venv/bin/pip install pyinstaller
-.venv/bin/python build.py      → dist/Luminescent/Luminescent   (add --test to self-test it)
+cd luminescent-rs
+cargo build --release --locked -p luminescent
+tools/package.sh                 → dist/Luminescent-linux.tar.gz (Luminescent/Luminescent inside)
 ```
 
-Running from source (`./start.sh`) is simpler and is what is tested. A build keeps its data in
-`~/.local/share/Luminescent` and copies this folder's `settings.json` and `data/` there the first time it runs.
-After that the two are separate, so use one or the other; they can not run at the same time.
+The release workflow (`.github/workflows/release.yml`) builds both downloads, runs `--smoke` on the packed program
+and publishes the part of CHANGELOG.md for the version in `luminescent-rs/Cargo.toml`. The archives keep 1.9's names
+and layout, so 1.9.x's own updater installs 2.0.
 
 ## Layout
 
 ```
-Launcher.py        entry point: tray, modules, overlay, palette
-settings_ui.py     the Settings page (built from core/settings.py)
-build.py           builds a standalone binary (optional)
-start.sh           runs it from source (makes .venv on the first run)
-core/              settings + profiles, hotkeys, theme + theme profiles, tones (colour steps and schemes), widgets,
-                   runner, terminal, wallpaper, backup,
-                   hypr (Hyprland socket: binds, window placement), hyprbinds (reads/edits your Hyprland binds), clip,
-                   convert (calculator units, currency, dates), usage (stats + today's log), desktop (launcher entry,
-                   icons, Dolphin menu), timeparse
-                   automation (the Automation engine and its node types), events (what happened, for automations)
-ui/                overlay, dashboard, automation (the node editor), themes page (+ colour_tools: the quick tools,
-                   colour rows, undo), command palette, cheat sheet, toasts, Today and Usage pages
-modules/           one file per tool (+ vault_store.py: vault crypto, no UI)
-data/              your notes, timers, dashboard, themes… (created on first start, never in git)
+luminescent-rs/    the app (a Cargo workspace)
+  crates/luminescent       the program: start, tray, hotkeys, the app loop, --smoke and the other checks
+  crates/lum-core          paths, storage, settings + profiles, events, actions, usage, backups, migration
+  crates/lum-ui            every window, page and panel (egui), the widget kit
+  crates/lum-theme         palette, gradients, tones, the theme store
+  crates/lum-platform      hotkeys, windows, tray, notifications, clipboard, capture, launcher entry, autostart
+  crates/lum-hypr          Hyprland: sockets, binds added at runtime, rules, your config's binds
+  crates/lum-update        the updater
+  crates/...               automation, calculator, vault, metadata, Atlas Sync, performance, audio, desktop files
+  fixtures/                golden data from the 1.9 app that the tests compare against
+rust-rewrite-plan/ how the rewrite was planned and checked
+data/              your notes, timers, dashboard, themes… when you point LUMINESCENT_HOME here (never in git)
 ```
+
+The Python files at the top (`Launcher.py`, `core/`, `ui/`, `modules/`) are the 1.9 app, kept as the reference the
+Rust app was checked against.
 
 Something not working? Tray → **Open log file**. If a hotkey fires when it should not (e.g. R acts like Alt+R) or
 combos stop working, tray → **Reset stuck keys** (it also clears lost key releases by itself).

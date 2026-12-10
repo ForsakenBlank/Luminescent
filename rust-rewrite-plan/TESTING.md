@@ -66,7 +66,7 @@ Runs on `ubuntu-22.04` and `windows-latest` for changes under `luminescent-rs/`:
   held against llvmpipe, D24)
 * `cargo deny check`
 
-The Python `check.yml` keeps running until phase 15 retires it.
+Phase 15 retired the Python `check.yml`; `rust.yml` and `release.yml` are the checks now.
 
 ## Manual checks (the cloud session has no display)
 

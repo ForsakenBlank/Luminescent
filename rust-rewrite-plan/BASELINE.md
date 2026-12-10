@@ -43,6 +43,39 @@ that matters comes in phase 3 (Hello tray) and phase 5 (the overlay).
 Most of the 17 ms is the measuring loop itself (it polls the log every 10 ms and starts `grep` each time); the
 app is ready about 2 ms after `main()` starts.
 
+### 2.0.0 against 1.9.21 (phase 15)
+
+The 2.0.0 release build, measured on the same kind of cloud machine as the phase 1 row (Intel Xeon at 2.3 GHz, 4
+threads) with `tools/measure_rust.sh` (5 timed starts after a warm-up, then 60 s idle) and `--idle-check 20`. Two
+ways: with a window under Xvfb, where Mesa's llvmpipe draws in software, and `--headless`. The container has no GPU,
+no Hyprland, no D-Bus session and no sound server, so the tray, hotkeys and audio are off and some services retry
+with a back-off. "Fresh" is an empty data folder, "sample" a copy of `fixtures/sample_home` (a 1.9 setup, so the
+first start of 2.0 zips it first).
+
+| What | Python 1.9.21 | Rust 2.0.0 | Budget |
+|---|---|---|---|
+| Start to "ready" log line | 276 ms median, 274 ms best | **15 ms** median, 15 ms best (fresh); 16 / 15 ms (sample, the safety zip included) | ≤ 250 ms: met |
+| `main()` to ready (`--bench-startup`) | n/a | 5.2 ms (fresh), 4.7 ms (sample) | n/a |
+| Overlay first frame (`--idle-check` opens and hides it once) | n/a here | 22.8 ms (fresh), 17.0 ms (sample), on llvmpipe | ≤ 50 ms: met |
+| Idle CPU, `--idle-check 20` | 0.70 % | **0.00 %** headless and with a window (sample); 0.28 % with a window on a fresh folder | 0.0 %: met, except the fresh window (below) |
+| Wake-ups while idle | 1.2 a second | **0.4** headless, **0.3** with a window (sample); 14.0 with a window on a fresh folder | under 1: met, except the fresh window |
+| Idle memory (RSS) | 114 MB | **25 MB** headless (3 MB private); 142 to 150 MB with a window, of which 43 to 44 MB private and the rest llvmpipe's libraries and buffers | ≤ 60 MB: met headless; with a window waits on a real GPU |
+| Threads / child processes | 2 / 0 | 19 headless, 23 to 29 with a window / 0 | n/a |
+| `--smoke` (every page, panel and pop-up once) | 16.4 s | 3.8 to 3.9 s | n/a |
+| Program folder | 316.2 MB unpacked (download 120.8 MB; Windows zip 78.6 MB) | **45.6 MB** (download 19.3 MB) | ≤ 30 MB: **missed** (below) |
+| `opt-level = "s"` instead of 3 | n/a | 34.3 MB binary (24 % smaller), 34.7 MB folder | still over 30 MB |
+
+**How to read it.** Start-up is 18 times faster, and a headless start needs a fifth of the memory. The idle budget
+holds in the steady state: a 70 s trace of the window build sits at 0 wake-ups a second outside short bursts (the
+first 10 s of start-up and prewarm, one around 30 s, and on a fresh folder one around 70 s), and the bursts come
+from services that retry what this container does not have. The fresh-folder window run is over budget because the
+first start shows "Bring your setup over?", a real window that paints twice, on top of the prewarm burst that every
+phase since 11 has seen here; it has to be checked on a real desktop (`--idle-check 20`), as PROGRESS.md lists.
+
+**Size.** The program folder misses the 30 MB budget: one 45.2 MB binary plus the 0.4 MB root helper. `opt-level = "s"` takes the binary to 34.3 MB, still over, at the cost of slower code in the hot paths (the audio meters, the sampler, drawing), so the release profile stays at `opt-level = 3`.
+The download is still a sixth of 1.9.21's and the unpacked folder a seventh, so the budget is written up as missed
+on purpose rather than chased by dropping features or the panic isolation (`panic = "unwind"`).
+
 ### Not measurable without a screen
 
 These need a real desktop and are filled in from the table below, or by the phase that owns them:

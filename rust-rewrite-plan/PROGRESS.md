@@ -9,7 +9,7 @@ Example: Phase 6 (share 6 %, starts at 37 %) at its 50 % checkpoint → 37 + 6 �
 ## Overall
 
 ```
-Overall: 96 %   [###################.]   Current phase: Phase 15 at 0 % (Phase 14 is built to 100 %: wallpapers, terminals, Caelestia & Glass, the theme editor's desktop pages, glass, borders, cursor, cava, cmatrix, glow and GIF speed; next Phase 15's 25 % checkpoint: first-run migration, the safety backup and load checks); fix track F1, F2 and F3 built, F3 waits on the two-monitor check (phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are unconfirmed; 97.25 % with them)
+Overall: 99 %   [###################.]   Current phase: Phase 15 at 75 % (100 % built: first start of 2.0 with the safety backup, the updater and release archives, the parity audit, the performance report and the docs; the 2.0.0 release waits on the Windows check and your go-ahead); phase 3's Hello tray, phase 5's Looks right, phase 6's Dashboard, phase 7's Settings, phase 8's Daily-drivable alpha and phase 9's two-monitor checks are still unconfirmed, and the 23 open rows of FEATURE_INVENTORY.md wait on them
 ```
 
 | # | Phase | Share | Starts at | Done at | Phase progress | Status |
@@ -30,7 +30,7 @@ Overall: 96 %   [###################.]   Current phase: Phase 15 at 0 % (Phase 1
 | 12 | Audio + media | 5 % | 81 % | 86 % | 100 % (built, the real-desktop checks are waiting) | done |
 | 13 | Privacy, sync, keybinds | 6 % | 86 % | 92 % | 100 % (built, the real-desktop checks are waiting) | done |
 | 14 | Desktop integration | 4 % | 92 % | 96 % | 100 % (built, the real-desktop checks are waiting) | done |
-| 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 0 % | not started |
+| 15 | Migration, packaging, release | 4 % | 96 % | 100 % | 75 % (100 % built, the release waits on the Windows check and your go-ahead) | in progress |
 | 16 | Beyond parity (own track) | n/a | n/a | n/a | 0 of 0 ticked features | waiting for 2.0 |
 
 ## Milestones
@@ -143,12 +143,57 @@ Overall: 96 %   [###################.]   Current phase: Phase 15 at 0 % (Phase 1
 - [x] 25 %: first-run migration, safety backup, load checks
 - [x] 50 %: release workflow, 1.9.x → 2.0 update tested on both systems *(Linux: 1.9.21's own updater installed the packed 2.0 archive here and the program it swapped in passed `--smoke` (`tools/check_update_python.py`); the Windows update and a real-desktop update wait on the user)*
 - [x] 75 %: parity audit complete *(190 rows ticked; the 23 open rows are built and wait on the real-desktop checks, each row names which)*
-- [ ] 100 %: performance report, docs, release 2.0
+- [ ] 100 %: performance report, docs, release 2.0 *(the report (BASELINE.md, "2.0.0 against 1.9.21") and the docs are done, version 2.0.0 is set and the release workflow passed a dry run here; publishing waits on the Windows check and the user)*
 
 ## Handoff notes
 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
+
+### 2026-12-10, Phase 15 at 75 %, everything built; the 2.0.0 release waits on the Windows check (overall 99 %)
+
+**What is built.** The first start of 2.0 (D95): `lum_core::migrate::first_run` zips settings.json and the whole data
+folder (not the vault) into `data/backups/before-2.0-<date>.zip` before anything is written, names unreadable files, and
+the app shows "Welcome to Luminescent 2.0" with how to go back; a fresh folder is asked "Bring your setup over?" and
+`copy_from_source` copies a 1.9 source folder in. The updater (D96, crate `lum-update`): the daily check, tray → Update
+now, the palette's Check for updates / Update Luminescent now, Settings → General → Updates with every release
+(Update, Reinstall, Downgrade), the folder swap on Linux and Python's waiting `.bat` on Windows, a build from source
+or a read-only folder opening the release page. The release workflow builds the Rust app into the 1.9 archive names
+and layout; `tools/check_update_python.py` runs 1.9.21's own updater on the packed archive here and the program it
+swapped in passes `--smoke`. Packaging: `tools/package.sh`, the Windows icon and version info (`build.rs`, MSVC only),
+no console window on Windows (`windows_subsystem`, attaching to the parent console for `ctl` and the checks).
+Luminescent's own launcher entry and hicolor icons (`lum_platform::launcher_entry`; the Start menu shortcut on
+Windows), synced at start with Run at login and the file manager's menu (D30's "phase 15 turns that on").
+
+**The audit** ticked 190 rows of FEATURE_INVENTORY.md; the 23 open rows are built and wait on the real-desktop checks
+(each says which). Fixed on the way: Tray → Modules was missing, Recent colours ignored its tray item, a turned-off
+module's page and Clipboard's "Turn it on" now match Python. Gap on purpose: a build from source does not `git pull`.
+
+**CI was red before this phase** (since 2026-12-07): System Settings' Displays picture read the time, network, GTK and
+cursor settings of the machine running the test, and the wallpaper test expected a video on Windows. Both fixed
+(`Desk::stand_in`). The Python `check.yml` is retired.
+
+**Numbers** (BASELINE.md, "2.0.0 against 1.9.21"): start to ready 15 ms (1.9.21: 276 ms), idle 0.00 % CPU and 0.3 to
+0.4 wake-ups a second, 25 MB headless (114 MB), `--smoke` 3.8 s (16.4 s). Over budget: the program folder is 45.6 MB
+against 30 MB (`opt-level = "s"` gives 34.3 MB, still over, so the profile stays at 3), written up there as missed on purpose; with a window under Xvfb the memory
+is llvmpipe's, and a fresh folder's first start (the welcome question plus prewarm) is over the idle budget here, as
+every phase since 11.
+
+**Checks run**: cargo fmt; clippy -D warnings on Linux and on x86_64-pc-windows-gnu (that target now needs
+`gcc-mingw-w64-x86-64` for ring); `cargo test --workspace` under `xvfb-run -a`: 1088 passed in 101 binaries; `--smoke` OK; `--idle-check 20` as above; cargo deny: bans, licences and
+sources ok, advisories list unmaintained or unsound crates in the all-features graph with no safe upgrade (glib 0.18,
+lru 0.16, proc-macro-error, ttf-parser, zbus_names, zvariant), none yanked, while CI's deny job passes; the release
+workflow's Linux half and its version and notes steps ran here (`luminescent 2.0.0`, 47 lines of notes).
+
+**Done with the user's go-ahead**: nothing pushed beyond the branch and main. The tag `v1.9.21-final` (on 9242faf, the
+last commit with the Python app as the main app) is made but could not be pushed from the session (the git proxy
+refused it and the API call was not allowed); the Release workflow was paused for that and enabled again. The Python
+app stays at the root for now (a 1.9 copy run from source updates with `git pull`).
+
+**Waiting on the user**: (1) push `v1.9.21-final` with the Release workflow paused (the old Python release.yml in that
+commit would otherwise rebuild v1.9.21's downloads); (2) the Windows build and a 1.9.21 → 2.0 update on Windows, and a
+real-desktop update on Hyprland; (3) `--idle-check 20` on a real desktop; (4) then publish: Actions → Release → Run
+workflow, or push `v2.0.0`; (5) the open checks from phases 3, 5, 6, 7, 8 and 9.
 
 ### 2026-12-10, Phase 14 at 100 %: the theme editor's desktop pages, glass, borders, cursor, cava, cmatrix, glow and GIF speed (overall 96 %; 97.25 % with the open checks)
 

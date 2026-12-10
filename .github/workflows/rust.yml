@@ -1,5 +1,5 @@
 # The Rust rewrite in luminescent-rs/: formatting, lints, tests and the --smoke self-test on Linux and Windows.
-# Only runs when something under luminescent-rs/ (or this file) changes; check.yml keeps testing the Python app.
+# Only runs when something under luminescent-rs/ (or this file) changes.
 name: rust
 
 on:

@@ -42,10 +42,11 @@ The container's disk allowance is small next to a debug `target/` (over 40 GB wi
 with "No space left on device", remove `target/debug` and build with `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 CARGO_PROFILE_TEST_DEBUG=0`.
 
-The golden fixtures come from the Python app. From the repo root, with the `.venv` from the main README (it
-needs Qt's system libraries, see `check.yml`):
+The golden fixtures come from the Python app. From the repo root, with a `.venv` that has `requirements.txt`
+installed (PyQt6 needs Qt's system libraries: `libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3` on Ubuntu):
 
 ```
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python luminescent-rs/tools/make_fixtures.py
 ```
 

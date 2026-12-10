@@ -1,114 +1,104 @@
-# Luminescent: UI overview (brief for a UI redesign)
+# Luminescent: UI overview
 
-Luminescent is a Windows 11 tray app (Python 3.13 + **PyQt6**, no web views) that keeps lots of small tools a hotkey
-away. This file lists every screen and where its look lives, so the whole thing can get one consistent, proper design.
+Luminescent is a tray app for Windows 11 and Linux (Hyprland) that keeps lots of small tools a hotkey away. Since
+2.0 it is a native Rust program drawn with **egui** (eframe, glow renderer), no web views. This file lists every
+screen and where its look lives in `luminescent-rs/crates/lum-ui/src`, so changes to the look stay consistent.
 
-**Goal:** a modern, professional look with a slight "hacker" edge (monospace accents, thin accent lines), inspired by
-the GeForce Experience overlay: a translucent dimmed full screen.
-
-**The 2026-10-25 redesign** (mock-ups in `Luminescent UI mockups/`) is built: Geist + Geist Mono (bundled in
-`assets/fonts`, loaded by `theme.load_fonts()`), the sparkle logo (`theme.sparkle_path`, PNGs in `assets/`), new
-Dark/Light tokens incl. `primary_text` (accent-coloured text), and helpers `theme.qfont(px, weight, mono, spacing)`
-and `widgets.label(text, px, weight, mono, spacing, tone)`; label colours come from the `tone` property
-(primary/secondary/muted/accent/accent2/danger) so they restyle live. Qt QSS has no letter-spacing: use `qfont`.
+**Look:** modern and professional with a slight "hacker" edge (monospace accents, thin accent lines), inspired by
+the GeForce Experience overlay: a translucent dimmed full screen. Fonts are Geist and Geist Mono plus a small
+symbol font (`assets/fonts`, loaded by `fonts.rs`); the sparkle logo is painted in code.
 
 ## Hard constraints
 
-- **Performance comes first.** No `QGraphicsEffect` (shadows/blur) on big widgets, because it re-renders every child
-  on every repaint. Glow is painted by hand once (see `_Backdrop.paintEvent` in `ui/overlay.py`). No timers that run
-  while the UI is hidden. Animations are short (≈120 ms) and must turn off in **Performance mode**
-  (`settings.get("ui.performance_mode")`).
-- **Everything is themeable.** Use the palette tokens in `core/theme.py` (`theme.P.primary`, `bg_base`, `bg_card`,
-  `bg_card_hover`, `bg_frame`, `bg_header`, `border`, `text_primary/secondary/muted`, `primary_hover`,
-  `primary_muted`, `on_primary`, `folder_color/border`, plus `radius`, `font_family`, `glow`, `background_image`,
-  `image_opacity`). Never hard-code colours. There are two built-in themes, Dark (dark grey + blue-purple
-  `#7B6CF6`) and Light (white + yellow `#F2B705`), and users can make their own.
-- **Live theme switching.** The best place for styles is the global stylesheet `theme.stylesheet()`, using object
-  names / dynamic properties (`#tabBox`, `QPushButton[nav="true"]`, `[variant="primary"|"ghost"|"danger"]`), because
-  those restyle instantly. Widgets that bake colours into f-strings are rebuilt on theme change via each module's
-  `retheme()`.
-- **QSS gotchas** (already hit): an ancestor pseudo-state like `#row:hover #child` applies *always*; the CSS
-  border-triangle trick draws a grey bar (arrows are generated PNGs, `theme._arrow`); `QScrollArea` viewports paint
-  grey unless made transparent; don't set `font-size` on the global `QWidget` rule (it breaks `app.setFont`).
-- Floating panels are frameless, always-on-top, translucent windows (`core/widgets.FloatingPanel`). Overlays must
-  never steal focus unless opened by the user.
+- **Performance comes first.** Nothing runs, polls or repaints for what is not on screen. Animate with
+  `anim::value` / `anim::value_from` (a kind from Settings → Animations) or `anim::small`: they repaint only while
+  something moves, and they stop in **Performance mode**. Never ask for repaints on a timer to look for changes.
+  Expensive pictures (the backdrop, the glow, thumbnails) are painted once and cached (`paint.rs`,
+  `overlay/backdrop.rs`); long lists use `widgets::virtual_list`.
+- **The UI thread never waits** on the disk, a socket, a program or the network. Work like that goes to a thread
+  and comes back as a message.
+- **Everything is themeable.** Colours, radii and sizes come from `Tokens::of(ctx)` every frame (`theme.rs`), never
+  hard-coded. The built-in themes are Dark (dark grey with blue-purple `#7B6CF6`) and Light (white with yellow
+  `#F2B705`), and users make their own in the theme editor. A theme can give a module its own colours; the app
+  draws that module's windows with them.
+- **Every behaviour change gets a Settings toggle**, with the same labels and help texts as the settings schema.
+- egui centres rows inside the height it is given: a horizontal or right-to-left layout in an unbounded child
+  works out NaN. Wrap such rows in `ui.horizontal` or give the child a finite height.
+- Floating panels are frameless, always-on-top, translucent windows (`panel.rs`). Overlays never take the keyboard
+  unless the user opened them. On Wayland desktops that allow it, the overlay, panels, notifications and pop-ups are
+  layer surfaces (`lum-layer`), so window binds can not move them.
 
-## Shared building blocks (`core/widgets.py`, `core/theme.py`)
+## Shared building blocks
 
-- `FloatingPanel`: rounded translucent panel with a header (accent bar, title, header buttons, ✕), drag-by-header,
-  edge resize, and an "EDIT" look. Used by Notes, Timer, Calculator, Prompt Log, Hearing, Metadata, Vault, Snippets.
-- `DimOverlay`, `AnchorBar` (9 snap-position buttons), `icon_button`, `button(variant)`, styled `confirm` /
-  `ask_text` / `menu` dialogs.
-- The global stylesheet styles every standard widget: buttons, inputs, combos, spin boxes, checkboxes, lists,
-  scrollbars, sliders, menus, tooltips.
+- `widgets/`: buttons (`button.rs`, variants primary / ghost / danger), text inputs, spin boxes, sliders, combo
+  boxes and check boxes (`choice.rs`: sliders jump to the click, the wheel only changes a control after it was
+  clicked), the hotkey recorder (`hotkey.rs`), menus, segmented controls, reorderable lists, the anchor bar (nine
+  snap positions) and the dim (`dim.rs`).
+- `panel.rs`: the floating panel with its header (accent bar, title, header buttons, ✕), drag by header, edge
+  resize and the edit look. Used by Notes, Timer, Calculator, Prompt Log, Hearing Guard, Metadata, Vault, Snippets
+  and the rest.
+- `dialog.rs`: questions, text prompts and message boxes in Luminescent's look (`AskDialog`, `DialogWindow`).
+- `text.rs` (labels with a tone: primary, secondary, muted, accent, danger; elided with "…" when asked),
+  `toast.rs` (notification cards), `alert.rs` (the on-screen warning).
+- `gallery.rs` shows every widget: `cargo run -p luminescent -- --spike gallery`. New widgets go there, so the
+  snapshots and `--smoke` cover them.
 
 ## Screens
 
-### 1. Main overlay (`ui/overlay.py`), opened with Ctrl+Shift+Space or a tray click
-Full screen, game-bar style: every screen is dimmed with a dot grid (optional theme background image), all
-painted once into a cached pixmap. The primary screen carries the logo top-left, the **page switcher** hanging from
-the top-centre edge (2 px accent line over pills: Dashboard · Themes · Clipboard · Settings, order user-set, with a
-soft glow behind it) and the hotkey hint + round ✕ top-right. The Dashboard floats on the whole screen; the other
-pages sit in a centred panel (≤1180×780) below the switcher. Pages are built lazily. Esc, ✕ or a click on empty
-space hides it.
+### 1. Main overlay (`overlay/`), opened with Ctrl+Shift+Space or a tray click
+Full screen, game-bar style: every screen is dimmed with a dot grid (optional theme background image and glow),
+drawn as a few cached textures (`backdrop.rs`). The primary screen carries the logo, clock and status chips
+top-left, the **page switcher** hanging from the top-centre edge (a 2 px accent line over pills, order set by the
+user, with a sliding marker; `switcher.rs`) and the hotkey hint, edit and ✕ buttons top-right (`chrome.rs`). The
+Dashboard floats on the whole screen; the other pages sit in a centred panel below the switcher. Esc, ✕ or a click
+on empty space hides it.
 
-- **Dashboard** (`ui/dashboard.py`): **TabBoxes** floating on the screen (x/y are screen pixels since
-  dashboard.json `"layout": 2`), with a toolbar pill at the bottom centre (＋ New tab, Tidy up, hint). Each box has a
-  header (accent bar, mono caps title, zero-padded count, fold chevron) and rows (APP/DIR/URL/CMD/FILE/PY/TOOL
-  badge, name, monospace hotkey hint). Boxes are dragged by the header (8 px grid), folded with a click on the header
-  and resized from the right edge. The page also has right-click menus and an **ItemDialog** (name, path + File…/
-  Folder…, arguments, hotkey recorder).
-- **Themes** (`ui/themes_page.py`): theme cards (preview picture or a painted mini mock-up, plus the name; the
-  active card has an accent border and ✓) grouped under collapsible, colour-coded folder headers. The
-  **ThemeDialog** has a swatch button for each colour role, a font, radius, glow, background image + opacity
-  slider, a card icon, a wallpaper and a settings profile, with a live preview on the right.
-- **Clipboard** (`modules/snippets.py` → `SnippetsView`): a breadcrumb + action buttons over a card grid (folder,
-  image/video/link thumbnail, text preview, file). Right-click menus. The same view is used in the Ctrl+B pop-up.
-- **Settings** (`settings_ui.py` → `SettingsPage`): a settings-profile bar, a left sidebar (search box + sections),
-  and pages generated from `core/settings.SCHEMA` (label column + field widgets: hotkey recorder, path picker, spin
-  box, opacity slider, colour button, combo, checkbox, nav-order list, backup/quit buttons, reminders editor), with
-  a bottom bar (Reset page · status · Undo changes · Save & Apply).
+- **Dashboard** (`dashboard/`): boxes of items floating on the screen, a toolbar pill at the bottom centre, folding,
+  dragging on a grid, resizing, right-click menus and the item editor (name, path, arguments, hotkey).
+- **Automation** (`automation/`): the node canvas with zoom, ports and wires, the node list and each node's fields.
+- **Themes** (`themes/`): theme cards grouped under colour-coded folders, and the theme editor with its colour rows,
+  quick tools, desktop pages (Caelestia, glass, borders, terminal, cursor and more) and a live preview.
+- **Clipboard** (`tools/snippets/`): a breadcrumb and buttons over a card grid (folders, pictures, videos, links,
+  text, files). The same view is the Ctrl+B pop-up.
+- **Settings** (`settings/`): the profile bar, a sidebar with search and sections, pages built from the settings
+  schema, and a bottom bar (Reset page, status, Undo changes, Save & Apply). Settings → General → Updates lists the
+  releases (`settings/updates.rs`).
+- Extra pages: Notes, Timers, Calculator, Today, Usage, Calendar (`tools/overview/`), Hearing Guard, System Monitor,
+  Media, System Settings and Performance, each drawn by its module.
 
 ### 2. Pop-ups
-- **Command palette** (`ui/palette.py`, Ctrl+Alt+Space): a search box plus a list with a custom-painted delegate
-  (label, monospace hint on the right, accent bar on the selected row).
-- **Hotkey cheat sheet** (`ui/cheatsheet.py`, hold Ctrl+Alt+/): full-screen dim with a grid of cards, one per
-  module (label and monospace hotkey).
-- **Colour picker** (`modules/colorpicker.py`): a frozen screenshot with a loupe (11×11 zoom grid, crosshair cell,
-  swatch, HEX and RGB).
-- **Text grab** (`modules/textgrab.py`): a dimmed frozen screenshot with a drag rectangle and a hint line.
-- **Reminder pop-up** (`modules/reminders.py` → `ReminderPopup`): a corner card with Snooze / Dismiss.
+- **Command palette** (`palette.rs`, Ctrl+Alt+Space): a search box and a list (label, monospace hint, accent bar on
+  the selected row).
+- **Hotkey cheat sheet** (`cheatsheet.rs`, hold Ctrl+Alt+/): a full-screen dim with a card per module.
+- **Colour picker** (`tools/colorpicker/`, `picker.rs`): a frozen screen with a loupe, and the colour dialog (SV
+  square, hue strip, old and new, hex / rgb / hsl / names, readability, recent and theme colours).
+- **Text grab** (`tools/textgrab/`), **Screen ruler** (`tools/ruler/`): a dimmed frozen screen with a drag box.
+- **Reminder pop-up** (`tools/reminders/`): a corner card with Snooze and Dismiss.
 
 ### 3. Floating tool panels
-- **Notes** (`modules/notes.py`): home list (search, note cards with icon, name and type/progress badge, pinned
-  first), a plain-text editor, a to-do list (check boxes, add box, clear done), and edit mode (side buttons, anchor
-  bar, dimmed screen).
-- **Timer / Stopwatch** (`modules/timer.py`): a big time label, ▶/⏸ + Lap, a monospace lap list, and edit-mode
-  buttons (Reset, switch mode). There can be several of these.
-- **Calculator** (`modules/calculator.py`): pinned list, history list (sum + result), live preview line, a large
-  input, and an optional 5×5 keypad.
-- **Prompt Log** (`modules/promptlog.py`): source combo, "Hide repeats", search, a monospace command list, and
-  action buttons.
-- **Hearing Guard** (`modules/hearing.py`): a big dB readout, level bar, painted charts (safe-time curve, today's
-  levels), mode controls and a calibration dialog.
-- **Ghost Vault** (`modules/vault.py`): password dialogs, file-card grid, breadcrumb, drop zone, progress.
-- **Metadata Stripper** (`modules/metadata.py`): drop area, preview, metadata table, action buttons.
-- **Screen Doodle** (`modules/doodle.py`): a transparent full-screen canvas while drawing, a painted **tool strip**
-  (pen / line / rect / circle / arrow) at the top of the primary screen, a circle cursor at the real brush size, and
-  a "N px" label when the wheel changes size.
+- **Notes** (`tools/notes/`): the home list, plain-text and to-do editors, and edit mode.
+- **Timer / Stopwatch** (`tools/timer/`), **Calculator** (`tools/calculator/`), **Prompt Log** (`promptlog.rs`),
+  **Hearing Guard** (`audio/`), **Ghost Vault** (`vault/`, `password.rs`), **Metadata Stripper** (`metadata.rs`),
+  **Atlas Sync** (`atlas.rs`), **Keybinds** (`keybinds/`), **Caelestia & Glass** (`caelestia/`), **System**
+  windows (`system/`), **QR code** (`tools/qr/`).
+- **Screen Doodle** (`tools/doodle/`): a transparent full-screen canvas while drawing, the tool strip at the top of
+  the primary screen and a cursor at the real brush size.
 
 ### 4. Tray
-The tray icon is the sparkle mark drawn in code (`Launcher.star_pixmap` → `theme.sparkle_pixmap`) in the theme
-accent on a transparent background. It has a context menu (Open, palette, Dashboard submenu, quick actions, Modules
-submenu, recent colours, Settings, Restart, Quit) and a tooltip that shows running timers.
+The tray icon is the sparkle drawn in code (`lum_platform::tray::sparkle_icon`) in the theme's accent colour. The
+menu (built in `crates/luminescent/src/launcher.rs`, items chosen in Settings → General → Tray menu) has Open, the
+palette, the dashboard items, Automation, Modules (Enabled, hotkeys, Settings… per module), module actions, recent
+colours, Keep awake, Reset stuck keys, Settings, the log, Restart and Quit, plus **Update now** when a new version is
+out. The tooltip shows running timers.
 
 ## Seeing your changes
 
-- `python tools/shots.py . <out dir> dark|light` renders the overlay pages and the main panels to PNGs without
-  anything appearing on screen. Run it with `LUMINESCENT_HOME=<scratch folder holding a copy of settings.json>` and
-  `LUMINESCENT_NO_HOOK=1`, so it uses separate data and installs no keyboard hook. Test both themes.
-- `python Launcher.py --smoke` (same env vars, plus `QT_QPA_PLATFORM=offscreen`) builds every page once and exits
-  with 0 on success.
-- The user's real copy is reloaded with tray → **Restart**. The project is not in git: snapshot the files you change
-  into `_old/before-<date>/` first.
+Run these from `luminescent-rs/` (see its CLAUDE.md for the rest):
+
+- `cargo test -p lum-ui` compares pictures of the widgets, the overlay and the pages with
+  `crates/lum-ui/tests/snapshots/` (Linux). After a deliberate change to the look:
+  `UPDATE_SNAPSHOTS=1 cargo test -p lum-ui`, then look at the new pictures.
+- `LUMINESCENT_HOME=$(mktemp -d) cargo run -p luminescent -- --smoke` builds every page, panel and pop-up once
+  headless and exits with 0 on success. It never touches your real data, starts no program and reaches no network.
+- `cargo run -p luminescent -- --spike list` lists the interactive UI checks (`--spike gallery` shows every widget).
 - Behaviour changes need a Settings toggle. Offer new feature ideas as questions rather than building them unasked.

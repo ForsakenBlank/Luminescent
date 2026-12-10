@@ -3,6 +3,7 @@
 //! woke up about once a second or more, painted anything, or grew past the memory budget.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use lum_platform::process;
@@ -35,6 +36,8 @@ pub struct Numbers {
     pub software_renderer: bool,
     /// With windows, the overlay is opened and hidden again before measuring: its first frame took this long.
     pub overlay_ms: Option<f64>,
+    /// What woke the UI thread while measuring, most first.
+    pub woken_by: Vec<(String, u64)>,
 }
 
 impl Numbers {
@@ -60,6 +63,13 @@ impl Numbers {
         let overlay = self.overlay_ms.map_or(String::new(), |ms| {
             format!("\n  overlay      opened and hidden before measuring (first frame after {ms:.1} ms)")
         });
+        let woken_by = if self.woken_by.is_empty() {
+            String::new()
+        } else {
+            let top: Vec<String> =
+                self.woken_by.iter().take(4).map(|(what, count)| format!("{what} {count}")).collect();
+            format!("\n  woken by     {}", top.join(", "))
+        };
         let desktop =
             std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| std::env::consts::OS.to_owned());
         format!(
@@ -68,7 +78,7 @@ impl Numbers {
              \x20 wake-ups     {wakeups} a second (budget under {WAKEUP_BUDGET:.0})\n\
              \x20 memory       {rss:.0} MB RSS{private} (target {RSS_TARGET_MB:.0} MB, limit {RSS_LIMIT_MB:.0} MB){software}\n\
              \x20 threads      {threads}\n\
-             \x20 UI passes    {logic} woken, {ui} painted (budget 0 painted){overlay}\n\
+             \x20 UI passes    {logic} woken, {ui} painted (budget 0 painted){overlay}{woken_by}\n\
              \x20 result       {verdict}\n\
              | {desktop} | {mode} | {cpu:.2} % | {wakeups} | {rss:.0} MB | {threads} | {logic} / {ui} | {verdict} |",
             secs = self.secs,
@@ -87,9 +97,12 @@ pub async fn check(length: Duration, passes: Arc<Passes>, mailbox: Mailbox) {
     tokio::time::sleep(Duration::from_secs(1)).await;
     mailbox.send(AppMsg::IdleOverlay(false));
     tokio::time::sleep(SETTLE - Duration::from_secs(2)).await;
+    passes.take_woken_by();
+    passes.recording.store(true, Ordering::Relaxed);
     let (before, passes_before, started) = (process::sample(), passes.read(), Instant::now());
     tokio::time::sleep(length).await;
     let (after, passes_after, secs) = (process::sample(), passes.read(), started.elapsed().as_secs_f64());
+    passes.recording.store(false, Ordering::Relaxed);
     let cpu = after.cpu.saturating_sub(before.cpu).as_secs_f64();
     let numbers = Numbers {
         secs,
@@ -105,6 +118,7 @@ pub async fn check(length: Duration, passes: Arc<Passes>, mailbox: Mailbox) {
         ui_passes: passes_after.1 - passes_before.1,
         software_renderer: false,
         overlay_ms: None,
+        woken_by: passes.take_woken_by(),
     };
     mailbox.send(AppMsg::IdleReport(numbers));
 }
@@ -125,6 +139,7 @@ mod tests {
             ui_passes: 0,
             software_renderer: false,
             overlay_ms: None,
+            woken_by: Vec::new(),
         }
     }
 
@@ -138,5 +153,9 @@ mod tests {
         assert!(!Numbers { rss_mb: 120.0, ..quiet() }.ok());
         assert!(Numbers { rss_mb: 120.0, software_renderer: true, ..quiet() }.ok(), "llvmpipe's libraries");
         assert!(quiet().report("no windows").contains("result       OK"));
+        assert!(!quiet().report("no windows").contains("woken by"));
+        let busy =
+            Numbers { woken_by: vec![("message Desktop".into(), 40), ("no message".into(), 3)], ..quiet() };
+        assert!(busy.report("no windows").contains("woken by     message Desktop 40, no message 3"));
     }
 }

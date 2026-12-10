@@ -4,7 +4,8 @@
 //! `shell.rs`), without one it waits on the channels itself. Everything that waits (the ctl socket, signals,
 //! timers, backups) runs on a small tokio runtime, sends a message and wakes the main thread.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -202,12 +203,35 @@ impl Mailbox {
 pub struct Passes {
     pub logic: AtomicU64,
     pub ui: AtomicU64,
+    /// While `--idle-check` measures: what woke the UI thread, so an over-budget report says where to look.
+    pub recording: AtomicBool,
+    woken_by: Mutex<BTreeMap<String, u64>>,
 }
 
 impl Passes {
     pub fn read(&self) -> (u64, u64) {
         (self.logic.load(Ordering::Relaxed), self.ui.load(Ordering::Relaxed))
     }
+
+    fn woken_by(&self, what: impl FnOnce() -> String) {
+        if self.recording.load(Ordering::Relaxed) {
+            let mut counts = self.woken_by.lock().unwrap_or_else(|e| e.into_inner());
+            *counts.entry(what()).or_default() += 1;
+        }
+    }
+
+    /// The most common reasons the UI thread woke while recording, most first.
+    pub fn take_woken_by(&self) -> Vec<(String, u64)> {
+        let counts = std::mem::take(&mut *self.woken_by.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut counts: Vec<_> = counts.into_iter().collect();
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        counts
+    }
+}
+
+/// The variant's name from a message's debug text ("Desktop(Moved { .. })" gives "Desktop").
+fn variant_name(debug: &str) -> String {
+    debug.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect()
 }
 
 /// The modules, in the order `modules/__init__.py` lists them. Each phase adds the ones it ports.
@@ -1264,17 +1288,27 @@ impl App {
     /// Answers every request and message waiting, without blocking, and flushes usage when it is due. The UI
     /// thread calls it once each time it wakes. Gives back when it wants to run again (the next usage flush).
     pub fn poll(&mut self) -> Option<Instant> {
+        let mut quiet = true;
         while !self.quitting {
             if let Ok(request) = self.ctl_requests.try_recv() {
+                self.passes.woken_by(|| "ctl request".to_owned());
                 self.answer(request);
             } else if let Ok(message) = self.messages.try_recv() {
+                self.passes.woken_by(|| format!("message {}", variant_name(&format!("{message:?}"))));
                 self.handle(message);
             } else {
                 break;
             }
+            quiet = false;
         }
         for event in self.hotkeys.poll() {
+            self.passes.woken_by(|| "hotkey".to_owned());
+            quiet = false;
             self.hotkey(event);
+        }
+        if quiet {
+            // a repaint asked for by a window, a module or egui itself rather than a message
+            self.passes.woken_by(|| "no message".to_owned());
         }
         self.theme_events();
         self.dashboard_tick();

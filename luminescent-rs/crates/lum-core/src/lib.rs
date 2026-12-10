@@ -9,6 +9,7 @@ pub mod events;
 pub mod guard;
 pub mod history;
 pub mod logging;
+pub mod migrate;
 pub mod module;
 pub mod notes;
 pub mod overview;
@@ -19,6 +20,7 @@ pub mod settings;
 pub mod snippets;
 pub mod store;
 pub mod usage;
+pub mod version;
 pub mod wallpaper;
 
 pub use paths::{APP_NAME, Paths, VERSION};

@@ -1,0 +1,23 @@
+[package]
+name = "lum-update"
+description = "Is there a newer Luminescent? The daily check, the list of releases and the one-click update."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+flate2 = "1"
+lum-core.workspace = true
+serde_json.workspace = true
+tar = "0.4"
+thiserror.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

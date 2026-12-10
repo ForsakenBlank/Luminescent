@@ -29,6 +29,7 @@ lum-platform.workspace = true
 lum-theme.workspace = true
 lum-atlas.workspace = true
 lum-ui.workspace = true
+lum-update.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

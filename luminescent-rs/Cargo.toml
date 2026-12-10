@@ -25,6 +25,7 @@ lum-vault = { path = "crates/lum-vault" }
 lum-atlas = { path = "crates/lum-atlas" }
 lum-metadata = { path = "crates/lum-metadata" }
 lum-desktop = { path = "crates/lum-desktop" }
+lum-update = { path = "crates/lum-update" }
 
 anyhow = "1"
 base64 = "0.22"

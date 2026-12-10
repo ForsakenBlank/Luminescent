@@ -140,7 +140,7 @@ Overall: 96 %   [###################.]   Current phase: Phase 15 at 0 % (Phase 1
 - [x] 100 %: Glass, borders, theme editor desktop pages, Feature-complete beta (built; the beta milestone waits on the real-desktop checks)
 
 ### Phase 15: Migration, packaging, release
-- [ ] 25 %: first-run migration, safety backup, load checks
+- [x] 25 %: first-run migration, safety backup, load checks
 - [ ] 50 %: release workflow, 1.9.x → 2.0 update tested on both systems
 - [ ] 75 %: parity audit complete
 - [ ] 100 %: performance report, docs, release 2.0

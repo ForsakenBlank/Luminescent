@@ -37,6 +37,9 @@ mod dashboard;
 mod desktop;
 mod settings;
 mod tools;
+mod welcome;
+
+pub use welcome::first_2_0_text as welcome_text;
 
 use crate::ctl::{self, CtlCommand};
 use crate::{idle, shell, smoke};
@@ -84,6 +87,10 @@ pub enum AppMsg {
     AutomationImport(Result<serde_json::Value, String>),
     /// The desktop thread tells the app something (a notice, or what to remember in the settings).
     ThemeDesktop(lum_desktop::Output),
+    /// The folder a source-run Python app kept its setup in was picked (`None`: cancelled).
+    SourceFolder(Option<std::path::PathBuf>),
+    /// The setup from that folder was copied in (how many files), or why not.
+    SourceCopied(Result<usize, String>),
 }
 
 /// Notifications go to the log, and once windows run, to Luminescent's own cards or to the desktop, as Settings
@@ -246,7 +253,13 @@ pub fn run(options: Options, started: Instant) -> anyhow::Result<u8> {
     else {
         return Ok(already_running(&paths, options.smoke));
     };
-    let mut app = App::start(paths, &options)?;
+    // before anything is written: the safety backup of a setup from before 2.0, and the load check
+    let first_run = if options.bench {
+        lum_core::migrate::FirstRun::default()
+    } else {
+        lum_core::migrate::first_run(&paths, SystemClock.now().date())
+    };
+    let mut app = App::start(paths, &options, first_run)?;
     let code = if options.bench {
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         tracing::info!("start to ready: {ms:.1} ms");
@@ -394,10 +407,12 @@ pub struct App {
     /// once while the editor is open; `desktop_now_asked` says a read is on its way.
     desktop_now: Option<lum_desktop::DesktopNow>,
     desktop_now_asked: bool,
+    /// The first start of 2.0 or of a new version: what to say once windows are up.
+    welcome: welcome::Welcome,
 }
 
 impl App {
-    fn start(paths: Paths, options: &Options) -> anyhow::Result<App> {
+    fn start(paths: Paths, options: &Options, first_run: lum_core::migrate::FirstRun) -> anyhow::Result<App> {
         let settings = Settings::load(&paths);
         let log_file = settings.get_bool("general.log_to_file", true).then(|| paths.log_file());
         if let Err(e) = logging::init(log_file.as_deref()) {
@@ -409,6 +424,7 @@ impl App {
             std::process::id(),
             paths.home.display()
         );
+        welcome::log_first_run(&first_run);
         guard::install_panic_hook(paths.crash_log());
         let now = ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S").to_string();
         guard::mark_start_in_crash_log(&paths.crash_log(), VERSION, &now);
@@ -514,9 +530,13 @@ impl App {
             theme_desktop: None,
             desktop_now: None,
             desktop_now_asked: false,
+            welcome: welcome::Welcome::new(first_run),
             settings,
             paths,
         };
+        if !options.bench {
+            app.greet(options.smoke);
+        }
         app.with_modules(|host, cx, actions| host.start_enabled(cx, actions));
         app.start_automation(mailbox.clone());
         app.start_theme_desktop(&mailbox, !(options.smoke || options.bench));
@@ -1382,6 +1402,8 @@ impl App {
             AppMsg::Backup(done) => self.backup_done(done),
             AppMsg::Automation(out) => self.automation_out(out),
             AppMsg::ThemeDesktop(out) => self.desktop_output(out),
+            AppMsg::SourceFolder(path) => self.source_folder(path),
+            AppMsg::SourceCopied(result) => self.source_copied(result),
             AppMsg::AutomationFile(browse, path) => self.automation_ui.file_chosen(&browse, path),
             AppMsg::AutomationImport(file) => self.automation_imported(file),
             AppMsg::KeepAwake(on, error) => {
@@ -1484,6 +1506,7 @@ impl App {
         self.show_automation_dialogs(ctx);
         self.show_ask_args(ctx);
         self.show_own_terminal_dialog(ctx);
+        self.show_welcome(ctx);
         if let Some(dialog) = &mut self.quit_dialog {
             match dialog.show(ctx) {
                 lum_ui::dialog::Outcome::Open => {}
@@ -1876,6 +1899,14 @@ impl App {
         }
     }
 
+    /// Writes what is waiting to be saved now.
+    fn flush_stores(&mut self) {
+        self.usage.flush();
+        self.themes.flush();
+        self.dashboard_flush();
+        self.palette.flush();
+    }
+
     pub fn shutdown(&mut self) {
         if std::mem::replace(&mut self.shut_down, true) {
             return;
@@ -1883,10 +1914,7 @@ impl App {
         tracing::info!("shutting down");
         self.stop_automation();
         self.perf.shutdown();
-        self.usage.flush();
-        self.themes.flush();
-        self.dashboard_flush();
-        self.palette.flush();
+        self.flush_stores();
         self.toasts.clear();
         self.with_modules(|host, cx, actions| host.stop_all(cx, actions));
         if let Some(start_guard) = &self.start_guard {

@@ -18,6 +18,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("event bus", event_bus),
     ("actions", actions),
     ("backup", backup_zip),
+    ("first start of 2.0: safety backup, load check, source folder", first_start),
     ("ctl socket", ctl_socket),
     ("widget kit in Dark and Light", widget_kit),
     ("hotkeys and the tray menu", hello_tray),
@@ -106,6 +107,46 @@ fn actions(app: &mut App) -> Result<(), String> {
     ok?;
     if !ran.load(Ordering::SeqCst) {
         return Err("the action did not run".into());
+    }
+    Ok(())
+}
+
+/// On stand-in folders: a 1.9.21 setup gets its safety zip and its broken file named, and a source folder is
+/// copied into a fresh one. The running app has remembered its version.
+fn first_start(app: &mut App) -> Result<(), String> {
+    use lum_core::migrate;
+    let err = |e: std::io::Error| e.to_string();
+    let old = tempfile::tempdir().map_err(err)?;
+    let paths = lum_core::Paths::custom(old.path());
+    paths.create_dirs().map_err(err)?;
+    std::fs::write(paths.settings_file(), r#"{"general": {"seen_version": "1.9.21"}}"#).map_err(err)?;
+    std::fs::write(paths.data_file("notes.json"), r#"{"notes": []}"#).map_err(err)?;
+    std::fs::write(paths.data_file("themes.json"), "{broken").map_err(err)?;
+    let today = jiff::civil::date(2026, 12, 10);
+    let run = migrate::first_run(&paths, today);
+    match &run.backup {
+        Some(Ok((zip, 3))) if zip.is_file() => {}
+        other => return Err(format!("expected a safety zip of 3 files, got {other:?}")),
+    }
+    if run.unreadable != ["data/themes.json"] {
+        return Err(format!("expected themes.json to be named, got {:?}", run.unreadable));
+    }
+    if crate::launcher::welcome_text(&run).is_empty() {
+        return Err("the welcome text is empty".into());
+    }
+    let fresh = tempfile::tempdir().map_err(err)?;
+    let fresh = lum_core::Paths::custom(fresh.path());
+    fresh.create_dirs().map_err(err)?;
+    if !migrate::first_run(&fresh, today).fresh {
+        return Err("an empty folder did not count as fresh".into());
+    }
+    let copied =
+        migrate::copy_from_source(&paths.home, &fresh, today.at(12, 0, 0, 0)).map_err(|e| e.to_string())?;
+    if copied < 3 || !fresh.data_file("notes.json").is_file() {
+        return Err(format!("the source folder was not copied over ({copied} files)"));
+    }
+    if app.settings.get_str("general.seen_version") != Some(lum_core::VERSION) {
+        return Err("the app did not remember its version".into());
     }
     Ok(())
 }

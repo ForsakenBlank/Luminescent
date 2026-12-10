@@ -1,0 +1,333 @@
+use std::fs::{self, File};
+use std::io::{self, BufWriter};
+use std::path::{Path, PathBuf};
+
+use crate::net::{Net, NetError};
+use crate::release::ASSET;
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateError {
+    #[error("This release has no {0} to download.")]
+    NoAsset(&'static str),
+    #[error("The download did not have the program in it.")]
+    NotInDownload,
+    #[error("{0}")]
+    Net(#[from] NetError),
+    #[error("The download could not be unpacked: {0}")]
+    Unpack(String),
+    #[error("{0}")]
+    Io(#[from] io::Error),
+}
+
+/// The folder a downloaded build runs from: the one with `Luminescent` (`Luminescent.exe`) in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pub dir: PathBuf,
+    pub windows: bool,
+}
+
+/// What [`install`] left to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Installed {
+    /// The new version is in the program folder now (Linux): start it from [`Program::exe`] and quit.
+    Swapped,
+    /// Quit, and let this script swap the folders and start the new version (Windows).
+    Script(PathBuf),
+}
+
+impl Program {
+    pub fn at(dir: impl Into<PathBuf>, windows: bool) -> Program {
+        Program { dir: dir.into(), windows }
+    }
+
+    /// The running program, when it is a downloaded build. Builds from source are named `luminescent` by cargo
+    /// and live in `target/`, so they never replace themselves.
+    pub fn current() -> Option<Program> {
+        let exe = std::env::current_exe().ok()?;
+        let program = Program::at(exe.parent()?, cfg!(windows));
+        (exe.file_name()? == program.exe_name()).then_some(program)
+    }
+
+    pub fn exe_name(&self) -> &'static str {
+        if self.windows { "Luminescent.exe" } else { "Luminescent" }
+    }
+
+    pub fn exe(&self) -> PathBuf {
+        self.dir.join(self.exe_name())
+    }
+
+    fn parent(&self) -> PathBuf {
+        self.dir.parent().map(Path::to_owned).unwrap_or_else(|| self.dir.clone())
+    }
+
+    /// Where a download is unpacked, next to the program folder so the swap is a rename on the same disk.
+    pub fn stage(&self) -> PathBuf {
+        self.parent().join(".luminescent-update")
+    }
+
+    /// Where the old version waits after a swap, until the new one has started.
+    pub fn old(&self) -> PathBuf {
+        let mut name = self.dir.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+        name.push(".old");
+        self.parent().join(name)
+    }
+
+    /// The folder the program sits in, which an update needs to write to.
+    pub fn container(&self) -> PathBuf {
+        self.parent()
+    }
+}
+
+/// Downloads `asset` (an archive URL from a [`crate::Release`]), unpacks it next to the program folder and
+/// swaps it in (Linux) or writes the script that does so once this process `pid` is gone (Windows, into
+/// `script_dir`). `progress` gets short texts for a notification. Blocks for as long as the download takes.
+pub fn install(
+    program: &Program,
+    asset: &str,
+    net: &dyn Net,
+    script_dir: &Path,
+    pid: u32,
+    progress: &mut dyn FnMut(String),
+) -> Result<Installed, UpdateError> {
+    if asset.is_empty() {
+        return Err(UpdateError::NoAsset(ASSET));
+    }
+    let stage = program.stage();
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&stage)?;
+    let zip = program.windows;
+    let archive = stage.join(if zip { "Luminescent-windows.zip" } else { "Luminescent-linux.tar.gz" });
+    download(net, asset, &archive, progress)?;
+    progress("Unpacking…".to_owned());
+    let out = stage.join("new");
+    if zip { unzip(&archive, &out) } else { untar(&archive, &out) }.map_err(UpdateError::Unpack)?;
+    fs::remove_file(&archive)?;
+    let new = out.join("Luminescent");
+    if !new.join(program.exe_name()).is_file() {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(UpdateError::NotInDownload);
+    }
+    if program.windows {
+        let script = script_dir.join("luminescent-update.bat");
+        fs::write(&script, swap_script(program, &stage, &new, pid))?;
+        return Ok(Installed::Script(script));
+    }
+    // a running program's folder can be renamed on Linux, so the swap happens now and the restart starts
+    // the new one
+    let old = program.old();
+    let _ = fs::remove_dir_all(&old);
+    fs::rename(&program.dir, &old)?;
+    if let Err(e) = fs::rename(&new, &program.dir) {
+        let _ = fs::rename(&old, &program.dir);
+        return Err(e.into());
+    }
+    let _ = fs::remove_dir_all(&stage);
+    Ok(Installed::Swapped)
+}
+
+fn download(
+    net: &dyn Net,
+    url: &str,
+    to: &Path,
+    progress: &mut dyn FnMut(String),
+) -> Result<(), UpdateError> {
+    let mut file = BufWriter::new(File::create(to)?);
+    let mut shown: Option<u64> = None;
+    net.download(url, &mut file, &mut |got, total| {
+        // a note every tenth of the way (or every 10 MB when the size is unknown)
+        let (step, text) = match total.filter(|t| *t > 0) {
+            Some(total) => {
+                let pct = got * 100 / total;
+                (pct / 10, format!("Downloading… {pct}%"))
+            }
+            None => (got / 10_000_000, format!("Downloading… {} MB", got / 1_000_000)),
+        };
+        if shown != Some(step) {
+            shown = Some(step);
+            progress(text);
+        }
+    })?;
+    file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+    Ok(())
+}
+
+fn unzip(archive: &Path, out: &Path) -> Result<(), String> {
+    let mut zip =
+        zip::ZipArchive::new(File::open(archive).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    // extract keeps every name inside `out` (no `..` or absolute paths)
+    zip.extract(out).map_err(|e| e.to_string())
+}
+
+fn untar(archive: &Path, out: &Path) -> Result<(), String> {
+    let file = File::open(archive).map_err(|e| e.to_string())?;
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+    tar.set_preserve_permissions(true);
+    // unpack refuses names that would land outside `out`, as Python's data filter does
+    tar.unpack(out).map_err(|e| e.to_string())
+}
+
+/// Waits for this process to end, swaps the folders (retrying while Windows still holds a file), starts the
+/// new version and cleans up after itself. The same script the 1.9.x updater wrote.
+fn swap_script(program: &Program, stage: &Path, new: &Path, pid: u32) -> String {
+    let here = program.dir.display();
+    let old = program.old();
+    let old = old.display();
+    let stage = stage.display();
+    let new = new.display();
+    let exe = program.exe();
+    let exe = exe.display();
+    [
+        "@echo off".to_owned(),
+        ":wait".to_owned(),
+        format!(
+            "tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul && (timeout /t 1 /nobreak >nul & goto wait)"
+        ),
+        format!("if exist \"{old}\" rmdir /s /q \"{old}\""),
+        "set tries=0".to_owned(),
+        ":swap".to_owned(),
+        format!(
+            "move \"{here}\" \"{old}\" >nul 2>&1 || (set /a tries+=1 & timeout /t 1 /nobreak >nul & if %tries% lss 30 goto swap)"
+        ),
+        format!("move \"{new}\" \"{here}\" >nul 2>&1 || (move \"{old}\" \"{here}\" >nul 2>&1 & goto start)"),
+        format!("rmdir /s /q \"{stage}\""),
+        ":start".to_owned(),
+        format!("start \"\" \"{exe}\""),
+        format!("rmdir /s /q \"{old}\" >nul 2>&1"),
+        "del \"%~f0\"".to_owned(),
+        String::new(),
+    ]
+    .join("\r\n")
+}
+
+/// After a Linux build swapped itself the old folder is left for the restart; the new version removes it.
+pub fn clean_old(program: &Program) {
+    let old = program.old();
+    if old.exists() {
+        match fs::remove_dir_all(&old) {
+            Ok(()) => tracing::info!("removed the old version in {}", old.display()),
+            Err(e) => tracing::warn!("could not remove {}: {e}", old.display()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::{Files, Offline};
+
+    /// A release archive laid out as the release workflow packs it: `Luminescent/<exe>` plus a helper.
+    fn archive(dir: &Path, windows: bool, version: &str) -> PathBuf {
+        let exe = if windows { "Luminescent.exe" } else { "Luminescent" };
+        if windows {
+            let path = dir.join("Luminescent-windows.zip");
+            let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file(format!("Luminescent/{exe}"), options).unwrap();
+            io::Write::write_all(&mut zip, version.as_bytes()).unwrap();
+            zip.finish().unwrap();
+            path
+        } else {
+            let path = dir.join("Luminescent-linux.tar.gz");
+            let gz = flate2::write::GzEncoder::new(File::create(&path).unwrap(), flate2::Compression::fast());
+            let mut tar = tar::Builder::new(gz);
+            for (name, mode) in [(exe, 0o755), ("luminescent-helper", 0o755)] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(version.len() as u64);
+                header.set_mode(mode);
+                header.set_cksum();
+                tar.append_data(&mut header, format!("Luminescent/{name}"), version.as_bytes()).unwrap();
+            }
+            tar.into_inner().unwrap().finish().unwrap();
+            path
+        }
+    }
+
+    fn installed_copy(root: &Path, windows: bool) -> Program {
+        let program = Program::at(root.join("apps").join("Luminescent"), windows);
+        fs::create_dir_all(&program.dir).unwrap();
+        fs::write(program.exe(), "1.9.21").unwrap();
+        fs::write(program.dir.join("left-from-the-old.txt"), "x").unwrap();
+        program
+    }
+
+    #[test]
+    fn linux_swaps_the_folder_and_keeps_the_old_one_until_the_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let program = installed_copy(root.path(), false);
+        let downloads = tempfile::tempdir().unwrap();
+        let url = "https://dl.invalid/Luminescent-linux.tar.gz";
+        let net = Files::default().with(url, archive(downloads.path(), false, "2.0.0"));
+        let mut said = Vec::new();
+        let done = install(&program, url, &net, root.path(), 1, &mut |t| said.push(t)).unwrap();
+        assert_eq!(done, Installed::Swapped);
+        assert_eq!(fs::read_to_string(program.exe()).unwrap(), "2.0.0");
+        assert!(program.dir.join("luminescent-helper").is_file());
+        assert!(!program.dir.join("left-from-the-old.txt").exists());
+        assert!(program.old().join("left-from-the-old.txt").is_file());
+        assert!(!program.stage().exists());
+        assert_eq!(said.first().map(String::as_str), Some("Downloading… 100%"));
+        assert_eq!(said.last().map(String::as_str), Some("Unpacking…"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(program.exe()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "the program must stay executable");
+        }
+        clean_old(&program);
+        assert!(!program.old().exists());
+    }
+
+    #[test]
+    fn windows_leaves_the_swap_to_a_script() {
+        let root = tempfile::tempdir().unwrap();
+        let program = installed_copy(root.path(), true);
+        let downloads = tempfile::tempdir().unwrap();
+        let url = "https://dl.invalid/Luminescent-windows.zip";
+        let net = Files::default().with(url, archive(downloads.path(), true, "2.0.0"));
+        let scripts = tempfile::tempdir().unwrap();
+        let done = install(&program, url, &net, scripts.path(), 4242, &mut |_| {}).unwrap();
+        let Installed::Script(script) = done else { panic!("expected a script") };
+        let text = fs::read_to_string(&script).unwrap();
+        assert!(text.contains("PID eq 4242"));
+        assert!(text.contains(&format!("start \"\" \"{}\"", program.exe().display())));
+        // nothing moves until the script runs
+        assert_eq!(fs::read_to_string(program.exe()).unwrap(), "1.9.21");
+        assert!(program.stage().join("new").join("Luminescent").join("Luminescent.exe").is_file());
+    }
+
+    #[test]
+    fn a_download_without_the_program_changes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let program = installed_copy(root.path(), false);
+        let downloads = tempfile::tempdir().unwrap();
+        // a Windows zip is not what a Linux copy needs
+        let url = "https://dl.invalid/wrong";
+        let net = Files::default().with(url, archive(downloads.path(), true, "2.0.0"));
+        assert!(install(&program, url, &net, root.path(), 1, &mut |_| {}).is_err());
+        assert_eq!(fs::read_to_string(program.exe()).unwrap(), "1.9.21");
+
+        let net = Files::default().with(url, archive(downloads.path(), false, "2.0.0"));
+        let windows = Program::at(&program.dir, true);
+        assert!(matches!(
+            install(&windows, url, &net, root.path(), 1, &mut |_| {}),
+            Err(UpdateError::Unpack(_))
+        ));
+        assert!(matches!(
+            install(&program, "", &Offline, root.path(), 1, &mut |_| {}),
+            Err(UpdateError::NoAsset(_))
+        ));
+        assert!(matches!(
+            install(&program, url, &Offline, root.path(), 1, &mut |_| {}),
+            Err(UpdateError::Net(NetError::Offline))
+        ));
+        assert_eq!(fs::read_to_string(program.exe()).unwrap(), "1.9.21");
+    }
+
+    #[test]
+    fn the_old_folder_sits_next_to_the_program() {
+        let program = Program::at("/opt/apps/Luminescent", false);
+        assert_eq!(program.old(), Path::new("/opt/apps/Luminescent.old"));
+        assert_eq!(program.stage(), Path::new("/opt/apps/.luminescent-update"));
+        assert_eq!(program.exe(), Path::new("/opt/apps/Luminescent/Luminescent"));
+    }
+}

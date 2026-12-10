@@ -212,3 +212,59 @@ fn age_secs(path: &Path, now_ts: f64) -> Option<f64> {
     let secs = mtime.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs_f64();
     Some(now_ts - secs)
 }
+
+/// Zips settings.json and the whole data folder, not only the files of a settings backup: the safety copy made
+/// before 2.0 writes anything. Older backups (zips of zips), the lock and half-written `.tmp` files stay out, and
+/// so does anything under `leave_out` (the vault and its decrypted copies, if someone keeps them in there).
+/// Returns the number of files in it.
+pub fn everything(paths: &Paths, zip_path: &Path, leave_out: &[PathBuf]) -> Result<usize, BackupError> {
+    let mut names = Vec::new();
+    if paths.settings_file().is_file() {
+        names.push("settings.json".to_owned());
+    }
+    let mut skip = vec![paths.backups_dir(), paths.data_file("instance.lock"), zip_path.to_owned()];
+    skip.extend(leave_out.iter().cloned());
+    collect(&paths.data, "data", &skip, &mut names)?;
+    let mut zip = ZipWriter::new(File::create(zip_path)?);
+    for name in &names {
+        let source = name.split('/').fold(paths.home.clone(), |p, part| p.join(part));
+        let mut options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .large_file(fs::metadata(&source).is_ok_and(|m| m.len() >= 0xFFFF_FFFF));
+        if let Some(when) = modified(&source) {
+            options = options.last_modified_time(when);
+        }
+        zip.start_file(name.as_str(), options)?;
+        io::copy(&mut File::open(&source)?, &mut zip)?;
+    }
+    zip.finish()?.sync_all()?;
+    Ok(names.len())
+}
+
+/// Every file under `dir` as `prefix/relative/name`, sorted, without following links.
+fn collect(dir: &Path, prefix: &str, skip: &[PathBuf], out: &mut Vec<String>) -> io::Result<()> {
+    let mut entries: Vec<fs::DirEntry> = match fs::read_dir(dir) {
+        Ok(read) => read.flatten().collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let path = entry.path();
+        let Ok(name) = entry.file_name().into_string() else {
+            tracing::warn!("left out of the backup, the name is not text: {}", path.display());
+            continue;
+        };
+        if skip.iter().any(|s| path.starts_with(s)) || name.ends_with(".tmp") {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        let inner = format!("{prefix}/{name}");
+        if kind.is_dir() {
+            collect(&path, &inner, skip, out)?;
+        } else if kind.is_file() {
+            out.push(inner);
+        }
+    }
+    Ok(())
+}

@@ -2,6 +2,7 @@
 //! edited in Settings → Reminders); what fired last and what is snoozed lives in `reminders_state.json`. The
 //! schedule maths and the state are in `lum_calc::reminder`; this module wakes at the moment the next one is due.
 
+mod clock;
 mod popup;
 
 use std::time::{Duration, Instant};
@@ -17,10 +18,11 @@ use serde_json::{Value, json};
 
 use crate::palette::Entry;
 use crate::{Inbox, Request, Services, UiCx, UiModule};
+use clock::ClockWatch;
 use popup::{Answer, Popup};
 
-/// The longest the module sleeps without looking at the clock, so a change of time or a wake from sleep is
-/// noticed within the minute.
+/// The longest the clock thread sleeps without looking at the wall clock, so a change of time or a wake from
+/// sleep is noticed within the minute.
 const LONGEST_NAP: Duration = Duration::from_secs(60);
 const SOUND_GAP: Duration = Duration::from_secs(3);
 
@@ -41,7 +43,10 @@ pub struct RemindersModule {
     startup_done: bool,
     startup_due: Vec<(Instant, String)>,
     sounds: Vec<(Instant, String, String)>,
-    check_at: Instant,
+    /// A look at the list soon (after the start, an answer or an edit); `None` leaves it to the clock thread.
+    check_at: Option<Instant>,
+    /// Wakes the UI when the next reminder is due; started by the first pass that shows the module.
+    clock: Option<ClockWatch>,
     seen_items: Value,
     next: Option<(DateTime, String)>,
 }
@@ -79,7 +84,8 @@ impl RemindersModule {
             startup_done: false,
             startup_due: Vec::new(),
             sounds: Vec::new(),
-            check_at: Instant::now(),
+            check_at: Some(Instant::now()),
+            clock: None,
             seen_items: Value::Null,
             next: None,
         }
@@ -95,7 +101,9 @@ impl RemindersModule {
             state.prime(list, at);
             state.save();
         }
-        if !edited && Instant::now() < self.check_at {
+        let due = self.clock.as_ref().is_some_and(ClockWatch::take_due);
+        let soon = self.check_at.is_some_and(|at| at <= Instant::now());
+        if !edited && !due && !soon {
             return;
         }
         let (fired, changed) = state.tick(
@@ -110,11 +118,20 @@ impl RemindersModule {
         if changed {
             state.save();
         }
-        let nap = wake.map_or(LONGEST_NAP, |due| {
-            let secs = (due - at).total(jiff::Unit::Second).unwrap_or(60.0).max(0.0);
-            Duration::from_secs_f64(secs + 0.25).min(LONGEST_NAP)
-        });
-        self.check_at = Instant::now() + nap;
+        match &self.clock {
+            Some(clock) => {
+                clock.wake_at(wake);
+                self.check_at = None;
+            }
+            // no thread for the clock: look again with the UI's own timer, as before
+            None => {
+                let nap = wake.map_or(LONGEST_NAP, |due| {
+                    let secs = (due - at).total(jiff::Unit::Second).unwrap_or(60.0).max(0.0);
+                    Duration::from_secs_f64(secs + 0.25).min(LONGEST_NAP)
+                });
+                self.check_at = Some(Instant::now() + nap);
+            }
+        }
         for f in fired {
             if let Some(rem) = find(list, &f.id) {
                 self.fire(rem.clone(), settings, false);
@@ -197,7 +214,7 @@ impl RemindersModule {
             let until = now().checked_add(jiff::Span::new().minutes(minutes)).unwrap_or_else(|_| now());
             state.snooze(id, until);
             state.save();
-            self.check_at = Instant::now();
+            self.check_at = Some(Instant::now());
         }
     }
 
@@ -257,7 +274,7 @@ impl RemindersModule {
             state.save();
         }
         self.services.send(Request::ReminderEdit(Edit::Add(rem)));
-        self.check_at = Instant::now();
+        self.check_at = Some(Instant::now());
     }
 }
 
@@ -281,13 +298,14 @@ impl Module for RemindersModule {
         state.save();
         self.seen_items = cx.settings.get("reminders.items").cloned().unwrap_or(Value::Null);
         self.state = Some(state);
-        self.check_at = Instant::now() + Duration::from_millis(1500);
+        self.check_at = Some(Instant::now() + Duration::from_millis(1500));
         self.start_startup_reminders(cx.settings);
         tracing::info!("{} reminder(s) loaded", items(cx.settings).len());
         Ok(())
     }
 
     fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
+        self.clock = None;
         self.popups.clear();
         self.sounds.clear();
         self.next = None;
@@ -299,7 +317,7 @@ impl Module for RemindersModule {
 
     /// Edits to the list are noticed by the next look; nothing has to restart.
     fn apply_settings(&mut self, _cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
-        self.check_at = Instant::now();
+        self.check_at = Some(Instant::now());
         Ok(())
     }
 
@@ -324,6 +342,12 @@ impl UiModule for RemindersModule {
         if self.state.is_none() {
             return;
         }
+        if self.clock.is_none() {
+            match ClockWatch::start(cx.ctx.clone()) {
+                Ok(clock) => self.clock = Some(clock),
+                Err(e) => tracing::warn!("reminders: no clock thread, looking once a minute instead: {e}"),
+            }
+        }
         let at = now();
         self.look(cx.settings, at);
         self.run_due_sounds_and_startups(cx.settings, cx.ctx);
@@ -345,8 +369,11 @@ impl UiModule for RemindersModule {
         for (serial, answer) in answers {
             self.answer(serial, answer);
         }
-        let wait = self.check_at.saturating_duration_since(Instant::now());
-        cx.ctx.request_repaint_after(wait + Duration::from_millis(20));
+        if let Some(at) = self.check_at {
+            cx.ctx.request_repaint_after(
+                at.saturating_duration_since(Instant::now()) + Duration::from_millis(20),
+            );
+        }
     }
 
     fn palette_live(&self, text: &str) -> Vec<Entry> {

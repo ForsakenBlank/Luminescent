@@ -193,6 +193,10 @@ fn a_reminder_far_in_the_future_stays_quiet_and_shows_in_the_status_strip() {
     let chips = h.state().module.chips();
     assert_eq!(chips.len(), 1);
     assert!(chips[0].1.ends_with("09:00  Stretch") || chips[0].1.contains("Stretch"), "{chips:?}");
+    // the clock thread waits for it: the module asks the UI for no pass of its own, which would paint
+    h.step();
+    let asks: Vec<_> = h.ctx.repaint_causes().into_iter().filter(|c| c.file.contains("reminders")).collect();
+    assert!(asks.is_empty(), "{asks:?}");
     finish(h);
 }
 

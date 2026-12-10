@@ -59,7 +59,7 @@ fn make(fake: &FakeHyprland, saved: &[(&str, Value)]) -> State {
         settings.set(k, v.clone());
     }
     let services = Services::detached(paths.data.clone());
-    let mut module = SystemModule::with_desk(&services, Desk::hyprland(fake.hypr()));
+    let mut module = SystemModule::with_desk(&services, Desk::stand_in(fake.hypr()));
     let events = EventBus::new();
     let mut cx =
         ModuleCx { settings: &mut settings, events: &events, notifier: &LogNotifier, safe_mode: false };

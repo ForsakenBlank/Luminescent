@@ -28,7 +28,7 @@ fn fake() -> FakeHyprland {
 #[test]
 fn hyprland_options_are_read_and_set_as_hyprland_wants_them() {
     let fake = fake();
-    let desk = Desk::hyprland(fake.hypr());
+    let desk = Desk::stand_in(fake.hypr());
     let all = settings::read_all(&desk);
     let find = |key: &str| all.iter().find(|t| t.key == key).unwrap_or_else(|| panic!("{key} missing"));
     let speed = find("hypr:input:sensitivity");
@@ -54,7 +54,7 @@ fn hyprland_options_are_read_and_set_as_hyprland_wants_them() {
 #[test]
 fn monitors_go_in_as_one_lua_call() {
     let fake = fake();
-    let desk = Desk::hyprland(fake.hypr());
+    let desk = Desk::stand_in(fake.hypr());
     let mut mons = displays::monitors(&desk);
     assert_eq!(mons.len(), 1);
     mons[0].scale = 1.25;

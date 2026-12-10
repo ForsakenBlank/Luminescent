@@ -70,7 +70,13 @@ mod tests {
                 p.file_name().expect("name").to_string_lossy().into_owned()
             })
             .collect();
-        assert_eq!(names, ["a.jpg", "b.PNG", "c.mp4", "a.jpg"]);
+        // Windows has no program here that plays a video wallpaper, so the video is not one of the choices there
+        let want: &[&str] = if cfg!(windows) {
+            &["a.jpg", "b.PNG", "a.jpg", "b.PNG"]
+        } else {
+            &["a.jpg", "b.PNG", "c.mp4", "a.jpg"]
+        };
+        assert_eq!(names, want);
     }
 
     #[test]

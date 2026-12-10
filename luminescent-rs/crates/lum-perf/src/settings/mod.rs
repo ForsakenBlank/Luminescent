@@ -62,13 +62,17 @@ pub struct Desk {
     pub backend: Backend,
     #[cfg(unix)]
     pub hypr: Option<lum_hypr::Hypr>,
+    /// Whether the computer's own settings are read as well (time, network, cursor, GTK, screen off and sleep).
+    /// A stand-in desktop in a test reads only its pretend Hyprland, so what it shows does not depend on the
+    /// machine the test runs on.
+    pub system: bool,
 }
 
 impl Desk {
     /// The desktop this session runs in.
     pub fn detect() -> Desk {
         #[cfg(windows)]
-        return Desk { backend: Backend::Windows };
+        return Desk { backend: Backend::Windows, system: true };
         #[cfg(unix)]
         {
             if let Some(hypr) = lum_hypr::Hypr::from_env() {
@@ -84,13 +88,19 @@ impl Desk {
             } else {
                 Backend::None
             };
-            Desk { backend, hypr: None }
+            Desk { backend, hypr: None, system: true }
         }
     }
 
     #[cfg(unix)]
     pub fn hyprland(hypr: lum_hypr::Hypr) -> Desk {
-        Desk { backend: Backend::Hyprland, hypr: Some(hypr) }
+        Desk { backend: Backend::Hyprland, hypr: Some(hypr), system: true }
+    }
+
+    /// A pretend Hyprland and nothing else of the computer (tests).
+    #[cfg(unix)]
+    pub fn stand_in(hypr: lum_hypr::Hypr) -> Desk {
+        Desk { system: false, ..Desk::hyprland(hypr) }
     }
 
     /// Nothing to change: no Hyprland, no X11, no GNOME (tests, a bare session).
@@ -99,6 +109,7 @@ impl Desk {
             backend: Backend::None,
             #[cfg(unix)]
             hypr: None,
+            system: true,
         }
     }
 
@@ -137,13 +148,16 @@ pub fn read_all(desk: &Desk) -> Vec<Tweak> {
         } else if desk.backend == Backend::Gnome {
             out.extend(options::gnome_input());
         }
-        out.extend(options::cursor(desk));
-        out.extend(options::gtk_appearance());
+        if desk.system {
+            out.extend(options::cursor(desk));
+            out.extend(options::gtk_appearance());
+        }
     }
-    out.extend(idle::options(desk));
-    out.extend(system::time_options());
-    out.extend(system::system_options());
-    let _ = desk;
+    if desk.system {
+        out.extend(idle::options(desk));
+        out.extend(system::time_options());
+        out.extend(system::system_options());
+    }
     out
 }
 

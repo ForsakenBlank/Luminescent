@@ -11,9 +11,10 @@ use lum_platform::process;
 use crate::launcher::{AppMsg, Mailbox, Passes};
 
 /// The start-up work (the "started" event at 1.5 s, the overlay's prewarm at 3 s, the open and close of the
-/// overlay below, and Atlas Sync's first calendar check 5 s after it starts) is done by then. At 5 s the Atlas
-/// check landed just inside the measuring on a real desktop and counted as two painted passes.
-const SETTLE: Duration = Duration::from_secs(8);
+/// overlay below, Atlas Sync's first calendar check 5 s after it starts and the Calculator's currency rates 8 s
+/// after, plus the time the download takes) is done by then. Each of those landed inside a shorter wait on a real
+/// desktop and counted as painted passes.
+const SETTLE: Duration = Duration::from_secs(12);
 
 /// Over this the process counts as busy; 0.1 % of a core is what one wake-up a second with a little work
 /// costs, which is already more than the budget.

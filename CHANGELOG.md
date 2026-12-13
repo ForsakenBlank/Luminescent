@@ -7,6 +7,8 @@ interpreter any more: it starts in a few milliseconds, needs a fraction of the m
 nothing is on screen. The Linux download is a sixth of the size of 1.9.21's. Everything 1.9.21 does is still here,
 with the same settings, files, hotkeys, themes, dashboards, notes and automations, so you can go back and forth.
 
+* **Linux only for now.** 2.0.0 has a Linux download only; the Windows download follows in a later 2.0.x. On
+  Windows, stay on 1.9.21 until then: its updater sees 2.0.0 but has nothing to install, and nothing breaks.
 * **Updating from 1.9.x works as always**: tray → Update now, or Settings → General → Updates. Windows and Linux
   downloads keep their names and their folder layout.
 * **Your setup is backed up first.** The first start of 2.0 zips settings.json and your whole data folder (not the

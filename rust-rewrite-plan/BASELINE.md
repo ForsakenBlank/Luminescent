@@ -60,6 +60,7 @@ first start of 2.0 zips it first).
 | Idle CPU, `--idle-check 20` | 0.70 % | **0.00 %** headless and with a window (sample); 0.28 % with a window on a fresh folder | 0.0 %: met, except the fresh window (below) |
 | Wake-ups while idle | 1.2 a second | **0.4** headless, **0.3** with a window (sample); 14.0 with a window on a fresh folder | under 1: met, except the fresh window |
 | Idle memory (RSS) | 114 MB | **25 MB** headless (3 MB private); 142 to 150 MB with a window, of which 43 to 44 MB private and the rest llvmpipe's libraries and buffers | ≤ 60 MB: met headless; with a window waits on a real GPU |
+| Idle on Hyprland (the user's PC, RTX 4060, two screens, `--idle-check 20`, sample setup without a running timer or an open panel) | n/a | **0.00 to 0.01 %** CPU, **0 painted** passes, **2.2 to 2.5** wake-ups a second, 138 to 140 MB RSS of which **28 to 29 MB private** | CPU and painting: met. Wake-ups: explained (below). Memory: met by the private part, the rest is NVIDIA's driver |
 | Threads / child processes | 2 / 0 | 19 headless, 23 to 29 with a window / 0 | n/a |
 | `--smoke` (every page, panel and pop-up once) | 16.4 s | 3.8 to 3.9 s | n/a |
 | Program folder | 316.2 MB unpacked (download 120.8 MB; Windows zip 78.6 MB) | **45.6 MB** (download 19.3 MB) | ≤ 30 MB: **missed** (below) |
@@ -71,6 +72,21 @@ first 10 s of start-up and prewarm, one around 30 s, and on a fresh folder one a
 from services that retry what this container does not have. The fresh-folder window run is over budget because the
 first start shows "Bring your setup over?", a real window that paints twice, on top of the prewarm burst that every
 phase since 11 has seen here; it has to be checked on a real desktop (`--idle-check 20`), as PROGRESS.md lists.
+
+**On a real Hyprland desktop.** The first runs on the user's PC were far over budget (up to 486 painted passes and
+1 200 wake-ups a second), and `--idle-check` gained a "woken by" line to say why. Most of it was not idle at all: the
+sample setup opens the Notes panel at start and pins a sticky note (as Python does), so moving the mouse over them
+repainted them; Zen, Roblox Studio and Sober had sound playing, so Hearing Guard was metering (9 wake-ups a second,
+0.10 % CPU, the "with music" budget); and the sample's running timer refreshes the tray tooltip every 15 s. Three
+leaks were real and are fixed: Reminders woke the UI thread once a minute to look at the clock (a pass paints, so it
+now waits on a clock thread of its own and wakes the UI only when one is due), and Atlas Sync's first calendar check at
+5 s and the Calculator's currency rates at 8 s landed inside the measuring (`--idle-check` now waits 12 s, and skips the
+daily update check). What is left, 2.2 to 2.5 wake-ups a second, is Hyprland asking every window whether it still
+answers (`xdg_wm_base.ping`, about every 1.5 s, seen with `WAYLAND_DEBUG=client`; nothing else arrived while
+measuring): each ping wakes the Wayland reader and the UI thread to answer it, and nothing paints. Every program with a
+window gets the same pings, so this is written up as explained rather than missed. With a GPU driver loaded the RSS
+holds the driver's libraries (about 110 MB for NVIDIA's), so `--idle-check` now judges the private part when windows
+are drawn, as it already did for llvmpipe.
 
 **Size.** The program folder misses the 30 MB budget: one 45.2 MB binary plus the 0.4 MB root helper. `opt-level = "s"` takes the binary to 34.3 MB, still over, at the cost of slower code in the hot paths (the audio meters, the sampler, drawing), so the release profile stays at `opt-level = 3`.
 The download is still a sixth of 1.9.21's and the unpacked folder a seventh, so the budget is written up as missed

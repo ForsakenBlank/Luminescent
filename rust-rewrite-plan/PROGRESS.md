@@ -150,6 +150,28 @@ Overall: 99 %   [###################.]   Current phase: Phase 15 at 75 % (100 % 
 Newest first. Each note: date, phase and checkpoint, what is done, what is left, anything surprising, and any
 manual check waiting on the user.
 
+### 2026-12-13, Phase 15: the Hyprland idle check is in, three idle leaks fixed (overall 99 %)
+
+**Confirmed on the user's PC** (Hyprland, RTX 4060, two screens, through Remote Control, in a clone in `/tmp` and temp
+data folders only): `--smoke` OK on 03c82a2 and on 9481e71, nothing written to `~/.config` or the real data folder;
+`--idle-check 20` with the sample setup (no running timer, no panel open at start): 0.00 to 0.01 % CPU, 0 painted
+passes, 28 to 29 MB private memory, 2.2 to 2.5 wake-ups a second, all of them Hyprland's `xdg_wm_base.ping` (explained in
+BASELINE.md, "On a real Hyprland desktop").
+
+**Fixed**: Reminders no longer wakes the UI thread once a minute (`tools/reminders/clock.rs`, a clock thread that wakes
+it only when a reminder is due, with a test that fails on the old code); `--idle-check` waits 12 s (Atlas Sync's first
+calendar check at 5 s and the Calculator's currency rates at 8 s), skips the daily update check, judges the private part
+of the memory when a GPU driver is loaded, and prints a "woken by" line (messages, requests, repaint asks by file and
+line, input events) so an over-budget run says where to look.
+
+**Learned**: a pass of the UI thread always paints the hidden main window, so anything that only needs a timer belongs
+on a thread that wakes the UI when there is work. egui's `repaint_causes()` lists every ask made during the last pass,
+delayed ones included, so the trigger is not always the first; a backtrace in `Waker::wake` (release build with
+`CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none`) finds senders that post no message.
+
+**Still waiting on the user**: the Windows build and `--smoke` on Windows, the real-desktop checks from phases 3, 5, 6,
+7, 8 and 9, then the go-ahead to publish.
+
 ### 2026-12-10, Phase 15 at 75 %, everything built; the 2.0.0 release waits on the Windows check (overall 99 %)
 
 **What is built.** The first start of 2.0 (D95): `lum_core::migrate::first_run` zips settings.json and the whole data
@@ -192,7 +214,7 @@ app stays at the root for now (a 1.9 copy run from source updates with `git pull
 
 **Waiting on the user**: (1) push `v1.9.21-final` with the Release workflow paused (the old Python release.yml in that
 commit would otherwise rebuild v1.9.21's downloads); (2) the Windows build and a 1.9.21 → 2.0 update on Windows, and a
-real-desktop update on Hyprland; (3) `--idle-check 20` on a real desktop; (4) then publish: Actions → Release → Run
+real-desktop update on Hyprland; (3) `--idle-check 20` on a real desktop (done on Hyprland 2026-12-13, see the note above); (4) then publish: Actions → Release → Run
 workflow, or push `v2.0.0`; (5) the open checks from phases 3, 5, 6, 7, 8 and 9.
 
 ### 2026-12-10, Phase 14 at 100 %: the theme editor's desktop pages, glass, borders, cursor, cava, cmatrix, glow and GIF speed (overall 96 %; 97.25 % with the open checks)

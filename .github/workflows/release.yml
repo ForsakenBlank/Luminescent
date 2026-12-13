@@ -1,4 +1,5 @@
 # Builds the Windows and Linux downloads of the Rust app (luminescent-rs/) and publishes them as a GitHub release.
+# Run workflow has a "Build the Windows download too" switch (on by default); off, only the Linux download is built.
 # Run it from the Actions tab (Release → Run workflow), or push a tag like v2.0.1.
 # The version comes from [workspace.package] in luminescent-rs/Cargo.toml; bump it first for a new release.
 # The archives keep the names and the layout of the 1.9.x downloads (Luminescent/Luminescent.exe in
@@ -8,6 +9,11 @@ name: release
 
 on:
   workflow_dispatch:
+    inputs:
+      windows:
+        description: "Build the Windows download too"
+        type: boolean
+        default: true
   push:
     tags: ["v*"]
 
@@ -18,16 +24,32 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # the build list: Linux always, Windows unless Run workflow had "Build the Windows download too" off
+  # (a tag push always builds both)
+  targets:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      windows: ${{ steps.m.outputs.windows }}
+    steps:
+      - id: m
+        run: |
+          # 22.04 for glibc 2.35, so the download runs on older distributions too
+          linux='{"os":"ubuntu-22.04","archive":"Luminescent-linux.tar.gz"}'
+          windows='{"os":"windows-latest","archive":"Luminescent-windows.zip"}'
+          if [ "${{ github.event_name }}" = workflow_dispatch ] && [ "${{ inputs.windows }}" = false ]; then
+            echo "matrix={\"include\":[$linux]}" >> "$GITHUB_OUTPUT"
+            echo "windows=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "matrix={\"include\":[$windows,$linux]}" >> "$GITHUB_OUTPUT"
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: targets
     strategy:
       fail-fast: true
-      matrix:
-        include:
-          - os: windows-latest
-            archive: Luminescent-windows.zip
-          # 22.04 for glibc 2.35, so the download runs on older distributions too
-          - os: ubuntu-22.04
-            archive: Luminescent-linux.tar.gz
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -70,7 +92,7 @@ jobs:
           path: luminescent-rs/dist/${{ matrix.archive }}
 
   publish:
-    needs: build
+    needs: [targets, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -91,18 +113,26 @@ jobs:
         run: |
           v="${{ steps.v.outputs.tag }}"
           awk -v h="## ${v#v}" '$0 == h {on=1; next} /^## / && on {exit} on' CHANGELOG.md > changes.md
+      # how to install, under the changes; the Windows line only when there is a Windows download
+      - name: Download steps
+        run: |
+          {
+            echo
+            if [ "${{ needs.targets.outputs.windows }}" = true ]; then
+              echo '**Windows**: download `Luminescent-windows.zip`, unzip it anywhere and run `Luminescent.exe`.'
+            else
+              echo '**Windows**: no Windows download in this release yet. Stay on 1.9.21 for now; the Windows download follows in a later release.'
+            fi
+            echo '**Linux**: download `Luminescent-linux.tar.gz`, unpack it and run `Luminescent/Luminescent` (Hyprland for global hotkeys).'
+            echo
+            echo 'A download starts fresh. Your settings and notes live in your own data folder'
+            echo '(`%LOCALAPPDATA%\Luminescent` on Windows, `~/.local/share/Luminescent` on Linux), so to update you'
+            echo 'just replace the program folder with the new one and everything is kept. Luminescent 1.9.x finds'
+            echo 'this release by itself: Settings → General → Updates, or tray → Update now.'
+          } >> changes.md
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.v.outputs.tag }}
           name: Luminescent ${{ steps.v.outputs.tag }}
           body_path: changes.md
-          append_body: true
-          body: |
-            **Windows**: download `Luminescent-windows.zip`, unzip it anywhere and run `Luminescent.exe`.
-            **Linux**: download `Luminescent-linux.tar.gz`, unpack it and run `Luminescent/Luminescent` (Hyprland for global hotkeys).
-
-            A download starts fresh. Your settings and notes live in your own data folder
-            (`%LOCALAPPDATA%\Luminescent` on Windows, `~/.local/share/Luminescent` on Linux), so to update you
-            just replace the program folder with the new one and everything is kept. Luminescent 1.9.x finds
-            this release by itself: Settings → General → Updates, or tray → Update now.
           files: out/*

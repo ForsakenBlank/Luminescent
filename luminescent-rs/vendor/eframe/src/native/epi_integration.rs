@@ -320,6 +320,9 @@ impl EpiIntegration {
             self.can_drag_window = true;
         }
 
+        #[cfg(feature = "glow")]
+        crate::native::external::note_window_event(event); // Luminescent: raw mouse button codes
+
         egui_winit.on_window_event(window, event)
     }
 

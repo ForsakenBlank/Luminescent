@@ -153,6 +153,27 @@ fn shell_json(places: &Places) -> PathBuf {
     config_dir(places).join("shell.json")
 }
 
+/// Caelestia's screen border as it draws it: (thickness, rounding of its inner corners) in pixels. Missing keys
+/// take Caelestia's own defaults (`Appearance.padding.normal` and `Appearance.rounding.large`, times their
+/// scales); a value set in shell.json is used as it is.
+pub fn border(shell: &Map<String, Value>) -> (f32, f32) {
+    let number = |key: &str| lookup(shell, key).and_then(Value::as_f64);
+    let padding = number("appearance.padding.scale").unwrap_or(1.0);
+    let rounding = number("appearance.rounding.scale").unwrap_or(1.0);
+    let thickness = number("border.thickness").unwrap_or(10.0 * padding);
+    let round = number("border.rounding").unwrap_or(25.0 * rounding);
+    (thickness.max(0.0) as f32, round.max(0.0) as f32)
+}
+
+/// Reads [`border`] from the user's shell.json, if Caelestia is set up.
+pub fn border_of(places: &Places) -> Option<(f32, f32)> {
+    let text = fs::read_to_string(shell_json(places)).ok()?;
+    match serde_json::from_str(&text) {
+        Ok(Value::Object(d)) => Some(border(&d)),
+        _ => Some(border(&Map::new())),
+    }
+}
+
 /// A dotted key ("appearance.font.scale") in shell.json.
 pub fn lookup<'a>(d: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     let mut parts = key.split('.');
@@ -613,6 +634,15 @@ fn link(_src: &Path, _dst: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_border_takes_caelestias_defaults_and_scales() {
+        assert_eq!(super::border(&Map::new()), (10.0, 25.0));
+        let shell = obj(json!({"appearance": {"rounding": {"scale": 2.0}}, "border": {"thickness": 12}}));
+        assert_eq!(super::border(&shell), (12.0, 50.0));
+        let shell = obj(json!({"border": {"rounding": 8}}));
+        assert_eq!(super::border(&shell).1, 8.0);
+    }
+
     use super::*;
 
     fn obj(v: Value) -> Map<String, Value> {

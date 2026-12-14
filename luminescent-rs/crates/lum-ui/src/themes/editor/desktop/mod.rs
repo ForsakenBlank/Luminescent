@@ -252,8 +252,13 @@ fn control(
         }
         Kind::Font => {
             let mut text = shown.and_then(Value::as_str).unwrap_or_default().to_owned();
-            let changed =
-                ui.add(TextInput::new(&mut text).hint("A font's name").width(220.0).name(name)).changed();
+            let mono = name.to_lowercase().contains("mono");
+            let picker =
+                crate::widgets::FontPicker::new(egui::Id::unique(("lum-cael-font", name)), &mut text)
+                    .mono(mono)
+                    .width(240.0)
+                    .name(name);
+            let changed = picker.show(ui).changed();
             changed.then(|| json!(text.trim()))
         }
         Kind::Image => {

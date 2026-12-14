@@ -113,7 +113,7 @@ impl DashboardUi {
         let others: Vec<&str> =
             cx.slot.screens.iter().map(|s| s.name.as_str()).filter(|n| *n != self.host).collect();
         if !others.is_empty() {
-            ui.menu_button(format!("Show “{}” on screen", board.name()), |ui| {
+            crate::widgets::menu::submenu(ui, &format!("Show “{}” on screen", board.name()), |ui| {
                 let pinned = store.pinned_screens(bid);
                 for name in &others {
                     let on = pinned.iter().any(|p| p == name);
@@ -127,7 +127,7 @@ impl DashboardUi {
             });
         }
         ui.add_enabled_ui(count > 1, |ui| {
-            if menu::item(ui, &format!("Delete “{}”…", board.name())).clicked() {
+            if menu::danger(ui, &format!("Delete “{}”…", board.name())).clicked() {
                 acts.push(Act::Ask(Ask::DeleteBoard(bid.to_owned())));
             }
         });
@@ -167,7 +167,7 @@ impl DashboardUi {
             }
         };
         if at.is_some() {
-            ui.menu_button("Page", |ui| pick(ui, acts, self));
+            crate::widgets::menu::submenu(ui, "Page", |ui| pick(ui, acts, self));
         } else {
             menu::separator(ui);
             menu::heading(ui, "PAGES  (resizable boxes)");
@@ -233,10 +233,10 @@ impl DashboardUi {
         let slot = cx.slot;
         self.ctx_screen = slot.screen.to_owned();
         let at = self.menu_at.map(|p| p - slot.canvas.min.to_vec2()).unwrap_or(Pos2::ZERO);
-        ui.menu_button("+  Add here", |ui| self.add_menu(ui, cx, Some(at), acts));
+        crate::widgets::menu::submenu(ui, "+  Add here", |ui| self.add_menu(ui, cx, Some(at), acts));
         // another screen: which dashboard it shows
         if slot.extra_screen.is_some() && slot.screens.len() > 1 {
-            ui.menu_button("This screen shows", |ui| {
+            crate::widgets::menu::submenu(ui, "This screen shows", |ui| {
                 let current = store.screen_board(slot.screen).map(|b| b.id().to_owned());
                 if menu::item(
                     ui,
@@ -267,7 +267,7 @@ impl DashboardUi {
             }
             self.move_to_board_menu(ui, store, &sel, acts);
             self.screen_menu(ui, cx, &sel, acts);
-            if menu::item(ui, "Remove them…").clicked() {
+            if menu::danger(ui, "Remove them…").clicked() {
                 acts.push(Act::Remove(sel));
             }
         }
@@ -281,7 +281,7 @@ impl DashboardUi {
         if self.undo.is_some() && menu::item_with_hint(ui, "Undo tidy up", "Ctrl+Z").clicked() {
             acts.push(Act::UndoTidy);
         }
-        ui.menu_button("Snap to a grid", |ui| {
+        crate::widgets::menu::submenu(ui, "Snap to a grid", |ui| {
             for (v, text) in SNAPS {
                 let mut on = cx.env.snap == v || (v == 0 && cx.env.snap <= 1);
                 if menu::check_item(ui, text, &mut on).clicked() {
@@ -327,7 +327,7 @@ impl DashboardUi {
         } else {
             "Move to dashboard".to_owned()
         };
-        ui.menu_button(title, |ui| {
+        crate::widgets::menu::submenu(ui, &title, |ui| {
             for (bid, name) in &others {
                 if menu::item(ui, name).clicked() {
                     acts.push(Act::MoveToBoard(ids.to_vec(), bid.clone()));
@@ -341,7 +341,7 @@ impl DashboardUi {
         if cx.slot.screens.len() < 2 {
             return;
         }
-        ui.menu_button("Move to screen", |ui| {
+        crate::widgets::menu::submenu(ui, "Move to screen", |ui| {
             for screen in cx.slot.screens {
                 let all_here =
                     ids.iter().all(|id| self.drawn.iter().any(|d| &d.id == id && d.screen == screen.name));
@@ -438,7 +438,7 @@ impl DashboardUi {
         if menu::item(ui, "Choose a picture…").clicked() {
             acts.push(Act::ChangePicture(tab.id().to_owned()));
         }
-        ui.menu_button("Frame", |ui| {
+        crate::widgets::menu::submenu(ui, "Frame", |ui| {
             for (key, text) in FRAMES {
                 let mut on = tab.frame() == key;
                 if menu::check_item(ui, text, &mut on).clicked() {
@@ -452,7 +452,7 @@ impl DashboardUi {
                 }
             }
         });
-        ui.menu_button("Fill the box", |ui| {
+        crate::widgets::menu::submenu(ui, "Fill the box", |ui| {
             for (key, text) in FITS {
                 let mut on = tab.fit() == key;
                 if menu::check_item(ui, text, &mut on).clicked() {
@@ -460,7 +460,7 @@ impl DashboardUi {
                 }
             }
         });
-        ui.menu_button("Corners", |ui| {
+        crate::widgets::menu::submenu(ui, "Corners", |ui| {
             for (v, text) in CORNERS {
                 let mut on = tab.radius() == v;
                 if menu::check_item(ui, text, &mut on).clicked() {
@@ -468,7 +468,7 @@ impl DashboardUi {
                 }
             }
         });
-        ui.menu_button("How solid", |ui| {
+        crate::widgets::menu::submenu(ui, "How solid", |ui| {
             for v in SOLID {
                 let mut on = (tab.opacity() - v).abs() < 0.01;
                 if menu::check_item(ui, &format!("{} %", (v * 100.0) as i64), &mut on).clicked() {
@@ -477,7 +477,7 @@ impl DashboardUi {
             }
         });
         if tab.picture_path().to_lowercase().ends_with(".gif") {
-            ui.menu_button("GIF speed", |ui| {
+            crate::widgets::menu::submenu(ui, "GIF speed", |ui| {
                 let mut same = tab.gif_speed().is_none();
                 if menu::check_item(ui, "Like the setting (Settings → Appearance)", &mut same).clicked() {
                     set(acts, "gif_speed", serde_json::Value::Null);
@@ -563,7 +563,7 @@ impl DashboardUi {
             .map(|t| (t.id().to_owned(), t.title().to_owned()))
             .collect();
         if !others.is_empty() {
-            ui.menu_button("Move to tab", |ui| {
+            crate::widgets::menu::submenu(ui, "Move to tab", |ui| {
                 for (tid, title) in &others {
                     if menu::item(ui, title).clicked() {
                         acts.push(Act::MoveItem {
@@ -606,7 +606,7 @@ impl DashboardUi {
             }
         }
         menu::separator(ui);
-        ui.menu_button("Insert below", |ui| {
+        crate::widgets::menu::submenu(ui, "Insert below", |ui| {
             if menu::item(ui, "Item…").clicked() {
                 acts.push(Act::NewItem { tab: tab.id().to_owned(), kind: "item", index: index as i64 + 1 });
             }
@@ -621,7 +621,7 @@ impl DashboardUi {
             }
         });
         menu::separator(ui);
-        if menu::item(ui, if item.runnable() { "Delete…" } else { "Delete" }).clicked() {
+        if menu::danger(ui, if item.runnable() { "Delete…" } else { "Delete" }).clicked() {
             if item.runnable() {
                 acts.push(Act::Ask(Ask::DeleteItem(iid)));
             } else {

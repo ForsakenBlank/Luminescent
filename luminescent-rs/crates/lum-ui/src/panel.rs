@@ -210,6 +210,12 @@ pub struct FloatingPanel {
     flash: Option<(u32, Cell<Option<f64>>)>,
     /// A drag or resize going on while it is a layer of the desktop.
     hold: Option<Hold>,
+    /// The size it was made with, which a double-click on the header goes back to.
+    default_size: Vec2,
+    /// The desktop is moving or resizing the window (SUPER + drag, or a drag on the header that it took over).
+    moving: bool,
+    /// Where the desktop says the window ended up after a move, once it has answered.
+    located: std::sync::Arc<std::sync::Mutex<Option<Rect>>>,
 }
 
 /// What a frame of the panel needs from outside its own state.
@@ -226,6 +232,10 @@ struct Drawn {
     press: Option<Vec2>,
     /// How far the mouse itself moved this pass, when the layer host reports it.
     motion: Option<Vec2>,
+    /// The header was double-clicked: back to the size it was made with.
+    reset_size: bool,
+    /// "Move to the other screen" from the header's menu: the screen's index.
+    to_screen: Option<usize>,
 }
 
 impl FloatingPanel {
@@ -250,6 +260,9 @@ impl FloatingPanel {
             fresh: false,
             flash: None,
             hold: None,
+            default_size: vec2(geometry.w, geometry.h),
+            moving: false,
+            located: Default::default(),
         }
     }
 
@@ -404,6 +417,10 @@ impl FloatingPanel {
             self.show_window(ctx, fade_out, fresh, header, body)
         };
         let Some(drawn) = drawn else { return response };
+        if let Some(rect) = self.after_menu(ctx, &drawn, layer.is_some()) {
+            self.geometry = Geometry::from_rect(rect);
+            response.geometry_changed = true;
+        }
         response.escape = drawn.escape;
         response.back = drawn.back;
         if drawn.close {
@@ -428,9 +445,14 @@ impl FloatingPanel {
             let viewport = ViewportId::from_hash_of(self.id);
             if drawn.drag_started {
                 ctx.send_viewport_cmd_to(viewport, ViewportCommand::StartDrag);
+                self.moving = true;
             }
             if let Some((dir, _, true)) = drawn.resize {
                 ctx.send_viewport_cmd_to(viewport, ViewportCommand::BeginResize(dir));
+                self.moving = true;
+            }
+            if self.located_now(ctx, viewport) {
+                response.geometry_changed = true;
             }
             // where the system really put it (Wayland does not say; there the placer in phase 3 knows)
             if let Some(outer) = ctx.input_for(viewport, |i| i.viewport().outer_rect)
@@ -442,6 +464,72 @@ impl FloatingPanel {
             }
         }
         response
+    }
+
+    /// The header's double-click and menu: a new place and size, when one of them was used. A window is told
+    /// at once; a layer follows its geometry by itself.
+    fn after_menu(&self, ctx: &Context, drawn: &Drawn, layer: bool) -> Option<Rect> {
+        let rect = self.geometry.rect();
+        let mut wanted = rect;
+        if drawn.reset_size {
+            wanted = Rect::from_min_size(rect.min, self.default_size.max(self.min_size));
+        }
+        if let Some(i) = drawn.to_screen {
+            let screens = crate::window::screens_in(ctx);
+            let from = screens.iter().find(|s| s.rect.contains(rect.center())).map(|s| s.rect);
+            if let (Some(from), Some(to)) = (from, screens.get(i).map(|s| s.rect)) {
+                // the same place on the other screen, kept inside it
+                let at = to.min + (wanted.min - from.min);
+                let at = pos2(
+                    at.x.min(to.max.x - wanted.width()).max(to.min.x),
+                    at.y.min(to.max.y - wanted.height()).max(to.min.y),
+                );
+                wanted = Rect::from_min_size(at, wanted.size());
+            }
+        }
+        if wanted == rect {
+            return None;
+        }
+        if !layer && !ctx.embed_viewports() {
+            let viewport = ViewportId::from_hash_of(self.id);
+            ctx.send_viewport_cmd_to(viewport, ViewportCommand::InnerSize(wanted.size()));
+            // the place follows on the next frame: the placer moves the window to the new geometry
+            ctx.send_viewport_cmd_to(viewport, ViewportCommand::OuterPosition(wanted.min));
+        }
+        Some(wanted)
+    }
+
+    /// The window's title as the desktop sees it.
+    fn window_title(&self) -> String {
+        format!("Luminescent {}", self.title)
+    }
+
+    /// After the desktop moved or resized the window: asks it where the window is once the mouse is let go,
+    /// and takes the answer when it comes. True when the geometry changed.
+    fn located_now(&mut self, ctx: &Context, viewport: ViewportId) -> bool {
+        let answer = self.located.lock().ok().and_then(|mut l| l.take());
+        if let Some(rect) = answer
+            && Geometry::from_rect(rect) != self.geometry
+        {
+            self.geometry = Geometry::from_rect(rect);
+            return true;
+        }
+        let held = ctx.input_for(viewport, |i| i.pointer.any_down());
+        if self.moving && !held {
+            self.moving = false;
+            let slot = self.located.clone();
+            let ctx = ctx.clone();
+            crate::window::placer(&ctx).locate(
+                &self.window_title(),
+                Box::new(move |(x, y, w, h)| {
+                    if let Ok(mut slot) = slot.lock() {
+                        *slot = Some(Rect::from_min_size(pos2(x as f32, y as f32), vec2(w as f32, h as f32)));
+                    }
+                    ctx.request_repaint();
+                }),
+            );
+        }
+        false
     }
 
     /// Moves or resizes a panel that is a layer of the desktop with the mouse; true when it changed.
@@ -532,6 +620,9 @@ impl FloatingPanel {
         let viewport = ViewportId::from_hash_of(self.id);
         let mut layer = None;
         crate::window::layer_with(ctx, viewport, || {
+            if crate::window::panels_as_windows() {
+                return None;
+            }
             let screen = match &self.hold {
                 Some(hold) => crate::window::screens().into_iter().find(|s| s.name == hold.screen),
                 None => crate::window::layer_screen(g.rect().center()),
@@ -619,6 +710,8 @@ impl FloatingPanel {
             pointer: ui.input(|i| i.pointer.latest_pos()).filter(|_| moved).map(|p| p - rect.min),
             press: ui.input(|i| i.pointer.press_origin()).map(|p| p - rect.min),
             motion: ui.input(|i| i.pointer.motion()),
+            reset_size: false,
+            to_screen: None,
         };
         // dragging by the header comes first, so the header's buttons (added after) sit on top of it
         if self.can_move() {
@@ -627,6 +720,24 @@ impl FloatingPanel {
                 drawn.drag = Some(drag.drag_delta());
             }
             drawn.drag_started = drag.drag_started();
+            drawn.reset_size = drag.double_clicked() && self.can_resize();
+            let screens = crate::window::screens_in(ui.ctx());
+            drag.context_menu(|ui| {
+                if self.can_resize()
+                    && crate::widgets::menu::item_with_hint(ui, "Reset the size", "Double-click").clicked()
+                {
+                    drawn.reset_size = true;
+                }
+                if screens.len() > 1 {
+                    let here = self.geometry.rect().center();
+                    let now = screens.iter().position(|s| s.rect.contains(here)).unwrap_or(0);
+                    let next = (now + 1) % screens.len();
+                    let text = format!("Move to {}", screens[next].name);
+                    if crate::widgets::menu::item(ui, &text).clicked() {
+                        drawn.to_screen = Some(next);
+                    }
+                }
+            });
         }
         let mut header_ui = ui.new_child(
             UiBuilder::new()

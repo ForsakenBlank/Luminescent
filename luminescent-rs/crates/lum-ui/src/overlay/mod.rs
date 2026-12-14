@@ -57,6 +57,30 @@ pub fn layer_spec(screen: &Screen, host: bool, closing: bool, blur: bool) -> Lay
     LayerSpec::cover(screen, LAYER, ZONE).keyboard(keyboard).input(window::Input::Whole).blur(blur)
 }
 
+/// The rounding of Caelestia's screen border (f32 bits), read from its shell.json off the UI thread. 0 when
+/// Caelestia is not set up.
+static EDGE_ROUNDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Tells the overlay how round the inner corners of the desktop's screen border are.
+pub fn set_edge_rounding(radius: f32) {
+    EDGE_ROUNDING.store(radius.max(0.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn edge_rounding() -> f32 {
+    f32::from_bits(EDGE_ROUNDING.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The part of the monitor `whole` (the monitor in window coordinates) that the overlay lays itself out in: the
+/// full height, since the top and bottom bars are taken off by each part that needs it, but only the width the
+/// side bars leave free. Caelestia keeps 60 px on the left; anything placed from the monitor's left edge would be
+/// under its bar.
+pub fn layout_rect(whole: Rect, screen: &Screen) -> Rect {
+    let left = (screen.work.min.x - screen.rect.min.x).max(0.0);
+    let right = (screen.rect.max.x - screen.work.max.x).max(0.0);
+    let rect = Rect::from_min_max(whole.min + vec2(left, 0.0), whole.max - vec2(right, 0.0));
+    if rect.is_positive() { rect } else { whole }
+}
+
 /// What the overlay takes from the settings. The app makes a new one whenever the settings change.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -81,6 +105,8 @@ pub struct Config {
     pub show_status: bool,
     /// The dashboard's snap grid, which chrome elements snap to as well.
     pub snap: f32,
+    /// `ui.fit_caelestia_edge` while Caelestia is on: the dim's corners follow its screen border.
+    pub fit_edge: bool,
 }
 
 impl Default for Config {
@@ -102,6 +128,7 @@ impl Default for Config {
             show_clock: true,
             show_status: true,
             snap: 8.0,
+            fit_edge: true,
         }
     }
 }
@@ -156,6 +183,8 @@ impl Config {
             show_clock: settings.get_bool("ui.show_clock", true),
             show_status: settings.get_bool("ui.show_status", true),
             snap: settings.get_f64("dashboard.snap").unwrap_or(8.0).max(1.0) as f32,
+            fit_edge: settings.get_bool("ui.fit_caelestia_edge", true)
+                && settings.get_bool("caelestia.enabled", true),
         }
     }
 
@@ -343,7 +372,8 @@ impl MainOverlay {
         let host = MainOverlay::host_for(screens, config.on_cursor_screen);
         for (i, screen) in screens.iter().enumerate() {
             let rect = Rect::from_min_size(pos2(0.0, 0.0), screen.rect.size());
-            self.backdrop.paint(&painter, rect, &tokens, config.dim, i == host);
+            let edge = backdrop::Edge { free: rect, round: 0.0 };
+            self.backdrop.paint(&painter, rect, &edge, &tokens, config.dim, i == host);
             let (top, bottom) = screen.insets();
             backdrop::panel(&painter, backdrop::panel_rect(rect.size(), top, bottom), &tokens);
         }
@@ -475,16 +505,23 @@ impl MainOverlay {
     ) {
         let (config, data) = (pass.config, pass.data);
         let tokens = Tokens::of(ui.ctx());
-        let rect = ui.max_rect();
         let screen = self.screens[index].clone();
+        // `max_rect` is the whole monitor in the surface's coordinates (a layer that leaves the bars their room
+        // starts inside them, so this begins left of and above the surface)
+        let to_desktop = screen.rect.min - ui.max_rect().min;
+        let rect = layout_rect(ui.max_rect(), &screen);
+        // everything below (the chrome reads `max_rect`) lays itself out in the part the side bars leave free
+        let mut laid = ui.new_child(UiBuilder::new().max_rect(rect));
+        let ui = &mut laid;
         let host = index == self.host;
         let (top, bottom) = screen.insets();
         ui.multiply_opacity(pass.reveal);
-        self.backdrop.paint(ui.painter(), rect, &tokens, config.dim, host);
+        let surface = Rect::from_min_max(rect.min + vec2(0.0, top), rect.max - vec2(0.0, bottom));
+        let edge =
+            backdrop::Edge { free: surface, round: if config.fit_edge { edge_rounding() } else { 0.0 } };
+        self.backdrop.paint(ui.painter(), rect, &edge, &tokens, config.dim, host);
         // the dimmed screen goes first, so everything drawn on it takes clicks before it does
         let background = ui.interact(rect, base_id().with(("backdrop", index)), Sense::click());
-        let surface = Rect::from_min_max(rect.min + vec2(0.0, top), rect.max - vec2(0.0, bottom));
-        let to_desktop = screen.rect.min - rect.min;
         let full = pages::is_full(&self.current);
         let mut frame = PageFrame::default();
 

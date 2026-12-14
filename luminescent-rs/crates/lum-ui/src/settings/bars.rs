@@ -21,7 +21,7 @@ fn search_id() -> Id {
 
 impl SettingsUi {
     pub(super) fn profile_bar(&mut self, ui: &mut Ui, rect: Rect, settings: &mut Settings, tokens: &Tokens) {
-        paint::fill(ui.painter(), rect, 0.0, tokens, Role::BgHeader, 1.0);
+        paint::fill(ui.painter(), rect, edge(ui, rect, tokens), tokens, Role::BgHeader, 1.0);
         ui.painter().hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, tokens.p.border));
         let inner = rect.shrink2(vec2(if rect.width() < 640.0 { 12.0 } else { 20.0 }, 0.0));
         let mut child =
@@ -132,7 +132,7 @@ impl SettingsUi {
     }
 
     pub(super) fn sidebar(&mut self, ui: &mut Ui, rect: Rect, settings: &mut Settings, tokens: &Tokens) {
-        paint::fill(ui.painter(), rect, 0.0, tokens, Role::BgFrame, 1.0);
+        paint::fill(ui.painter(), rect, edge(ui, rect, tokens), tokens, Role::BgFrame, 1.0);
         ui.painter().vline(rect.max.x - 0.5, rect.y_range(), Stroke::new(1.0, tokens.p.border));
         let inner = Rect::from_min_max(rect.min + vec2(10.0, 14.0), rect.max - vec2(11.0, 14.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
@@ -230,7 +230,7 @@ impl SettingsUi {
         settings: &mut Settings,
         tokens: &Tokens,
     ) {
-        paint::fill(ui.painter(), rect, 0.0, tokens, Role::BgFrame, 1.0);
+        paint::fill(ui.painter(), rect, edge(ui, rect, tokens), tokens, Role::BgFrame, 1.0);
         ui.painter().hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, tokens.p.border));
         let inner = rect.shrink2(vec2(12.0, 8.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
@@ -275,7 +275,7 @@ impl SettingsUi {
         tokens: &Tokens,
         compact: bool,
     ) {
-        paint::fill(ui.painter(), rect, 0.0, tokens, Role::BgHeader, 1.0);
+        paint::fill(ui.painter(), rect, edge(ui, rect, tokens), tokens, Role::BgHeader, 1.0);
         ui.painter().hline(rect.x_range(), rect.min.y + 0.5, Stroke::new(1.0, tokens.p.border));
         let inner = rect.shrink2(vec2(if compact { 12.0 } else { 20.0 }, 0.0));
         let (mut save, mut undo, mut reset) = (false, false, false);
@@ -430,4 +430,9 @@ fn side_entry(ui: &mut Ui, tokens: &Tokens, entry: &Entry<'_>) -> (bool, Option<
         return (false, Some(!entry.pinned));
     }
     (response.clicked() && !star.hovered(), None)
+}
+
+/// The corners of a bar that sit on the page's corners, rounded like the overlay's panel around the page.
+fn edge(ui: &Ui, rect: Rect, tokens: &Tokens) -> paint::Corners {
+    paint::Corners::inside(rect, ui.max_rect(), (tokens.r() - 1.0).max(0.0))
 }

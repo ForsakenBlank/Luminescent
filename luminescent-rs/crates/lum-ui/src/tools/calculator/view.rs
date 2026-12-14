@@ -580,7 +580,7 @@ fn history_menu(ui: &mut Ui, book: &Book, index: usize, h: &Entry, act: &mut Opt
         *act = Some(Act::Pin(index));
     }
     menu::separator(ui);
-    if menu::item(ui, "Delete").clicked() {
+    if menu::danger(ui, "Delete").clicked() {
         *act = Some(Act::DeleteHistory(index));
     }
 }
@@ -601,7 +601,7 @@ fn pin_menu(ui: &mut Ui, book: &Book, index: usize, pin: &Entry, act: &mut Optio
     if menu::item(ui, "Rename…").clicked() {
         *act = Some(Act::Rename(index));
     }
-    ui.menu_button("Folder", |ui| {
+    crate::widgets::menu::submenu(ui, "Folder", |ui| {
         let mut folders: Vec<&str> =
             book.pins().iter().map(Entry::folder).filter(|f| !f.is_empty()).collect();
         folders.sort_by_key(|f| f.to_lowercase());
@@ -621,7 +621,7 @@ fn pin_menu(ui: &mut Ui, book: &Book, index: usize, pin: &Entry, act: &mut Optio
             *act = Some(Act::SetPin(index, Some(String::new()), None));
         }
     });
-    ui.menu_button("Colour", |ui| {
+    crate::widgets::menu::submenu(ui, "Colour", |ui| {
         for (name, hex) in PIN_COLOURS {
             let mut on = pin.colour() == hex;
             if menu::check_item(ui, name, &mut on).clicked() {

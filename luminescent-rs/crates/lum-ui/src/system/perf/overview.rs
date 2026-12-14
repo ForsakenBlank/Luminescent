@@ -805,7 +805,9 @@ fn card_menu(ui: &mut Ui, index: usize) -> Option<Act> {
     entry(ui, "Narrower", Act::Resize(index, -1));
     entry(ui, "Duplicate", Act::Duplicate(index));
     menu::separator(ui);
-    entry(ui, "Remove", Act::Remove(index));
+    if menu::danger(ui, "Remove").clicked() {
+        act = Some(Act::Remove(index));
+    }
     act
 }
 
@@ -814,7 +816,7 @@ fn add_menu(ui: &mut Ui, gpus: &[lum_perf::Gpu]) -> Option<Act> {
     for (kind, title, _, _) in data::TYPES {
         let gpu_kind = matches!(*kind, "gpu" | "vram");
         if gpu_kind && gpus.len() > 1 {
-            ui.menu_button(*title, |ui| {
+            crate::widgets::menu::submenu(ui, title, |ui| {
                 if menu::item(ui, "The main graphics card").clicked() {
                     act = Some(Act::Add(kind, "main".into()));
                 }

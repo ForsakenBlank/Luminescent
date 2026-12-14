@@ -159,7 +159,7 @@ pub fn note_menu(ui: &mut Ui, note: &Meta, kind: &MenuKind, events: &mut Vec<Eve
     if menu::item(ui, "Rename…").clicked() {
         events.push(Event::Rename(id.clone()));
     }
-    ui.menu_button("Colour", |ui| {
+    crate::widgets::menu::submenu(ui, "Colour", |ui| {
         for (name, hex) in COLOURS {
             if swatch_entry(ui, name, hex, note.colour.eq_ignore_ascii_case(hex)).clicked() {
                 events.push(Event::Colour(id.clone(), hex.to_owned()));
@@ -193,7 +193,7 @@ pub fn note_menu(ui: &mut Ui, note: &Meta, kind: &MenuKind, events: &mut Vec<Eve
         }
     }
     menu::separator(ui);
-    if menu::item(ui, "Delete").clicked() {
+    if menu::danger(ui, "Delete").clicked() {
         events.push(Event::Delete(id));
     }
 }
@@ -819,7 +819,7 @@ fn todo_row(
             acts.push(Act::ClearDue(index));
         }
         menu::separator(ui);
-        if menu::item(ui, "Remove").clicked() {
+        if menu::danger(ui, "Remove").clicked() {
             acts.push(Act::Remove(index));
         }
     });

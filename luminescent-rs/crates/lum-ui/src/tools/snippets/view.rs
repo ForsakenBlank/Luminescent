@@ -689,7 +689,7 @@ fn common_menu(ui: &mut Ui, path: &Path, events: &mut Vec<Event>) {
         events.push(Event::Reveal(path.to_owned()));
     }
     menu::separator(ui);
-    if menu::item(ui, "Delete… (to the Trash)").clicked() {
+    if menu::danger(ui, "Delete… (to the Trash)").clicked() {
         events.push(Event::Delete(path.to_owned()));
     }
 }

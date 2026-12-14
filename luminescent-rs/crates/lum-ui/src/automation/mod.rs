@@ -34,6 +34,8 @@ pub struct Env<'a> {
     pub choices: &'a dyn Fn(&str) -> Vec<(String, String)>,
     /// Settings → Dashboard → snap: nodes move in steps of this many units.
     pub snap: f32,
+    /// `automation.minimap`: a small map of the whole workspace in the corner once it is big.
+    pub minimap: bool,
 }
 
 /// A file or folder for a field, picked with the system's dialog.
@@ -59,6 +61,8 @@ pub struct Out {
     pub export: Option<(String, Value)>,
     /// Import from a file…
     pub import: bool,
+    /// "Turn Automation on" on the page shown while the engine is not running.
+    pub start: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -688,6 +692,58 @@ impl AutomationUi {
         self.selected = self.order.iter().cloned().collect();
     }
 
+    /// The page while the engine is not running: what is going on, and a button to start it.
+    fn not_running(&mut self, ui: &mut Ui, rect: Rect, tokens: &Tokens) {
+        let galley = ui.painter().layout(
+            "Automation is not running.".to_owned(),
+            tokens.font(13.0, crate::fonts::Weight::Regular, false),
+            tokens.p.text_muted,
+            (rect.width() - 48.0).max(40.0),
+        );
+        let at = rect.center() - galley.size() / 2.0 - vec2(0.0, 20.0);
+        let below = at.y + galley.size().y;
+        ui.painter().galley(at, galley, tokens.p.text_muted);
+        let button = Rect::from_center_size(pos2(rect.center().x, below + 30.0), vec2(180.0, 32.0));
+        if ui.put(button, crate::widgets::Button::primary("Turn Automation on")).clicked() {
+            self.out.start = true;
+        }
+    }
+
+    /// A map of the whole workspace in the bottom right corner: every node, and the part on screen. A click or
+    /// drag on it moves the view there.
+    fn minimap(&mut self, ui: &mut Ui, rect: Rect, layouts: &canvas::Layouts, tokens: &Tokens) {
+        let Some(all) = layouts
+            .values()
+            .map(|(origin, l)| Rect::from_min_size(*origin, l.layout.size))
+            .reduce(|a, b| a.union(b))
+        else {
+            return;
+        };
+        let seen = Rect::from_min_max(self.view.to_scene(rect, rect.min), self.view.to_scene(rect, rect.max));
+        let world = all.union(seen).expand(40.0);
+        let size = vec2(MINIMAP_W, (MINIMAP_W * world.height() / world.width()).clamp(60.0, 160.0));
+        let map = Rect::from_min_size(rect.max - size - vec2(16.0, 80.0), size);
+        let scale = (map.width() / world.width()).min(map.height() / world.height());
+        let to_map = |p: Pos2| map.min + (p - world.min) * scale;
+        let painter = ui.painter_at(map);
+        painter.rect_filled(map, 8.0, tokens.p.bg_card.gamma_multiply(0.92));
+        painter.rect_stroke(map, 8.0, egui::Stroke::new(1.0, tokens.p.border), egui::StrokeKind::Inside);
+        for (origin, l) in layouts.values() {
+            let r = Rect::from_min_size(*origin, l.layout.size);
+            painter.rect_filled(Rect::from_min_max(to_map(r.min), to_map(r.max)), 2.0, tokens.p.text_muted);
+        }
+        let view = Rect::from_min_max(to_map(seen.min), to_map(seen.max));
+        painter.rect_stroke(view, 3.0, egui::Stroke::new(1.5, tokens.p.primary), egui::StrokeKind::Outside);
+        let response = ui.interact(map, ui.scope_id().with("automation-minimap"), Sense::click_and_drag());
+        let response = response.on_hover_text("The whole workspace: click or drag to move the view");
+        if let Some(at) = response.interact_pointer_pos().filter(|_| response.is_pointer_button_down_on()) {
+            self.view.center = world.min + (at - map.min) / scale;
+        }
+        if response.drag_stopped() || response.clicked() {
+            self.save_view();
+        }
+    }
+
     /// Shows every node (F): the view moves and zooms to fit them, never closer than 120 %.
     fn fit(&mut self, rect: Rect, layouts: &canvas::Layouts) {
         self.view = canvas::fit(rect, layouts);
@@ -707,12 +763,7 @@ impl AutomationUi {
     pub fn page(&mut self, ui: &mut Ui, rect: Rect, env: &Env<'_>) -> PageFrame {
         let tokens = Tokens::of(ui.ctx());
         let Some(handle) = self.handle.clone() else {
-            ui.put(
-                rect,
-                egui::Label::new(
-                    egui::RichText::new("Automation is not running.").color(tokens.p.text_muted),
-                ),
-            );
+            self.not_running(ui, rect, &tokens);
             return PageFrame::default();
         };
         if !self.watching {
@@ -753,6 +804,11 @@ impl AutomationUi {
             }
         }
 
+        if layouts.is_empty() {
+            empty_hint(ui, rect, &tokens);
+        } else if env.minimap && layouts.len() >= MINIMAP_FROM {
+            self.minimap(ui, rect, &layouts, &tokens);
+        }
         self.dock(ui, rect, &tokens, &layouts);
         self.show_menu(ui, rect, &layouts, now);
         self.show_picker(ui, rect, env);
@@ -1398,13 +1454,13 @@ impl AutomationUi {
                             } else {
                                 "Delete   (Del)".to_owned()
                             };
-                            if menu::item(ui, &delete).clicked() {
+                            if menu::danger(ui, &delete).clicked() {
                                 act = Some(Box::new(move |s| s.delete_nodes(&sel)));
                             }
                         }
                         MenuOn::Workspaces => self.workspace_menu(ui, &mut act),
                         MenuOn::Wire(wid) => {
-                            if menu::item(ui, "Delete wire").clicked() {
+                            if menu::danger(ui, "Delete wire").clicked() {
                                 let ids = BTreeSet::from([wid.clone()]);
                                 act = Some(Box::new(move |s| s.delete_wires(&ids)));
                             }
@@ -1412,7 +1468,7 @@ impl AutomationUi {
                         MenuOn::Canvas => {
                             let specs = lum_automation::spec::specs();
                             for cat in &specs.categories {
-                                ui.menu_button(&cat.label, |ui| {
+                                crate::widgets::menu::submenu(ui, &cat.label, |ui| {
                                     for t in specs.nodes.iter().filter(|t| t.category == cat.id) {
                                         if menu::item(ui, &t.title).on_hover_text(&t.help).clicked() {
                                             let (tid, at) = (t.id.clone(), m.scene);
@@ -1743,4 +1799,21 @@ impl AutomationUi {
 /// A point on the screen as the canvas sees it, for tests that click around.
 pub fn scene_to_screen(view: &View, rect: Rect, p: Pos2) -> Pos2 {
     view.to_screen(rect, p)
+}
+
+/// A workspace this big gets the minimap.
+const MINIMAP_FROM: usize = 8;
+const MINIMAP_W: f32 = 200.0;
+
+/// What to do on an empty workspace, in the middle of the canvas.
+fn empty_hint(ui: &Ui, rect: Rect, tokens: &Tokens) {
+    let text = "Nothing here yet.\nRight-click or double-click to add a node, or use + Add node below.";
+    let galley = ui.painter().layout(
+        text.to_owned(),
+        tokens.font(13.0, crate::fonts::Weight::Regular, false),
+        tokens.p.text_muted,
+        (rect.width() - 48.0).clamp(40.0, 420.0),
+    );
+    let at = rect.center() - galley.size() / 2.0;
+    ui.painter().galley(at, galley, tokens.p.text_muted);
 }

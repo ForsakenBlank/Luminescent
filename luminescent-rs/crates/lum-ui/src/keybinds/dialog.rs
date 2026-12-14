@@ -16,8 +16,7 @@ use crate::widgets::{Button, Checkbox, Combo, HotkeyField, TextInput, recorded_k
 pub const HINT: &str = "Click the keys to type a combo (super+shift+g), press Record, or click the box above with \
                         a mouse button. A button or key with no name is recorded by its number (Key 191). Record \
                         can not see combos Hyprland already uses, so type those.";
-pub const MOUSE_PAD: &str = "Click here with a side, middle or extra mouse button";
-pub const PICK_MOUSE: &str = "…or pick a mouse button";
+pub const MOUSE_PAD: &str = "Click here with a mouse button (hold Ctrl, Alt, Shift or SUPER too if you like)";
 pub const ALWAYS: &str = "Works while other keys are held";
 const ALWAYS_TIP: &str = "Also fires while you hold other keys or Ctrl / Shift: walking (W) and sprinting (Ctrl) in a \
                           game and pressing a side button for a hotbar slot.";
@@ -287,8 +286,9 @@ pub struct KeysDialog {
     command: String,
     command_hint: String,
     mine: Option<Mine>,
-    mouse_pick: usize,
     mouse_seen: String,
+    /// Binds that exist already, (combo, what it does), for "already used by" when a mouse button is heard.
+    taken: Vec<(String, String)>,
 }
 
 impl KeysDialog {
@@ -301,9 +301,14 @@ impl KeysDialog {
             command: String::new(),
             command_hint: String::new(),
             mine: None,
-            mouse_pick: 0,
             mouse_seen: String::new(),
+            taken: Vec::new(),
         }
+    }
+
+    /// The binds that exist already, (combo, what it does), so the mouse pad can warn about a clash.
+    pub fn set_taken(&mut self, taken: Vec<(String, String)>) {
+        self.taken = taken.into_iter().map(|(c, what)| (keys::normalize(&c), what)).collect();
     }
 
     /// A "Runs" box, with this command in it and this hint while it is empty.
@@ -395,18 +400,6 @@ impl KeysDialog {
             row(ui, "Keys", |ui| self.keys.show(ui, id.with("keys"), "Keys", services));
             if !cfg!(windows) {
                 row(ui, "", |ui| self.mouse_pad(ui, &tokens));
-                let mut labels = vec![PICK_MOUSE.to_owned()];
-                let buttons = keys::mouse_buttons();
-                labels.extend(buttons.iter().map(|(_, label)| label.clone()));
-                let before = self.mouse_pick;
-                row(ui, "", |ui| {
-                    ui.add(Combo::new(id.with("mouse"), &mut self.mouse_pick, &labels).width(260.0));
-                });
-                if self.mouse_pick != before
-                    && let Some((button, _)) = self.mouse_pick.checked_sub(1).and_then(|i| buttons.get(i))
-                {
-                    self.mouse(&button.clone());
-                }
             }
             if self.with_command {
                 let hint = if self.command_hint.is_empty() { COMMAND_HINT } else { &self.command_hint };
@@ -465,7 +458,9 @@ impl KeysDialog {
         self.keys.recording || self.mine.as_ref().is_some_and(|m| m.keys.recording)
     }
 
-    /// "Click here with the mouse button you want": the middle and side buttons become mouse:274, 275 and 276.
+    /// "Click here with the mouse button you want": any button the mouse has, by its own number (mouse:274 the
+    /// middle one, 275 and 276 the usual side buttons, gaming mice's extra buttons above), with the modifiers
+    /// held. Left and right only count with a modifier, so a plain click on the pad does nothing surprising.
     fn mouse_pad(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let width = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
@@ -497,19 +492,45 @@ impl KeysDialog {
                 );
             }
         }
+        let presses = crate::window::take_raw_buttons();
         if !ui.rect_contains_pointer(rect) {
             return;
         }
-        let pressed = ui.input(|i| {
+        let held = ui.input(|i| i.modifiers);
+        let fallback = ui.input(|i| {
             [(PointerButton::Middle, 274), (PointerButton::Extra1, 275), (PointerButton::Extra2, 276)]
                 .into_iter()
                 .find(|(b, _)| i.pointer.button_pressed(*b))
-                .map(|(_, n)| n)
+                .map(|(_, n)| crate::window::RawButton { code: n, logo: false })
         });
-        if let Some(n) = pressed {
-            let button = format!("mouse:{n}");
-            self.mouse_seen = format!("got {}", pretty(&button, Os::current()));
+        // the raw code where the system gave one (it tells the side buttons apart); egui's button otherwise
+        let press = presses.last().copied().or(fallback);
+        let Some(press) = press else { return };
+        let mut mods = Vec::new();
+        if held.ctrl {
+            mods.push("ctrl");
+        }
+        if held.alt {
+            mods.push("alt");
+        }
+        if held.shift {
+            mods.push("shift");
+        }
+        if press.logo {
+            mods.push("super");
+        }
+        let Some(combo) = mouse_combo(press.code, &mods) else { return };
+        let button = combo.rsplit('+').next().unwrap_or(&combo).to_owned();
+        self.mouse_seen = format!("got {} ({button})", pretty(&combo, Os::current()));
+        let wanted = keys::normalize(&combo);
+        if let Some((_, user)) = self.taken.iter().find(|(c, _)| *c == wanted) {
+            self.mouse_seen.push_str(&format!(", already used: {user}"));
+        }
+        if mods.is_empty() {
             self.mouse(&button);
+        } else {
+            self.keys.typing = None;
+            self.keys.combo = combo;
         }
     }
 }
@@ -531,4 +552,30 @@ fn row(ui: &mut Ui, label: &str, field: impl FnOnce(&mut Ui)) {
         }
         ui.vertical(field);
     });
+}
+
+/// The combo for a press of the mouse button with Linux code `code` with `mods` held: `SUPER+mouse:279`. Left
+/// and right alone are clicks on the pad, not a bind.
+pub fn mouse_combo(code: u32, mods: &[&str]) -> Option<String> {
+    if (code == 0x110 || code == 0x111) && mods.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<&str> = mods.to_vec();
+    let button = format!("mouse:{code}");
+    parts.push(&button);
+    Some(parts.join("+"))
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use super::*;
+
+    #[test]
+    fn every_button_keeps_its_own_number_with_the_modifiers_held() {
+        assert_eq!(mouse_combo(0x117, &["super"]).as_deref(), Some("super+mouse:279"));
+        assert_eq!(mouse_combo(0x113, &[]).as_deref(), Some("mouse:275"));
+        assert_eq!(mouse_combo(0x116, &[]).as_deref(), Some("mouse:278"));
+        assert_eq!(mouse_combo(0x110, &[]), None, "a plain left click is a click on the pad");
+        assert_eq!(mouse_combo(0x111, &["ctrl"]).as_deref(), Some("ctrl+mouse:273"));
+    }
 }

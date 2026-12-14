@@ -59,11 +59,49 @@ pub fn font(px: f32, weight: Weight, mono: bool) -> FontId {
     FontId::new(px, family(weight, mono))
 }
 
+/// Geist's regular face, for fonts that need it to fall back on (the font picker's rows).
+pub const GEIST_REGULAR: &[u8] = GEIST[0].1;
+
 const SYMBOLS: (&str, &[u8]) =
     ("Luminescent Symbols", include_bytes!("../../../assets/fonts/LuminescentSymbols.ttf"));
 
 /// The fonts, each falling back to the symbols and then to egui's own fonts.
 pub fn definitions() -> FontDefinitions {
+    definitions_with(None)
+}
+
+/// A theme's own font, read from its files: the regular, medium and semibold (or bold) faces, the last two
+/// only where the family has them.
+#[derive(Clone)]
+pub struct ThemeFont {
+    pub name: String,
+    pub faces: [Option<Arc<Vec<u8>>>; 3],
+}
+
+impl std::fmt::Debug for ThemeFont {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThemeFont").field("name", &self.name).finish_non_exhaustive()
+    }
+}
+
+/// [`definitions`] with a theme's font in front of Geist in every weight (Geist, the symbols and egui's fonts
+/// still fill in what it lacks). Monospace stays Geist Mono.
+pub fn definitions_with(theme: Option<&ThemeFont>) -> FontDefinitions {
+    let mut fonts = definitions_geist();
+    let Some(theme) = theme else { return fonts };
+    for (i, weight) in [Weight::Regular, Weight::Medium, Weight::SemiBold].into_iter().enumerate() {
+        // a missing weight uses the regular face rather than dropping back to Geist halfway through a line
+        let Some(bytes) = theme.faces[i].as_ref().or(theme.faces[0].as_ref()) else { continue };
+        let key = format!("Theme {} {i}", theme.name);
+        fonts.font_data.insert(key.clone(), Arc::new(FontData::from_owned(bytes.as_ref().clone())));
+        if let Some(chain) = fonts.families.get_mut(&family(weight, false)) {
+            chain.insert(0, key);
+        }
+    }
+    fonts
+}
+
+fn definitions_geist() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(SYMBOLS.0.to_owned(), Arc::new(FontData::from_static(SYMBOLS.1)));
     let mut fallbacks = vec![SYMBOLS.0.to_owned()];
@@ -86,6 +124,74 @@ pub fn definitions() -> FontDefinitions {
 
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(definitions());
+}
+
+fn theme_font_id() -> egui::Id {
+    egui::Id::unique("lum-theme-font")
+}
+
+/// Where loading the theme's font is at: the name wanted, and the files once a thread has read them.
+#[derive(Clone, Default)]
+struct Following {
+    wanted: String,
+    loaded: Arc<std::sync::Mutex<Option<Option<ThemeFont>>>>,
+}
+
+/// Uses the theme's `font_family` for the UI. Call it every frame: it only does something when the name changes
+/// (the files are found and read on a thread of its own, then installed on a later frame). "Geist", an empty
+/// name or a font that is not installed keep the bundled Geist.
+pub fn follow_theme(ctx: &egui::Context, name: &str) {
+    let name = name.trim();
+    let mut state: Following = ctx.data(|d| d.get_temp(theme_font_id())).unwrap_or_default();
+    if state.wanted != name {
+        state.wanted = name.to_owned();
+        state.loaded = Arc::default();
+        if name.is_empty() || name == GEIST[0].0 {
+            ctx.set_fonts(definitions());
+        } else {
+            let slot = state.loaded.clone();
+            let (wanted, ctx2) = (name.to_owned(), ctx.clone());
+            let spawned = std::thread::Builder::new().name("lum-theme-font".into()).spawn(move || {
+                let font = read_family(&wanted);
+                if font.is_none() {
+                    tracing::info!("the theme's font {wanted} is not installed: Geist it is");
+                }
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(font);
+                }
+                ctx2.request_repaint();
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("could not load the theme's font: {e}");
+            }
+        }
+        ctx.data_mut(|d| d.insert_temp(theme_font_id(), state.clone()));
+    }
+    let ready = state.loaded.lock().ok().and_then(|mut l| l.take());
+    if let Some(font) = ready {
+        ctx.set_fonts(definitions_with(font.as_ref()));
+    }
+}
+
+/// The regular, medium and semibold faces of the installed family `name`, read from disk. Blocks: call it off
+/// the UI thread.
+pub fn read_family(name: &str) -> Option<ThemeFont> {
+    use lum_platform::fonts::{MEDIUM, REGULAR, SEMIBOLD};
+    let families = lum_platform::fonts::installed();
+    let family = families.iter().find(|f| f.name.eq_ignore_ascii_case(name))?;
+    let read = |weight: u32, exact: bool| -> Option<Arc<Vec<u8>>> {
+        let face = family.face(weight)?;
+        // a medium that is really the regular file is left out, so the fallback chain is honest
+        if exact && face.weight.abs_diff(weight) > 30 {
+            return None;
+        }
+        std::fs::read(&face.path).ok().map(Arc::new)
+    };
+    let regular = read(REGULAR, false)?;
+    Some(ThemeFont {
+        name: family.name.clone(),
+        faces: [Some(regular), read(MEDIUM, true), read(SEMIBOLD, true)],
+    })
 }
 
 #[cfg(test)]

@@ -361,7 +361,7 @@ impl ThemesPage {
             });
             if let Some(f) = &group.folder {
                 menu::separator(ui);
-                if menu::item(ui, "Delete folder (keeps its themes)").clicked() {
+                if menu::danger(ui, "Delete folder (keeps its themes)").clicked() {
                     acts.push(Act::DeleteFolder(f.id.clone()));
                 }
             }
@@ -513,7 +513,7 @@ impl ThemesPage {
                     acts.push(Act::Swap(id.clone(), other.clone()));
                 }
             });
-            ui.menu_button("Move to folder", |ui| {
+            crate::widgets::menu::submenu(ui, "Move to folder", |ui| {
                 if menu::item(ui, "(no folder)").clicked() {
                     acts.push(Act::MoveTo(id.clone(), String::new()));
                 }

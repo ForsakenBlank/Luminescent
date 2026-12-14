@@ -162,7 +162,7 @@ impl Colours {
                     );
                     ui.close();
                 }
-                ui.menu_button("A Luminescent theme", |ui| {
+                crate::widgets::menu::submenu(ui, "A Luminescent theme", |ui| {
                     for (id, name) in &notes.themes {
                         if ui.button(name).clicked() {
                             let mut colours: BTreeMap<String, String> = self.scheme.iter().cloned().collect();

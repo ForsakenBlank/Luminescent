@@ -293,6 +293,8 @@ impl Screen {
             primary: false,
             top_inset: (self.work.min.y - self.rect.min.y).max(0.0) as u32,
             bottom_inset: (self.rect.max.y - self.work.max.y).max(0.0) as u32,
+            left_inset: (self.work.min.x - self.rect.min.x).max(0.0) as u32,
+            right_inset: (self.rect.max.x - self.work.max.x).max(0.0) as u32,
         }
     }
 
@@ -300,6 +302,46 @@ impl Screen {
     pub fn insets(&self) -> (f32, f32) {
         ((self.work.min.y - self.rect.min.y).max(0.0), (self.rect.max.y - self.work.max.y).max(0.0))
     }
+}
+
+/// A mouse button press as the system numbers it (Linux input codes: 0x110 is the left button, Hyprland's
+/// `mouse:272`), with whether SUPER was held. egui knows five buttons and folds the side buttons together, so
+/// the keybind recorder reads these instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawButton {
+    pub code: u32,
+    pub logo: bool,
+}
+
+static RAW_BUTTONS: std::sync::Mutex<Vec<RawButton>> = std::sync::Mutex::new(Vec::new());
+
+/// The layer host and the windows note every button press here.
+pub fn note_raw_button(code: u32, logo: bool) {
+    if let Ok(mut list) = RAW_BUTTONS.lock() {
+        // nobody reads them unless a recorder is open: keep only the last few
+        if list.len() >= 8 {
+            list.remove(0);
+        }
+        list.push(RawButton { code, logo });
+    }
+}
+
+/// The presses noted since the last call.
+pub fn take_raw_buttons() -> Vec<RawButton> {
+    RAW_BUTTONS.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default()
+}
+
+/// `ui.panels_as_windows`: tool panels are normal windows even where there is a layer-shell host, so the
+/// desktop moves them (SUPER + drag works, and they cross to another monitor). A layer surface belongs to one
+/// output and has to be moved by the app a frame behind the mouse.
+static PANELS_AS_WINDOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_panels_as_windows(on: bool) {
+    PANELS_AS_WINDOWS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn panels_as_windows() -> bool {
+    PANELS_AS_WINDOWS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The screens the layer-shell host sees, for desktops nothing else lists them on (Sway, river, KDE).
@@ -311,15 +353,53 @@ pub fn set_host_screens(list: Vec<Screen>) {
     if let Ok(mut screens) = HOST_SCREENS.write() {
         *screens = list;
     }
+    // an output came or went: what the bars reserve may have changed with it
+    refresh_screens_soon();
 }
 
-/// Every screen, the primary one first. Empty when the system can not say.
+/// What the system listed last (Hyprland's monitors). Asking means a round trip over Hyprland's socket, which
+/// the UI thread must never wait for: panels looked their screen up on every frame of a drag, so each mouse move
+/// waited on the compositor that was busy moving the surface. The list is filled once and then refreshed off the
+/// UI thread when monitors come and go or the config is reloaded.
+static SYSTEM_SCREENS: std::sync::RwLock<Option<Vec<Screen>>> = std::sync::RwLock::new(None);
+
+/// How many times the system was asked for its screens (tests read it).
+pub static SCREEN_QUERIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Every screen, the primary one first. Empty when the system can not say. Reads the cache: only the very first
+/// call, before anything filled it, asks the system.
 pub fn screens() -> Vec<Screen> {
-    let monitors = desktop::monitors();
-    if monitors.is_empty() {
-        return HOST_SCREENS.read().map(|s| s.clone()).unwrap_or_default();
+    let cached = SYSTEM_SCREENS.read().ok().and_then(|s| s.clone());
+    let listed = match cached {
+        Some(list) => list,
+        None => refresh_screens(),
+    };
+    if listed.is_empty() { HOST_SCREENS.read().map(|s| s.clone()).unwrap_or_default() } else { listed }
+}
+
+/// Asks the system for its screens now and keeps the answer. Blocks on the compositor: call it off the UI
+/// thread (see [`refresh_screens_soon`]), or once at the start.
+pub fn refresh_screens() -> Vec<Screen> {
+    let list = query_screens();
+    if let Ok(mut cache) = SYSTEM_SCREENS.write() {
+        *cache = Some(list.clone());
     }
-    monitors
+    list
+}
+
+/// [`refresh_screens`] on a thread of its own.
+pub fn refresh_screens_soon() {
+    let spawned = std::thread::Builder::new().name("lum-screens".into()).spawn(|| {
+        refresh_screens();
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("could not ask for the screens: {e}");
+    }
+}
+
+fn query_screens() -> Vec<Screen> {
+    SCREEN_QUERIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    desktop::monitors()
         .into_iter()
         .map(|m| {
             let rect =
@@ -327,6 +407,8 @@ pub fn screens() -> Vec<Screen> {
             let mut work = rect;
             work.min.y += m.top_inset as f32;
             work.max.y -= m.bottom_inset as f32;
+            work.min.x += m.left_inset as f32;
+            work.max.x -= m.right_inset as f32;
             Screen { name: m.name, rect, work: if work.is_positive() { work } else { rect }, scale: m.scale }
         })
         .collect()
@@ -374,6 +456,23 @@ pub fn fallback_screen(ctx: &Context) -> Screen {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn a_cover_that_leaves_the_bars_room_is_drawn_from_above_and_left_of_the_surface() {
+        // Caelestia: a bar of 60 px on the left and 10 px borders, on the screen at x 1920
+        let rect = Rect::from_min_size(pos2(1920.0, 0.0), vec2(1920.0, 1080.0));
+        let mut screen = Screen::new("HDMI-A-2", rect);
+        screen.work = Rect::from_min_max(rect.min + vec2(60.0, 10.0), rect.max - vec2(10.0, 10.0));
+        let spec = LayerSpec::cover(&screen, Layer::Top, 0);
+        let origin = spec.origin(&screen);
+        assert_eq!(origin, pos2(-60.0, -10.0));
+        // the surface's own corner is then the work area's corner on the desktop
+        let to_desktop = screen.rect.min - origin;
+        assert_eq!(pos2(0.0, 0.0) + to_desktop, screen.work.min);
+        assert_eq!(LayerSpec::cover(&screen, Layer::Top, -1).origin(&screen), pos2(0.0, 0.0));
+        let monitor = screen.monitor();
+        assert_eq!((monitor.left_inset, monitor.top_inset, monitor.right_inset), (60, 10, 10));
+    }
 
     #[test]
     fn a_change_of_click_through_draws_once_more() {

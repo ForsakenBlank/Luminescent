@@ -43,7 +43,14 @@ fn drawing_over_500_strokes_stays_within_a_60_fps_frame() {
     let mut canvas = Canvas::new(1920, 1080, 1.0);
     for seed in 0..500 {
         let colour = Rgb::new((seed * 37 % 255) as u8, 80, 200);
-        canvas.add(Mark::Pen { points: stroke(seed, 60), width: 4.0, colour, erase: false, smooth: true });
+        canvas.add(Mark::Pen {
+            points: stroke(seed, 60),
+            width: 4.0,
+            colour,
+            erase: false,
+            smooth: true,
+            curve: false,
+        });
     }
     canvas.take_dirty();
     assert_eq!(canvas.marks().len(), 500);
@@ -77,6 +84,7 @@ fn a_frame_costs_the_same_with_or_without_500_strokes() {
             colour: Rgb::WHITE,
             erase: false,
             smooth: true,
+            curve: false,
         });
     }
     full.take_dirty();

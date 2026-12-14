@@ -23,7 +23,7 @@ use egui::{
     Align2, Context, Id, Key, Modifiers, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use lum_core::dashboard::{DashboardStore, GAP, HEADER_H, ORIGIN, PAGE_H, PAGE_MIN, PAGE_W, ToolSource};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::overlay::{PageFrame, PageSlot};
 use crate::theme::{Tokens, Tone, alpha};
@@ -52,6 +52,9 @@ pub struct Env<'a> {
     pub key_owner: &'a dyn Fn(&str) -> Option<String>,
     /// The modules' actions, for the Tools tab of a new dashboard.
     pub tools: &'a [ToolSource],
+    /// `dashboard.align_guides`: with the grid off, moved boxes line up with the others (Alt to skip), Shift
+    /// keeps them on one axis and the arrow keys nudge the selected ones.
+    pub guides: bool,
 }
 
 /// What the app has to do after a frame of the page.
@@ -165,11 +168,12 @@ pub struct DashboardUi {
     row_drag: Option<RowDrag>,
     /// Where each box being dragged is now, and where it glides from after a tidy up.
     drag_pos: HashMap<String, (i64, i64)>,
+    /// The alignment guides of this frame's drag, in the `Ui`'s coordinates.
+    guide_lines: Vec<[Pos2; 2]>,
     band: Option<(String, Pos2, Vec<String>)>,
     undo: Option<Undo>,
     search: String,
     pointer: Option<Pos2>,
-    pointer_frame: u64,
     frame: u64,
     drawn: Vec<Drawn>,
     drawn_now: Vec<Drawn>,
@@ -259,6 +263,7 @@ impl DashboardUi {
         for id in &ids {
             self.draw_box(ui, store, &mut cx, sub, id);
         }
+        self.paint_guides(ui, &cx);
         if ids.is_empty() && host {
             self.empty_notice(ui, store, slot);
         }
@@ -275,7 +280,7 @@ impl DashboardUi {
         if host {
             self.dock(ui, store, &cx);
         }
-        self.keys(ui, store);
+        self.keys(ui, store, env.guides && !cx.locked, env.snap);
         self.dialogs(ui.ctx(), slot, store, env);
         self.apply(ui.ctx(), store, env, slot);
         PageFrame { busy: self.busy() || self.page_busy }
@@ -303,18 +308,27 @@ impl DashboardUi {
         }
     }
 
-    /// The mouse on the desktop while something is being dragged, once per frame.
+    /// Where a drag has the box `id` right now (canvas coordinates), while one is going on.
+    pub fn dragged_to(&self, id: &str) -> Option<(i64, i64)> {
+        self.drag_pos.get(id).copied()
+    }
+
+    /// The mouse on the desktop while something is being dragged. It comes from egui alone, the same source the
+    /// drag's start came from: asking Hyprland as well cost a socket round trip per frame, and on any frame the
+    /// answer was late the two disagreed and the box jumped for a frame. The screen a drag began on keeps getting
+    /// the mouse until the button is let go (the compositor's implicit grab), even over another monitor, so its
+    /// window's pointer, moved to the desktop, is enough.
     fn track_pointer(&mut self, ui: &Ui, slot: &PageSlot<'_>) {
         if self.drag.is_none() && self.row_drag.is_none() {
             self.pointer = None;
             return;
         }
-        let at = ui.input(|i| i.pointer.interact_pos()).map(|p| p + slot.to_desktop);
-        if self.pointer_frame != self.frame {
-            self.pointer_frame = self.frame;
-            self.pointer = lum_platform::desktop::cursor().map(|(x, y)| pos2(x as f32, y as f32)).or(at);
-        } else if self.pointer.is_none() {
-            self.pointer = at;
+        let owner = self.drag.as_ref().map(|d| d.screen.as_str());
+        if owner.is_some_and(|screen| screen != slot.screen) {
+            return;
+        }
+        if let Some(at) = ui.input(|i| i.pointer.latest_pos()) {
+            self.pointer = Some(at + slot.to_desktop);
         }
         ui.ctx().request_repaint();
     }
@@ -440,7 +454,7 @@ impl DashboardUi {
         self.selected = picked;
     }
 
-    fn keys(&mut self, ui: &mut Ui, store: &DashboardStore) {
+    fn keys(&mut self, ui: &mut Ui, store: &DashboardStore, nudge_on: bool, grid: i64) {
         if self.busy() || ui.ctx().memory(|m| m.focused().is_some()) {
             return;
         }
@@ -452,6 +466,9 @@ impl DashboardUi {
                 !self.selected.is_empty() && i.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
+        if nudge_on && !self.selected.is_empty() && self.drag.is_none() {
+            self.nudge(ui, store, grid);
+        }
         if delete && !self.selected.is_empty() {
             self.acts.push(Act::Remove(self.selected.clone()));
         }
@@ -465,6 +482,39 @@ impl DashboardUi {
             self.selected.clear();
         }
         let _ = store;
+    }
+
+    /// The arrow keys move the selected boxes by a pixel, or by the grid with Shift.
+    fn nudge(&mut self, ui: &mut Ui, store: &DashboardStore, grid: i64) {
+        let step = |shift: bool| if shift { grid.max(1) } else { 1 };
+        let (dx, dy) = ui.input_mut(|i| {
+            let mut d = (0, 0);
+            for shift in [false, true] {
+                let mods = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+                let s = step(shift);
+                if i.consume_key(mods, Key::ArrowLeft) {
+                    d.0 -= s;
+                }
+                if i.consume_key(mods, Key::ArrowRight) {
+                    d.0 += s;
+                }
+                if i.consume_key(mods, Key::ArrowUp) {
+                    d.1 -= s;
+                }
+                if i.consume_key(mods, Key::ArrowDown) {
+                    d.1 += s;
+                }
+            }
+            d
+        });
+        if (dx, dy) == (0, 0) {
+            return;
+        }
+        for id in self.selected.clone() {
+            let Some(tab) = store.tab(&id) else { continue };
+            let (x, y) = ((tab.x() + dx).max(0), (tab.y() + dy).max(0));
+            self.acts.push(Act::Geometry(id, vec![("x", json!(x)), ("y", json!(y))]));
+        }
     }
 
     // ── the toolbar ────────────────────────────────────────────────────

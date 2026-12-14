@@ -474,12 +474,10 @@ impl HotkeyManager {
                 if !h.down {
                     return;
                 }
-                if missed {
-                    tracing::info!("{}: release of {} missed; releasing", h.owner, pretty(&key, self.os));
-                } else {
-                    let held = h.since.elapsed().as_secs_f64();
-                    tracing::info!("{}: {} up after {held:.2} s", h.owner, pretty(&key, self.os));
-                }
+                // one line per hold: for a lone modifier the key check noticing the release is the usual way
+                let held = h.since.elapsed().as_secs_f64();
+                let how = if missed { " (seen by the key check)" } else { "" };
+                tracing::info!("{}: {} up after {held:.2} s{how}", h.owner, pretty(&key, self.os));
                 h.down = false;
                 self.out.push(HotkeyEvent::HoldUp { owner: h.owner.clone(), key });
             }

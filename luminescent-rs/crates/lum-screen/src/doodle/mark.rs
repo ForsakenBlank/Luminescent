@@ -28,6 +28,8 @@ pub enum Mark {
         colour: Rgb,
         erase: bool,
         smooth: bool,
+        /// Drawn as a curve through the points instead of straight lines between them (stroke smoothing).
+        curve: bool,
     },
     /// The pixel brush: squares of `cell` pixels on a grid, MS Paint style.
     Pixels {
@@ -42,6 +44,7 @@ pub enum Mark {
         colour: Rgb,
         opacity: f32,
         smooth: bool,
+        curve: bool,
     },
     Shape {
         kind: ShapeKind,
@@ -143,6 +146,102 @@ fn round_stroke(width: f32) -> Stroke {
     Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() }
 }
 
+fn mid(a: P, b: P) -> P {
+    ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+}
+
+/// The path of a stroke: straight lines between the points, or with `curve` a smooth curve through the
+/// midpoints between them, each point the control of a quadratic piece. A fast circle sampled at a dozen points
+/// comes out round instead of a polygon. The curve is drawn the same way piece by piece while the mouse moves
+/// ([`CurvePiece`]), so the live stroke and the redrawn one (undo, a repaint) are the same.
+pub fn stroke_path(points: &[P], scale: f32, curve: bool) -> Option<tiny_skia::Path> {
+    if !curve || points.len() < 3 {
+        return polyline(points, scale);
+    }
+    let s = |p: P| (p.0 * scale, p.1 * scale);
+    let mut pb = PathBuilder::new();
+    let (x, y) = s(points[0]);
+    pb.move_to(x, y);
+    let (x, y) = s(mid(points[0], points[1]));
+    pb.line_to(x, y);
+    for pair in points[1..].windows(2) {
+        let (cx, cy) = s(pair[0]);
+        let (x, y) = s(mid(pair[0], pair[1]));
+        pb.quad_to(cx, cy, x, y);
+    }
+    let (x, y) = s(points[points.len() - 1]);
+    pb.line_to(x, y);
+    pb.finish()
+}
+
+/// The piece of a curved stroke that a new point finishes, given the points so far (the new one last). The
+/// first point gives nothing yet; the second a line to the first midpoint; every later one a quadratic piece.
+/// [`curve_end`] adds the last straight bit when the button comes up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CurvePiece {
+    Line(P, P),
+    Quad(P, P, P),
+}
+
+pub fn curve_piece(points: &[P]) -> Option<CurvePiece> {
+    match points {
+        [] | [_] => None,
+        [a, b] => Some(CurvePiece::Line(*a, mid(*a, *b))),
+        [.., a, b, c] => Some(CurvePiece::Quad(mid(*a, *b), *b, mid(*b, *c))),
+    }
+}
+
+/// The straight bit from the last midpoint to the last point, once a curved stroke ends.
+pub fn curve_end(points: &[P]) -> Option<CurvePiece> {
+    match points {
+        [.., a, b] => Some(CurvePiece::Line(mid(*a, *b), *b)),
+        _ => None,
+    }
+}
+
+/// Paints one [`CurvePiece`] of a curved pen stroke.
+pub fn pen_piece(pixmap: &mut Pixmap, piece: CurvePiece, ink: Ink, scale: f32) {
+    let mut pb = PathBuilder::new();
+    match piece {
+        CurvePiece::Line(a, b) if a == b => return dot(pixmap, a, ink, scale),
+        CurvePiece::Line(a, b) => {
+            pb.move_to(a.0 * scale, a.1 * scale);
+            pb.line_to(b.0 * scale, b.1 * scale);
+        }
+        CurvePiece::Quad(a, c, b) => {
+            pb.move_to(a.0 * scale, a.1 * scale);
+            pb.quad_to(c.0 * scale, c.1 * scale, b.0 * scale, b.1 * scale);
+        }
+    }
+    if let Some(path) = pb.finish() {
+        let paint = paint(ink.colour, 1.0, ink.erase, ink.smooth);
+        pixmap.stroke_path(&path, &paint, &round_stroke(ink.width * scale), Transform::identity(), None);
+    }
+}
+
+/// The curve of [`stroke_path`] as points close enough together to draw with straight lines (the highlighter's
+/// preview while the button is down).
+pub fn curve_points(points: &[P], curve: bool) -> Vec<P> {
+    if !curve || points.len() < 3 {
+        return points.to_vec();
+    }
+    const STEPS: usize = 6;
+    let mut out = vec![points[0], mid(points[0], points[1])];
+    for pair in points[1..].windows(2) {
+        let (a, c, b) = (*out.last().expect("never empty"), pair[0], mid(pair[0], pair[1]));
+        for i in 1..=STEPS {
+            let t = i as f32 / STEPS as f32;
+            let u = 1.0 - t;
+            out.push((
+                u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0,
+                u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1,
+            ));
+        }
+    }
+    out.push(points[points.len() - 1]);
+    out
+}
+
 fn polyline(points: &[P], scale: f32) -> Option<tiny_skia::Path> {
     let mut pb = PathBuilder::new();
     let (first, rest) = points.split_first()?;
@@ -196,11 +295,11 @@ impl Mark {
     /// Paints the whole mark.
     pub fn draw(&self, pixmap: &mut Pixmap, scale: f32) {
         match self {
-            Mark::Pen { points, width, colour, erase, smooth } => {
+            Mark::Pen { points, width, colour, erase, smooth, curve } => {
                 if points.len() == 1 {
                     let ink = Ink { width: *width, colour: *colour, erase: *erase, smooth: *smooth };
                     dot(pixmap, points[0], ink, scale);
-                } else if let Some(path) = polyline(points, scale) {
+                } else if let Some(path) = stroke_path(points, scale, *curve) {
                     let paint = paint(*colour, 1.0, *erase, *smooth);
                     pixmap.stroke_path(
                         &path,
@@ -218,8 +317,8 @@ impl Mark {
                     last = Some(*p);
                 }
             }
-            Mark::Highlight { points, width, colour, opacity, smooth } => {
-                if let Some(path) = polyline(points, scale) {
+            Mark::Highlight { points, width, colour, opacity, smooth, curve } => {
+                if let Some(path) = stroke_path(points, scale, *curve) {
                     let stroke = Stroke {
                         width: width * scale,
                         line_cap: LineCap::Square,
@@ -352,6 +451,62 @@ fn draw_text(pixmap: &mut Pixmap, x: f32, centre_y: f32, text: &str, px: f32, co
 
 #[cfg(test)]
 mod tests {
+
+    /// The sharpest turn along a line through `points`, in degrees.
+    fn sharpest_turn(points: &[P]) -> f32 {
+        points
+            .windows(3)
+            .filter_map(|w| {
+                let (a, b) = ((w[1].0 - w[0].0, w[1].1 - w[0].1), (w[2].0 - w[1].0, w[2].1 - w[1].1));
+                let (la, lb) = ((a.0 * a.0 + a.1 * a.1).sqrt(), (b.0 * b.0 + b.1 * b.1).sqrt());
+                (la > 1e-3 && lb > 1e-3).then(|| {
+                    let cos = ((a.0 * b.0 + a.1 * b.1) / (la * lb)).clamp(-1.0, 1.0);
+                    cos.acos().to_degrees()
+                })
+            })
+            .fold(0.0, f32::max)
+    }
+
+    fn circle(n: usize) -> Vec<P> {
+        (0..=n)
+            .map(|i| {
+                let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                (100.0 + 60.0 * a.cos(), 100.0 + 60.0 * a.sin())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_fast_circle_comes_out_round_with_curves_and_unchanged_without() {
+        let samples = circle(12);
+        assert!(sharpest_turn(&samples) >= 29.0, "twelve samples: a dodecagon, 30 degrees a corner");
+        assert!(sharpest_turn(&curve_points(&samples, true)) < 10.0, "the curve has no corners");
+        assert_eq!(curve_points(&samples, false), samples, "smoothing off is today's lines");
+    }
+
+    #[test]
+    fn the_live_curve_is_the_curve_drawn_again() {
+        let red = Rgb::new(255, 0, 0);
+        let samples = circle(12);
+        let mut live = crate::doodle::canvas::Canvas::new(200, 200, 1.0);
+        live.set_curves(true);
+        live.begin_pen(samples[0], 6.0, red, false, true, None);
+        for p in &samples[1..] {
+            live.extend(*p);
+        }
+        live.end();
+        let mut again = Pixmap::new(200, 200).unwrap();
+        live.marks()[0].draw(&mut again, 1.0);
+        let differ = live
+            .pixmap()
+            .pixels()
+            .iter()
+            .zip(again.pixels())
+            .filter(|(a, b)| a.alpha().abs_diff(b.alpha()) > 96)
+            .count();
+        assert!(differ < 20, "{differ} pixels differ between the live stroke and its redraw");
+    }
+
     use super::*;
 
     #[test]
@@ -381,11 +536,19 @@ mod tests {
             colour: red,
             erase: false,
             smooth: true,
+            curve: false,
         }
         .draw(&mut pm, 1.0);
         assert_eq!(pm.pixel(50, 50).map(|c| (c.red(), c.alpha())), Some((255, 255)));
-        Mark::Pen { points: vec![(50.0, 50.0)], width: 12.0, colour: red, erase: true, smooth: true }
-            .draw(&mut pm, 1.0);
+        Mark::Pen {
+            points: vec![(50.0, 50.0)],
+            width: 12.0,
+            colour: red,
+            erase: true,
+            smooth: true,
+            curve: false,
+        }
+        .draw(&mut pm, 1.0);
         assert_eq!(pm.pixel(50, 50).map(|c| c.alpha()), Some(0));
         Mark::Shape {
             kind: ShapeKind::Rect,
@@ -407,8 +570,15 @@ mod tests {
     fn highlighter_ink_does_not_darken_where_it_crosses_itself() {
         let mut pm = Pixmap::new(100, 100).expect("a pixmap");
         let points = vec![(10.0, 50.0), (90.0, 50.0), (50.0, 10.0), (50.0, 90.0)];
-        Mark::Highlight { points, width: 16.0, colour: Rgb::new(255, 255, 0), opacity: 0.35, smooth: true }
-            .draw(&mut pm, 1.0);
+        Mark::Highlight {
+            points,
+            width: 16.0,
+            colour: Rgb::new(255, 255, 0),
+            opacity: 0.35,
+            smooth: true,
+            curve: false,
+        }
+        .draw(&mut pm, 1.0);
         let once = pm.pixel(20, 50).map(|c| c.alpha());
         let crossing = pm.pixel(50, 50).map(|c| c.alpha());
         assert_eq!(once, Some(89));
@@ -424,6 +594,7 @@ mod tests {
             colour: Rgb::WHITE,
             erase: false,
             smooth: false,
+            curve: false,
         }
         .draw(&mut pm, 2.0);
         assert_eq!(pm.pixel(100, 20).map(|c| c.alpha()), Some(255));
@@ -434,6 +605,7 @@ mod tests {
             colour: Rgb::WHITE,
             erase: false,
             smooth: false,
+            curve: false,
         }
         .bounds(2.0)
         .expect("bounds");

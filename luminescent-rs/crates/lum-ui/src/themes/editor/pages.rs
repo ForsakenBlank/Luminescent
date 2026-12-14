@@ -109,7 +109,17 @@ impl ThemeEditor {
             ui.add(label("Name").px(12.5));
             changed |= ui.add(TextInput::new(&mut self.fields.name).name("Name")).changed();
             ui.add(label("Font").px(12.5));
-            changed |= ui.add(TextInput::new(&mut self.fields.font).name("Font")).changed();
+            changed |= ui
+                .add_sized(vec2(ui.available_width().min(320.0), 30.0), |ui: &mut Ui| {
+                    crate::widgets::FontPicker::new(
+                        Id::unique("lum-theme-font-picker"),
+                        &mut self.fields.font,
+                    )
+                    .width(ui.available_width())
+                    .name("Font")
+                    .show(ui)
+                })
+                .changed();
         });
         card(ui, "KEY", "", |ui| {
             ui.add(

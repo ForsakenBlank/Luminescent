@@ -734,10 +734,19 @@ impl Dispatch<WlPointer, ()> for State {
                 }
                 state.push_pointer(egui::Event::PointerMoved(pos));
             }
-            wl_pointer::Event::Button { button, state: pressed, .. } => {
-                let Some(button) = pointer::button_of(button) else { return };
+            wl_pointer::Event::Button { button: code, state: pressed, .. } => {
                 let pressed = pressed == WEnum::Value(wl_pointer::ButtonState::Pressed);
                 let Some(pos) = state.pointer.as_ref().map(|p| p.pos) else { return };
+                if pressed {
+                    // the code as it is: egui folds the side buttons together and drops the ones past them
+                    let logo = state.keys.as_ref().is_some_and(|k| k.logo);
+                    lum_ui::window::note_raw_button(code, logo);
+                }
+                let Some(button) = pointer::button_of(code) else {
+                    // still a pass, so a recorder that waits for a button hears it
+                    state.push_pointer(egui::Event::PointerMoved(pos));
+                    return;
+                };
                 state.push_pointer(egui::Event::PointerButton { pos, button, pressed, modifiers });
             }
             wl_pointer::Event::Axis { axis, value, .. } => {

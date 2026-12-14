@@ -19,6 +19,8 @@ pub struct Canvas {
     dirty: Option<IRect>,
     /// Anything drawn (after an undo this means "maybe").
     has_content: bool,
+    /// New pen strokes are drawn as curves (stroke smoothing is on).
+    curves: bool,
 }
 
 impl std::fmt::Debug for Canvas {
@@ -51,7 +53,13 @@ impl Canvas {
             live: None,
             dirty: None,
             has_content: false,
+            curves: false,
         }
+    }
+
+    /// Whether the next pen strokes are curves through their points (stroke smoothing) or straight lines.
+    pub fn set_curves(&mut self, on: bool) {
+        self.curves = on;
     }
 
     pub fn scale(&self) -> f32 {
@@ -110,7 +118,7 @@ impl Canvas {
         self.has_content = true;
         let live = match cell {
             Some(cell) if !erase => Mark::Pixels { points: vec![at], cell, colour },
-            _ => Mark::Pen { points: vec![at], width, colour, erase, smooth },
+            _ => Mark::Pen { points: vec![at], width, colour, erase, smooth, curve: self.curves },
         };
         self.paint_step(&live, at, at);
         self.live = Some(live);
@@ -119,6 +127,15 @@ impl Canvas {
     /// The mouse moved on with the button down: the next piece of the stroke.
     pub fn extend(&mut self, to: P) {
         let Some(mut live) = self.live.take() else { return };
+        if let Mark::Pen { points, curve: true, .. } = &mut live {
+            points.push(to);
+            let piece = mark::curve_piece(points);
+            if let Some(piece) = piece {
+                self.paint_piece(&live, piece);
+            }
+            self.live = Some(live);
+            return;
+        }
         let from = match &mut live {
             Mark::Pen { points, .. } | Mark::Pixels { points, .. } => {
                 let from = *points.last().unwrap_or(&to);
@@ -148,8 +165,27 @@ impl Canvas {
         self.touch(Some(mark::points_bounds(&[from, to], pad, scale)));
     }
 
+    fn paint_piece(&mut self, live: &Mark, piece: mark::CurvePiece) {
+        let Mark::Pen { width, colour, erase, smooth, .. } = live else { return };
+        let ink = mark::Ink { width: *width, colour: *colour, erase: *erase, smooth: *smooth };
+        mark::pen_piece(&mut self.pixmap, piece, ink, self.scale);
+        let corners = match piece {
+            mark::CurvePiece::Line(a, b) => vec![a, b],
+            mark::CurvePiece::Quad(a, c, b) => vec![a, c, b],
+        };
+        self.touch(Some(mark::points_bounds(&corners, *width, self.scale)));
+    }
+
     /// The button came up: the stroke becomes a mark that can be undone.
     pub fn end(&mut self) {
+        if let Some(Mark::Pen { points, curve: true, .. }) = &self.live
+            && points.len() > 2
+            && let Some(piece) = mark::curve_end(points)
+        {
+            let live = self.live.take().expect("checked above");
+            self.paint_piece(&live, piece);
+            self.live = Some(live);
+        }
         if let Some(live) = self.live.take() {
             self.marks.push(live);
         }
@@ -253,6 +289,7 @@ mod tests {
             colour: RED,
             erase: false,
             smooth: true,
+            curve: false,
         });
         assert!(c.undo());
         assert_eq!(alpha(&c, 55, 50), 0);
@@ -267,7 +304,14 @@ mod tests {
     #[test]
     fn clear_is_a_mark_that_can_be_undone() {
         let mut c = Canvas::new(100, 100, 1.0);
-        c.add(Mark::Pen { points: vec![(50.0, 50.0)], width: 8.0, colour: RED, erase: false, smooth: true });
+        c.add(Mark::Pen {
+            points: vec![(50.0, 50.0)],
+            width: 8.0,
+            colour: RED,
+            erase: false,
+            smooth: true,
+            curve: false,
+        });
         c.add(Mark::Clear);
         assert!(!c.has_content());
         assert_eq!(alpha(&c, 50, 50), 0);

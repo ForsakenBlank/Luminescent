@@ -1084,7 +1084,11 @@ fn updater(app: &mut App) -> Result<(), String> {
     if !menu.contains("Update now to v99.0.0") {
         return Err("the tray has no Update now entry".into());
     }
-    app.list_releases();
+    // the way the Settings page asks: its output merged frame by frame, then handed to the app
+    let mut asked = lum_ui::settings::Out::default();
+    asked.merge(lum_ui::settings::Out { check_releases: true, ..Default::default() });
+    asked.merge(lum_ui::settings::Out::default());
+    app.settings_out(asked);
     let listed =
         |app: &App| matches!(app.settings_ui.releases(), lum_ui::settings::Releases::Got(l) if l.len() == 2);
     if !app.pump_until(Duration::from_secs(10), listed) {

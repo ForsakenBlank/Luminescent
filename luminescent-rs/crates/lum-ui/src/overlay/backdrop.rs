@@ -30,14 +30,44 @@ impl Default for Backdrop {
     }
 }
 
+/// The edge of the free part of the screen, where the desktop's bars and border begin.
+#[derive(Debug, Clone, Copy)]
+pub struct Edge {
+    /// The part of the screen the bars leave free, in the painter's coordinates.
+    pub free: Rect,
+    /// How round the border's inner corners are (Caelestia's `border.rounding`), 0 for square.
+    pub round: f32,
+}
+
 impl Backdrop {
     /// Paints one screen's backdrop over `rect`. `halo`: this is the screen with the switcher.
-    pub fn paint(&mut self, painter: &Painter, rect: Rect, tokens: &Tokens, dim_amount: f32, halo: bool) {
-        dim::scrim(painter, rect, tokens, dim_amount.clamp(0.02, 1.0));
-        if !tokens.performance {
-            self.picture(painter, rect, tokens);
+    pub fn paint(
+        &mut self,
+        painter: &Painter,
+        rect: Rect,
+        edge: &Edge,
+        tokens: &Tokens,
+        dim_amount: f32,
+        halo: bool,
+    ) {
+        let amount = dim_amount.clamp(0.02, 1.0);
+        if edge.round > 0.5 {
+            // inside the border's rounded corners only, so its corners and the dim meet without a gap or overlap
+            let free = edge.free.expand(1.0);
+            dim::scrim_rounded(painter, free, edge.round + 1.0, tokens, amount);
+            if !tokens.performance {
+                self.picture(painter, rect, Some((free, edge.round + 1.0)), tokens);
+            }
+            paint::dot_grid_within(painter, rect, Some((free, edge.round + 1.0)), tokens);
+        } else {
+            // 2 px past the edges: egui feathers a fill's outermost pixel, which left a half-dimmed line of
+            // wallpaper next to the bars
+            dim::scrim(painter, rect.union(edge.free.expand(2.0)), tokens, amount);
+            if !tokens.performance {
+                self.picture(painter, rect, None, tokens);
+            }
+            paint::dot_grid(painter, rect, tokens);
         }
-        paint::dot_grid(painter, rect, tokens);
         if halo {
             paint::top_halo(painter, rect, tokens);
         }
@@ -55,7 +85,7 @@ impl Backdrop {
     }
 
     /// The picture scaled to cover the whole screen and centred, like `KeepAspectRatioByExpanding`.
-    fn picture(&mut self, painter: &Painter, rect: Rect, tokens: &Tokens) {
+    fn picture(&mut self, painter: &Painter, rect: Rect, within: Option<(Rect, f32)>, tokens: &Tokens) {
         let path = &tokens.p.background_image;
         // a GIF plays, and shows the still picture while its frames load
         let playing =
@@ -74,12 +104,15 @@ impl Backdrop {
         let shown = size * scale;
         let at = rect.center() - shown / 2.0;
         let opacity = tokens.p.image_opacity.clamp(0.0, 1.0);
-        painter.image(
-            id,
-            Rect::from_min_size(at, shown),
-            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            Color32::from_white_alpha((opacity * 255.0).round() as u8),
-        );
+        let tint = Color32::from_white_alpha((opacity * 255.0).round() as u8);
+        let whole = Rect::from_min_size(at, shown);
+        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        match within {
+            Some((clip, round)) => paint::image_rounded(painter, id, whole, uv, tint, clip, round),
+            None => {
+                painter.image(id, whole, uv, tint);
+            }
+        }
     }
 }
 

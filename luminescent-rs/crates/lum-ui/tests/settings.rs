@@ -697,3 +697,33 @@ fn the_reminders_editor_with_a_weekly_reminder_dark() {
 fn the_reminders_editor_with_a_weekly_reminder_light() {
     reminders_picture(Look::Light, "settings_reminders_editor_light");
 }
+
+#[test]
+fn the_updates_list_asks_github_through_the_merged_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    h.state_mut().ui.open_section("general");
+    settle(&mut h);
+    let mut merged = Out::default();
+    for out in std::mem::take(&mut h.state_mut().outs) {
+        merged.merge(out);
+    }
+    assert!(merged.check_releases, "the Updates section's request was lost on the way to the app");
+}
+
+#[test]
+fn merging_keeps_every_request() {
+    let mut merged = Out::default();
+    merged.merge(Out { quit: true, export_to: Some("a.zip".into()), ..Default::default() });
+    merged.merge(Out {
+        check_releases: true,
+        skip_version: Some("v2.0.1".into()),
+        run: vec!["notes:toggle".into()],
+        ..Default::default()
+    });
+    merged.merge(Out::default());
+    assert!(merged.quit && merged.check_releases);
+    assert_eq!(merged.export_to.as_deref(), Some(Path::new("a.zip")));
+    assert_eq!(merged.skip_version.as_deref(), Some("v2.0.1"));
+    assert_eq!(merged.run, vec!["notes:toggle".to_owned()]);
+}

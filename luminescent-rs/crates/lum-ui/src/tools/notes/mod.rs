@@ -2,7 +2,7 @@
 //! an overlay page and a dashboard box, all showing the same `notes.json`. The data and its rules live in
 //! `lum_core::notes`; `view.rs` draws a note and `markdown.rs` draws the 👁 preview.
 
-mod markdown;
+pub(crate) mod markdown;
 mod view;
 
 use std::cell::{Cell, RefCell};

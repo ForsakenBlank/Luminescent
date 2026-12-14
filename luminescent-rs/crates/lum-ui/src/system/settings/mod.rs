@@ -885,7 +885,9 @@ impl SystemModule {
     fn body(&mut self, ui: &mut Ui, rect: Rect, embedded: bool, tokens: &Tokens) {
         let side = Rect::from_min_size(rect.min, vec2(SIDEBAR, rect.height()));
         let content = Rect::from_min_max(pos2(side.right(), rect.top()), rect.max);
-        ui.painter().rect_filled(side, 0.0, tokens.p.bg_frame);
+        // the page sits in the overlay's rounded panel: the sidebar keeps its corners round
+        let corners = crate::paint::Corners::inside(side, rect, (tokens.r() - 1.0).max(0.0));
+        crate::paint::fill(ui.painter(), side, corners, tokens, crate::theme::Role::BgFrame, 1.0);
         let mut bar = ui.new_child(
             UiBuilder::new().max_rect(side.shrink2(vec2(10.0, 12.0))).layout(Layout::top_down(Align::Min)),
         );

@@ -207,7 +207,20 @@ impl Hypr {
     }
 
     pub fn root_rule(&self, title: &str) -> Result<(), String> {
-        self.lua(&lua::root_rule(&self.names, title))
+        self.lua(&lua::root_rule(&self.names, title))?;
+        // a rule only meets windows as they open: the main window may be up already (a config reload)
+        let unpinned = self.query("clients").and_then(|clients| {
+            clients.as_array()?.iter().find_map(|c| {
+                let ours = c.get("class").and_then(|v| v.as_str()) == Some(self.names.app_id.as_str())
+                    && c.get("title").and_then(|v| v.as_str()).is_some_and(|t| t.starts_with(title))
+                    && c.get("pinned").and_then(|v| v.as_bool()) == Some(false);
+                ours.then(|| c.get("address").and_then(|a| a.as_str()).map(str::to_owned)).flatten()
+            })
+        });
+        match unpinned {
+            Some(addr) => self.lua(&lua::pin(&addr)),
+            None => Ok(()),
+        }
     }
 }
 

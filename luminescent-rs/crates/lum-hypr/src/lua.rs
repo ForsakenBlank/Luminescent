@@ -235,6 +235,11 @@ pub fn move_window(addr: &str, x: i32, y: i32, pinned: bool) -> String {
     )
 }
 
+/// Pins the window, so it shows on every workspace of its monitor.
+pub fn pin(addr: &str) -> String {
+    dispatch(&format!("hl.dsp.window.pin({{ action = \"enable\", window = {} }})", window(addr)))
+}
+
 pub fn focus(addr: &str) -> String {
     dispatch(&format!("hl.dsp.focus({{ window = {} }})", window(addr)))
 }
@@ -347,11 +352,15 @@ pub fn clear_cover_rules(names: &Names) -> String {
 /// and be "shown" for the UI to run, but nobody should see it. It draws nothing (fully transparent), so it
 /// needs no opacity rule, and a window Hyprland sees as shown keeps getting frame callbacks, which every other
 /// window of ours depends on (they are drawn in its pass, R20).
+///
+/// It is pinned, so it is on whichever workspace its monitor shows. Unpinned it stayed on the workspace it
+/// opened on: once the monitor showed another one, Hyprland sent it no frames and the overlay, panels and
+/// notifications all stopped drawing (a login with a named workspace such as "gaming" shown first did it).
 pub fn root_rule(names: &Names, title: &str) -> String {
     names.own(format!(
         "LUMI = LUMI or {{}} if LUMI.root_rule then pcall(function() LUMI.root_rule:set_enabled(false) end) end \
          LUMI.root_rule = hl.window_rule({{ match = {{ class = {}, title = {} }}, no_initial_focus = true, \
-         no_focus = true, pin = false, size = \"1 1\", move = \"0 0\" }})",
+         no_focus = true, pin = true, size = \"1 1\", move = \"0 0\" }})",
         names.class(),
         lstr(&format!("^{title}.*$"))
     ))
@@ -362,6 +371,14 @@ mod tests {
     use super::*;
     use lum_fixtures::read_json;
     use serde_json::Value;
+
+    #[test]
+    fn the_main_window_is_pinned_so_it_always_gets_frames() {
+        let names = Names::app("/run/user/1000");
+        let rule = root_rule(&names, "Luminescent root");
+        assert!(rule.contains("pin = true") && !rule.contains("pin = false"), "{rule}");
+        assert!(pin("0x1").contains("action = \"enable\""));
+    }
 
     fn cases() -> Value {
         read_json("hypr_cases.json")

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.2
+
+* **The UI no longer freezes on Hyprland.** Luminescent's hidden main window is now pinned, so it is on whichever
+  workspace its monitor shows. It used to stay on the workspace it opened on: when the monitor showed another one
+  (for example a named workspace such as "gaming" at login), Hyprland stopped sending it frames and the overlay,
+  panels and notifications stopped drawing while `ctl` still answered. A config reload pins a window that is
+  already open.
+
 ## 2.0.1
 
 Fixes from the 2.0 audit, most of them for a desktop with two monitors and a bar on the left (Caelestia).

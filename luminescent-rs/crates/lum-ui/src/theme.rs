@@ -430,6 +430,7 @@ impl Tokens {
         s.button_padding = Vec2::new(12.0, 6.0);
         s.interact_size = Vec2::new(24.0, 30.0);
         s.menu_margin = Margin::same(5);
+        s.menu_width = crate::widgets::menu::MIN_WIDTH;
         s.window_margin = Margin::same(14);
         s.icon_width = 16.0;
         s.icon_width_inner = 10.0;

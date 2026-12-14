@@ -28,6 +28,9 @@ impl Placement<'_> {
     }
 }
 
+/// What [`WindowPlacer::locate`] hands the window's place to: (x, y, width, height) in desktop coordinates.
+pub type Located = Box<dyn FnOnce((i32, i32, i32, i32)) + Send>;
+
 pub trait WindowPlacer: Send + Sync {
     /// Called every frame the window is drawn. Cheap when nothing changed, so callers need not remember.
     fn shown(&self, window: &Placement<'_>);
@@ -39,6 +42,11 @@ pub trait WindowPlacer: Send + Sync {
     /// the doodle's canvas over a whole monitor. Hyprland does this with a cover rule, so only Windows needs it,
     /// where a window opened on a monitor with another scale than the main one comes out the wrong size.
     fn cover(&self, _title: &str, _rect: (i32, i32, i32, i32)) {}
+    /// Finds out where the window with `title` is now and how big (x, y, width, height in desktop
+    /// coordinates), off the caller's thread, and hands it to `done`. Wayland does not tell a window where it
+    /// is, so after the desktop moved one, this is how its place is saved. Systems that can not say never
+    /// call `done`.
+    fn locate(&self, _title: &str, _done: Located) {}
 }
 
 /// For systems where the windows place themselves (X11, other Wayland desktops) and for tests.
@@ -56,7 +64,7 @@ impl WindowPlacer for NoPlacer {
 
 #[cfg(target_os = "linux")]
 pub(crate) mod hyprland {
-    use super::{Placement, WindowPlacer};
+    use super::{Located, Placement, WindowPlacer};
     use lum_hypr::sync::{Want, WindowSync};
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -65,6 +73,22 @@ pub(crate) mod hyprland {
     pub struct HyprPlacer {
         sync: WindowSync,
         last: Mutex<HashMap<String, Option<(i32, i32)>>>,
+    }
+
+    /// The place of the client whose title is `title` (our windows' titles can carry markers after it).
+    fn client_at(title: &str) -> Option<(i32, i32, i32, i32)> {
+        let hypr = lum_hypr::Hypr::from_env()?;
+        let clients = hypr.query("clients")?;
+        let client = clients.as_array()?.iter().find(|c| {
+            c.get("class").and_then(|v| v.as_str()) == Some(crate::desktop::APP_ID)
+                && c.get("title").and_then(|v| v.as_str()).is_some_and(|t| t.starts_with(title))
+        })?;
+        let pair = |key: &str| -> Option<(i32, i32)> {
+            let v = client.get(key)?.as_array()?;
+            Some((v.first()?.as_i64()? as i32, v.get(1)?.as_i64()? as i32))
+        };
+        let ((x, y), (w, h)) = (pair("at")?, pair("size")?);
+        Some((x, y, w, h))
     }
 
     impl HyprPlacer {
@@ -79,6 +103,18 @@ pub(crate) mod hyprland {
     }
 
     impl WindowPlacer for HyprPlacer {
+        fn locate(&self, title: &str, done: Located) {
+            let wanted = title.to_owned();
+            let spawned = std::thread::Builder::new().name("lum-locate".into()).spawn(move || {
+                if let Some(at) = client_at(&wanted) {
+                    done(at);
+                }
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("could not ask where {title} is: {e}");
+            }
+        }
+
         fn shown(&self, window: &Placement<'_>) {
             let mut last = self.last.lock().expect("the placer's lock is never poisoned");
             if last.get(window.title) == Some(&window.at) {

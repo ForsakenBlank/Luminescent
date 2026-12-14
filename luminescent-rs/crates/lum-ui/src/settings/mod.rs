@@ -115,6 +115,50 @@ pub struct Out {
     pub check_releases: bool,
     /// Install this release and restart into it.
     pub install: Option<InstallAsk>,
+    /// "Skip this version" (a tag) or "Don't skip" (empty): stored in `general.skip_version` at once.
+    pub skip_version: Option<String>,
+}
+
+impl Out {
+    /// Adds what a later frame of the page asked for. Every field is named here, so a new one can not be
+    /// forgotten: the launcher once merged these by hand and dropped `check_releases` and `install`, which left
+    /// Settings → Updates saying "Asking GitHub…" for ever.
+    pub fn merge(&mut self, later: Out) {
+        let Out {
+            files,
+            notify,
+            suspend_keys,
+            saved,
+            run,
+            turn_on,
+            quit,
+            restart,
+            toast_test,
+            export_to,
+            check_import,
+            restore,
+            preview_reminder,
+            check_releases,
+            install,
+            skip_version,
+        } = later;
+        self.files.extend(files);
+        self.notify.extend(notify);
+        self.suspend_keys = suspend_keys.or(self.suspend_keys);
+        self.saved = saved.or(self.saved.take());
+        self.run.extend(run);
+        self.turn_on.extend(turn_on);
+        self.quit |= quit;
+        self.restart |= restart;
+        self.toast_test = toast_test.or(self.toast_test.take());
+        self.export_to = export_to.or(self.export_to.take());
+        self.check_import = check_import.or(self.check_import.take());
+        self.restore = restore.or(self.restore.take());
+        self.preview_reminder = preview_reminder.or(self.preview_reminder.take());
+        self.check_releases |= check_releases;
+        self.install = install.or(self.install.take());
+        self.skip_version = skip_version.or(self.skip_version.take());
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -393,6 +437,7 @@ impl SettingsUi {
     /// until all are built (they are built in the background, as in Python), and keeps the warnings current.
     fn prepare(&mut self, ctx: &egui::Context, settings: &Settings) {
         let clean = self.draft.as_ref().is_none_or(|d| !d.is_dirty());
+        self.updates.skipped = settings.get_str("general.skip_version").unwrap_or_default().to_owned();
         if self.draft.is_none() {
             self.draft = Some(Draft::new(self.schema, settings.all()));
             self.select(self.current);

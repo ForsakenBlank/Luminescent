@@ -21,19 +21,83 @@ use crate::theme::{Gradient, GradientKind, Role, Tokens, alpha as with_alpha};
 
 /// Fills `rect` with a colour role: its gradient when the theme has one, else its colour. Like
 /// `theme.qbrush(role, rect, alpha)`.
-pub fn fill(painter: &Painter, rect: Rect, radius: f32, tokens: &Tokens, role: Role, alpha: f32) {
+pub fn fill(
+    painter: &Painter,
+    rect: Rect,
+    radius: impl Into<Corners>,
+    tokens: &Tokens,
+    role: Role,
+    alpha: f32,
+) {
     painter.add(fill_shape(painter.ctx(), rect, radius, tokens, role, alpha));
 }
 
+/// The rounding of each corner of a rectangle: north-west, north-east, south-east, south-west.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Corners(pub [f32; 4]);
+
+impl From<f32> for Corners {
+    fn from(r: f32) -> Corners {
+        Corners([r; 4])
+    }
+}
+
+impl Corners {
+    /// Rounds the corners of `part` that sit on a corner of `outer` by `r`, and leaves the others square. A bar
+    /// or sidebar filled up to the edge of a rounded panel would otherwise paint square corners over the panel's
+    /// round ones.
+    pub fn inside(part: Rect, outer: Rect, r: f32) -> Corners {
+        let near = |a: Pos2, b: Pos2| (a - b).length() <= 1.5;
+        let round = |a: Pos2, b: Pos2| if near(a, b) { r.max(0.0) } else { 0.0 };
+        Corners([
+            round(part.left_top(), outer.left_top()),
+            round(part.right_top(), outer.right_top()),
+            round(part.right_bottom(), outer.right_bottom()),
+            round(part.left_bottom(), outer.left_bottom()),
+        ])
+    }
+
+    fn uniform(self) -> Option<f32> {
+        let [a, b, c, d] = self.0;
+        (a == b && b == c && c == d).then_some(a)
+    }
+
+    fn egui(self) -> egui::CornerRadius {
+        let at = |r: f32| r.round().clamp(0.0, 255.0) as u8;
+        let [nw, ne, se, sw] = self.0;
+        egui::CornerRadius { nw: at(nw), ne: at(ne), se: at(se), sw: at(sw) }
+    }
+
+    fn hash_into(self, hasher: &mut impl Hasher) {
+        for r in self.0 {
+            r.to_bits().hash(hasher);
+        }
+    }
+}
+
 /// The shape [`fill`] paints, for putting behind content that is laid out first.
-pub fn fill_shape(ctx: &Context, rect: Rect, radius: f32, tokens: &Tokens, role: Role, alpha: f32) -> Shape {
+pub fn fill_shape(
+    ctx: &Context,
+    rect: Rect,
+    radius: impl Into<Corners>,
+    tokens: &Tokens,
+    role: Role,
+    alpha: f32,
+) -> Shape {
+    let radius = radius.into();
     match tokens.p.gradient(role) {
         Some(g) if rect.is_positive() => {
             let feather = 1.0 / ctx.pixels_per_point();
             Shape::Mesh(cached_mesh(ctx, rect, radius, g, alpha, feather))
         }
         Some(_) => Shape::Noop,
-        None => Shape::rect_filled(rect, radius, tokens.p.colour(role).gamma_multiply(alpha.clamp(0.0, 1.0))),
+        None => {
+            let colour = tokens.p.colour(role).gamma_multiply(alpha.clamp(0.0, 1.0));
+            match radius.uniform() {
+                Some(r) => Shape::rect_filled(rect, r, colour),
+                None => Shape::rect_filled(rect, radius.egui(), colour),
+            }
+        }
     }
 }
 
@@ -43,15 +107,23 @@ pub fn gradient(painter: &Painter, rect: Rect, radius: f32, g: &Gradient, alpha:
         return;
     }
     let feather = 1.0 / painter.ctx().pixels_per_point();
-    let mesh = cached_mesh(painter.ctx(), rect, radius, g, alpha, feather);
+    let mesh = cached_mesh(painter.ctx(), rect, radius.into(), g, alpha, feather);
     painter.add(Shape::Mesh(mesh));
 }
 
-fn cached_mesh(ctx: &Context, rect: Rect, radius: f32, g: &Gradient, alpha: f32, feather: f32) -> Arc<Mesh> {
+fn cached_mesh(
+    ctx: &Context,
+    rect: Rect,
+    radius: Corners,
+    g: &Gradient,
+    alpha: f32,
+    feather: f32,
+) -> Arc<Mesh> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for f in [rect.min.x, rect.min.y, rect.max.x, rect.max.y, radius, alpha, feather, g.angle] {
+    for f in [rect.min.x, rect.min.y, rect.max.x, rect.max.y, alpha, feather, g.angle] {
         f.to_bits().hash(&mut hasher);
     }
+    radius.hash_into(&mut hasher);
     (g.kind as u8).hash(&mut hasher);
     for (pos, colour) in &g.stops {
         pos.to_bits().hash(&mut hasher);
@@ -78,8 +150,8 @@ fn cached_mesh(ctx: &Context, rect: Rect, radius: f32, g: &Gradient, alpha: f32,
 struct MeshCache(HashMap<u64, Arc<Mesh>>);
 
 /// The mesh for a gradient-filled rounded rectangle, with a fringe `feather` wide around it.
-pub fn gradient_mesh(rect: Rect, radius: f32, g: &Gradient, alpha: f32, feather: f32) -> Mesh {
-    let outline = rounded_outline(rect, radius);
+pub fn gradient_mesh(rect: Rect, radius: impl Into<Corners>, g: &Gradient, alpha: f32, feather: f32) -> Mesh {
+    let outline = rounded_outline(rect, radius.into());
     let colour = |t: f32| g.at(t).gamma_multiply(alpha.clamp(0.0, 1.0));
     let mut mesh = Mesh::default();
     match g.kind {
@@ -189,20 +261,25 @@ fn linear_line(rect: Rect, angle: f32) -> (Pos2, Pos2) {
 }
 
 /// The outline of a rounded rectangle, clockwise on screen, with enough points per corner to look round.
-pub fn rounded_outline(rect: Rect, radius: f32) -> Vec<Pos2> {
-    let r = radius.clamp(0.0, rect.width().min(rect.height()) / 2.0);
-    if r < 0.5 {
+pub fn rounded_outline(rect: Rect, radius: impl Into<Corners>) -> Vec<Pos2> {
+    let most = rect.width().min(rect.height()) / 2.0;
+    let [nw, ne, se, sw] = radius.into().0.map(|r| r.clamp(0.0, most));
+    if nw.max(ne).max(se).max(sw) < 0.5 {
         return vec![rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
     }
-    let steps = ((r * 0.75).ceil() as usize).clamp(3, 16);
     let corners = [
-        (pos2(rect.max.x - r, rect.min.y + r), -90.0f32),
-        (pos2(rect.max.x - r, rect.max.y - r), 0.0),
-        (pos2(rect.min.x + r, rect.max.y - r), 90.0),
-        (pos2(rect.min.x + r, rect.min.y + r), 180.0),
+        (ne, pos2(rect.max.x - ne, rect.min.y + ne), -90.0f32, rect.right_top()),
+        (se, pos2(rect.max.x - se, rect.max.y - se), 0.0, rect.right_bottom()),
+        (sw, pos2(rect.min.x + sw, rect.max.y - sw), 90.0, rect.left_bottom()),
+        (nw, pos2(rect.min.x + nw, rect.min.y + nw), 180.0, rect.left_top()),
     ];
-    let mut points = Vec::with_capacity(4 * (steps + 1));
-    for (centre, from) in corners {
+    let mut points = Vec::with_capacity(4 * 17);
+    for (r, centre, from, square) in corners {
+        if r < 0.5 {
+            points.push(square);
+            continue;
+        }
+        let steps = ((r * 0.75).ceil() as usize).clamp(3, 16);
         for i in 0..=steps {
             let a = (from + 90.0 * i as f32 / steps as f32).to_radians();
             points.push(centre + vec2(a.cos(), a.sin()) * r);
@@ -498,6 +575,11 @@ pub const DOT_STEP: f32 = 20.0;
 
 /// The overlay's dot grid over `rect`: one repeating texture instead of thousands of little circles.
 pub fn dot_grid(painter: &Painter, rect: Rect, tokens: &Tokens) {
+    dot_grid_within(painter, rect, None, tokens);
+}
+
+/// [`dot_grid`], cut to a rounded rect when `within` gives one.
+pub fn dot_grid_within(painter: &Painter, rect: Rect, within: Option<(Rect, f32)>, tokens: &Tokens) {
     let dot = with_alpha(tokens.p.text_primary, if tokens.p.is_light() { 0.12 } else { 0.085 });
     let id = Id::unique("lum-dot-tile");
     let cached = painter.ctx().data(|d| d.get_temp::<(Color32, TextureHandle)>(id));
@@ -517,7 +599,35 @@ pub fn dot_grid(painter: &Painter, rect: Rect, tokens: &Tokens) {
         (rect.min.to_vec2() / DOT_STEP).to_pos2(),
         (rect.max.to_vec2() / DOT_STEP).to_pos2(),
     );
-    painter.image(texture.id(), rect, uv, Color32::WHITE);
+    match within {
+        Some((clip, round)) => image_rounded(painter, texture.id(), rect, uv, Color32::WHITE, clip, round),
+        None => {
+            painter.image(texture.id(), rect, uv, Color32::WHITE);
+        }
+    }
+}
+
+/// An image over `rect` (with `uv`), only the part inside `clip` and with its corners rounded by `round`. The
+/// texture coordinates are cut down with it, so the picture stays where it was.
+pub fn image_rounded(
+    painter: &Painter,
+    texture: egui::TextureId,
+    rect: Rect,
+    uv: Rect,
+    tint: Color32,
+    clip: Rect,
+    round: f32,
+) {
+    let shown = rect.intersect(clip);
+    if !shown.is_positive() || !rect.is_positive() {
+        return;
+    }
+    let at = |p: egui::Pos2| {
+        let t = (p - rect.min) / rect.size();
+        uv.min + t * uv.size()
+    };
+    let cut = Rect::from_min_max(at(shown.min), at(shown.max));
+    painter.add(egui::epaint::RectShape::filled(shown, round, tint).with_texture(texture, cut));
 }
 
 /// One cell of the grid at four texels a point, with a dot of radius 1.1 in the middle.
@@ -540,6 +650,17 @@ fn dot_tile(colour: Color32) -> ColorImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_corners_on_the_panels_corners_are_rounded() {
+        let panel = Rect::from_min_size(pos2(10.0, 10.0), vec2(800.0, 600.0));
+        let top_bar = Rect::from_min_size(panel.min, vec2(800.0, 48.0));
+        assert_eq!(Corners::inside(top_bar, panel, 9.0), Corners([9.0, 9.0, 0.0, 0.0]));
+        let sidebar = Rect::from_min_max(pos2(10.0, 58.0), pos2(220.0, 610.0));
+        assert_eq!(Corners::inside(sidebar, panel, 9.0), Corners([0.0, 0.0, 0.0, 9.0]));
+        // one round corner adds its arc; the square ones stay single points
+        assert_eq!(rounded_outline(sidebar, Corners([0.0, 0.0, 0.0, 9.0])).len(), 3 + 8);
+    }
 
     fn hex(rgb: u32) -> Color32 {
         Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)

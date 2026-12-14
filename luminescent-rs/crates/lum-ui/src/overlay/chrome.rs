@@ -631,7 +631,7 @@ fn item_menu(ui: &mut Ui, map: &Map<String, Value>, place: &Place<'_>) -> Option
         _ => {}
     }
     let scale = map.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
-    ui.menu_button("Size", |ui| {
+    crate::widgets::menu::submenu(ui, "Size", |ui| {
         for (value, name) in SIZES {
             let mut on = (scale - value).abs() < 0.01;
             if menu::check_item(ui, name, &mut on).clicked() {
@@ -642,7 +642,7 @@ fn item_menu(ui: &mut Ui, map: &Map<String, Value>, place: &Place<'_>) -> Option
     });
     if place.screens.len() > 1 {
         let current = get_s(map, "screen");
-        ui.menu_button("Move to screen", |ui| {
+        crate::widgets::menu::submenu(ui, "Move to screen", |ui| {
             let mark = |on: bool| if on { "●  " } else { "     " };
             if menu::item(ui, &format!("{}The screen the overlay opens on", mark(current.is_empty())))
                 .clicked()
@@ -657,7 +657,7 @@ fn item_menu(ui: &mut Ui, map: &Map<String, Value>, place: &Place<'_>) -> Option
         });
     }
     menu::separator(ui);
-    if menu::item(ui, "Remove").clicked() {
+    if menu::danger(ui, "Remove").clicked() {
         act = Some(MenuAct::Remove);
     }
     menu::separator(ui);

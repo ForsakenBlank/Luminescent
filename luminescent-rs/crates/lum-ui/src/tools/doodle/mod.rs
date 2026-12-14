@@ -176,8 +176,9 @@ impl DoodleModule {
         self.history.clear();
     }
 
-    fn look(&self, now: f64) -> Look<'_> {
+    fn look(&self, now: f64, performance: bool) -> Look<'_> {
         Look {
+            smoothing: self.settings.smoothing_now(performance),
             active: self.hold.is_active(),
             show_bg: self.show_bg,
             settings: &self.settings,
@@ -361,7 +362,7 @@ impl DoodleModule {
         let embedded = ctx.embed_viewports();
         let mut overlays = std::mem::take(&mut self.overlays);
         {
-            let look = self.look(now);
+            let look = self.look(now, crate::Tokens::of(ctx).performance);
             for (i, o) in overlays.iter_mut().enumerate() {
                 if !wanted[i] {
                     continue;

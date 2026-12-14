@@ -334,7 +334,9 @@ impl VaultWindow {
         let grid_rect =
             Rect::from_min_max(pos2(full.min.x, crumb_rect.max.y), pos2(full.max.x, bar_rect.min.y));
 
-        ui.painter().rect_filled(crumb_rect, 0.0, tokens.p.bg_frame);
+        let round = (tokens.r() - 1.0).max(0.0);
+        let corners = crate::paint::Corners::inside(crumb_rect, full, round);
+        crate::paint::fill(ui.painter(), crumb_rect, corners, tokens, crate::theme::Role::BgFrame, 1.0);
         ui.painter().hline(crumb_rect.x_range(), crumb_rect.max.y - 0.5, Stroke::new(1.0, tokens.p.border));
         let mut crumb_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -365,7 +367,8 @@ impl VaultWindow {
             self.ask_add(dropped);
         }
 
-        ui.painter().rect_filled(bar_rect, 0.0, tokens.p.bg_header);
+        let corners = crate::paint::Corners::inside(bar_rect, full, round);
+        crate::paint::fill(ui.painter(), bar_rect, corners, tokens, crate::theme::Role::BgHeader, 1.0);
         ui.painter().hline(bar_rect.x_range(), bar_rect.min.y + 0.5, Stroke::new(1.0, tokens.p.border));
         let mut bar_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -838,7 +841,7 @@ fn options_menu(ui: &mut Ui, snap: &Snapshot, picked: &mut Vec<Opt>) {
         if menu::item(ui, "Set / change decoy password…").clicked() {
             picked.push(Opt::Decoy);
         }
-        if snap.has_decoy && menu::item(ui, "Remove decoy password").clicked() {
+        if snap.has_decoy && menu::danger(ui, "Remove decoy password").clicked() {
             picked.push(Opt::RemoveDecoy);
         }
         if menu::item(ui, "Generate a new recovery key…").clicked() {

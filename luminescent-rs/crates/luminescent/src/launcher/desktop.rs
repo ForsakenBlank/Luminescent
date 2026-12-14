@@ -60,6 +60,18 @@ pub(super) fn places(paths: &Paths, live: bool) -> Places {
 }
 
 impl App {
+    /// Reads how round Caelestia's screen border is, on a thread of its own, for the overlay's dim.
+    pub(super) fn refresh_edge(&self, live: bool) {
+        let places = places(&self.paths, live);
+        let spawned = std::thread::Builder::new().name("lum-edge".into()).spawn(move || {
+            let round = lum_desktop::caelestia::look::border_of(&places).map_or(0.0, |(_, round)| round);
+            lum_ui::overlay::set_edge_rounding(round);
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("could not read Caelestia's border: {e}");
+        }
+    }
+
     pub(super) fn start_theme_desktop(&mut self, mailbox: &Mailbox, live: bool) {
         let places = places(&self.paths, live);
         // --smoke finds no program to start and no Hyprland to ask

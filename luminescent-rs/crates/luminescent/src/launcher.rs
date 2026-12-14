@@ -347,6 +347,8 @@ pub struct App {
     pub software_renderer: bool,
     /// Settings → Overlay & Interface → "Draw the overlay as a desktop layer" (the shell makes the host from it).
     pub layer_surfaces: bool,
+    /// The font picker's favourites file is installed and the theme's font followed.
+    fonts_ready: bool,
     notifier: AppNotifier,
     /// How the everyday tools reach the app: what they ask for, and a way to wake the UI.
     services: Services,
@@ -493,6 +495,7 @@ impl App {
             mode: "no windows".to_owned(),
             software_renderer: false,
             layer_surfaces: true,
+            fonts_ready: false,
             clock,
             start_guard,
             runtime: None,
@@ -563,6 +566,7 @@ impl App {
         app.with_modules(|host, cx, actions| host.start_enabled(cx, actions));
         app.start_automation(mailbox.clone());
         app.start_theme_desktop(&mailbox, !(options.smoke || options.bench));
+        app.refresh_edge(!(options.smoke || options.bench));
         app.start_services(mailbox, ctl_tx, options)?;
         if !(options.smoke || options.bench) {
             app.sync_desktop_entries();
@@ -690,6 +694,7 @@ impl App {
             self.settings.get_str("general.notify_style").unwrap_or("luminescent") == "luminescent";
         self.themes.set_keep_shades(self.settings.get_bool("appearance.keep_shades", true));
         self.layer_surfaces = self.settings.get_bool("ui.layer_surfaces", true);
+        lum_ui::window::set_panels_as_windows(self.settings.get_bool("ui.panels_as_windows", true));
         // a layer has no title for the blur marker: Hyprland blurs behind it by a layer rule instead
         self.desktop.set_layer_blur(self.layer_surfaces && self.overlay_config.blur);
         self.settings_ui.mark_stale();
@@ -1442,6 +1447,9 @@ impl App {
             }
             AppMsg::Desktop(event) => {
                 tracing::debug!("desktop: {event:?}");
+                if matches!(event, DesktopEvent::MonitorsChanged | DesktopEvent::Reloaded) {
+                    lum_ui::window::refresh_screens_soon();
+                }
                 if let DesktopEvent::ForeignWindow { addr, .. } = &event {
                     self.foreign_opened(addr);
                 }
@@ -1499,6 +1507,12 @@ impl App {
     /// Draws the overlay, the Themes windows and every running module's windows for this frame. A module that
     /// panics while drawing counts a fault, and one that keeps failing is switched off for the session.
     pub fn show_modules(&mut self, ctx: &egui::Context) {
+        if !self.fonts_ready {
+            self.fonts_ready = true;
+            lum_ui::widgets::font_picker::install_prefs(ctx, self.paths.data_file("fonts.json"));
+        }
+        // the theme's own font, when it has one that is installed (a thread reads it; nothing while unchanged)
+        lum_ui::fonts::follow_theme(ctx, &lum_ui::Tokens::of(ctx).p.font_family);
         if self.overlay.is_visible() {
             let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.show_overlay(ctx)));
             if drawn.is_err() {
@@ -1632,7 +1646,8 @@ impl App {
 
     /// Shuts down and starts again (in safe mode: no modules, automations paused).
     pub fn restart_app(&mut self, safe: bool) {
-        tracing::info!("restarting{}", if safe { " in safe mode" } else { "" });
+        // the line "restarting" is written once, when the new copy is started after shutting down
+        tracing::debug!("asked to restart{}", if safe { " in safe mode" } else { "" });
         self.restart = Some(safe);
         self.quitting = true;
         self.waker.wake();
@@ -1669,6 +1684,8 @@ impl App {
         } else {
             Default::default()
         };
+        let guides = self.settings.get_bool("dashboard.align_guides", true);
+        let auto_minimap = self.settings.get_bool("automation.minimap", true);
         let auto_snap = self.settings.get_f64("dashboard.snap").unwrap_or(8.0).max(0.0) as f32;
         let mut turn_on: Option<String> = None;
         let out = {
@@ -1717,42 +1734,33 @@ impl App {
                     is_running: &is_running,
                     key_owner: &key_owner,
                     tools: &tools,
+                    guides,
                 };
                 let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| -> PageFrame {
-                    let mut sub = |ui: &mut egui::Ui, key: &str, rect: egui::Rect| -> PageFrame {
+                    // `near` is the page's place on the desktop, only for placing the dialogs Themes and
+                    // Settings open. Pages draw into their own `Ui`, whose rect is in window coordinates:
+                    // on a screen that does not start at x 0 the desktop rect lies off the surface (R1).
+                    let mut sub = |ui: &mut egui::Ui, key: &str, near: egui::Rect| -> PageFrame {
+                        let rect = ui.max_rect();
                         match key {
                             "themes" => {
-                                let out = themes_ui.page_ui(ui, rect, themes, env);
-                                themes_out.files.extend(out.files);
-                                themes_out.notify.extend(out.notify);
+                                let out = themes_ui.page_ui(ui, near, themes, env);
+                                themes_out.merge(out);
                                 PageFrame { busy: themes_ui.busy() }
                             }
                             "settings" => {
-                                let page_out = settings_ui.page_ui(ui, rect, settings, &settings_env);
-                                settings_result.files.extend(page_out.files);
-                                settings_result.notify.extend(page_out.notify);
-                                settings_result.run.extend(page_out.run);
-                                settings_result.turn_on.extend(page_out.turn_on);
-                                settings_result.suspend_keys =
-                                    page_out.suspend_keys.or(settings_result.suspend_keys);
-                                settings_result.saved = page_out.saved.or(settings_result.saved.take());
-                                settings_result.quit |= page_out.quit;
-                                settings_result.restart |= page_out.restart;
-                                settings_result.toast_test =
-                                    page_out.toast_test.or(settings_result.toast_test.take());
-                                settings_result.export_to =
-                                    page_out.export_to.or(settings_result.export_to.take());
-                                settings_result.check_import =
-                                    page_out.check_import.or(settings_result.check_import.take());
-                                settings_result.restore = page_out.restore.or(settings_result.restore.take());
-                                settings_result.preview_reminder =
-                                    page_out.preview_reminder.or(settings_result.preview_reminder.take());
+                                let page_out = settings_ui.page_ui(ui, near, settings, &settings_env);
+                                settings_result.merge(page_out);
                                 PageFrame { busy: settings_ui.busy() }
                             }
                             "automation" => {
                                 let choices =
                                     |name: &str| auto_choices.get(name).cloned().unwrap_or_default();
-                                let env = lum_ui::automation::Env { choices: &choices, snap: auto_snap };
+                                let env = lum_ui::automation::Env {
+                                    choices: &choices,
+                                    snap: auto_snap,
+                                    minimap: auto_minimap,
+                                };
                                 automation_ui.page(ui, rect, &env)
                             }
                             other if lum_ui::tools::overview::Overview::handles(other) => {
@@ -1840,6 +1848,10 @@ impl App {
         }
         if out.closed {
             self.overlay_closed();
+            // a bar may have been shown or hidden meanwhile (Hyprland sends no event for that): the next open
+            // gets fresh reserved space and border without asking on the UI thread
+            lum_ui::window::refresh_screens_soon();
+            self.refresh_edge(self.notifier.running);
         } else if self.overlay.is_open() {
             // the clock changes once a minute; running timers in the chips every second
             let secs = if data.ticks_every_second() { 1 } else { 60 - now.second().clamp(0, 59) as u64 };

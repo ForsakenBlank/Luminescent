@@ -131,8 +131,13 @@ fn read_failed(path: &Path) -> Option<i64> {
     }
 }
 
-/// Appends the start line the Python app writes to crash.log on every start.
+/// How many lines crash.log keeps: every start adds one, so without a limit it grew for ever.
+pub const CRASH_LOG_LINES: usize = 200;
+
+/// Appends the start line the Python app writes to crash.log on every start, after cutting the file down to its
+/// last [`CRASH_LOG_LINES`] lines.
 pub fn mark_start_in_crash_log(path: &Path, version: &str, started: &str) {
+    trim_to_last_lines(path, CRASH_LOG_LINES);
     let line = format!("\n=== {version} started {started} ===\n");
     let written = OpenOptions::new()
         .create(true)
@@ -141,6 +146,20 @@ pub fn mark_start_in_crash_log(path: &Path, version: &str, started: &str) {
         .and_then(|mut f| f.write_all(line.as_bytes()));
     if let Err(e) = written {
         tracing::warn!("could not write {}: {e}", path.display());
+    }
+}
+
+/// Keeps only the last `keep` lines of the text file at `path` (nothing happens when it is shorter or missing).
+pub fn trim_to_last_lines(path: &Path, keep: usize) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= keep {
+        return;
+    }
+    let mut kept = lines[lines.len() - keep..].join("\n");
+    kept.push('\n');
+    if let Err(e) = crate::store::save_text(path, &kept) {
+        tracing::warn!("could not shorten {}: {e}", path.display());
     }
 }
 
@@ -172,6 +191,20 @@ fn describe_panic(info: &PanicHookInfo<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crash_log_keeps_its_last_two_hundred_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crash.log");
+        let old: String = (0..258).map(|i| format!("=== 2.0.0 started {i} ===\n")).collect();
+        std::fs::write(&path, old).unwrap();
+        mark_start_in_crash_log(&path, "2.0.1", "now");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines.len() <= CRASH_LOG_LINES + 2, "{}", lines.len());
+        assert!(text.contains("started 257 ===") && !text.contains("started 0 ==="));
+        assert!(text.ends_with("=== 2.0.1 started now ===\n"));
+    }
 
     #[test]
     fn six_faults_in_a_minute_trip_a_part() {

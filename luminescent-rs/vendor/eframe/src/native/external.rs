@@ -51,3 +51,44 @@ pub(crate) fn claiming(viewport: &egui::ImmediateViewport<'_>) -> Option<Rc<dyn 
         .with(|e| e.borrow().clone())
         .filter(|e| e.claims(viewport.ids, &viewport.builder))
 }
+
+// Luminescent: mouse buttons as the system numbers them, for the keybind recorder. egui-winit maps Back and
+// Forward to Extra1 and Extra2 and drops every other button, so the codes are kept here before it does.
+thread_local! {
+    static RAW_BUTTONS: RefCell<Vec<(u32, bool)>> = const { RefCell::new(Vec::new()) };
+    static LOGO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// Luminescent: notes a window's button press (and whether SUPER is held) for `take_raw_buttons`.
+pub(crate) fn note_window_event(event: &winit::event::WindowEvent) {
+    use winit::event::{ElementState, MouseButton, WindowEvent};
+    match event {
+        WindowEvent::ModifiersChanged(m) => LOGO.with(|l| l.set(m.state().super_key())),
+        WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => {
+            // winit's Wayland backend folds BTN_SIDE and BTN_BACK into Back, BTN_EXTRA and BTN_FORWARD into
+            // Forward: those come back as the side and extra codes, Hyprland's mouse:275 and mouse:276
+            let code = match button {
+                MouseButton::Left => 0x110,
+                MouseButton::Right => 0x111,
+                MouseButton::Middle => 0x112,
+                MouseButton::Back => 0x113,
+                MouseButton::Forward => 0x114,
+                MouseButton::Other(n) => u32::from(*n),
+            };
+            let logo = LOGO.with(std::cell::Cell::get);
+            RAW_BUTTONS.with(|b| {
+                let mut b = b.borrow_mut();
+                if b.len() >= 8 {
+                    b.remove(0);
+                }
+                b.push((code, logo));
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Luminescent: the mouse button presses noted since the last call: (Linux input code, SUPER held).
+pub fn take_raw_buttons() -> Vec<(u32, bool)> {
+    RAW_BUTTONS.with(|b| std::mem::take(&mut *b.borrow_mut()))
+}

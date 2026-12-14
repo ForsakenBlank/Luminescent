@@ -135,6 +135,142 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "general",
+      "before": "whats_new",
+      "field": {
+        "key": "skip_version",
+        "label": "",
+        "type": "hidden",
+        "default": "",
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "click_outside_closes",
+      "field": {
+        "key": "fit_caelestia_edge",
+        "label": "Fit the dim to Caelestia's border",
+        "type": "bool",
+        "default": true,
+        "help": "Rounds the corners of the overlay's dim like Caelestia's screen border, so no wallpaper shows between them. Only while the Caelestia module is on.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "",
+      "field": {
+        "key": "align_guides",
+        "label": "Line boxes up while moving them",
+        "type": "bool",
+        "default": true,
+        "help": "With the grid at 0, a moved box is pulled to the edges and centres of boxes nearby and a guide shows it. Hold Alt to place it freely, hold Shift to keep it on one line. The arrow keys nudge the selected boxes (Shift: by the grid).",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "",
+      "field": {
+        "key": "minimap",
+        "label": "Show a map of big workspaces",
+        "type": "bool",
+        "default": true,
+        "help": "A small map of every node in the corner of the Automation page once a workspace has 8 nodes or more. Click or drag on it to move the view.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "undo_levels",
+      "field": {
+        "key": "smoothing",
+        "label": "Stroke smoothing",
+        "type": "int",
+        "default": 50,
+        "help": "Smooths pen, highlighter and rubber strokes while you draw, so a quick circle comes out round. 0 draws straight lines between mouse samples, as before. Shapes and the pixel brush are never smoothed.",
+        "choices": [],
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "undo_levels",
+      "field": {
+        "key": "smoothing_performance",
+        "label": "Stroke smoothing in Performance mode",
+        "type": "int",
+        "default": 20,
+        "help": "The stroke smoothing used while Performance mode is on.",
+        "choices": [],
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "undo_levels",
+      "field": {
+        "key": "every_sample",
+        "label": "Use every mouse sample",
+        "type": "bool",
+        "default": true,
+        "help": "Draws through every movement of the mouse, not only where it is each frame. Turn it off on a very slow PC.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "panels_as_windows",
+        "label": "Tool panels are normal windows",
+        "type": "bool",
+        "default": true,
+        "help": "Notes, Timers, the Calculator and the other panels open as windows even when the overlay is drawn as a desktop layer, so you can move them with SUPER + drag and across monitors, and the desktop keeps them smooth under the mouse. Off draws them as layers that move themselves. Panels already open keep their kind until they close.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

@@ -209,6 +209,9 @@ impl App {
             self.automation_ui.hidden();
         }
         let out = self.automation_ui.take_out();
+        if out.start && self.automation.is_none() {
+            self.start_automation(self.mailbox.clone());
+        }
         if let Some(on) = out.suspend_keys {
             self.hotkeys.set_suspended(on);
         }

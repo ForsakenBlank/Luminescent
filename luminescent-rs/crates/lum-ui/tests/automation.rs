@@ -53,7 +53,7 @@ fn harness(state: State, render: bool) -> Harness<'static, State> {
                 "_themes" => vec![("next".to_owned(), "The next theme".to_owned())],
                 _ => Vec::new(),
             };
-            let env = Env { choices: &choices, snap: 8.0 };
+            let env = Env { choices: &choices, snap: 8.0, minimap: true };
             state.page.page(ui, rect, &env);
         },
         state,
@@ -370,4 +370,24 @@ fn pulses_glide_along_their_wires_without_hitching_the_page() {
     assert!(most > 30, "pulses should be on screen, {most}");
     // a debug build without a GPU: a real frame budget is 16 ms, the work here must stay well under it
     assert!(p95 < 16.0, "p95 {p95:.2} ms");
+}
+
+#[test]
+fn without_the_engine_the_page_offers_to_start_it() {
+    use egui_kittest::kittest::Queryable;
+    let mut page = AutomationUi::new();
+    let mut h = Harness::builder().with_size([1000.0, 700.0]).build_ui(move |ui| {
+        lum_ui::setup(ui.ctx(), Tokens::dark());
+        let choices = |_: &str| Vec::new();
+        let env = Env { choices: &choices, snap: 8.0, minimap: true };
+        let rect = ui.max_rect();
+        page.page(ui, rect, &env);
+        if page.take_out().start {
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("started"), true));
+        }
+    });
+    h.run();
+    h.get_by_label("Turn Automation on").click();
+    h.run();
+    assert!(h.ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("started"))).unwrap_or(false));
 }

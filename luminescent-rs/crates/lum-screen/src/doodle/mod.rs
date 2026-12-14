@@ -105,6 +105,12 @@ pub struct Settings {
     pub bg_opacity: f32,
     pub passive_opacity: f32,
     pub undo_levels: usize,
+    /// Stroke smoothing, 0 (straight lines between mouse samples, as before) to 100.
+    pub smoothing: u32,
+    /// The same while Performance mode is on.
+    pub smoothing_performance: u32,
+    /// Use every mouse movement egui saw in a frame, not only where the mouse ended up.
+    pub every_sample: bool,
 }
 
 impl Default for Settings {
@@ -146,7 +152,16 @@ impl Settings {
             bg_opacity: f("bg_opacity", 1.0),
             passive_opacity: f("passive_opacity", 0.01),
             undo_levels: n("undo_levels", 30, 1, 200) as usize,
+            smoothing: n("smoothing", 50, 0, 100) as u32,
+            smoothing_performance: n("smoothing_performance", 20, 0, 100) as u32,
+            every_sample: b("every_sample", true),
         }
+    }
+
+    /// The smoothing in use, 0 to 1.
+    pub fn smoothing_now(&self, performance: bool) -> f32 {
+        let s = if performance { self.smoothing_performance } else { self.smoothing };
+        s.min(100) as f32 / 100.0
     }
 
     /// The brush size in use: the pixel size with the pixel brush, else the brush size.

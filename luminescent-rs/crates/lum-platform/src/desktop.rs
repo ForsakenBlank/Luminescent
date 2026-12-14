@@ -32,9 +32,12 @@ pub struct Monitor {
     pub height: u32,
     pub scale: f32,
     pub primary: bool,
-    /// What bars and docks keep for themselves at the top and the bottom (they stay above our windows).
+    /// What bars and docks keep for themselves on each side (they stay above our windows). Caelestia's bar
+    /// sits on the left, so the sides matter as much as the top and the bottom.
     pub top_inset: u32,
     pub bottom_inset: u32,
+    pub left_inset: u32,
+    pub right_inset: u32,
 }
 
 /// A window to open full size on one monitor (Hyprland only places it if a rule says so before it maps).
@@ -377,7 +380,7 @@ mod imp {
             .into_iter()
             .map(|m| {
                 let (width, height) = m.logical_size();
-                let [_, top, _, bottom] = m.reserved();
+                let [left, top, right, bottom] = m.reserved();
                 Monitor {
                     name: m.name,
                     x: m.x,
@@ -388,6 +391,8 @@ mod imp {
                     primary: m.focused,
                     top_inset: top.max(0) as u32,
                     bottom_inset: bottom.max(0) as u32,
+                    left_inset: left.max(0) as u32,
+                    right_inset: right.max(0) as u32,
                 }
             })
             .collect()
@@ -531,6 +536,8 @@ mod imp {
                 primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
                 top_inset: (work.top - r.top).max(0) as u32,
                 bottom_inset: (r.bottom - work.bottom).max(0) as u32,
+                left_inset: (work.left - r.left).max(0) as u32,
+                right_inset: (r.right - work.right).max(0) as u32,
             });
         }
         TRUE

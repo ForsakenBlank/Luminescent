@@ -26,6 +26,7 @@ struct State {
     outs: Vec<DashOut>,
     running: Vec<String>,
     snap: i64,
+    guides: bool,
 }
 
 fn wall() -> String {
@@ -98,6 +99,7 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
         outs: Vec::new(),
         running: vec!["code".into()],
         snap: 8,
+        guides: true,
     };
     let builder = Harness::builder().with_size(SIZE).with_pixels_per_point(1.0);
     let builder = if render && cfg!(target_os = "linux") { builder.wgpu() } else { builder };
@@ -105,7 +107,7 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
         |ui, state: &mut State| {
             let ctx = ui.ctx().clone();
             state.demo.ready(&ctx);
-            let State { overlay, config, demo, store, ui: dash, outs, running, snap } = state;
+            let State { overlay, config, demo, store, ui: dash, outs, running, snap, guides } = state;
             let is_running = |id: &str| running.iter().any(|r| r == id);
             let owner = |_: &str| None::<String>;
             let env = Env {
@@ -117,6 +119,7 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
                 is_running: &is_running,
                 key_owner: &owner,
                 tools: &[],
+                guides: *guides,
             };
             let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| {
                 let mut sub = |ui: &mut egui::Ui, key: &str, rect: Rect| {
@@ -244,6 +247,95 @@ fn it_is_quiet_once_it_is_up() {
 }
 
 #[test]
+fn the_grabbed_box_follows_the_mouse_exactly_from_the_first_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.state_mut().snap = 0;
+    h.state_mut().guides = false;
+    h.run();
+    h.run();
+    let from = pos2(500.0, 249.0);
+    press(&mut h, from, Modifiers::NONE);
+    h.step();
+    for step in 1..=10 {
+        h.hover_at(from + vec2(10.0 * step as f32, 0.0));
+        h.step();
+        if let Some(at) = h.state().ui.dragged_to("games") {
+            assert_eq!(at, (392 + 10 * step, 232), "frame {step}");
+        } else {
+            // egui starts a drag once the mouse has moved a few pixels
+            assert!(step <= 1, "no drag after {step} moves");
+        }
+    }
+    release(&mut h, from + vec2(100.0, 0.0), Modifiers::NONE);
+    h.run();
+    assert_eq!(tab_xy(&h, "games"), (492, 232));
+}
+
+#[test]
+fn with_the_grid_off_a_box_lines_up_with_its_neighbour_unless_alt_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.state_mut().snap = 0;
+    h.run();
+    h.run();
+    // Games ends at x 656 and Empty starts at 688: 29 px to the right leaves a 3 px gap, which the guide closes
+    drag(&mut h, pos2(500.0, 249.0), pos2(529.0, 249.0));
+    let (x, _) = tab_xy(&h, "games");
+    let games_w = 656 - 392;
+    assert_eq!(x + games_w, 688, "the right edge was pulled to the neighbour's left edge");
+
+    let mut h = harness(&tempfile::tempdir().unwrap(), Look::Dark, &layout());
+    h.state_mut().snap = 0;
+    h.run();
+    h.run();
+    press(&mut h, pos2(500.0, 249.0), Modifiers::NONE);
+    h.step();
+    h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    for step in 1..=6 {
+        h.hover_at(pos2(500.0 + 29.0 * step as f32 / 6.0, 249.0));
+        h.step();
+    }
+    release(&mut h, pos2(529.0, 249.0), Modifiers::ALT);
+    h.run();
+    assert_eq!(tab_xy(&h, "games"), (421, 232), "Alt places it freely");
+}
+
+#[test]
+fn shift_keeps_a_move_on_one_axis_and_the_arrows_nudge() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.state_mut().snap = 0;
+    h.run();
+    h.run();
+    press(&mut h, pos2(500.0, 249.0), Modifiers::NONE);
+    h.step();
+    // the drag starts without Shift (Shift on a header picks boxes), then Shift is held
+    h.hover_at(pos2(505.0, 260.0));
+    h.step();
+    h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    for step in 1..=6 {
+        h.hover_at(pos2(500.0 + 80.0 * step as f32 / 6.0, 249.0 + 300.0 * step as f32 / 6.0));
+        h.step();
+    }
+    release(&mut h, pos2(580.0, 549.0), Modifiers::SHIFT);
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run();
+    let (x, y) = tab_xy(&h, "games");
+    assert_eq!(x, 392, "mostly down, so it only went down");
+    assert!(y > 232);
+
+    h.key_press_modifiers(Modifiers::CTRL, Key::A);
+    h.run();
+    let before = tab_xy(&h, "apps");
+    h.key_press(Key::ArrowRight);
+    h.run();
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    h.run();
+    assert_eq!(tab_xy(&h, "apps"), (before.0 + 1, before.1 + 1), "grid 0 nudges by a pixel either way");
+}
+
+#[test]
 fn a_header_drags_its_box_onto_the_snap_grid() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, Look::Dark, &layout());
@@ -259,6 +351,7 @@ fn snap_off_moves_pixel_by_pixel_and_a_lock_stops_the_drag() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, Look::Dark, &layout());
     h.state_mut().snap = 0;
+    h.state_mut().guides = false;
     h.run();
     drag(&mut h, pos2(500.0, 249.0), pos2(537.0, 261.0));
     assert_eq!(tab_xy(&h, "games"), (429, 244));
@@ -447,6 +540,7 @@ mod two_screens {
                     is_running: &running,
                     key_owner: &owner,
                     tools: &[],
+                    guides: true,
                 };
                 for (i, screen) in state.screens.clone().iter().enumerate() {
                     let canvas = Rect::from_min_size(pos2(800.0 * i as f32, 0.0), vec2(800.0, 800.0));

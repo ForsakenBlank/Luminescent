@@ -85,7 +85,12 @@ impl DimOverlay {
 /// Darkens part of the window being drawn, with the theme's scrim (near-black on dark themes, a pale paper
 /// colour on light ones). The overlay's backdrop uses it.
 pub fn scrim(painter: &egui::Painter, rect: Rect, tokens: &crate::Tokens, opacity: f32) {
-    painter.rect_filled(rect, 0.0, crate::theme::alpha(tokens.scrim(), opacity.max(0.02)));
+    scrim_rounded(painter, rect, 0.0, tokens, opacity);
+}
+
+/// [`scrim`] with round corners.
+pub fn scrim_rounded(painter: &egui::Painter, rect: Rect, round: f32, tokens: &crate::Tokens, opacity: f32) {
+    painter.rect_filled(rect, round, crate::theme::alpha(tokens.scrim(), opacity.max(0.02)));
 }
 
 #[cfg(test)]

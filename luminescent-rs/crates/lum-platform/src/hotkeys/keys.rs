@@ -157,6 +157,23 @@ pub fn mouse_buttons() -> Vec<(String, String)> {
     list
 }
 
+/// A mouse button by its Linux input code as Hyprland numbers it (`mouse:276`): "Mouse back", "Mouse forward",
+/// "Mouse button 9". Never "Extra button N": which number a mouse gives its thumb buttons differs from one
+/// mouse to the next, so a plain button number is the honest name.
+pub fn mouse_name(code: u32) -> String {
+    match code {
+        272 => "Left button".to_owned(),
+        273 => "Right button".to_owned(),
+        274 => "Middle button".to_owned(),
+        // BTN_SIDE and BTN_BACK: what mice send for the back thumb button
+        275 | 278 => "Mouse back".to_owned(),
+        // BTN_EXTRA and BTN_FORWARD
+        276 | 277 => "Mouse forward".to_owned(),
+        n if n > 278 => format!("Mouse button {}", n - 270),
+        n => format!("Mouse button {n}"),
+    }
+}
+
 pub fn hypr_modifier(name: &str) -> Option<&'static str> {
     MODIFIERS.iter().find(|(m, _)| *m == name).map(|(_, h)| *h)
 }
@@ -242,11 +259,11 @@ fn pretty_part(p: &str, os: Os) -> String {
     if let Some(name) = fixed {
         return name.to_owned();
     }
-    if let Some((_, label)) = mouse_buttons().into_iter().find(|(b, _)| b == p) {
-        return label
-            .replace("Side button (", "Mouse ")
-            .replace(')', "")
-            .replace("Extra button", "Mouse extra");
+    // the buttons a mouse can have (BTN_LEFT to BTN_TASK and the sixteen after); other numbers keep Python's name
+    if let Some(code) =
+        p.strip_prefix("mouse:").and_then(|n| n.parse::<u32>().ok()).filter(|c| (272..=295).contains(c))
+    {
+        return mouse_name(code);
     }
     if is_code(p) {
         return format!("Key {}", &p[5..]);
@@ -395,6 +412,14 @@ pub fn validate(combo: &str, os: Os) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mouse_buttons_have_plain_names() {
+        assert_eq!(mouse_name(275), "Mouse back");
+        assert_eq!(mouse_name(277), "Mouse forward");
+        assert_eq!(mouse_name(279), "Mouse button 9");
+        assert_eq!(pretty("super+mouse:280", Os::Linux), "Super+Mouse button 10");
+    }
     use lum_fixtures::read_json;
     use serde_json::Value;
 

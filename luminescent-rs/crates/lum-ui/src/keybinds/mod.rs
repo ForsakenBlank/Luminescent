@@ -30,7 +30,7 @@ use lum_hypr::hyprbinds::{self, Bind as HyprBind, OwnBind, Places};
 use lum_platform::hotkeys::{Os, keys, normalize, pretty};
 use serde_json::{Map, Value};
 
-pub use dialog::{ALWAYS, HINT as KEYS_HINT, KeysDialog, MOUSE_PAD, PICK_MOUSE};
+pub use dialog::{ALWAYS, HINT as KEYS_HINT, KeysDialog, MOUSE_PAD};
 
 use crate::dialog::{AskDialog, Icon, Outcome};
 use crate::fonts::Weight;
@@ -547,6 +547,13 @@ impl KeybindsModule {
 
     fn open_dialog(&mut self, dialog: KeysDialog, job: KeysJob) {
         let mut dialog = Box::new(dialog);
+        let hypr = self.rows.iter().map(|b| {
+            let mut parts: Vec<String> = b.mods.iter().map(|m| m.to_lowercase()).collect();
+            parts.push(b.key.to_lowercase());
+            (parts.join("+"), format!("{} {}", b.action, b.detail).trim().to_owned())
+        });
+        let ours = self.hotkeys.iter().map(|h| (h.combo.clone(), format!("{}: {}", h.owner_title, h.label)));
+        dialog.set_taken(hypr.chain(ours).collect());
         if dialog.wants_apps() {
             self.ensure_apps();
             if let Some(apps) = &self.apps {

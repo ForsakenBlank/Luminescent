@@ -133,6 +133,15 @@ pub struct Out {
 }
 
 impl Out {
+    /// Adds what a later frame asked for; every field is named so none is dropped.
+    pub fn merge(&mut self, later: Out) {
+        let Out { files, notify, suspend_keys, asks } = later;
+        self.files.extend(files);
+        self.notify.extend(notify);
+        self.suspend_keys = suspend_keys.or(self.suspend_keys);
+        self.asks.extend(asks);
+    }
+
     fn take(&mut self, page: PageOut) -> Option<String> {
         self.files.extend(page.files);
         self.notify.extend(page.notify);

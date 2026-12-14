@@ -1,5 +1,45 @@
 # Changelog
 
+## 2.0.1
+
+Fixes from the 2.0 audit, most of them for a desktop with two monitors and a bar on the left (Caelestia).
+
+* **Pages show on every monitor.** Automation and most module pages (Calculator, Notes, Timers, Snippets, System
+  Monitor, Performance, System Settings, Media, Hearing Guard, Today, Usage, Calendar) were blank when the overlay
+  opened on a monitor that does not start at the left edge of the desktop.
+* **Bars on the left and right are respected.** The overlay lays itself out in the space Caelestia's bar and border
+  leave free, so dashboard boxes no longer jump 60 px to the side when grabbed and menus open where you click.
+* **No more socket calls while dragging.** The list of screens is kept and refreshed when monitors or the config
+  change, instead of asking Hyprland on every frame, so panels and boxes follow the mouse without stutter.
+* **Dashboard dragging** keeps the grabbed point under the mouse from the first frame, with no flicker. With the grid
+  at 0, boxes line up with their neighbours (hold Alt to place freely), Shift keeps a move on one line, and the
+  arrow keys nudge the selected boxes (Shift: by the grid). Turn it off with **Settings → Dashboard & Scripts →
+  Line boxes up while moving them**.
+* **Tool panels are normal windows** on Hyprland again: SUPER + drag moves them, they cross to the other monitor and
+  their place is saved after a move. Double-click a panel's header to reset its size; right-click it to move it to
+  the other screen. **Settings → Overlay & Interface → Tool panels are normal windows** goes back to layers.
+* **Settings → Updates works.** The list of releases loads again (it waited for ever), and Update, Reinstall and
+  Downgrade do something. The notes are shown as Markdown with Show all, the page says when it last asked GitHub,
+  gives up after 20 s with a Try again, links the full changelog, and can **Skip this version**.
+* **Smoother doodles.** Every mouse movement is used, and strokes are smoothed into curves while you draw, so a quick
+  circle comes out round. **Settings → Screen Doodle → Stroke smoothing** (0 is the old straight lines), a separate
+  value for Performance mode, and **Use every mouse sample**.
+* **Right-click menus** are as wide as their entries, submenus line up with the other entries and open on hover,
+  Remove and Delete are red, and hotkey hints show on the right.
+* **Rounded corners** on the Settings, System Settings and Performance pages and the Ghost Vault, like Themes.
+* **No gap next to Caelestia's border.** The dim reaches the edge and follows the rounding of Caelestia's border.
+  **Settings → Overlay & Interface → Fit the dim to Caelestia's border**.
+* **Automation** shows a Turn Automation on button when it is not running, a hint on an empty workspace, and a map of
+  big workspaces in the corner (**Settings → Automation → Show a map of big workspaces**).
+* **A real font picker** for the theme's font and Caelestia's six fonts: search, Sans, Serif, Mono and Nerd Font
+  filters, favourites and recent fonts, every font shown in itself. **The theme's font is now used** for the whole
+  interface when it is installed.
+* **Every mouse button can be bound.** The keybind recorder hears any button by its own number, with Ctrl, Alt,
+  Shift or SUPER held, says what it heard and warns when the button is already used. The list of "Extra button"
+  names is gone.
+* **Hold Alt to draw** stops quicker when Alt comes up, and the log says it once per hold.
+* `crash.log` keeps its last 200 lines.
+
 ## 2.0.0
 
 **Luminescent is now a native app.** Every part was rebuilt in Rust, so there is no Python, no Qt and no

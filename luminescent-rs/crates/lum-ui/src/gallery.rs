@@ -36,6 +36,7 @@ pub struct Gallery {
     ticks: [bool; 2],
     switches: [bool; 2],
     menu_ticks: [bool; 2],
+    font: String,
     selected_row: usize,
     picked_row: Option<usize>,
     anchor: Option<Anchor>,
@@ -72,6 +73,7 @@ impl Gallery {
             ticks: [true, false],
             switches: [true, false],
             menu_ticks: [true, false],
+            font: crate::widgets::font_picker::DEFAULT.to_owned(),
             selected_row: 1,
             picked_row: None,
             anchor: None,
@@ -383,6 +385,7 @@ impl Gallery {
             ui.add(ColourButton::new(WARNING));
         });
         HotkeyField::new("ctrl+shift+space").show(ui);
+        crate::widgets::FontPicker::new(egui::Id::unique("gallery-font"), &mut self.font).show(ui);
         HotkeyField::new("").show(ui);
         HotkeyField::new("ctrl+alt+n").recording(true).show(ui);
         HotkeyField::new("ctrl+shift+").warning(Some("A combo needs a key after the +")).show(ui);
@@ -414,10 +417,12 @@ impl Gallery {
                     menu::check_item(ui, "Show on start", b);
                     menu::separator(ui);
                     ui.add_enabled_ui(false, |ui| menu::item(ui, "Move to another board"));
-                    ui.menu_button("More", |ui| {
-                        menu::item(ui, "Duplicate");
+                    menu::submenu(ui, "More", |ui| {
+                        menu::item_with_icon(ui, "⧉", "Duplicate");
                         menu::item(ui, "Export…");
                     });
+                    menu::separator(ui);
+                    menu::danger(ui, "Delete");
                 });
             });
             ui.vertical(|ui| {

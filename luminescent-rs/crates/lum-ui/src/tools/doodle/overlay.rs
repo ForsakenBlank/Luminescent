@@ -29,7 +29,20 @@ struct Underway {
     start: P,
     last: P,
     erase: bool,
+    /// The stabilised pen position (stroke smoothing), which trails the mouse a little.
+    steady: P,
+    /// How much of the way to the mouse the stabilised position goes per sample (1: no stabiliser).
+    follow: f32,
+    /// The stroke is drawn as a curve through its points.
+    curve: bool,
 }
+
+/// How far behind the mouse the stabiliser lets the pen trail at full smoothing, as the share of the way it
+/// does not go per sample. More would feel like drawing through syrup.
+const MOST_STABILISING: f32 = 0.8;
+
+/// Samples closer than this to the last point add nothing a curve needs.
+const MIN_STEP: f32 = 0.75;
 
 /// The text tool's box: typed into straight on the drawing.
 #[derive(Debug, Clone)]
@@ -66,6 +79,8 @@ pub struct Look<'a> {
     pub fill: bool,
     /// Seconds on the app's clock (the size label goes after a second).
     pub now: f64,
+    /// Stroke smoothing in use, 0 to 1 (its own setting while Performance mode is on).
+    pub smoothing: f32,
 }
 
 pub struct Overlay {
@@ -205,7 +220,21 @@ impl Overlay {
     }
 
     fn input(&mut self, ui: &Ui, area: Rect, look: &Look<'_>, parts: &[(Part, IRect)], acts: &mut Vec<Act>) {
-        let (hover, left, right, released, shift, wheel) = ui.input(|i| {
+        let every_sample = look.settings.every_sample;
+        let (hover, left, right, released, shift, wheel, moves) = ui.input(|i| {
+            // every movement egui heard this pass, in order: one sample a frame turned a quick circle into a
+            // polygon of a dozen corners
+            let moves: Vec<Pos2> = if every_sample {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::PointerMoved(p) if area.contains(*p) => Some(*p),
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             (
                 i.pointer.hover_pos().filter(|p| area.contains(*p)),
                 i.pointer.button_pressed(egui::PointerButton::Primary),
@@ -213,6 +242,7 @@ impl Overlay {
                 i.pointer.any_released(),
                 i.modifiers.shift,
                 wheel_notches(&i.events),
+                moves,
             )
         });
         let local = |p: Pos2| -> P { (p.x - area.min.x, p.y - area.min.y) };
@@ -233,8 +263,14 @@ impl Overlay {
                 None => self.press(local(p), left, shift, look, acts),
             }
         } else if let (Some(p), Some(stroke)) = (hover, self.stroke.as_mut()) {
-            let cur = local(p);
-            if cur != stroke.last {
+            let samples: Vec<P> =
+                if moves.is_empty() { vec![local(p)] } else { moves.into_iter().map(local).collect() };
+            for raw in samples {
+                let cur = if matches!(stroke.live, Live::Shape(_)) { raw } else { stroke.steady(raw) };
+                let far = (cur.0 - stroke.last.0).hypot(cur.1 - stroke.last.1);
+                if cur == stroke.last || (stroke.curve && far < MIN_STEP) {
+                    continue;
+                }
                 match &mut stroke.live {
                     Live::Pen => self.canvas.extend(cur),
                     Live::Highlight(points) => points.push(cur),
@@ -243,10 +279,19 @@ impl Overlay {
                 stroke.last = cur;
             }
         }
-        if released && let Some(stroke) = self.stroke.take() {
+        if released && let Some(mut stroke) = self.stroke.take() {
             let end = hover.map_or(stroke.last, local);
             let s = look.settings;
             let width = s.effective_size() as f32 * if stroke.erase { 3.0 } else { 1.0 };
+            // the stabiliser trails the mouse: the stroke still ends where the button came up
+            if stroke.follow < 1.0 && end != stroke.last {
+                match &mut stroke.live {
+                    Live::Pen => self.canvas.extend(end),
+                    Live::Highlight(points) => points.push(end),
+                    Live::Shape(_) => {}
+                }
+            }
+            let curve = stroke.curve;
             match stroke.live {
                 Live::Pen => self.canvas.end(),
                 Live::Highlight(points) => acts.push(Act::Add(Mark::Highlight {
@@ -255,6 +300,7 @@ impl Overlay {
                     colour: s.colour,
                     opacity: s.highlighter_opacity,
                     smooth: !s.pixel_brush,
+                    curve,
                 })),
                 Live::Shape(kind) => acts.push(Act::Add(Mark::Shape {
                     kind,
@@ -306,14 +352,19 @@ impl Overlay {
             Tool::Ellipse => Live::Shape(ShapeKind::Ellipse),
             Tool::Arrow => Live::Shape(ShapeKind::Arrow),
         };
+        // smoothing is for the pen, the highlighter and the rubber; the pixel brush and shapes stay exact
+        let s = look.settings;
+        let smoothing = if s.pixel_brush || matches!(live, Live::Shape(_)) { 0.0 } else { look.smoothing };
+        let curve = smoothing > 0.0;
         if live == Live::Pen {
-            let s = look.settings;
             let size = s.effective_size() as f32;
             let width = if erase { size * 3.0 } else { size };
             let cell = s.pixel_brush.then_some(s.pixel_size.max(1));
+            self.canvas.set_curves(curve);
             self.canvas.begin_pen(at, width, s.colour, erase, !s.pixel_brush, cell);
         }
-        self.stroke = Some(Underway { live, start: at, last: at, erase });
+        let follow = 1.0 - MOST_STABILISING * smoothing;
+        self.stroke = Some(Underway { live, start: at, last: at, erase, steady: at, follow, curve });
     }
 
     fn text_mark(&self, text: &TextBox, look: &Look<'_>) -> Option<Mark> {
@@ -378,7 +429,8 @@ impl Overlay {
             Live::Pen => {}
             Live::Highlight(points) => {
                 let ink = alpha(colour(s.colour), s.highlighter_opacity.clamp(0.05, 1.0));
-                let line: Vec<Pos2> = points.iter().map(|p| at(*p)).collect();
+                let line: Vec<Pos2> =
+                    mark::curve_points(points, stroke.curve).iter().map(|p| at(*p)).collect();
                 painter.add(Shape::line(line, Stroke::new(mark::highlight_width(s.effective_size()), ink)));
             }
             Live::Shape(kind) => {
@@ -539,4 +591,14 @@ fn paint_cursor(painter: &egui::Painter, at: Pos2, diameter: f32, ink: Color32) 
     let cross = Stroke::new(1.0, Color32::from_white_alpha(200));
     painter.line_segment([at - vec2(2.0, 0.0), at + vec2(2.0, 0.0)], cross);
     painter.line_segment([at - vec2(0.0, 2.0), at + vec2(0.0, 2.0)], cross);
+}
+
+impl Underway {
+    /// Moves the stabilised position towards the mouse sample `raw`, and gives it.
+    fn steady(&mut self, raw: P) -> P {
+        let k = self.follow.clamp(0.0, 1.0);
+        self.steady =
+            (self.steady.0 + (raw.0 - self.steady.0) * k, self.steady.1 + (raw.1 - self.steady.1) * k);
+        self.steady
+    }
 }

@@ -211,6 +211,11 @@ impl eframe::App for Shell {
         let mut app = self.app.borrow_mut();
         app.passes.ui.fetch_add(1, Ordering::Relaxed);
         let ctx = ui.ctx();
+        // the mouse buttons the windows heard, as Linux numbers them, for the keybind recorder
+        #[cfg(target_os = "linux")]
+        for (code, logo) in eframe::external::take_raw_buttons() {
+            lum_ui::window::note_raw_button(code, logo);
+        }
         self.layers.sync(ctx, app.layer_surfaces);
         self.layers.begin_pass(ctx);
         // every window of ours is drawn from here, so a repaint of any of them runs this

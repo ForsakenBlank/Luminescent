@@ -84,6 +84,13 @@ impl App {
         match found {
             Ok(Some(release)) => {
                 tracing::info!("update available: {}", release.tag);
+                let skipped = self.settings.get_str("general.skip_version").unwrap_or_default();
+                if !force && lum_core::version::same(&release.tag, skipped) {
+                    // "Skip this version": the tray still offers it, but no reminder pops up
+                    self.updates.latest = Some(release);
+                    self.refresh_tray();
+                    return;
+                }
                 self.notifier.notify(
                     &format!("{APP_NAME} {} is out", release.tag),
                     &format!(

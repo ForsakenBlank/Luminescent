@@ -277,7 +277,7 @@ impl CalculatorModule {
             if menu::item(ui, "Keypad").clicked() {
                 act.keypad = true;
             }
-            ui.menu_button("Show results in", |ui| {
+            crate::widgets::menu::submenu(ui, "Show results in", |ui| {
                 for b in Base::ALL {
                     let mut on = b == base;
                     if menu::check_item(ui, b.label(), &mut on).clicked() {

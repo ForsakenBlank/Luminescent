@@ -30,7 +30,7 @@ impl App {
     }
 
     /// What the page decided on the last frame.
-    pub(super) fn settings_out(&mut self, out: Out) {
+    pub(crate) fn settings_out(&mut self, out: Out) {
         for ask in out.files {
             self.settings_file_dialog(ask);
         }
@@ -78,6 +78,12 @@ impl App {
         }
         if let Some(ask) = out.install {
             self.install_release(ask.release);
+        }
+        if let Some(tag) = out.skip_version {
+            self.settings.set("general.skip_version", Value::from(tag));
+            if let Err(e) = self.settings.save_quiet() {
+                tracing::warn!("could not store the skipped version: {e}");
+            }
         }
         if out.quit {
             self.confirm_quit();

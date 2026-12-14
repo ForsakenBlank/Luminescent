@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod control;
 pub mod desktop;
 pub mod dialogs;
+pub mod fonts;
 pub mod frame;
 pub mod hotkeys;
 pub mod instance;

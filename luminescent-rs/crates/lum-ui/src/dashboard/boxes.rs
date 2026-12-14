@@ -342,8 +342,11 @@ impl DashboardUi {
 
     fn start_drag(&mut self, ui: &Ui, cx: &Cx<'_>, tab: &TabView<'_>, rect: Rect) {
         let Some(press) = ui.input(|i| i.pointer.press_origin()) else { return };
-        let mut boxes =
-            vec![Origin { id: tab.id().to_owned(), x: tab.x(), y: tab.y(), w: rect.width() as i64 }];
+        // from where the box is drawn: a saved place outside the canvas is drawn clamped, and starting from the
+        // saved value left the box still until the mouse had covered the difference
+        let w = rect.width() as i64;
+        let (x, y) = Self::clamp(cx.slot.canvas, tab.x(), tab.y(), w);
+        let mut boxes = vec![Origin { id: tab.id().to_owned(), x, y, w }];
         for other in self
             .drawn
             .iter()
@@ -375,7 +378,17 @@ impl DashboardUi {
             return;
         }
         let Some(pointer) = self.pointer else { return };
-        let total = pointer - drag.start;
+        let mods = ui.input(|i| i.modifiers);
+        let mut total = pointer - drag.start;
+        if cx.env.guides && mods.shift {
+            // Shift keeps the move on the axis it mostly went along
+            if total.x.abs() >= total.y.abs() {
+                total.y = 0.0;
+            } else {
+                total.x = 0.0;
+            }
+        }
+        self.guide_lines.clear();
         let target = self.screen_at(cx.slot, pointer).map(|s| s.name.clone());
         let carried = target.as_ref().is_some_and(|t| *t != drag.screen);
         let released = !ui.input(|i| i.pointer.any_down());
@@ -384,23 +397,38 @@ impl DashboardUi {
         } else {
             let (dx, dy) = (total.x as f64, total.y as f64);
             let canvas = cx.slot.canvas;
-            let lead = drag.boxes.first();
-            for b in &drag.boxes {
-                let (x, y) = if lead.is_some_and(|l| l.id == b.id) {
-                    let g = cx.env.snap;
-                    Self::clamp(canvas, snap_to(b.x as f64 + dx, g), snap_to(b.y as f64 + dy, g), b.w)
-                } else {
-                    let lead = lead.expect("the lead is first");
-                    let g = cx.env.snap;
-                    let (lx, ly) = Self::clamp(
-                        canvas,
-                        snap_to(lead.x as f64 + dx, g),
-                        snap_to(lead.y as f64 + dy, g),
-                        lead.w,
-                    );
-                    Self::clamp(canvas, b.x + (lx - lead.x), b.y + (ly - lead.y), b.w)
-                };
-                self.drag_pos.insert(b.id.clone(), (x, y));
+            let g = cx.env.snap;
+            if let Some(lead) = drag.boxes.first() {
+                let (mut lx, mut ly) = Self::clamp(
+                    canvas,
+                    snap_to(lead.x as f64 + dx, g),
+                    snap_to(lead.y as f64 + dy, g),
+                    lead.w,
+                );
+                // with the grid off, soft guides line the box up with the others; Alt places it freely
+                if cx.env.guides && g <= 1 && !mods.alt {
+                    let moving: Vec<&str> = drag.boxes.iter().map(|b| b.id.as_str()).collect();
+                    let h = self.sizes.get(&lead.id).map_or(HEADER_H as f32, |s| s.1);
+                    let at =
+                        Rect::from_min_size(canvas.min + vec2(lx as f32, ly as f32), vec2(lead.w as f32, h));
+                    let others: Vec<Rect> = self
+                        .drawn
+                        .iter()
+                        .filter(|d| d.screen == cx.slot.screen && !moving.contains(&d.id.as_str()))
+                        .map(|d| d.rect)
+                        .collect();
+                    let (pull, lines) = align(at, &others, GUIDE_PULL);
+                    (lx, ly) = Self::clamp(canvas, lx + pull.x as i64, ly + pull.y as i64, lead.w);
+                    self.guide_lines = lines;
+                }
+                for b in &drag.boxes {
+                    let (x, y) = if b.id == lead.id {
+                        (lx, ly)
+                    } else {
+                        Self::clamp(canvas, b.x + (lx - lead.x), b.y + (ly - lead.y), b.w)
+                    };
+                    self.drag_pos.insert(b.id.clone(), (x, y));
+                }
             }
         }
         let moved = total.length() >= 4.0 || carried;
@@ -441,7 +469,19 @@ impl DashboardUi {
         }
         let _ = store;
         self.drag_pos.clear();
+        self.guide_lines.clear();
         self.drag = None;
+    }
+
+    /// The guides the dragged box lines up with, over the boxes.
+    pub(super) fn paint_guides(&self, ui: &Ui, cx: &Cx<'_>) {
+        if self.drag.as_ref().is_none_or(|d| d.screen != cx.slot.screen) {
+            return;
+        }
+        let stroke = egui::Stroke::new(1.0, alpha(cx.tokens.p.primary, 0.8));
+        for [a, b] in &self.guide_lines {
+            ui.painter().line_segment([*a, *b], stroke);
+        }
     }
 
     fn record(&mut self, ui: &Ui, cx: &Cx<'_>, id: &str, rect: Rect, items: bool, collapsed: bool) {
@@ -1048,5 +1088,63 @@ impl ScreenRect for crate::overlay::PageSlot<'_> {
     /// This screen on the desktop.
     fn screen_rect(&self) -> Rect {
         self.canvas.translate(self.to_desktop)
+    }
+}
+
+/// How close an edge or centre has to come before a guide pulls it in.
+const GUIDE_PULL: f32 = 6.0;
+
+/// How far `at` should move so one of its edges or its centre meets another box's, on each axis, within `pull`;
+/// and the lines to show for what it met.
+pub(super) fn align(at: Rect, others: &[Rect], pull: f32) -> (Vec2, Vec<[Pos2; 2]>) {
+    fn best(mine: [f32; 3], theirs: &[[f32; 3]], pull: f32) -> Option<(f32, f32, usize)> {
+        let mut found: Option<(f32, f32, usize)> = None;
+        for (i, other) in theirs.iter().enumerate() {
+            for a in mine {
+                for b in other {
+                    let d = b - a;
+                    if d.abs() <= pull && found.is_none_or(|(best, _, _)| d.abs() < best.abs()) {
+                        found = Some((d, *b, i));
+                    }
+                }
+            }
+        }
+        found
+    }
+    let xs: Vec<[f32; 3]> = others.iter().map(|r| [r.min.x, r.center().x, r.max.x]).collect();
+    let ys: Vec<[f32; 3]> = others.iter().map(|r| [r.min.y, r.center().y, r.max.y]).collect();
+    let mut pull_by = Vec2::ZERO;
+    let mut lines = Vec::new();
+    if let Some((d, x, i)) = best([at.min.x, at.center().x, at.max.x], &xs, pull) {
+        pull_by.x = d;
+        let (top, bottom) = (at.min.y.min(others[i].min.y), at.max.y.max(others[i].max.y));
+        lines.push([pos2(x, top), pos2(x, bottom)]);
+    }
+    if let Some((d, y, i)) = best([at.min.y, at.center().y, at.max.y], &ys, pull) {
+        pull_by.y = d;
+        let (left, right) = (at.min.x.min(others[i].min.x), at.max.x.max(others[i].max.x));
+        lines.push([pos2(left, y), pos2(right, y)]);
+    }
+    (pull_by, lines)
+}
+
+#[cfg(test)]
+mod guide_tests {
+    use super::*;
+
+    #[test]
+    fn a_box_near_another_lines_up_with_its_edge() {
+        let other = Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 150.0));
+        let at = Rect::from_min_size(pos2(104.0, 400.0), vec2(180.0, 120.0));
+        let (pull, lines) = align(at, &[other], 6.0);
+        assert_eq!(pull, vec2(-4.0, 0.0));
+        assert_eq!(lines.len(), 1);
+    }
+
+    #[test]
+    fn a_box_far_from_the_others_is_left_alone() {
+        let other = Rect::from_min_size(pos2(100.0, 100.0), vec2(200.0, 150.0));
+        let at = Rect::from_min_size(pos2(500.0, 500.0), vec2(180.0, 120.0));
+        assert_eq!(align(at, &[other], 6.0), (Vec2::ZERO, Vec::new()));
     }
 }

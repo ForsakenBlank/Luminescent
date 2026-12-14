@@ -36,6 +36,8 @@ fn fallback() -> Vec<lum_platform::desktop::Monitor> {
                 primary: true,
                 top_inset: 0,
                 bottom_inset: 0,
+                left_inset: 0,
+                right_inset: 0,
             })
         })
         .collect()

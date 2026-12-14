@@ -531,7 +531,7 @@ fn row_menu(ui: &mut Ui, line: &Line, sel: &[(u32, String)]) -> Option<Act> {
     if menu::item(ui, "Force quit").clicked() {
         act = Some(end(sel, true));
     }
-    ui.menu_button("Priority", |ui| {
+    crate::widgets::menu::submenu(ui, "Priority", |ui| {
         for p in Priority::ALL {
             let mut on = line.priority == Some(p) && sel.len() == 1;
             if menu::check_item(ui, p.label(), &mut on).clicked() {
@@ -544,14 +544,14 @@ fn row_menu(ui: &mut Ui, line: &Line, sel: &[(u32, String)]) -> Option<Act> {
         act = Some(Act::Cores(sel.to_vec(), Vec::new()));
     }
     menu::separator(ui);
-    ui.menu_button(format!("Always give {name}"), |ui| {
+    crate::widgets::menu::submenu(ui, &format!("Always give {name}"), |ui| {
         for p in Priority::ALL {
             if menu::item(ui, &format!("{} priority", p.label())).clicked() {
                 act = Some(Act::Rule(name.clone(), p));
             }
         }
     });
-    ui.menu_button("Game mode", |ui| {
+    crate::widgets::menu::submenu(ui, "Game mode", |ui| {
         let items = [
             (format!("Start Game mode when {name} runs"), "auto"),
             (format!("Lower {name}'s priority in Game mode"), "lower"),

@@ -9,6 +9,8 @@ pub struct Keys {
     keymap: *mut xkbcommon_dl::xkb_keymap,
     state: *mut xkbcommon_dl::xkb_state,
     pub modifiers: egui::Modifiers,
+    /// SUPER is held (egui has no place for it on Linux; the keybind recorder wants it with mouse buttons).
+    pub logo: bool,
 }
 
 impl Keys {
@@ -44,7 +46,7 @@ impl Keys {
                 return None;
             }
             let state = (xkb.xkb_state_new)(keymap);
-            Some(Keys { xkb, context, keymap, state, modifiers: egui::Modifiers::default() })
+            Some(Keys { xkb, context, keymap, state, modifiers: egui::Modifiers::default(), logo: false })
         }
     }
 
@@ -64,6 +66,7 @@ impl Keys {
             }
         };
         let ctrl = active(xkbcommon_dl::XKB_MOD_NAME_CTRL);
+        self.logo = active(xkbcommon_dl::XKB_MOD_NAME_LOGO);
         self.modifiers = egui::Modifiers {
             alt: active(xkbcommon_dl::XKB_MOD_NAME_ALT),
             ctrl,

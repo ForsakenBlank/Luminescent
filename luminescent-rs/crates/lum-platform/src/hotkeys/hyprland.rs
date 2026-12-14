@@ -265,8 +265,11 @@ impl Worker {
             let cmd = if self.watches.is_empty() && self.release.is_none() {
                 rx.recv().ok()
             } else {
-                // the cheat sheet's keys are checked every 50 ms, hold keys every 100 ms; only while watched
-                let every = if self.release.is_some() { 50 } else { 100 };
+                // the cheat sheet's keys are checked every 50 ms, hold keys every 40 ms; only while watched.
+                // Hyprland seldom sends the release bind of a lone modifier once a mouse button went down in
+                // between (which is what drawing with Alt held does), so for Alt this check is how the release
+                // is noticed, and it has to be quick for drawing to stop when the key comes up
+                let every = if self.release.is_some() { 50 } else { 40 };
                 match rx.recv_timeout(Duration::from_millis(every)) {
                     Ok(cmd) => Some(cmd),
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {

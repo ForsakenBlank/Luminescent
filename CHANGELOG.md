@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.3
+
+* **The overlay can cover Caelestia's border and bar.** It used to be above them after a fresh open and below
+  them after Caelestia restarted or reloaded. **Settings → Overlay & Interface → Overlay covers Caelestia's border
+  and bar** puts it above them every time and dims the whole screen; off leaves them their room as before.
+
 ## 2.0.2
 
 * **The UI no longer freezes on Hyprland.** Luminescent's hidden main window is now pinned, so it is on whichever

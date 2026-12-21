@@ -171,6 +171,23 @@
       }
     },
     {
+      "section": "ui",
+      "before": "click_outside_closes",
+      "field": {
+        "key": "overlay_over_bars",
+        "label": "Overlay covers Caelestia's border and bar",
+        "type": "bool",
+        "default": false,
+        "help": "On: the overlay dims the whole screen and is always drawn above Caelestia's border and bar. Off: it leaves them their room.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
       "section": "dashboard",
       "before": "",
       "field": {

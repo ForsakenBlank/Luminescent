@@ -34,7 +34,9 @@ pub const LAYER: Layer = Layer::Top;
 /// What a card asks of the layer-shell host: a small surface where its window would be, the mouse on all of it
 /// (hover keeps it up, and it has buttons), never the keys.
 pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
-    LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::None).input(crate::window::Input::Whole)
+    // above the overlay while it covers the bars, or the card would be hidden under it
+    let layer = if crate::overlay::covering() { Layer::Overlay } else { LAYER };
+    LayerSpec::at(screen, rect, layer).keyboard(Keyboard::None).input(crate::window::Input::Whole)
 }
 
 const GAP: f32 = 10.0;

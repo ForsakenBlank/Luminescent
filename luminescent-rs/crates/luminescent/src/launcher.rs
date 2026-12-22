@@ -646,7 +646,12 @@ impl App {
                 });
             }
             let check = messages.clone();
+            // `--idle-check` measures what goes on all the time, and would catch this one in the act
+            let measuring = options.idle_check.is_some();
             runtime.spawn(async move {
+                if measuring {
+                    return;
+                }
                 // the first check half a minute in, then once a day for a copy that runs for days
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 loop {

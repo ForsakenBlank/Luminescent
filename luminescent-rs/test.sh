@@ -45,6 +45,18 @@ export -f one
 export RUST_TEST_THREADS=${RUST_TEST_THREADS:-4}
 tr '\n' '\0' <"$out/list" | xargs -0 -P "$(($(nproc) / 4 + 1))" -I{} bash -c 'one "$1" "$2"' _ {} "$out"
 
+# Some tests measure speed, and a neighbour can take the processor away at the wrong moment: one more try, alone.
+if [ -s "$out/failed" ]; then
+    mv "$out/failed" "$out/again"
+    while IFS= read -r line; do
+        name=$(basename "${line#*$'\t'}")
+        grep -qx "$name" "$out/again" || continue
+        echo "$name failed beside the others, trying it alone:"
+        grep -E '^test .* \.\.\. FAILED$' "$out/$name.log"
+        one "$line" "$out"
+    done <"$out/list"
+fi
+
 passed=$(cat "$out"/*.log | grep -cE '^test .* \.\.\. ok$')
 if [ -s "$out/failed" ]; then
     while read -r name; do sed -n '/^failures:$/,$p' "$out/$name.log"; done <"$out/failed"

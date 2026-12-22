@@ -9,9 +9,10 @@ use lum_platform::process;
 
 use crate::launcher::{AppMsg, Mailbox, Passes};
 
-/// The start-up work (the "started" event at 1.5 s, the overlay's prewarm at 3 s, and the open and close of
-/// the overlay below) is done by then.
-const SETTLE: Duration = Duration::from_secs(5);
+/// The start-up work (the "started" event at 1.5 s, the overlay's prewarm at 3 s, the open and close of the
+/// overlay below, Atlas Sync's first look at 5 s and the calculator's daily exchange rates at 8 s) is done by
+/// then: each happens once, and this measures what goes on for ever.
+const SETTLE: Duration = Duration::from_secs(12);
 
 /// Over this the process counts as busy; 0.1 % of a core is what one wake-up a second with a little work
 /// costs, which is already more than the budget.

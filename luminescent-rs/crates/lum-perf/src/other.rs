@@ -36,7 +36,7 @@ impl Other {
         None
     }
 
-    pub fn sensors(&mut self) -> Vec<Sensor> {
+    pub fn sensors(&mut self, _gpu: bool) -> Vec<Sensor> {
         Vec::new()
     }
 

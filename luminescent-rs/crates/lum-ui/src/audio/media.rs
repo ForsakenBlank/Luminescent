@@ -398,7 +398,7 @@ impl UiModule for MediaModule {
         if self.media.is_none() {
             return;
         }
-        self.refresh_wants(cx.ctx.cumulative_pass_nr());
+        self.refresh_wants(crate::window::root_pass(cx.ctx));
         if self.panel.is_open() {
             let tokens = cx.tokens.clone();
             let mut panel = self.panel.clone();
@@ -430,7 +430,7 @@ impl UiModule for MediaModule {
         if self.media.is_none() {
             return PageFrame::default();
         }
-        self.page_pass = cx.ctx.cumulative_pass_nr();
+        self.page_pass = crate::window::root_pass(cx.ctx);
         self.refresh_wants(self.page_pass);
         let tokens = cx.tokens.clone();
         let card = Rect::from_min_size(

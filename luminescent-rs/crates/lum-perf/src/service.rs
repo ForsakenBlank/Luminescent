@@ -223,7 +223,7 @@ impl Perf {
         self.shared.lock().running
     }
 
-    /// Whether NVIDIA cards are read through NVML; `None` until the sampler has started once.
+    /// Whether NVIDIA cards are read through NVML; `None` until there was a sample.
     pub fn uses_nvml(&self) -> Option<bool> {
         self.shared.lock().uses_nvml
     }
@@ -253,6 +253,9 @@ fn run(shared: &Shared) {
                     st.kick = false;
                     break want;
                 }
+                // whoever kicked is gone again. With the kick left standing the wait below ends before it starts,
+                // and this loop spins with the lock held: the window thread then waits for it for ever.
+                st.kick = false;
                 let idle = st.idle_exit.unwrap_or(IDLE_EXIT);
                 let (next, timeout) = shared
                     .cv
@@ -268,8 +271,7 @@ fn run(shared: &Shared) {
         if sampler.is_none() {
             let fresh = Sampler::new();
             {
-                let mut st = shared.lock();
-                st.uses_nvml = Some(fresh.uses_nvml());
+                let st = shared.lock();
                 let _ = shared.cv.wait_timeout_while(st, PRIME, |s| !s.quit);
             }
             sampler = Some(fresh);
@@ -278,10 +280,12 @@ fn run(shared: &Shared) {
         let started = Instant::now();
         match catch_unwind(AssertUnwindSafe(|| s.sample(want.procs, true))) {
             Ok(sample) => {
+                crate::reads::rest();
                 let wakers: Vec<Waker> = {
                     let mut st = shared.lock();
                     st.latest = Some((Arc::new(sample), Instant::now()));
                     st.seq += 1;
+                    st.uses_nvml = Some(s.uses_nvml());
                     shared.cv.notify_all();
                     st.demands.values().filter_map(|d| d.waker.clone()).collect()
                 };
@@ -294,8 +298,12 @@ fn run(shared: &Shared) {
                 sampler = None;
             }
         }
-        let rest = want.every.saturating_sub(started.elapsed()).max(MIN_REST);
+        // a new demand cuts the rest short, but never below the shortest: whatever asks, and however often, the
+        // drivers are not asked more than a few times a second
         let st = shared.lock();
+        let (st, _) =
+            shared.cv.wait_timeout_while(st, MIN_REST, |s| !s.quit).unwrap_or_else(|e| e.into_inner());
+        let rest = want.every.saturating_sub(started.elapsed());
         let _ = shared.cv.wait_timeout_while(st, rest, |s| !s.kick && !s.quit);
     }
 }
@@ -335,6 +343,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!perf.is_running(), "the thread ends when nothing wants it");
+    }
+
+    /// The page said "numbers, please" and "never mind" before the thread looked, and it spun for ever with the
+    /// lock held: the whole overlay hung, and the computer seemed frozen behind it.
+    #[test]
+    fn a_demand_that_comes_and_goes_never_locks_the_caller_out() {
+        let perf = Perf::with_idle_exit(Duration::from_millis(300));
+        let (done, finished) = std::sync::mpsc::channel();
+        let caller = perf.clone();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(2) {
+                caller.want("page", Some(Want::every(0.5)), None);
+                caller.want("page", None, None);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _ = done.send(());
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(10)).is_ok(), "the caller was locked out");
+        assert!(perf.seq() <= 12, "at most five samples a second: {}", perf.seq());
+        perf.shutdown();
     }
 
     #[test]

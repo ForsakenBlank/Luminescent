@@ -20,6 +20,7 @@ mod layers;
 mod shell;
 mod smoke;
 mod spike;
+mod watchdog;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

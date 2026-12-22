@@ -97,7 +97,12 @@ pub fn edge_rounding() -> f32 {
 /// full height, since the top and bottom bars are taken off by each part that needs it, but only the width the
 /// side bars leave free. Caelestia keeps 60 px on the left; anything placed from the monitor's left edge would be
 /// under its bar.
+///
+/// `ui.clear_of_side_bars` off gives the whole width, as the Python app did.
 pub fn layout_rect(whole: Rect, screen: &Screen) -> Rect {
+    if !window::clear_of_side_bars() {
+        return whole;
+    }
     let left = (screen.work.min.x - screen.rect.min.x).max(0.0);
     let right = (screen.rect.max.x - screen.work.max.x).max(0.0);
     let rect = Rect::from_min_max(whole.min + vec2(left, 0.0), whole.max - vec2(right, 0.0));

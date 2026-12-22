@@ -130,8 +130,9 @@ impl Backend for HyprKeys {
         }
         // a bare modifier (the cheat sheet on "alt") fires on release, or it would eat every Alt shortcut
         let bare_mod = keys::is_modifier(combo);
-        // hotkeys also reach the focused app, as the Windows hook does
-        let options = opts(bare_mod, true, o.always && !bare_mod);
+        // hotkeys also reach the focused app, as the Windows hook does, unless Settings says to keep them
+        let passes = bare_mod || o.non_consuming || o.always || super::pass_keys();
+        let options = opts(bare_mod, passes, o.always && !bare_mod);
         let binds: Vec<(String, Bind)> = keys_list
             .iter()
             .map(|k| {

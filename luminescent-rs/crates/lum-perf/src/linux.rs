@@ -9,6 +9,7 @@ use std::io::Read;
 use std::sync::Arc;
 
 use crate::names::display_name;
+use crate::reads;
 use crate::sample::{Battery, Cpu, Drive, GpuUse, Memory, Priority, Proc, ProcMeta, Sensor};
 
 /// Reads a whole file into `buf`; false when it could not be read.
@@ -330,7 +331,7 @@ impl Linux {
             disk: None,
             whole_disks: whole_disks(),
             real_fs: real_filesystems(),
-            sensor_files: sensor_files(),
+            sensor_files: reads::read("temperature sensor list", sensor_files).unwrap_or_default(),
             procs: HashMap::new(),
             round: 0,
             users: HashMap::new(),
@@ -448,16 +449,25 @@ impl Linux {
         battery()
     }
 
-    /// Every temperature sensor, `(chip, label, °C)` as psutil groups them.
-    pub fn sensors(&mut self) -> Vec<Sensor> {
+    /// Every temperature sensor, `(chip, label, °C)` as psutil groups them. Those on a graphics card ask its
+    /// driver, so they are only read with `gpu`.
+    pub fn sensors(&mut self, gpu: bool) -> Vec<Sensor> {
         let mut raw: Vec<(String, String, f64)> = Vec::new();
-        for (chip, label, input) in &self.sensor_files {
-            if let Some(v) = read_num(input) {
-                raw.push((chip.clone(), label.clone(), v as f64 / 1000.0));
+        for files in self.sensor_files.chunk_by(|a, b| a.0 == b.0) {
+            let chip = &files[0].0;
+            if !gpu && is_gpu_chip(chip) {
+                continue;
             }
+            reads::read(&format!("temperature sensor {chip}"), || {
+                for (_, label, input) in files {
+                    if let Some(v) = read_num(input) {
+                        raw.push((chip.clone(), label.clone(), v as f64 / 1000.0));
+                    }
+                }
+            });
         }
         if raw.is_empty() {
-            raw = thermal_zones();
+            raw = reads::read("thermal zones", thermal_zones).unwrap_or_default();
         }
         label_sensors(raw)
     }
@@ -636,6 +646,10 @@ fn whole_disks() -> HashSet<String> {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect()
+}
+
+fn is_gpu_chip(chip: &str) -> bool {
+    matches!(chip, "amdgpu" | "radeon" | "nouveau" | "i915" | "xe") || chip.starts_with("nvidia")
 }
 
 /// Every hwmon temperature input as `(chip, label, path)`, sorted by path like psutil's glob.

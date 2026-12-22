@@ -11,8 +11,10 @@ mod custom;
 mod fields;
 pub mod model;
 mod reminders;
+mod setup;
 mod updates;
 
+pub use setup::Check;
 pub use updates::{InstallAsk, Releases};
 
 use std::collections::HashMap;
@@ -117,6 +119,8 @@ pub struct Out {
     pub install: Option<InstallAsk>,
     /// "Skip this version" (a tag) or "Don't skip" (empty): stored in `general.skip_version` at once.
     pub skip_version: Option<String>,
+    /// "Check my setup" was pressed: the answer comes back through [`SettingsUi::setup_checked`].
+    pub check_setup: bool,
 }
 
 impl Out {
@@ -141,6 +145,7 @@ impl Out {
             check_releases,
             install,
             skip_version,
+            check_setup,
         } = later;
         self.files.extend(files);
         self.notify.extend(notify);
@@ -158,6 +163,7 @@ impl Out {
         self.check_releases |= check_releases;
         self.install = install.or(self.install.take());
         self.skip_version = skip_version.or(self.skip_version.take());
+        self.check_setup |= check_setup;
     }
 }
 
@@ -204,6 +210,7 @@ pub struct SettingsUi {
     /// The fields drawn since the page last started, with what each was drawn as (for the tests).
     drawn: Vec<(String, model::Control)>,
     updates: updates::UpdatesView,
+    setup: setup::SetupView,
 }
 
 fn dialog_id() -> Id {
@@ -245,6 +252,7 @@ impl SettingsUi {
             out: Out::default(),
             drawn: Vec::new(),
             updates: updates::UpdatesView::default(),
+            setup: setup::SetupView::default(),
         }
     }
 

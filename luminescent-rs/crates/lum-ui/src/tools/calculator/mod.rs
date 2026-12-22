@@ -420,7 +420,7 @@ impl UiModule for CalculatorModule {
     fn page(&mut self, ui: &mut Ui, rect: Rect, cx: &mut UiCx<'_>) -> PageFrame {
         self.take_commands();
         let Some(book) = self.book.as_mut() else { return PageFrame::default() };
-        let pass = cx.ctx.cumulative_pass_nr();
+        let pass = crate::window::root_pass(cx.ctx);
         if self.page_pass + 1 < pass {
             self.page_view.focus_input();
         }

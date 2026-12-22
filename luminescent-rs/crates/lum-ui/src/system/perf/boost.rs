@@ -87,6 +87,12 @@ pub fn page(ui: &mut Ui, rect: Rect, state: &mut State) -> Vec<Act> {
             }
             Some(_) => groups(ui, state, &mut acts),
         }
+        if !lum_perf::reads::gpu() {
+            hint(
+                ui,
+                "The graphics card's settings show up here once Settings → Performance → Read the graphics card is on.",
+            );
+        }
         clean_up(ui, state, &mut acts);
     });
     acts

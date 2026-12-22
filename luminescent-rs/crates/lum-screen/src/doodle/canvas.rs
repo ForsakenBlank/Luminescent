@@ -14,6 +14,8 @@ pub struct Canvas {
     base: Pixmap,
     pixmap: Pixmap,
     marks: Vec<Mark>,
+    /// Marks taken back by undo, the last one on top.
+    undone: Vec<Mark>,
     /// The pen stroke being drawn (already on the picture).
     live: Option<Mark>,
     dirty: Option<IRect>,
@@ -50,6 +52,7 @@ impl Canvas {
             base: blank.clone(),
             pixmap: blank,
             marks: Vec::new(),
+            undone: Vec::new(),
             live: None,
             dirty: None,
             has_content: false,
@@ -203,12 +206,27 @@ impl Canvas {
     /// Takes the last mark off and paints the rest again.
     pub fn undo(&mut self) -> bool {
         self.end();
-        if self.marks.pop().is_none() {
-            return false;
-        }
+        let Some(mark) = self.marks.pop() else { return false };
+        self.undone.push(mark);
         self.repaint();
         self.has_content = true;
         true
+    }
+
+    /// Puts the last undone mark back.
+    pub fn redo(&mut self) -> bool {
+        self.end();
+        let Some(mark) = self.undone.pop() else { return false };
+        mark.draw(&mut self.pixmap, self.scale);
+        self.touch(mark.bounds(self.scale));
+        self.has_content = !matches!(mark, Mark::Clear);
+        self.marks.push(mark);
+        true
+    }
+
+    /// Something new was drawn: what was undone can not come back any more.
+    pub fn forget_undone(&mut self) {
+        self.undone.clear();
     }
 
     /// The oldest mark can no longer be undone: it goes into the base picture for good.
@@ -233,6 +251,7 @@ impl Canvas {
     pub fn wipe(&mut self) {
         self.live = None;
         self.marks.clear();
+        self.undone.clear();
         self.base.fill(Color::TRANSPARENT);
         self.pixmap.fill(Color::TRANSPARENT);
         self.has_content = false;

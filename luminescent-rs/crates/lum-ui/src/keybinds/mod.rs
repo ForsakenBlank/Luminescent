@@ -48,6 +48,7 @@ pub const SEARCH_HINT: &str = "🔍  Search keys, actions, commands…";
 pub const NEW: &str = "+  New keybind";
 pub const ADD: &str = "Add to Hyprland config…";
 pub const EDIT: &str = "Edit…";
+pub const TEST: &str = "Test";
 pub const OPEN: &str = "Open in editor";
 pub const REMOVE: &str = "Remove…";
 pub const HINT: &str = "✎ edits a bind (its keys, and what it does or runs), ✕ removes it. New keybind works while \
@@ -184,6 +185,7 @@ enum Act {
     AddHyprland,
     AddMine,
     Sort(usize),
+    Test,
 }
 
 /// What the app answered about its hotkeys and actions.
@@ -668,6 +670,7 @@ impl KeybindsModule {
                     self.open(&bind);
                 }
             }
+            Act::Test => self.test(),
             Act::Change => self.change(),
             Act::Delete => self.delete(),
             Act::AddHyprland => {
@@ -678,6 +681,28 @@ impl KeybindsModule {
                 let dialog = KeysDialog::new("New keybind", "").mine(&Map::new(), &self.tools);
                 self.open_dialog(dialog, KeysJob::AddMine);
             }
+        }
+    }
+
+    /// Does what the selected keybind does, without its keys.
+    fn test(&mut self) {
+        let Some(bind) = self.selected_bind() else { return };
+        if bind.owner == MY_KEYS {
+            if let Some(entry) = self.custom_for(&bind.combo) {
+                run::run_custom(&entry, &self.services, &self.command_log);
+            }
+            return;
+        }
+        let runs = bind.origin == "hyprland" && (bind.action == "Run" || bind.action.starts_with("Open "));
+        if runs && !bind.detail.is_empty() {
+            let mut entry = Map::new();
+            entry.insert("does".into(), "command".into());
+            entry.insert("name".into(), bind.action.clone().into());
+            entry.insert("value".into(), bind.detail.clone().into());
+            entry.insert("keys".into(), bind.keys.clone().into());
+            run::run_custom(&entry, &self.services, &self.command_log);
+        } else {
+            self.tell("Only keybinds that run something can be tested from here. Press its keys instead.");
         }
     }
 
@@ -1040,10 +1065,11 @@ impl KeybindsModule {
             for (label, act, danger) in [
                 (ADD, Act::AddHyprland, false),
                 (EDIT, Act::Change, false),
+                (TEST, Act::Test, false),
                 (OPEN, Act::Open, false),
                 (REMOVE, Act::Delete, true),
             ] {
-                if !editable && !matches!(act, Act::Change | Act::Delete) {
+                if !editable && !matches!(act, Act::Change | Act::Test | Act::Delete) {
                     continue;
                 }
                 let button = if danger { Button::danger(label) } else { Button::new(label) };

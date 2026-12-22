@@ -77,6 +77,7 @@ pub struct Look<'a> {
     pub settings: &'a Settings,
     pub tool: Tool,
     pub fill: bool,
+    pub spotlight: bool,
     /// Seconds on the app's clock (the size label goes after a second).
     pub now: f64,
     /// Stroke smoothing in use, 0 to 1 (its own setting while Performance mode is on).
@@ -194,6 +195,9 @@ impl Overlay {
             // a faint tint so you can see that the screen is taking the mouse
             let a = ((look.settings.passive_opacity * 255.0) as u8).max(1);
             painter.rect_filled(area, 0.0, Color32::from_black_alpha(a));
+        }
+        if look.active && look.spotlight {
+            paint_spotlight(ui, area, look.settings.spotlight_size as f32);
         }
         painter.image(texture, area, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         self.paint_preview(&painter, area, look);
@@ -564,6 +568,22 @@ impl Overlay {
         let r = Rect::from_min_size(area.min + at.to_vec2(), galley.size() + vec2(12.0, 6.0));
         painter.rect_filled(r, 5.0, Color32::from_black_alpha(170));
         painter.galley(r.min + vec2(6.0, 3.0), galley, Color32::WHITE);
+    }
+}
+
+/// Dims `area` except for a circle around the mouse; a screen without the mouse is dimmed whole.
+fn paint_spotlight(ui: &Ui, area: Rect, radius: f32) {
+    let dim = Color32::from_black_alpha(170);
+    let painter = ui.painter().with_clip_rect(area);
+    match ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p)) {
+        Some(at) => {
+            // one ring, thick enough to reach every corner from anywhere on the screen
+            let width = area.size().length();
+            painter.circle_stroke(at, radius + width / 2.0, Stroke::new(width, dim));
+        }
+        None => {
+            painter.rect_filled(area, 0.0, dim);
+        }
     }
 }
 

@@ -1,7 +1,8 @@
 //! Your Hyprland keybinds, readable, and editable in your config files (Python's `core/hyprbinds.py`).
 //!
-//! With a Lua config (`hyprland.lua`) `hyprctl binds` only says that each bind runs "__lua" with a number: the
-//! number is Hyprland's reference to the dispatcher (or your function) in its Lua registry. To show
+//! With a Lua config (`hyprland.lua`) `hyprctl binds` only says that each bind runs "__lua" (since Hyprland 0.57
+//! "HL.Dispatcher(exec_cmd)" or "function: 0x5625...") with a number: the number is Hyprland's reference to the
+//! dispatcher (or your function) in its Lua registry. To show
 //! "SUPER + G → Open BROWSER: zen-browser" two sources are combined:
 //!
 //! * Hyprland itself (read only): the real keys and flags of every bind, and, through the Lua registry, the
@@ -27,6 +28,20 @@ pub mod parse;
 pub use edit::{ADDED_MARK, Places, add, change_keys, delete, edit};
 pub use list::{Bind, OwnBind, find_conf_line, key_label, load, mods_of, runs_command};
 pub use parse::{config_files, parse_config, parse_file};
+
+/// Whether a bind from `hyprctl binds` was made in Lua, so its `arg` is a number in the Lua registry.
+pub(crate) fn is_lua(bind: &serde_json::Value) -> bool {
+    bind.get("dispatcher")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|d| d == "__lua" || d.starts_with(LUA_DISPATCHER) || d.starts_with("function: "))
+}
+
+const LUA_DISPATCHER: &str = "HL.Dispatcher(";
+
+/// The dispatcher's own name when Hyprland says it (0.57 and later): `exec_cmd`, `move`, without the group it is in.
+pub(crate) fn lua_dispatcher(bind: &serde_json::Value) -> Option<&str> {
+    bind.get("dispatcher")?.as_str()?.strip_prefix(LUA_DISPATCHER)?.strip_suffix(')')
+}
 
 /// What editing needs from Hyprland.
 pub trait Hyprland {
@@ -131,7 +146,7 @@ return table.concat(out, "\n")
         let mut binds = hypr.query("binds").and_then(|v| v.as_array().cloned()).unwrap_or_default();
         let args: Vec<String> = binds
             .iter()
-            .filter(|b| b.get("dispatcher").and_then(Value::as_str) == Some("__lua"))
+            .filter(|b| super::is_lua(b))
             .filter_map(|b| b.get("arg").and_then(Value::as_str))
             .filter(|a| !a.is_empty() && a.bytes().all(|c| c.is_ascii_digit()))
             .map(str::to_owned)

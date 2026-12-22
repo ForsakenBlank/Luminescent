@@ -74,6 +74,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist/Luminescent | Out-Null
           Copy-Item target/release/luminescent.exe dist/Luminescent/Luminescent.exe
+          Copy-Item target/release/luminescent-helper.exe dist/Luminescent/luminescent-helper.exe
           Compress-Archive -Path dist/Luminescent -DestinationPath dist/${{ matrix.archive }} -Force
       - name: Self-test the packed program
         shell: bash

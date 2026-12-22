@@ -32,8 +32,21 @@ const LIST: &[(&str, &str)] = &[
     ("wires", "7. 400 bezier wires and 100 moving pulses"),
     ("note", "8. typing into a 50 000 character note"),
     ("gallery", "every widget in Dark and Light; idle is measured first, then try everything"),
+    ("hang", "a hang without a window: the watchdog must say where it is and end the program within 10 s"),
     ("hotkeys", "phase 3: a hotkey and a hold key, with their timing and the stuck-key check"),
 ];
+
+/// Hangs on purpose, like a deadlock. It only gets past that when the watchdog did not work.
+fn hang() -> Result<(), String> {
+    let log = std::env::temp_dir().join(format!("luminescent-hang-{}.log", std::process::id()));
+    println!("{}", log.display());
+    crate::watchdog::set_on(true);
+    crate::watchdog::set_starts_again(false);
+    crate::watchdog::start(log);
+    let _pass = crate::watchdog::pass("the hang check");
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    Err("still here after 10 s".into())
+}
 
 pub fn run(name: &str, renderer: Renderer, secs: Option<u64>) -> u8 {
     let outcome = match name {
@@ -47,6 +60,7 @@ pub fn run(name: &str, renderer: Renderer, secs: Option<u64>) -> u8 {
         "note" => perf::note(renderer, secs.unwrap_or(30)),
         "gallery" => gallery::run(renderer, secs.unwrap_or(10)),
         "hotkeys" => hotkeys::run(secs.unwrap_or(60)),
+        "hang" => hang(),
         "list" | "" => {
             println!("The UI checks (luminescent --spike <name> [--renderer glow|wgpu] [--secs N]):");
             for (name, what) in LIST {

@@ -310,7 +310,8 @@ pub fn list(
     if shown.is_empty() {
         let text = if notes.notes.is_empty() {
             if page {
-                "No notes yet.".to_owned()
+                "No notes yet.\nA note can be text or a to-do list. Press New note to make the first one."
+                    .to_owned()
             } else {
                 "No notes yet.\nPress the edit hotkey and click + to add one.".to_owned()
             }

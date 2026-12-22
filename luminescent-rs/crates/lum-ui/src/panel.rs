@@ -17,6 +17,7 @@ use lum_platform::desktop::{APP_ID, marker};
 
 use crate::anim::{self, Ease, Kind, Motion, Style};
 use crate::paint;
+use crate::panel_places;
 use crate::text::{Text, caps};
 use crate::theme::{Role, Tokens, Tone};
 use crate::widgets::button::IconButton;
@@ -187,6 +188,8 @@ fn resized(rect: Rect, dir: ResizeDirection, delta: Vec2, min: Vec2) -> Rect {
 #[derive(Debug, Clone)]
 pub struct FloatingPanel {
     id: Id,
+    /// Its name in `panel-places.json`.
+    key: String,
     title: String,
     subtitle: String,
     pub geometry: Geometry,
@@ -223,6 +226,11 @@ pub struct FloatingPanel {
     moving: bool,
     /// Where the desktop says the window ended up after a move, once it has answered.
     located: std::sync::Arc<std::sync::Mutex<Option<Rect>>>,
+    /// Where it lines up with an edge, for the frame after the desktop said where it was let go.
+    snap_to: Option<Rect>,
+    /// The mouse was over the window last frame.
+    mouse_in: bool,
+    opened_at: Option<std::time::Instant>,
 }
 
 /// What a frame of the panel needs from outside its own state.
@@ -249,6 +257,7 @@ impl FloatingPanel {
     pub fn new(key: &str, title: &str, geometry: Geometry) -> FloatingPanel {
         FloatingPanel {
             id: Id::unique(("lum-panel", key)),
+            key: key.to_owned(),
             title: title.to_owned(),
             subtitle: String::new(),
             geometry,
@@ -271,6 +280,9 @@ impl FloatingPanel {
             default_size: vec2(geometry.w, geometry.h),
             moving: false,
             located: Default::default(),
+            snap_to: None,
+            mouse_in: false,
+            opened_at: None,
         }
     }
 
@@ -410,7 +422,16 @@ impl FloatingPanel {
         let fresh = std::mem::take(&mut self.fresh);
         if fresh {
             self.forget_fades(ctx);
+            self.opened_at = Some(std::time::Instant::now());
+            let rect = self.geometry.rect();
+            let screens = crate::window::screens_in(ctx);
+            let place = panel_places::opening(&self.key, rect, self.drag_needs_edit, &screens);
+            if place != rect {
+                self.geometry = Geometry::from_rect(place);
+                response.geometry_changed = true;
+            }
         }
+        let was_held = self.hold.is_some();
         let fade_out = if self.closing {
             anim::value_from(ctx, self.id.with("fade-out"), 1.0, 0.0, Kind::Panels, 140.0, Ease::In)
         } else {
@@ -427,7 +448,10 @@ impl FloatingPanel {
         } else {
             self.show_window(ctx, fade_out, fresh, header, body)
         };
-        let Some(drawn) = drawn else { return response };
+        let Some(mut drawn) = drawn else { return response };
+        if panel_places::move_is_asked() && self.has_keyboard(ctx) && panel_places::take_move() {
+            drawn.to_screen = self.next_screen(&crate::window::screens_in(ctx)).map(|(i, _)| i);
+        }
         if let Some(rect) = self.after_menu(ctx, &drawn, layer.is_some()) {
             self.geometry = Geometry::from_rect(rect);
             response.geometry_changed = true;
@@ -451,7 +475,7 @@ impl FloatingPanel {
                 response.geometry_changed = true;
             }
         } else if let Some(screen) = layer {
-            response.geometry_changed = self.follow(ctx, &drawn, screen);
+            response.geometry_changed |= self.follow(ctx, &drawn, screen);
         } else {
             let viewport = self.viewport();
             if drawn.drag_started {
@@ -474,7 +498,30 @@ impl FloatingPanel {
                 response.geometry_changed = true;
             }
         }
+        let rect = self.geometry.rect();
+        panel_places::note_shown(ctx, self.id, rect, &self.window_title());
+        if (response.geometry_changed || was_held) && self.hold.is_none() {
+            panel_places::moved(&self.key, rect, &crate::window::screens_in(ctx));
+        }
         response
+    }
+
+    fn has_keyboard(&self, ctx: &Context) -> bool {
+        if ctx.embed_viewports() {
+            return true;
+        }
+        ctx.input_for(self.viewport(), |i| i.viewport().focused.unwrap_or(i.focused))
+    }
+
+    /// The screen after the one it is on, with its index; `None` when there is only one.
+    fn next_screen<'a>(&self, screens: &'a [Screen]) -> Option<(usize, &'a Screen)> {
+        if screens.len() < 2 {
+            return None;
+        }
+        let here = self.geometry.rect().center();
+        let now = screens.iter().position(|s| s.rect.contains(here)).unwrap_or(0);
+        let next = (now + 1) % screens.len();
+        Some((next, &screens[next]))
     }
 
     /// The header's double-click and menu: a new place and size, when one of them was used. A window is told
@@ -527,13 +574,41 @@ impl FloatingPanel {
     /// After the desktop moved or resized the window: asks it where the window is once the mouse is let go,
     /// and takes the answer when it comes. True when the geometry changed.
     fn located_now(&mut self, ctx: &Context, viewport: ViewportId) -> bool {
+        if let Some(rect) = self.snap_to.take() {
+            // a frame after its real place was taken over, so the placer sees a new wish and moves it
+            self.geometry = Geometry::from_rect(rect);
+            return true;
+        }
         let answer = self.located.lock().ok().and_then(|mut l| l.take());
         if let Some(rect) = answer
             && Geometry::from_rect(rect) != self.geometry
         {
+            let resized = (rect.size() - self.geometry.rect().size()).abs().max_elem() > 1.0;
+            let free = resized || ctx.input_for(viewport, |i| i.modifiers.alt);
+            if !free {
+                let screens = crate::window::screens_in(ctx);
+                self.snap_to =
+                    Some(panel_places::snapped(ctx, self.id, rect, &screens)).filter(|r| *r != rect);
+                if self.snap_to.is_some() {
+                    ctx.request_repaint();
+                }
+            }
             self.geometry = Geometry::from_rect(rect);
             return true;
         }
+        // SUPER + drag is the desktop's own: no event says it happened, but the mouse comes back over the window
+        // when it ends. Not while it still opens (it may not have been put in its place yet), and not when two
+        // windows have the same title, because the desktop is asked by title.
+        let inside = ctx.input_for(viewport, |i| i.pointer.has_pointer());
+        let settled = self.opened_at.is_some_and(|at| at.elapsed().as_secs_f32() > 1.5);
+        if inside
+            && !self.mouse_in
+            && settled
+            && !panel_places::title_is_shared(ctx, self.id, &self.window_title())
+        {
+            self.moving = true;
+        }
+        self.mouse_in = inside;
         let held = ctx.input_for(viewport, |i| i.pointer.any_down());
         if self.moving && !held {
             self.moving = false;
@@ -579,7 +654,10 @@ impl FloatingPanel {
             }
         }
         let Some(hold) = &self.hold else { return false };
-        let rect = held_to(hold, hold.from + hold.travel, self.min_size);
+        let mut rect = held_to(hold, hold.from + hold.travel, self.min_size);
+        if hold.edge.is_none() && !ctx.input_for(self.viewport(), |i| i.modifiers.alt) {
+            rect = panel_places::snapped(ctx, self.id, rect, &crate::window::screens_in(ctx));
+        }
         if rect == self.geometry.rect() {
             return false;
         }
@@ -757,11 +835,8 @@ impl FloatingPanel {
                 {
                     drawn.reset_size = true;
                 }
-                if screens.len() > 1 {
-                    let here = self.geometry.rect().center();
-                    let now = screens.iter().position(|s| s.rect.contains(here)).unwrap_or(0);
-                    let next = (now + 1) % screens.len();
-                    let text = format!("Move to {}", screens[next].name);
+                if let Some((next, screen)) = self.next_screen(&screens) {
+                    let text = format!("Move to {}", screen.name);
                     if crate::widgets::menu::item(ui, &text).clicked() {
                         drawn.to_screen = Some(next);
                     }

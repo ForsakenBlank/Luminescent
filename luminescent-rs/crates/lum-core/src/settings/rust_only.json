@@ -322,6 +322,261 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "performance",
+      "before": "bg_opacity",
+      "field": {
+        "key": "gpu_details",
+        "label": "Read the graphics card",
+        "type": "bool",
+        "default": true,
+        "help": "Load, VRAM, temperature, power and clocks of your graphics cards, for the Performance page, the System Monitor, the HUD, alerts and Boost. Off leaves the graphics driver alone.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "performance",
+      "before": "bg_opacity",
+      "field": {
+        "key": "gpu_apps",
+        "label": "GPU and VRAM of each app",
+        "type": "bool",
+        "default": true,
+        "help": "Also asks the graphics driver what every app uses of the card. Does nothing while the switch above is off.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "performance",
+      "before": "bg_opacity",
+      "field": {
+        "key": "read_notes",
+        "label": "Remember what is being read",
+        "type": "bool",
+        "default": false,
+        "help": "Switch this on if your computer freezes while Performance is measuring. The name of each hardware reading is put on the disk before it starts, so at the next start Luminescent leaves out the one that froze and tells you which it was. It writes a few small notes a second while something is being measured.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "click_outside_closes",
+      "field": {
+        "key": "clear_of_side_bars",
+        "label": "Keep pages clear of a bar on the side",
+        "type": "bool",
+        "default": true,
+        "help": "With a bar on the left or right (Caelestia), the dashboard, the page switcher and the pages start next to it. Off starts them at the edge of the screen, as before 2.0.1, so dashboard boxes sit where the old Python version had them and the bar can cover the outermost ones.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "panel_snap",
+        "label": "Panels snap to edges",
+        "type": "bool",
+        "default": true,
+        "help": "A tool panel dropped close to the edge of a screen, a bar or another panel lines up with it. Hold Alt while you let go to leave it exactly where it is.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "panel_screen_hotkey",
+        "label": "Move the panel to the other screen",
+        "type": "hotkey",
+        "default": "",
+        "help": "Moves the tool panel you are typing in (Notes, Calculator, a timer) to the same place on the next screen.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "settings_search_only",
+      "field": {
+        "key": "settings_groups",
+        "label": "Group the sections in Settings",
+        "type": "bool",
+        "default": true,
+        "help": "The list on the left of the Settings page is put under four headings: Luminescent, Pages, Tools and System. Off shows one long list.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "bg_hotkey",
+      "field": {
+        "key": "redo_hotkey",
+        "label": "Redo",
+        "type": "hotkey",
+        "default": "alt+shift+f",
+        "help": "Puts back the last stroke you undid.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "exit_hotkey",
+      "field": {
+        "key": "spotlight_hotkey",
+        "label": "Spotlight on / off",
+        "type": "hotkey",
+        "default": "",
+        "help": "Dims everything except a circle around the mouse, to point something out. It switches drawing on, so you can draw inside it; press the key again or Esc to stop.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "exit_hotkey",
+      "field": {
+        "key": "spotlight_size",
+        "label": "Spotlight size",
+        "type": "int",
+        "default": 160,
+        "help": "How far the bright circle reaches from the mouse, in pixels.",
+        "choices": [],
+        "min": 40,
+        "max": 800,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "highlighter_opacity",
+      "field": {
+        "key": "remember_tool",
+        "label": "Remember the last tool",
+        "type": "bool",
+        "default": true,
+        "help": "With the first tool set to the one used last, Luminescent also remembers it (and Fill shapes) after a restart.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "",
+      "field": {
+        "key": "last_tool",
+        "label": "",
+        "type": "hidden",
+        "default": "pen",
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "",
+      "field": {
+        "key": "last_fill",
+        "label": "",
+        "type": "hidden",
+        "default": false,
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "backup",
+      "field": {
+        "key": "setup_check",
+        "label": "Check my setup",
+        "type": "widget",
+        "default": null,
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "log_to_file",
+      "field": {
+        "key": "restart_when_stuck",
+        "label": "Restart when it hangs",
+        "type": "bool",
+        "default": true,
+        "help": "When Luminescent's windows stop answering for 5 seconds, it closes and starts again by itself. The overlay covers the whole screen, so without this a hang looks like a frozen computer. Where it hung is written to crash.log.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

@@ -25,6 +25,7 @@ impl SettingsUi {
             "general.backup" => self.backup_buttons(ui, env),
             "general.quit" => self.quit_buttons(ui),
             "general.updates" => self.updates(ui, env),
+            "general.setup_check" => self.setup_check(ui),
             "general.toast_test" => self.toast_buttons(ui),
             "reminders.items" => self.reminders_editor(ui, section, field, env),
             other => {

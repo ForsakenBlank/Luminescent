@@ -154,6 +154,7 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
                     core.mode = format!("hidden main window, {} on {}", renderer.name(), gpu.describe());
                     core.software_renderer = gpu.software;
                     core.waker.set(&cc.egui_ctx);
+                    crate::watchdog::start(core.paths.crash_log());
                     drop(core);
                     let layers = Layers::new(cc, renderer);
                     Ok(Box::new(Shell { app, layers }))
@@ -217,12 +218,14 @@ impl eframe::App for Shell {
         let mut app = self.app.borrow_mut();
         app.passes.ui.fetch_add(1, Ordering::Relaxed);
         let ctx = ui.ctx();
+        let _watched = crate::watchdog::pass(app.overlay.current());
         // the mouse buttons the windows heard, as Linux numbers them, for the keybind recorder
         #[cfg(target_os = "linux")]
         for (code, logo) in eframe::external::take_raw_buttons() {
             lum_ui::window::note_raw_button(code, logo);
         }
         self.layers.sync(ctx, app.layer_surfaces);
+        app.layers_up = lum_ui::window::layers_on(ctx);
         self.layers.begin_pass(ctx);
         // every window of ours is drawn from here, so a repaint of any of them runs this
         app.show_modules(ctx);

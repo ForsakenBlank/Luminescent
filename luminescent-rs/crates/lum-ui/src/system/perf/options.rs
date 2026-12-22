@@ -29,6 +29,8 @@ pub enum Act {
     /// A HUD value changed.
     Hud(&'static str, Value),
     ToggleHud,
+    /// Read again what was left out after a freeze.
+    RetryReads,
 }
 
 fn index_of<T: PartialEq>(list: &[(T, &str)], value: &T) -> usize {
@@ -64,6 +66,17 @@ pub fn page(ui: &mut Ui, rect: Rect, data: &Value) -> Vec<Act> {
             .tone(Tone::Muted)
             .wrap(),
     );
+    let skipped = lum_perf::reads::skipped();
+    if !skipped.is_empty() {
+        let text = format!(
+            "Left out, because the computer or Luminescent stopped while reading it: {}.",
+            skipped.join(", ")
+        );
+        ui.add(Text::new(text).px(12.0).tone(Tone::Secondary).wrap());
+        if ui.add(Button::new("Try them again")).clicked() {
+            acts.push(Act::RetryReads);
+        }
+    }
     ui.add_space(4.0);
     ui.add(Text::new("GAMING HUD").px(9.5).semibold().mono().spacing(0.14).tone(Tone::Muted));
     let hud = &data["hud"];

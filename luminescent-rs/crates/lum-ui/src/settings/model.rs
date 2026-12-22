@@ -70,6 +70,7 @@ pub enum Control {
     Quit,
     Updates,
     NotificationTest,
+    SetupCheck,
     /// A module's own editor that has not been built yet (the reminders list, phase 8).
     Slot,
 }
@@ -93,6 +94,7 @@ pub fn control_of(section: &str, field: &Field) -> Option<Control> {
             ("general", "quit") => Control::Quit,
             ("general", "updates") => Control::Updates,
             ("general", "toast_test") => Control::NotificationTest,
+            ("general", "setup_check") => Control::SetupCheck,
             _ => Control::Slot,
         },
     })

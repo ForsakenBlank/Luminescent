@@ -92,6 +92,19 @@ pub fn mask_menu_key() {
     windows::mask_menu_key();
 }
 
+/// `general.pass_keys`: hotkeys also reach the app you are in. Read when a hotkey is registered. The Windows hook
+/// always passes them on.
+static PASS_KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_pass_keys(on: bool) {
+    PASS_KEYS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pass_keys() -> bool {
+    PASS_KEYS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// How a hotkey behaves.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {

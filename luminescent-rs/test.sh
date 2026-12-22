@@ -6,6 +6,8 @@
 #   ./test.sh lum-ui     only one crate's
 set -uo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
+# rustup puts cargo in ~/.cargo/bin, which not every terminal has on its PATH
+command -v cargo >/dev/null || PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 
 # No desktop, as in CI: with one, tests copied text to your real clipboard and read what was on it.
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE

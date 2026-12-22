@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use crate::nvidia::Nvidia;
-use crate::sample::{Disk, Drive, Gpu, GpuUse, Net, Sample, Sensor, System};
+use crate::nvidia;
+use crate::reads;
+use crate::sample::{Cpu, Disk, Drive, Gpu, GpuUse, Net, Sample, Sensor, System};
 
 #[cfg(target_os = "linux")]
 use crate::linux::Linux as Os;
@@ -24,7 +25,6 @@ const CARDS_EVERY: f64 = 60.0;
 
 pub struct Sampler {
     os: Os,
-    nvidia: Nvidia,
     clock: Instant,
     last: Option<f64>,
     net: Option<(u64, u64)>,
@@ -37,7 +37,7 @@ pub struct Sampler {
     #[cfg(target_os = "linux")]
     cards: Vec<crate::drm::Card>,
     #[cfg(target_os = "linux")]
-    cards_at: f64,
+    cards_at: Option<f64>,
     #[cfg(target_os = "linux")]
     drm: crate::drm::Clients,
 }
@@ -52,7 +52,6 @@ impl Sampler {
     pub fn new() -> Sampler {
         Sampler {
             os: Os::new(),
-            nvidia: Nvidia::new(),
             clock: Instant::now(),
             last: None,
             net: None,
@@ -63,9 +62,9 @@ impl Sampler {
             sensors_at: None,
             cpu_name: Arc::from(cpu_name().as_str()),
             #[cfg(target_os = "linux")]
-            cards: crate::drm::cards(),
+            cards: Vec::new(),
             #[cfg(target_os = "linux")]
-            cards_at: 0.0,
+            cards_at: None,
             #[cfg(target_os = "linux")]
             drm: crate::drm::Clients::default(),
         }
@@ -73,30 +72,38 @@ impl Sampler {
 
     /// Whether NVIDIA cards are read through NVML (no `nvidia-smi` is ever started then).
     pub fn uses_nvml(&self) -> bool {
-        self.nvidia.uses_nvml()
+        nvidia::uses_nvml()
     }
 
     fn now(&self) -> f64 {
         self.clock.elapsed().as_secs_f64()
     }
 
-    /// Everything at once. Processes only when `procs`; their GPU share only when `proc_gpu` too.
-    pub fn sample(&mut self, procs: bool, proc_gpu: bool) -> Sample {
+    /// Everything at once. Processes only when `procs`; the graphics cards only when `gpu`, and then only what
+    /// Settings lets [`reads`] read of them.
+    pub fn sample(&mut self, procs: bool, gpu: bool) -> Sample {
+        let gpu = gpu && reads::gpu();
         let now = self.now();
         let dt = self.last.map_or(0.0, |t| now - t);
         self.last = Some(now);
-        let (gpus, gpu_procs) = self.gpus(now, procs && proc_gpu);
+        let (gpus, gpu_procs) =
+            if gpu { self.gpus(now, procs && reads::gpu_apps()) } else { Default::default() };
         if self.sensors_at.is_none_or(|at| now - at >= SENSORS_EVERY) || self.sensors.is_empty() {
             self.sensors_at = Some(now);
-            self.sensors = Arc::new(self.os.sensors());
+            self.sensors = Arc::new(self.os.sensors(gpu));
         }
-        let mut cpu = self.os.cpu(&self.cpu_name);
+        let mut cpu = reads::read("processor", || self.os.cpu(&self.cpu_name)).unwrap_or_else(|| Cpu {
+            logical: std::thread::available_parallelism().map_or(1, usize::from),
+            name: self.cpu_name.clone(),
+            ..Cpu::default()
+        });
         cpu.temp = cpu_temp(&self.sensors);
         let mem = self.os.memory();
         let disk = self.disk(now, dt);
         let net = self.network(dt);
         let mut system = System { uptime: self.os.uptime(), procs: None, threads: None };
-        let procs = procs.then(|| self.os.processes(now, &gpu_procs));
+        let procs = procs
+            .then(|| reads::read("running apps", || self.os.processes(now, &gpu_procs)).unwrap_or_default());
         match &procs {
             Some(list) => {
                 system.procs = Some(list.len());
@@ -112,7 +119,7 @@ impl Sampler {
             gpus,
             disk,
             net,
-            battery: self.os.battery(),
+            battery: reads::read("battery", || self.os.battery()).flatten(),
             sensors: self.sensors.clone(),
             system,
             procs,
@@ -123,7 +130,7 @@ impl Sampler {
         let (read, write) = self.os.disk_rates(dt);
         if self.drives_at.is_none_or(|at| now - at > DRIVES_EVERY) || self.drives.is_empty() {
             self.drives_at = Some(now);
-            self.drives = Arc::new(self.os.drives());
+            self.drives = Arc::new(reads::read("drives", || self.os.drives()).unwrap_or_default());
         }
         Disk { read, write, drives: self.drives.clone() }
     }
@@ -143,21 +150,27 @@ impl Sampler {
 
     #[cfg(target_os = "linux")]
     fn gpus(&mut self, now: f64, proc_gpu: bool) -> (Vec<Gpu>, HashMap<u32, GpuUse>) {
-        if now - self.cards_at >= CARDS_EVERY {
-            self.cards_at = now;
-            self.cards = crate::drm::cards();
+        if self.cards_at.is_none_or(|at| now - at >= CARDS_EVERY) {
+            self.cards_at = Some(now);
+            self.cards = reads::read("graphics card list", crate::drm::cards).unwrap_or_default();
         }
-        let mut gpus: Vec<Gpu> = self.cards.iter().map(crate::drm::read_card).collect();
-        gpus.extend(self.nvidia.gpus());
+        let mut gpus: Vec<Gpu> = self
+            .cards
+            .iter()
+            .filter_map(|c| reads::read(&format!("{} graphics card", c.driver), || crate::drm::read_card(c)))
+            .collect();
+        gpus.extend(nvidia::gpus());
         let mut gpu_procs = HashMap::new();
         if proc_gpu && gpus.iter().any(|g| g.vendor == "NVIDIA") {
-            gpu_procs = self.nvidia.processes();
+            gpu_procs = nvidia::processes();
         }
         let open_driver = |g: &Gpu| g.driver != "nvidia";
         if gpus.iter().any(open_driver)
             && (proc_gpu || gpus.iter().any(|g| open_driver(g) && g.load.is_none()))
         {
-            let (drm, cards) = self.drm.read(&self.os.pids(), now);
+            let pids = self.os.pids();
+            let (drm, cards) =
+                reads::read("graphics use of each app", || self.drm.read(&pids, now)).unwrap_or_default();
             for (pid, v) in drm {
                 let p = gpu_procs.entry(pid).or_default();
                 p.gpu = (p.gpu + v.gpu).min(100.0);
@@ -178,15 +191,16 @@ impl Sampler {
 
     #[cfg(windows)]
     fn gpus(&mut self, _now: f64, proc_gpu: bool) -> (Vec<Gpu>, HashMap<u32, GpuUse>) {
-        let (mut gpu_procs, adapters) = self.os.gpu_counters();
-        let mut gpus = self.nvidia.gpus();
+        let (mut gpu_procs, adapters) =
+            reads::read("Windows graphics counters", || self.os.gpu_counters()).unwrap_or_default();
+        let mut gpus = nvidia::gpus();
         if !adapters.is_empty() {
             let others = self.os.other_gpus(&gpus, &adapters);
             gpus.extend(others);
         }
         if proc_gpu && gpus.iter().any(|g| g.vendor == "NVIDIA") {
             // the counters already have every GPU's load; NVIDIA's VRAM is the real one
-            for (pid, v) in self.nvidia.processes() {
+            for (pid, v) in nvidia::processes() {
                 let p = gpu_procs.entry(pid).or_default();
                 p.vram = p.vram.max(v.vram);
             }
@@ -197,8 +211,8 @@ impl Sampler {
 
     #[cfg(not(any(target_os = "linux", windows)))]
     fn gpus(&mut self, _now: f64, proc_gpu: bool) -> (Vec<Gpu>, HashMap<u32, GpuUse>) {
-        let mut gpus = self.nvidia.gpus();
-        let procs = if proc_gpu { self.nvidia.processes() } else { HashMap::new() };
+        let mut gpus = nvidia::gpus();
+        let procs = if proc_gpu { nvidia::processes() } else { HashMap::new() };
         sort_gpus(&mut gpus);
         (gpus, procs)
     }

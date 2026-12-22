@@ -367,7 +367,8 @@ fn pulses_glide_along_their_wires_without_hitching_the_page() {
         frames.len()
     );
     // the harness moves a quarter of a second each frame, so a dot lives two or three frames here
-    assert!(most > 30, "pulses should be on screen, {most}");
+    // (fewer where a 16 ms sleep takes 30, as on Windows)
+    assert!(most > if cfg!(windows) { 8 } else { 30 }, "pulses should be on screen, {most}");
     // a debug build without a GPU: a real frame budget is 16 ms, the work here must stay well under it
     assert!(p95 < 16.0, "p95 {p95:.2} ms");
 }

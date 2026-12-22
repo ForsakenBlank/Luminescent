@@ -30,7 +30,8 @@ struct State {
 }
 
 fn wall() -> String {
-    format!("{}/../../fixtures/lumtheme/wall.png", env!("CARGO_MANIFEST_DIR"))
+    // it goes into JSON text, where a Windows path's \ would start an escape
+    format!("{}/../../fixtures/lumtheme/wall.png", env!("CARGO_MANIFEST_DIR")).replace('\\', "/")
 }
 
 fn layout() -> String {

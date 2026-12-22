@@ -340,6 +340,8 @@ fn luminescent_hotkeys_change_through_their_setting() {
     );
 }
 
+/// On Windows a mouse button can not be a hotkey.
+#[cfg(not(windows))]
 #[test]
 fn my_keybinds_from_the_dialog_to_the_key_press() {
     let sample = Sample::new();
@@ -435,5 +437,5 @@ fn the_smoke_stand_in_reads_no_real_config() {
     let services = Services::detached(dir.path().to_path_buf());
     let module = KeybindsModule::new(&services, false);
     let inside = dir.path().join("smoke-home").join(".config").join("hypr");
-    assert!(format!("{module:?}").contains(&*inside.to_string_lossy()), "{module:?}");
+    assert!(format!("{module:?}").contains(&format!("{inside:?}")), "{module:?}");
 }

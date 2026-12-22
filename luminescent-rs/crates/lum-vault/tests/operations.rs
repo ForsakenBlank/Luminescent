@@ -77,10 +77,9 @@ fn create_add_and_take_out() {
     assert_eq!(fs::read_to_string(dir.path().join("out/folder/b.txt")).expect("read"), "bbb");
     // as in Python, a folder inside lands in the output folder under its own name
     assert_eq!(fs::read_to_string(dir.path().join("out/inner/c.txt")).expect("read"), "ccc");
-    assert_eq!(
-        store.index().perm["folder/inner/c.txt"],
-        json!(dir.path().join("out/inner/c.txt").to_string_lossy())
-    );
+    // as paths: Windows writes them with either slash
+    let nested = store.index().perm["folder/inner/c.txt"].clone();
+    assert_eq!(Path::new(nested.as_str().expect("a path")), dir.path().join("out/inner/c.txt"));
 
     // re-encrypting takes the edited copy back in and wipes it
     fs::write(&kept, "edited").expect("written");

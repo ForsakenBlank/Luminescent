@@ -73,7 +73,11 @@ fn layer_and_zone(over_bars: bool) -> (Layer, i32) {
 pub fn layer_spec(screen: &Screen, host: bool, closing: bool, blur: bool, over_bars: bool) -> LayerSpec {
     let keyboard = if host && !closing { Keyboard::Exclusive } else { Keyboard::None };
     let (layer, zone) = layer_and_zone(over_bars);
-    LayerSpec::cover(screen, layer, zone).keyboard(keyboard).input(window::Input::Whole).blur(blur)
+    LayerSpec::cover(screen, layer, zone)
+        .keyboard(keyboard)
+        .input(window::Input::Whole)
+        .blur(blur)
+        .over_fullscreen()
 }
 
 /// The rounding of Caelestia's screen border (f32 bits), read from its shell.json off the UI thread. 0 when
@@ -280,6 +284,12 @@ pub struct MainOverlay {
     state: State,
     current: String,
     screens: Vec<Screen>,
+    /// A menu or a pop-up list was open when the last frame ended.
+    menu_open: bool,
+    /// The same, being found out this frame: each screen knows only its own menus.
+    menu_now: bool,
+    /// What the bars leave free on each screen, for when a full-screen window there goes away again.
+    free: Vec<Rect>,
     /// The screen with the switcher and the panel.
     host: usize,
     /// Counts opens, so each one fades in afresh.
@@ -300,6 +310,9 @@ impl Default for MainOverlay {
             state: State::Closed,
             current: "dashboard".to_owned(),
             screens: Vec::new(),
+            free: Vec::new(),
+            menu_open: false,
+            menu_now: false,
             host: 0,
             serial: 0,
             switches: 0,
@@ -354,6 +367,7 @@ impl MainOverlay {
             self.show_page(page);
             return;
         }
+        self.free = screens.iter().map(|s| s.work).collect();
         self.screens = screens;
         self.host = host.min(self.screens.len().saturating_sub(1));
         self.state = State::Open;
@@ -422,7 +436,11 @@ impl MainOverlay {
     /// Draws the overlay for this frame on every screen (nothing while it is hidden). Call it every frame.
     pub fn show(&mut self, ctx: &Context, config: &Config, data: &ChromeData, page: &mut PageFn<'_>) -> Out {
         let mut out = Out::default();
-        let covering = self.state != State::Closed && config.over_bars && window::layers_on(ctx);
+        let layers = window::layers_on(ctx);
+        self.follow_fullscreen(layers);
+        let covers = config.over_bars || self.screens.iter().any(|s| window::fullscreen_on(&s.name));
+        let covering = self.state != State::Closed && covers && layers;
+        window::set_overlay_up(self.state == State::Open && layers && !lum_platform::dialogs::any_open());
         COVERING.store(covering, std::sync::atomic::Ordering::Relaxed);
         if self.state == State::Closed {
             return out;
@@ -497,8 +515,12 @@ impl MainOverlay {
                     .with_position(screen.rect.min)
                     .with_inner_size(screen.rect.size());
                 let id = ViewportId::from_hash_of(("lum-overlay", &screen.name));
-                let spec =
+                let mut spec =
                     layer_spec(&screen, host, self.state == State::Closing, config.blur, config.over_bars);
+                if spec.keyboard == Keyboard::Exclusive && window::panel_above(ctx) {
+                    // a tool panel is open above it: whichever of the two is clicked gets the keys
+                    spec.keyboard = Keyboard::OnDemand;
+                }
                 // a layer that leaves the bars their room starts below them: the screen is drawn from above it
                 let origin = spec.origin(&screen);
                 let layered = window::layer(ctx, id, spec);
@@ -519,8 +541,17 @@ impl MainOverlay {
         if std::mem::take(&mut self.first_frame_pending) {
             out.first_frame = true;
         }
+        self.menu_open = std::mem::take(&mut self.menu_now);
         out.chrome = self.chrome.take_changes();
         out
+    }
+
+    /// A screen with a full-screen window has no bars to keep clear of: the overlay takes all of it for as long
+    /// as that lasts.
+    fn follow_fullscreen(&mut self, layers: bool) {
+        for (screen, free) in self.screens.iter_mut().zip(&self.free) {
+            screen.work = if layers && window::fullscreen_on(&screen.name) { screen.rect } else { *free };
+        }
     }
 
     fn draw_screen(
@@ -551,8 +582,9 @@ impl MainOverlay {
             let edge = backdrop::Edge { free: whole, round: 0.0 };
             self.backdrop.paint(ui.painter(), whole, &edge, &tokens, config.dim, host);
         } else {
-            let edge =
-                backdrop::Edge { free: surface, round: if config.fit_edge { edge_rounding() } else { 0.0 } };
+            // no border to follow where a full-screen window is
+            let round = config.fit_edge && !window::fullscreen_on(&screen.name);
+            let edge = backdrop::Edge { free: surface, round: if round { edge_rounding() } else { 0.0 } };
             self.backdrop.paint(ui.painter(), rect, &edge, &tokens, config.dim, host);
         }
         // the dimmed screen goes first, so everything drawn on it takes clicks before it does
@@ -653,10 +685,12 @@ impl MainOverlay {
 
         // the Dashboard works like a desktop: clicking it never closes the overlay
         let empty_space = !full || (!host && self.current != "dashboard");
-        if background.clicked() && empty_space && config.click_outside_closes {
+        // a click beside an open menu only closes the menu
+        if background.clicked() && empty_space && config.click_outside_closes && !self.menu_open {
             self.hide();
         }
         self.keys(ui, config, frame, out);
+        self.menu_now |= egui::Popup::is_any_open(ui.ctx());
     }
 
     /// The page with its fade after a switch, inside `rect` and clipped to it.
@@ -764,6 +798,11 @@ impl MainOverlay {
             return;
         }
         if frame.busy || self.chrome.busy() {
+            return;
+        }
+        if escape && self.menu_open {
+            // that Esc is the menu's, also when the menu is on another screen than the keyboard
+            egui::Popup::close_all(ui.ctx());
             return;
         }
         if escape && self.chrome.editing {

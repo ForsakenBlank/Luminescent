@@ -398,6 +398,16 @@ impl App {
         if !self.overlay.is_visible() || !self.settings.get_bool("ui.apps_over_overlay", true) {
             return;
         }
+        if lum_ui::window::overlay_up() {
+            // No window can be above a layer of the desktop, so the overlay makes way for the app instead.
+            self.made_way_for = Some(addr.to_owned());
+            self.hide_overlay();
+            return;
+        }
+        if lum_platform::dialogs::any_open() {
+            // our own file dialog: the overlay steps aside for it and comes back after
+            return;
+        }
         let screens = lum_ui::window::screens();
         let Some(screen) = lum_ui::window::cursor_screen(&screens).and_then(|i| screens.get(i)) else {
             return;

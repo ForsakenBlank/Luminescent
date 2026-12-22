@@ -222,6 +222,16 @@ mod imp {
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             items(&self.menu)
         }
+
+        fn watcher_online(&self) {
+            tracing::info!("tray icon shown: the tray host is up");
+        }
+
+        // keep waiting: the tray host (Caelestia's bar, waybar) often starts after us at login, or restarts
+        fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
+            tracing::info!("no tray host yet, the icon shows when one starts ({reason:?})");
+            true
+        }
     }
 
     pub fn start(tooltip: String, icons: Vec<Icon>, menu: Vec<MenuItem>, sink: Sink) -> Result<Tray, String> {
@@ -230,7 +240,10 @@ mod imp {
         std::thread::Builder::new()
             .name("tray".into())
             .spawn(move || {
-                let handle = match (Sni { tooltip, icons, menu, sink }).spawn() {
+                // At login Luminescent often starts before the bar that hosts tray icons. Without this the first
+                // registration fails with "The name is not activatable" and the icon never came; now ksni
+                // registers it as soon as org.kde.StatusNotifierWatcher appears.
+                let handle = match (Sni { tooltip, icons, menu, sink }).assume_sni_available(true).spawn() {
                     Ok(handle) => {
                         let _ = ready_tx.send(Ok(()));
                         handle

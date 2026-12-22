@@ -151,6 +151,17 @@ impl App {
         }
     }
 
+    pub(super) fn module_released(&mut self, owner: &str, combo: &str, known: bool) {
+        let failed = self.host.each_running("handling let-go keys", |m| {
+            if m.key() == owner {
+                m.keys_released(combo, known);
+            }
+        });
+        for key in failed {
+            self.module_failed(key);
+        }
+    }
+
     pub(super) fn module_failed(&mut self, key: &'static str) {
         if let Some(text) = self.with_modules(|host, cx, actions| host.report_fault(key, cx, actions)) {
             self.notifier.toast("Luminescent error", &text, 6000);
@@ -210,6 +221,16 @@ impl App {
                     }
                 }
                 Request::SuspendKeys(on) => self.hotkeys.set_suspended(on),
+                Request::WatchRelease { owner, combo: Some(combo) } => {
+                    self.release_watcher = Some(owner);
+                    self.hotkeys.watch_release(Some(&combo));
+                }
+                Request::WatchRelease { owner, combo: None } => {
+                    if self.release_watcher == Some(owner) {
+                        self.release_watcher = None;
+                        self.hotkeys.watch_release(None);
+                    }
+                }
                 Request::Caelestia(ask) => self.caelestia_ask(ask),
                 Request::SaveSetting { key, value } => {
                     self.settings.set(&key, value);

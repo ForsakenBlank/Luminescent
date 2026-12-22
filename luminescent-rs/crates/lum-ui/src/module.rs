@@ -123,6 +123,12 @@ pub enum Request {
     RunAction(String),
     /// Ignore every hotkey while a new one is being recorded, so the keys reach the recorder.
     SuspendKeys(bool),
+    /// Tell this module ([`UiModule::keys_released`]) when every key of this combo is let go; `None` stops.
+    /// One combo at a time for the whole app, shared with the cheat sheet.
+    WatchRelease {
+        owner: &'static str,
+        combo: Option<String>,
+    },
     /// Store a setting and apply it, as Save & Apply would: modules bind their hotkeys again.
     SaveSetting {
         key: String,
@@ -394,6 +400,10 @@ pub trait UiModule: Module {
     }
 
     fn hold_event(&mut self, _event: HoldEvent) {}
+
+    /// The combo asked for with [`Request::WatchRelease`] was let go. `known` false: the system could not tell
+    /// whether its keys were held, so treat it as a quick press.
+    fn keys_released(&mut self, _combo: &str, _known: bool) {}
 
     /// The key of the overlay page this module draws (`calculator`), when it has one.
     fn page_key(&self) -> Option<&'static str> {

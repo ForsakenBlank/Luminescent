@@ -188,6 +188,23 @@
       }
     },
     {
+      "section": "ui",
+      "before": "click_outside_closes",
+      "field": {
+        "key": "overlay_over_fullscreen",
+        "label": "Overlay shows over full-screen apps",
+        "type": "bool",
+        "default": true,
+        "help": "On: while a full-screen app or game is on a screen, the overlay, the blackboard and the cheat sheet fill that whole screen above it. Off: they stay behind it. Hyprland only.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
       "section": "dashboard",
       "before": "",
       "field": {
@@ -213,6 +230,23 @@
         "type": "bool",
         "default": true,
         "help": "A small map of every node in the corner of the Automation page once a workspace has 8 nodes or more. Click or drag on it to move the view.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "exit_hotkey",
+      "field": {
+        "key": "bg_hold_covers",
+        "label": "Holding the blackboard key covers everything",
+        "type": "bool",
+        "default": true,
+        "help": "Tap the blackboard hotkey to switch the blackboard on and off. Hold it to black out the whole screen, Caelestia's border and bar and full-screen apps included, until you let go.",
         "choices": [],
         "min": 0,
         "max": 9999,

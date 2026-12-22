@@ -83,6 +83,12 @@ pub fn refocus(addr: &str) {
     imp::refocus(addr)
 }
 
+/// Gives the keyboard to `addr` whoever has it (Hyprland only), without the mouse jumping. Asks the compositor;
+/// call it off the UI thread.
+pub fn focus_app(addr: &str) {
+    imp::focus_app(addr)
+}
+
 /// The compositor places our windows through rules (Hyprland), so a window's own position means nothing.
 pub fn places_windows_by_rule() -> bool {
     #[cfg(target_os = "linux")]
@@ -117,6 +123,8 @@ pub enum DesktopEvent {
     Reloaded,
     /// A monitor was plugged in or pulled out.
     MonitorsChanged,
+    /// These monitors show a full-screen window now (the bars are gone there).
+    Fullscreen(Vec<String>),
     /// Another program opened a window.
     ForeignWindow { addr: String, class: String },
 }
@@ -238,6 +246,49 @@ mod hyprland {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// Works out which monitors show a full-screen window whenever that can have changed, on a thread of its own
+    /// that sleeps in between. Nothing is asked while no window is full screen.
+    fn watch_fullscreen(
+        hypr: lum_hypr::Hypr,
+        sink: Arc<dyn Fn(DesktopEvent) + Send + Sync>,
+    ) -> impl Fn(&Event) + Send {
+        let any = Arc::new(AtomicBool::new(false));
+        let (ask, asked) = std::sync::mpsc::channel::<()>();
+        let seen = any.clone();
+        let started = std::thread::Builder::new().name("lum-fullscreen".into()).spawn(move || {
+            let mut last: Vec<String> = Vec::new();
+            while asked.recv().is_ok() {
+                // a workspace switch sends several events at once: one answer does for all of them
+                while asked.try_recv().is_ok() {}
+                let now = hypr.fullscreen_monitors();
+                seen.store(!now.is_empty(), Ordering::Relaxed);
+                if now != last {
+                    last.clone_from(&now);
+                    sink(DesktopEvent::Fullscreen(now));
+                }
+            }
+        });
+        if let Err(e) = started {
+            tracing::warn!("could not watch for full-screen windows: {e}");
+        }
+        // one may be up already
+        let _ = ask.send(());
+        move |event| {
+            let changed = match event {
+                Event::Other { name, .. } => matches!(
+                    name.as_str(),
+                    "fullscreen" | "workspacev2" | "focusedmonv2" | "moveworkspacev2" | "movewindowv2"
+                ),
+                Event::CloseWindow { .. } => any.load(Ordering::Relaxed),
+                Event::MonitorsChanged => true,
+                _ => false,
+            };
+            if changed {
+                let _ = ask.send(());
+            }
+        }
+    }
+
     pub struct Session {
         pub hypr: Hypr,
         sync: WindowSync,
@@ -299,8 +350,10 @@ mod hyprland {
             let app_id = hypr.names().app_id.clone();
             let to_app = sink.clone();
             let again = hypr.clone();
+            let full = watch_fullscreen(hypr.clone(), sink.clone());
             runtime.spawn(events::listen(hypr, move |event| {
                 sync.event(&event);
+                full(&event);
                 match event {
                     Event::OpenWindow { addr, class, .. } if class != app_id => {
                         to_app(DesktopEvent::ForeignWindow { addr, class })
@@ -420,12 +473,16 @@ mod imp {
         let ours = hypr
             .query("activewindow")
             .is_some_and(|w| w.get("class").and_then(|c| c.as_str()) == Some(super::APP_ID));
-        if !ours {
-            return;
+        if ours {
+            focus_app(addr);
         }
+    }
+
+    pub fn focus_app(addr: &str) {
+        let Some(hypr) = Hypr::from_env() else { return };
         let at = hypr.cursor_pos();
         if let Err(e) = hypr.lua(&lua::focus(addr)) {
-            tracing::warn!("could not give the keyboard back: {e}");
+            tracing::warn!("could not give {addr} the keyboard: {e}");
         }
         if let Some((x, y)) = at {
             let _ = hypr.move_cursor(x, y);
@@ -557,6 +614,8 @@ mod imp {
 
     pub fn refocus(_addr: &str) {}
 
+    pub fn focus_app(_addr: &str) {}
+
     pub fn move_cursor(x: i32, y: i32) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
         // SAFETY: no pointers involved; Windows keeps the point on the desktop itself.
@@ -605,6 +664,8 @@ mod imp {
     }
 
     pub fn refocus(_addr: &str) {}
+
+    pub fn focus_app(_addr: &str) {}
 
     pub fn move_cursor(_x: i32, _y: i32) -> bool {
         false

@@ -27,7 +27,7 @@ impl Default for DimOverlay {
 /// keys, and the mouse only when the caller wants the click.
 pub fn layer_spec(screen: &Screen, click_through: bool) -> LayerSpec {
     let input = if click_through { Input::Through } else { Input::Whole };
-    LayerSpec::cover(screen, Layer::Top, 0).input(input)
+    LayerSpec::cover(screen, Layer::Top, 0).input(input).over_fullscreen()
 }
 
 impl DimOverlay {

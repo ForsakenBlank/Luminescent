@@ -200,6 +200,12 @@ impl eframe::App for Shell {
             lum_ui::glass::install(ctx, app.glass());
             ctx.request_repaint();
         }
+        // The main window is hidden but is still a window to the desktop, so a "close window" from a bind, a
+        // window list or a dock reached it and ended the whole app. Only our own Quit closes it.
+        if !app.quitting && ctx.input(|i| i.viewport().close_requested()) {
+            tracing::info!("the desktop asked the hidden main window to close: still running");
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::CancelClose);
+        }
         if app.quitting {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
         } else if let Some(at) = next {

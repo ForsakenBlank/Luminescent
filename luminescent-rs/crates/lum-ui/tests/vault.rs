@@ -181,3 +181,30 @@ fn vault_window_dark() {
         h.snapshot_options("vault_window_dark", &options);
     }
 }
+
+#[test]
+fn going_to_sleep_locks_the_vault_and_a_lock_screen_only_when_asked() {
+    use lum_platform::desktop::DesktopEvent;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path()), false);
+    create_with_a_file(dir.path(), &mut h);
+    h.state_mut().module.desktop_event(&DesktopEvent::Sleeping);
+    h.step();
+    h.step();
+    assert!(!h.state().module.is_open());
+
+    let mut state = h.into_state();
+    // the next harness has a context of its own, without fonts
+    state.ready = false;
+    state.settings.set("vault.lock_on_screen_lock", serde_json::json!(false));
+    let events = EventBus::new();
+    let mut cx =
+        ModuleCx { settings: &mut state.settings, events: &events, notifier: &LogNotifier, safe_mode: false };
+    state.module.apply_settings(&mut cx).unwrap();
+    let mut h = harness(state, false);
+    h.state_mut().module.bind_pressed("open");
+    wait_for(&mut h, "Forgot password? Use recovery key");
+    h.state_mut().module.desktop_event(&DesktopEvent::Locked);
+    h.step();
+    assert!(h.state().module.is_open(), "switched off");
+}

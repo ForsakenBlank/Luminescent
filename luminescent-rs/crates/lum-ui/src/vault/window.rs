@@ -11,6 +11,7 @@ use egui::{
     Align, Align2, Color32, CursorIcon, Layout, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle,
     Ui, pos2, vec2,
 };
+use lum_platform::power;
 use lum_vault::service::{Job, Snapshot};
 use lum_vault::thumbs::{PICTURES, Thumb};
 use lum_vault::{Index, Mode};
@@ -69,6 +70,8 @@ pub fn lock_label(left: Duration) -> String {
 /// What the window wants done that it can not do itself.
 #[derive(Debug)]
 pub enum Act {
+    /// The vault locks soon and files of it are open elsewhere.
+    WarnOfLock,
     Job(Job),
     /// Pick files to add with the system's dialog.
     Browse,
@@ -93,12 +96,20 @@ enum Dialog {
     RecoveryKey(RecoveryKeyDialog),
 }
 
+/// How long before the vault locks by itself it says so, while files of it are open elsewhere.
+const WARN_BEFORE: Duration = Duration::from_secs(30);
+
 pub struct VaultWindow {
     pub panel: FloatingPanel,
     path: Vec<String>,
     selected: BTreeSet<String>,
     search: String,
+    /// On the clock that goes on while the computer sleeps.
     touched: Instant,
+    /// "Locks in 30 seconds" was said since the last touch.
+    warned: bool,
+    /// A file of the vault was opened in another app: the dim would be in front of it.
+    pub opened: bool,
     lock_after: Duration,
     thumbnails: bool,
     dialog: Option<Dialog>,
@@ -152,7 +163,9 @@ impl VaultWindow {
             path: Vec::new(),
             selected: BTreeSet::new(),
             search: String::new(),
-            touched: Instant::now(),
+            touched: power::now(),
+            warned: false,
+            opened: false,
             lock_after: Duration::from_secs(lock_minutes.clamp(1, 240) as u64 * 60),
             thumbnails,
             dialog: None,
@@ -164,7 +177,8 @@ impl VaultWindow {
     }
 
     pub fn touch(&mut self) {
-        self.touched = Instant::now();
+        self.touched = power::now();
+        self.warned = false;
     }
 
     /// Time left before the vault locks by itself.
@@ -231,7 +245,7 @@ impl VaultWindow {
 
     /// Draws the window for this frame and gives back what it wants done.
     pub fn show(&mut self, ctx: &egui::Context, snap: &Snapshot, acts: &mut Vec<Act>) {
-        let now = Instant::now();
+        let now = power::now();
         // the folder shown may have gone (deleted, moved): go up until one is there
         while !self.path.is_empty() && snap.index.node(&self.path).is_err() {
             self.path.pop();
@@ -243,6 +257,11 @@ impl VaultWindow {
         let left = self.lock_left(now);
         if left.is_zero() {
             acts.push(Act::Close);
+        }
+        let warn = snap.temp_copies > 0 && !self.warned;
+        if warn && left <= WARN_BEFORE {
+            self.warned = true;
+            acts.push(Act::WarnOfLock);
         }
         let mut panel = self.panel.clone();
         let tokens = Tokens::of(ctx);
@@ -278,7 +297,10 @@ impl VaultWindow {
             self.card_act(act, snap, acts);
         }
         // the minute on the label, and the lock itself, come due by themselves
-        let to_next_minute = Duration::from_secs(left.as_secs() % 60 + 1);
+        let mut to_next_minute = Duration::from_secs(left.as_secs() % 60 + 1);
+        if warn && left > WARN_BEFORE {
+            to_next_minute = to_next_minute.min(left - WARN_BEFORE);
+        }
         ctx.request_repaint_after(to_next_minute.min(left.max(Duration::from_millis(50))));
     }
 
@@ -850,6 +872,9 @@ fn options_menu(ui: &mut Ui, snap: &Snapshot, picked: &mut Vec<Opt>) {
         }
         menu::separator(ui);
     }
+    if menu::item(ui, "Check vault (look for lost files)").clicked() {
+        picked.push(Opt::Check);
+    }
     if menu::item(ui, "Open decrypted-files folder").clicked() {
         picked.push(Opt::OutFolder(snap.out.clone()));
     }
@@ -900,6 +925,7 @@ impl VaultWindow {
             }
             Opt::OutFolder(path) => acts.push(Act::OpenFolder(path)),
             Opt::Settings => acts.push(Act::OpenSettings),
+            Opt::Check => acts.push(Act::Job(Job::Check)),
             Opt::Lock => acts.push(Act::Close),
         }
     }
@@ -1014,6 +1040,7 @@ impl VaultWindow {
 }
 
 enum Opt {
+    Check,
     ChangePassword,
     Decoy,
     RemoveDecoy,

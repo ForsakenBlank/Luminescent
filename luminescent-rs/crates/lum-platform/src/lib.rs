@@ -18,6 +18,7 @@ pub mod keepawake;
 pub mod launcher_entry;
 pub mod notify;
 pub mod ocr;
+pub mod power;
 pub mod process;
 pub mod runner;
 pub mod shell_menu;

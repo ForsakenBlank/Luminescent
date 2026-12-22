@@ -10,6 +10,8 @@
 //! <hex>      encrypted file blobs, nonce + AES-GCM ciphertext
 //! ```
 //!
+//! `.meta.bak` and `.dmeta.bak` are second copies of the indexes (the Python app does not look at them).
+//!
 //! Real and decoy vaults are completely independent: the old Python version shared one index file between them,
 //! so opening the decoy and adding a file silently destroyed the real index.
 //!
@@ -26,7 +28,7 @@ use serde_json::{Map, Value};
 
 use crate::VaultError;
 use crate::crypto::{self, Key};
-use crate::files::{secure_delete, unique_name, unique_path, write_atomic};
+use crate::files::{make_private_dirs, secure_delete, unique_name, unique_path, write_atomic, write_private};
 
 const AAD_MASTER: &[u8] = b"master";
 const AAD_DECOY: &[u8] = b"dmaster";
@@ -118,6 +120,21 @@ impl Index {
         out
     }
 
+    /// Where the file kept in `blob` is, as its path with its name last.
+    fn path_of(&self, blob: &str) -> Option<Vec<String>> {
+        fn walk(node: &Folder, blob: &str) -> Option<Vec<String>> {
+            node.iter().find_map(|(name, val)| match val {
+                Value::String(b) if b == blob => Some(vec![name.clone()]),
+                Value::Object(sub) => walk(sub, blob).map(|mut path| {
+                    path.insert(0, name.clone());
+                    path
+                }),
+                _ => None,
+            })
+        }
+        walk(&self.tree, blob)
+    }
+
     fn rekey_perm(&mut self, old_prefix: &str, new_prefix: &str) {
         let keys: Vec<String> = self
             .perm
@@ -146,6 +163,84 @@ fn percent(done: usize, of: usize) -> u8 {
     (done * 100 / of.max(1)) as u8
 }
 
+/// A decrypted copy that goes when the vault locks.
+#[derive(Debug, Clone, PartialEq)]
+struct TempCopy {
+    file: PathBuf,
+    /// The blob it came from, and what was in it: a copy you edited is not what was written any more.
+    blob: String,
+    hash: String,
+}
+
+impl TempCopy {
+    fn is_changed(&self) -> bool {
+        read_plain(&self.file).is_ok_and(|data| !data.is_empty() && hash(&data) != self.hash)
+    }
+}
+
+/// The copies on the disk now, written down before each is made: a crash or a power cut would leave them there for
+/// ever otherwise.
+#[derive(Debug, Default)]
+struct Journal(Option<PathBuf>);
+
+impl Journal {
+    fn read(&self) -> Vec<TempCopy> {
+        let Some(text) = self.0.as_ref().and_then(|p| fs::read_to_string(p).ok()) else { return Vec::new() };
+        let list: Value = serde_json::from_str(&text).unwrap_or_default();
+        let one = |v: &Value| {
+            let text = |k: &str| v[k].as_str().map(str::to_owned);
+            Some(TempCopy { file: text("file")?.into(), blob: text("blob")?, hash: text("hash")? })
+        };
+        list.as_array().into_iter().flatten().filter_map(one).collect()
+    }
+
+    fn write(&self, copies: &[TempCopy]) -> std::io::Result<()> {
+        let Some(path) = &self.0 else { return Ok(()) };
+        if copies.is_empty() {
+            return match fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        let list: Vec<Value> = copies
+            .iter()
+            .map(|c| serde_json::json!({"file": c.file.to_string_lossy(), "blob": c.blob, "hash": c.hash}))
+            .collect();
+        write_atomic(path, Value::Array(list).to_string().as_bytes())
+    }
+}
+
+/// Wipes the temporary copies a run that crashed left behind. One that was edited stays until its vault is
+/// unlocked, which takes the edits back in: they exist nowhere else.
+pub fn wipe_left_behind(journal: &Path, passes: u32) {
+    let journal = Journal(Some(journal.to_path_buf()));
+    let copies = journal.read();
+    if copies.is_empty() {
+        return;
+    }
+    let (edited, same): (Vec<_>, Vec<_>) = copies.into_iter().partition(TempCopy::is_changed);
+    for copy in &same {
+        secure_delete(&copy.file, passes);
+    }
+    tracing::info!("wiped {} decrypted copies of the last run, {} were edited", same.len(), edited.len());
+    if let Err(e) = journal.write(&edited) {
+        tracing::warn!("could not update the list of decrypted copies: {e}");
+    }
+}
+
+fn hash(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    crypto::hex(&Sha256::digest(data))
+}
+
+/// A decrypted copy's contents; never through a link someone put in its place.
+fn read_plain(path: &Path) -> std::io::Result<zeroize::Zeroizing<Vec<u8>>> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::Error::other("not a file"));
+    }
+    fs::read(path).map(zeroize::Zeroizing::new)
+}
+
 pub struct VaultStore {
     folder: PathBuf,
     out: PathBuf,
@@ -153,7 +248,16 @@ pub struct VaultStore {
     key: Option<Key>,
     mode: Option<Mode>,
     index: Index,
-    temp_files: Vec<PathBuf>,
+    temp_files: Vec<TempCopy>,
+    /// Folders made for temporary copies, the outermost first.
+    temp_dirs: Vec<PathBuf>,
+    journal: Journal,
+    /// Edits made in a temporary copy go back into the vault when it locks (`vault.save_edits_on_lock`).
+    pub save_edits: bool,
+    /// Links and other things that are neither file nor folder, left alone by the last [`VaultStore::add_files`].
+    pub skipped: usize,
+    /// What was wrong with the index when the vault was unlocked, to be said once.
+    pub warning: Option<String>,
     /// Set when unlocking a pre-rewrite vault made it a recovery key: show it once.
     pub pending_recovery_key: Option<String>,
 }
@@ -181,8 +285,23 @@ impl VaultStore {
             mode: None,
             index: Index::default(),
             temp_files: Vec::new(),
+            temp_dirs: Vec::new(),
+            journal: Journal::default(),
+            save_edits: true,
+            skipped: 0,
+            warning: None,
             pending_recovery_key: None,
         }
+    }
+
+    /// Where the list of decrypted copies is kept, for [`wipe_left_behind`] after a crash.
+    pub fn with_journal(mut self, path: impl Into<PathBuf>) -> VaultStore {
+        self.journal = Journal(Some(path.into()));
+        self
+    }
+
+    pub fn temp_count(&self) -> usize {
+        self.temp_files.len()
     }
 
     pub fn folder(&self) -> &Path {
@@ -225,6 +344,20 @@ impl VaultStore {
         self.file(if self.mode == Some(Mode::Decoy) { ".dmeta" } else { ".meta" })
     }
 
+    fn backup_of(file: &Path) -> PathBuf {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        file.with_file_name(format!("{name}.bak"))
+    }
+
+    /// The key file is gone, but other parts of a vault are there. The recovery key may still open it; a new vault
+    /// here would make that impossible.
+    pub fn has_parts_left(&self) -> bool {
+        !self.exists()
+            && [".salt", ".meta", ".meta.bak", ".recovery", ".dmaster", ".dmeta"]
+                .iter()
+                .any(|f| self.file(f).exists())
+    }
+
     fn salt(&self) -> Result<Vec<u8>, VaultError> {
         Ok(fs::read(self.salt_file())?)
     }
@@ -263,8 +396,11 @@ impl VaultStore {
 
     /// A brand-new vault. Gives back the recovery key to show.
     pub fn create(&mut self, password: &str, decoy_password: Option<&str>) -> Result<String, VaultError> {
+        if self.exists() || self.has_parts_left() {
+            return Err(VaultError::PartsLeft);
+        }
         fs::create_dir_all(&self.folder)?;
-        fs::create_dir_all(&self.out)?;
+        make_private_dirs(&self.out)?;
         let salt = crypto::random_bytes::<32>();
         write_atomic(&self.salt_file(), &salt)?;
         let file_key = crypto::random_key();
@@ -352,8 +488,10 @@ impl VaultStore {
     fn set_unlocked(&mut self, key: Key, mode: Mode) -> Result<(), VaultError> {
         self.mode = Some(mode);
         self.index = Index::default();
-        let mut resave = false;
+        self.warning = None;
         let file = self.index_file();
+        let mut resave = false;
+        let mut data = None;
         if file.exists() {
             let raw = match fs::read(&file) {
                 Ok(raw) => raw,
@@ -362,45 +500,127 @@ impl VaultStore {
                     return Err(e.into());
                 }
             };
-            let mut data = read_index(&key, &raw, AAD_INDEX);
+            data = read_index(&key, &raw, AAD_INDEX);
             if data.is_none() {
                 // the pre-rewrite format sealed the index without AAD
                 data = read_index(&key, &raw, b"");
                 resave = data.is_some();
             }
-            match data {
-                Some(Value::Object(mut data)) => {
-                    let new_layout = data.contains_key("tree");
-                    let mut take = |k: &str| match data.remove(k) {
-                        Some(Value::Object(m)) => m,
-                        _ => Map::new(),
-                    };
-                    if new_layout {
-                        self.index = Index { tree: take("tree"), perm: take("perm") };
-                    } else {
-                        // the old layout: {"files": {...}, "decoy_files": {...}, "perm_decrypted": {...}}
-                        self.index = Index { tree: take("files"), perm: take("perm_decrypted") };
-                        resave = true;
-                    }
+            if data.is_none() {
+                // unreadable (a decoy once overwrote it): keep the old file instead of overwriting it
+                let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let keep = file.with_file_name(format!("{name}.unreadable-{secs}"));
+                if let Err(e) = fs::rename(&file, &keep) {
+                    tracing::warn!("could not keep the unreadable vault index aside: {e}");
                 }
-                Some(_) => {}
-                None => {
-                    // unreadable (a decoy once overwrote it): start empty, but keep the old file instead of
-                    // overwriting it
-                    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let keep = file.with_file_name(format!("{name}.unreadable-{secs}"));
-                    if let Err(e) = fs::rename(&file, &keep) {
-                        tracing::warn!("could not keep the unreadable vault index aside: {e}");
-                    }
-                }
+                self.warning = Some(
+                    "The vault's list of files was damaged and could not be read, so the vault looks empty. The \
+                     files themselves are still there: Vault options, Check vault looks for them."
+                        .to_owned(),
+                );
+            }
+        } else if mode == Mode::Real && self.has_blobs() {
+            self.warning = Some(
+                "The vault's list of files is missing, so the vault looks empty. The files themselves are still \
+                 there: Vault options, Check vault looks for them."
+                    .to_owned(),
+            );
+        }
+        if data.is_none()
+            && let Some(copy) =
+                fs::read(VaultStore::backup_of(&file)).ok().and_then(|raw| read_index(&key, &raw, AAD_INDEX))
+        {
+            data = Some(copy);
+            resave = true;
+            self.warning = Some(
+                "The vault's list of files was damaged or missing, and came back from its second copy. Nothing \
+                 should be missing."
+                    .to_owned(),
+            );
+        }
+        if let Some(Value::Object(mut data)) = data {
+            let new_layout = data.contains_key("tree");
+            let mut take = |k: &str| match data.remove(k) {
+                Some(Value::Object(m)) => m,
+                _ => Map::new(),
+            };
+            if new_layout {
+                self.index = Index { tree: take("tree"), perm: take("perm") };
+            } else {
+                // the old layout: {"files": {...}, "decoy_files": {...}, "perm_decrypted": {...}}
+                self.index = Index { tree: take("files"), perm: take("perm_decrypted") };
+                resave = true;
             }
         }
         self.key = Some(key);
+        let backup = VaultStore::backup_of(&file);
         if resave {
             self.save_index()?;
+        } else if !backup.exists()
+            && let Err(e) = fs::copy(&file, &backup)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            // a vault from before there was a second copy
+            tracing::warn!("could not make a second copy of the vault index: {e}");
         }
+        self.take_back_edits_of_the_last_run();
         Ok(())
+    }
+
+    /// Copies a crashed run left behind because they were edited: the ones that came from this vault are its
+    /// temporary copies again, and go back in when it locks.
+    fn take_back_edits_of_the_last_run(&mut self) {
+        for copy in self.journal.read() {
+            if self.index.path_of(&copy.blob).is_some() && !self.temp_files.contains(&copy) {
+                self.temp_files.push(copy);
+            }
+        }
+    }
+
+    /// Every copy the list has to name: the ones of now, and edited ones of a crashed run whose vault (the real one
+    /// or the decoy) has not been opened yet.
+    fn listed_copies(&self) -> Vec<TempCopy> {
+        let mut list = self.temp_files.clone();
+        let older = self.journal.read();
+        list.extend(older.into_iter().filter(|c| c.is_changed() && !self.temp_files.contains(c)));
+        list
+    }
+
+    /// The blobs in the vault folder, by name.
+    fn blobs(&self) -> Vec<String> {
+        let names = fs::read_dir(&self.folder).into_iter().flatten().filter_map(Result::ok);
+        names
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+            .collect()
+    }
+
+    fn has_blobs(&self) -> bool {
+        !self.blobs().is_empty()
+    }
+
+    /// Files in the vault folder that no name in the index leads to any more come back in a folder `Recovered`.
+    /// Gives back how many. A blob this key does not open is not counted or mentioned: it may be the other vault's.
+    pub fn recover_lost(&mut self, progress: Progress<'_>) -> Result<usize, VaultError> {
+        let blobs: Vec<String> =
+            self.blobs().into_iter().filter(|b| self.index.path_of(b).is_none()).collect();
+        let mut found = Map::new();
+        for (i, blob) in blobs.iter().enumerate() {
+            let opened = crypto::open(self.key()?, &fs::read(self.file(blob))?, b"");
+            if let Ok(data) = opened.map(zeroize::Zeroizing::new) {
+                let name = unique_name(&format!("file{}", extension_of(&data)), |n| found.contains_key(n));
+                found.insert(name, Value::String(blob.clone()));
+            }
+            progress(percent(i + 1, blobs.len()));
+        }
+        let count = found.len();
+        if count > 0 {
+            let name = unique_name("Recovered", |n| self.index.tree.contains_key(n));
+            self.index.tree.insert(name, Value::Object(found));
+            self.save_index()?;
+        }
+        Ok(count)
     }
 
     /// Wipes the temporary copies and forgets the key and the index.
@@ -433,8 +653,9 @@ impl VaultStore {
     pub fn set_decoy_password(&mut self, new_password: Option<&str>) -> Result<(), VaultError> {
         self.require_real()?;
         let dmeta = self.file(".dmeta");
+        let backup = VaultStore::backup_of(&dmeta);
         let Some(password) = new_password.filter(|p| !p.is_empty()) else {
-            for f in [self.dmaster_file(), dmeta] {
+            for f in [self.dmaster_file(), dmeta, backup] {
                 if f.exists() {
                     fs::remove_file(f)?;
                 }
@@ -443,14 +664,18 @@ impl VaultStore {
         };
         let salt = self.salt()?;
         let dkey = crypto::random_key();
-        if dmeta.exists() {
-            fs::remove_file(&dmeta)?;
+        for f in [&dmeta, &backup] {
+            if f.exists() {
+                fs::remove_file(f)?;
+            }
         }
         write_atomic(
             &self.dmaster_file(),
             &crypto::seal(&crypto::derive_key(password, &salt), dkey.as_ref(), AAD_DECOY),
         )?;
-        write_atomic(&dmeta, &crypto::seal(&dkey, Index::default().to_json().as_bytes(), AAD_INDEX))?;
+        let empty = crypto::seal(&dkey, Index::default().to_json().as_bytes(), AAD_INDEX);
+        write_atomic(&dmeta, &empty)?;
+        write_atomic(&backup, &empty)?;
         Ok(())
     }
 
@@ -461,7 +686,10 @@ impl VaultStore {
 
     pub fn save_index(&self) -> Result<(), VaultError> {
         let key = self.key()?;
-        write_atomic(&self.index_file(), &crypto::seal(key, self.index.to_json().as_bytes(), AAD_INDEX))?;
+        let sealed = crypto::seal(key, self.index.to_json().as_bytes(), AAD_INDEX);
+        write_atomic(&self.index_file(), &sealed)?;
+        // one after the other, so whatever goes wrong during one of them the other is whole
+        write_atomic(&VaultStore::backup_of(&self.index_file()), &sealed)?;
         Ok(())
     }
 
@@ -472,7 +700,8 @@ impl VaultStore {
     }
 
     /// Encrypts files and whole folders into the folder at `path`. With `move_them` the originals are securely
-    /// deleted, each only once the index that records its copy is saved.
+    /// deleted, each only once the index that records its copy is saved. Links are not followed and stay where
+    /// they are ([`VaultStore::skipped`] counts them): what they point at is not part of what was dropped here.
     pub fn add_files(
         &mut self,
         sources: &[PathBuf],
@@ -481,24 +710,49 @@ impl VaultStore {
         progress: Progress<'_>,
     ) -> Result<Vec<String>, VaultError> {
         self.index.node(path)?;
+        self.skipped = 0;
+        for src in sources {
+            self.refuse_own_folders(src)?;
+        }
+        self.add_into(sources, path, move_them, progress)
+    }
+
+    /// The vault can not swallow the folder it is in, nor the one its decrypted files go to.
+    fn refuse_own_folders(&self, src: &Path) -> Result<(), VaultError> {
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let (source, vault, out) = (real(src), real(&self.folder), real(&self.out));
+        if vault.starts_with(&source) || source.starts_with(&vault) || out.starts_with(&source) {
+            return Err(VaultError::OwnFolder(src.display().to_string()));
+        }
+        Ok(())
+    }
+
+    fn add_into(
+        &mut self,
+        sources: &[PathBuf],
+        path: &[String],
+        move_them: bool,
+        progress: Progress<'_>,
+    ) -> Result<Vec<String>, VaultError> {
         let mut added = Vec::new();
         for (i, src) in sources.iter().enumerate() {
-            if src.is_dir() {
-                let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let kind = fs::symlink_metadata(src)?.file_type();
+            let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if kind.is_dir() {
                 let node = self.index.node_mut(path)?;
                 let sub = unique_name(&name, |n| node.contains_key(n));
                 node.insert(sub.clone(), Value::Object(Map::new()));
-                let children: Vec<PathBuf> =
-                    fs::read_dir(src)?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+                let children =
+                    fs::read_dir(src)?.map(|e| e.map(|e| e.path())).collect::<Result<Vec<_>, _>>()?;
                 let mut inner = path.to_vec();
                 inner.push(sub.clone());
-                self.add_files(&children, &inner, move_them, &mut |_| {})?;
+                self.add_into(&children, &inner, move_them, &mut |_| {})?;
                 if move_them {
-                    let _ = fs::remove_dir_all(src);
+                    // only when it is empty: whatever was left alone in it stays
+                    let _ = fs::remove_dir(src);
                 }
                 added.push(sub);
-            } else if src.is_file() {
-                let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            } else if kind.is_file() {
                 let data = zeroize::Zeroizing::new(fs::read(src)?);
                 let blob = self.write_blob(&data)?;
                 let node = self.index.node_mut(path)?;
@@ -510,6 +764,8 @@ impl VaultStore {
                     self.save_index()?;
                     secure_delete(src, self.passes);
                 }
+            } else {
+                self.skipped += 1;
             }
             progress(percent(i + 1, sources.len()));
         }
@@ -538,13 +794,17 @@ impl VaultStore {
             return Ok(existing);
         }
         let out_dir = out_dir.unwrap_or(&self.out).to_path_buf();
-        fs::create_dir_all(&out_dir)?;
-        let dst = unique_path(&out_dir.join(name));
         let plain = zeroize::Zeroizing::new(crypto::open(self.key()?, &fs::read(self.file(&blob))?, b"")?);
-        fs::write(&dst, &*plain)?;
+        let made = make_private_dirs(&out_dir)?;
+        let dst = unique_path(&out_dir.join(name));
         if temp {
-            self.temp_files.push(dst.clone());
-        } else {
+            self.temp_dirs.extend(made);
+            // listed before it is written, so not even half a copy can be forgotten
+            self.temp_files.push(TempCopy { file: dst.clone(), blob, hash: hash(&plain) });
+            self.journal.write(&self.listed_copies())?;
+        }
+        write_private(&dst, &plain)?;
+        if !temp {
             self.index.perm.insert(perm_key(path, name), Value::String(dst.to_string_lossy().into_owned()));
             self.save_index()?;
         }
@@ -695,12 +955,41 @@ impl VaultStore {
         self.save_index()
     }
 
+    /// Wipes the temporary copies. One you edited goes back into the vault first; if that does not work it is not
+    /// wiped, because the edits are nowhere else.
     pub fn cleanup_temp(&mut self) {
-        for p in std::mem::take(&mut self.temp_files) {
-            if p.exists() {
-                secure_delete(&p, self.passes);
+        let mut kept = Vec::new();
+        for copy in std::mem::take(&mut self.temp_files) {
+            if self.save_edits
+                && copy.is_changed()
+                && let Err(e) = self.save_edit(&copy)
+            {
+                tracing::error!("could not take the edits in {} back: {e}", copy.file.display());
+                kept.push(copy);
+                continue;
             }
+            secure_delete(&copy.file, self.passes);
         }
+        // the innermost first, and only the ones nothing else was put into
+        for dir in std::mem::take(&mut self.temp_dirs).iter().rev() {
+            let _ = fs::remove_dir(dir);
+        }
+        self.temp_files = kept;
+        let left = self.listed_copies();
+        self.temp_files.clear();
+        if let Err(e) = self.journal.write(&left) {
+            tracing::warn!("could not update the list of decrypted copies: {e}");
+        }
+    }
+
+    fn save_edit(&self, copy: &TempCopy) -> Result<(), VaultError> {
+        if self.index.path_of(&copy.blob).is_none() {
+            // deleted from the vault meanwhile
+            return Ok(());
+        }
+        let data = read_plain(&copy.file)?;
+        write_atomic(&self.file(&copy.blob), &crypto::seal(self.key()?, &data, b""))?;
+        Ok(())
     }
 }
 
@@ -718,4 +1007,25 @@ fn unwrap_key(key: &[u8; 32], sealed: &[u8], aad: &[u8]) -> Option<Key> {
 
 fn read_index(key: &[u8; 32], raw: &[u8], aad: &[u8]) -> Option<Value> {
     serde_json::from_slice(&crypto::open(key, raw, aad).ok()?).ok()
+}
+
+/// An extension for a file whose name is lost, from how its contents start.
+fn extension_of(data: &[u8]) -> &'static str {
+    const STARTS: &[(&[u8], &str)] = &[
+        (b"\x89PNG", ".png"),
+        (b"\xff\xd8\xff", ".jpg"),
+        (b"GIF8", ".gif"),
+        (b"%PDF", ".pdf"),
+        (b"PK\x03\x04", ".zip"),
+        (b"ID3", ".mp3"),
+        (b"OggS", ".ogg"),
+        (b"\x1a\x45\xdf\xa3", ".mkv"),
+    ];
+    if let Some((_, ext)) = STARTS.iter().find(|(start, _)| data.starts_with(start)) {
+        return ext;
+    }
+    if data.get(4..8) == Some(b"ftyp") {
+        return ".mp4";
+    }
+    if std::str::from_utf8(data).is_ok_and(|t| !t.contains('\0')) { ".txt" } else { "" }
 }

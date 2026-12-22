@@ -703,6 +703,15 @@ impl App {
             let mailbox = self.mailbox.clone();
             self.desktop.listen(runtime.handle(), move |event| mailbox.send(AppMsg::Desktop(event)));
         }
+        let mailbox = self.mailbox.clone();
+        lum_platform::power::watch(move |event| {
+            use lum_platform::power::PowerEvent;
+            mailbox.send(AppMsg::Desktop(match event {
+                PowerEvent::Sleeping => DesktopEvent::Sleeping,
+                PowerEvent::Woke => DesktopEvent::Woke,
+                PowerEvent::Locked => DesktopEvent::Locked,
+            }));
+        });
         self.notifier.running = true;
         lum_ui::panel_places::load(self.paths.data_file("panel-places.json"));
         self.settings_changed();

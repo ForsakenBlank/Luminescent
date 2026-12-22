@@ -645,6 +645,108 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "timer",
+      "before": "restore_on_start",
+      "field": {
+        "key": "count_sleep",
+        "label": "Keep counting while the PC sleeps",
+        "type": "bool",
+        "default": true,
+        "help": "On: a timer that would have run out while the computer was asleep rings as soon as it wakes up, and a stopwatch counts the night. Off: both stand still while it sleeps. Takes effect when Luminescent starts.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "vault",
+      "before": "thumbnails",
+      "field": {
+        "key": "save_edits_on_lock",
+        "label": "Save edits to opened files when the vault locks",
+        "type": "bool",
+        "default": true,
+        "help": "A file you open from the vault is a temporary copy. On: if you changed it, the change goes back into the vault before the copy is wiped. Off: the copy is wiped with your changes in it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "vault",
+      "before": "thumbnails",
+      "field": {
+        "key": "lock_on_sleep",
+        "label": "Lock when the computer sleeps",
+        "type": "bool",
+        "default": true,
+        "help": "Locks the vault when the computer goes to sleep. The time it slept also counts towards the auto-lock.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "vault",
+      "before": "thumbnails",
+      "field": {
+        "key": "lock_on_screen_lock",
+        "label": "Lock with the screen",
+        "type": "bool",
+        "default": true,
+        "help": "Locks the vault when a lock screen comes up (hyprlock, Caelestia, or anything that tells the system).",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "vault",
+      "before": "thumbnails",
+      "field": {
+        "key": "dim",
+        "label": "Dim the screen behind the vault",
+        "type": "bool",
+        "default": true,
+        "help": "Only while the vault is not a normal window (Settings → Overlay & Interface → Tool panels are normal windows), since a desktop draws the dim above those. It goes away once a file is open in another app.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "vault",
+      "before": "thumbnails",
+      "field": {
+        "key": "dim_click_locks",
+        "label": "A click on the dim locks the vault",
+        "type": "bool",
+        "default": true,
+        "help": "Off: a click there goes to what is below it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

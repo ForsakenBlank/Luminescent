@@ -81,6 +81,8 @@ pub enum Job {
         at: Path,
         names: Vec<String>,
     },
+    /// Look for files the index has lost.
+    Check,
     Lock,
 }
 
@@ -107,14 +109,24 @@ pub enum Event {
     /// A long job finished; what follows it (opening the output folder) is up to the window.
     Done(Finished),
     Opened(PathBuf),
+    /// Something was wrong when the vault opened.
+    Warning(String),
+    /// How many lost files came back.
+    Checked(usize),
     Failed(String),
     Locked,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Finished {
-    Added,
-    Decrypted { folder: PathBuf, temp: bool },
+    /// `left_alone`: links and the like that were not followed.
+    Added {
+        left_alone: usize,
+    },
+    Decrypted {
+        folder: PathBuf,
+        temp: bool,
+    },
     Reencrypted,
     Deleted,
     Changed,
@@ -128,6 +140,10 @@ pub struct Snapshot {
     pub not_writable: Option<String>,
     pub exists: bool,
     pub old_format: bool,
+    /// Parts of a vault without its key file: nothing to unlock, and nothing to write a new vault over.
+    pub parts_left: bool,
+    /// Temporary decrypted copies on the disk now.
+    pub temp_copies: usize,
     pub mode: Option<Mode>,
     pub index: Index,
     pub has_decoy: bool,
@@ -255,11 +271,14 @@ impl Worker {
         let index = self.store.index().clone();
         let (has_decoy, has_recovery) = (self.store.has_decoy(), self.store.has_recovery());
         let (exists, old_format) = (self.store.exists(), self.store.is_old_format());
+        let (parts_left, temp_copies) = (self.store.has_parts_left(), self.store.temp_count());
         let out = self.store.out().to_path_buf();
         let mut snap = self.snapshot();
         snap.ready = true;
         snap.exists = exists;
         snap.old_format = old_format;
+        snap.parts_left = parts_left;
+        snap.temp_copies = temp_copies;
         snap.mode = mode;
         snap.index = index;
         snap.has_decoy = has_decoy;
@@ -297,6 +316,7 @@ impl Worker {
             Job::Decrypt { .. } | Job::DecryptFolder { .. } | Job::Open { .. } => "Decrypting…",
             Job::Reencrypt { .. } => "Re-encrypting…",
             Job::Delete { .. } => "Deleting…",
+            Job::Check => "Checking the vault…",
             Job::SetPassword(_) | Job::SetDecoy(_) => "Saving the password…",
             _ => "",
         };
@@ -311,6 +331,9 @@ impl Worker {
         self.set_busy(None);
         // before the event: whoever hears "locked" and looks must not find the vault still open
         self.publish(true);
+        if let Some(warning) = self.store.warning.take() {
+            self.event(Event::Warning(warning));
+        }
         match result {
             Ok(Some(event)) => self.event(event),
             Ok(None) => {}
@@ -366,7 +389,7 @@ impl Worker {
             Job::NewRecoveryKey => Some(Event::RecoveryKey(store.regenerate_recovery_key()?)),
             Job::Add { paths, at, move_them } => {
                 store.add_files(&paths, &at, move_them, &mut progress)?;
-                Some(Event::Done(Finished::Added))
+                Some(Event::Done(Finished::Added { left_alone: store.skipped }))
             }
             Job::Decrypt { at, names, temp } => {
                 for (i, n) in names.iter().enumerate() {
@@ -423,6 +446,7 @@ impl Worker {
                 self.thumbs_at = at;
                 None
             }
+            Job::Check => Some(Event::Checked(store.recover_lost(&mut progress)?)),
             Job::Lock => {
                 self.thumbs_due.clear();
                 self.store.lock();

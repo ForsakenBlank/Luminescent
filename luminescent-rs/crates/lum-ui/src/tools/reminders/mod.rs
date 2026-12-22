@@ -308,6 +308,13 @@ impl Module for RemindersModule {
 }
 
 impl UiModule for RemindersModule {
+    /// The wait for the next one stood still while the computer slept.
+    fn desktop_event(&mut self, event: &lum_platform::desktop::DesktopEvent) {
+        if matches!(event, lum_platform::desktop::DesktopEvent::Woke) {
+            self.check_at = Instant::now();
+        }
+    }
+
     fn tray_actions(&self) -> Vec<(String, String)> {
         vec![("settings".into(), "Reminders…".into())]
     }

@@ -41,7 +41,12 @@ pub fn secure_delete(path: &Path, passes: u32) {
 }
 
 fn overwrite(path: &Path, passes: u32) -> io::Result<()> {
-    let size = fs::metadata(path)?.len();
+    let meta = fs::symlink_metadata(path)?;
+    // writing through a link, or into a file that has a second name, would destroy something that stays
+    if !meta.is_file() || has_other_names(&meta) {
+        return Ok(());
+    }
+    let size = meta.len();
     if size == 0 {
         return Ok(());
     }
@@ -60,6 +65,42 @@ fn overwrite(path: &Path, passes: u32) -> io::Result<()> {
         f.sync_all()?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn has_other_names(meta: &fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::nlink(meta) > 1
+}
+
+#[cfg(not(unix))]
+fn has_other_names(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Writes a decrypted copy that only its owner can read. Fails when something is there already.
+pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options.open(path)?;
+    f.write_all(data)?;
+    f.flush()
+}
+
+/// Makes `path` and the folders above it that are missing, for their owner only. Gives back the new ones, the
+/// outermost first.
+pub fn make_private_dirs(path: &Path) -> io::Result<Vec<PathBuf>> {
+    let missing: Vec<&Path> = path.ancestors().take_while(|p| !p.exists()).collect();
+    let mut made = Vec::new();
+    for dir in missing.into_iter().rev().filter(|p| !p.as_os_str().is_empty()) {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(dir)?;
+        made.push(dir.to_path_buf());
+    }
+    Ok(made)
 }
 
 /// `os.path.splitext`: the extension starts at the last dot, unless only dots come before it (`.hidden`).

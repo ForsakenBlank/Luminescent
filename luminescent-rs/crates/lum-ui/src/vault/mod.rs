@@ -28,6 +28,8 @@ const TRIES: u32 = 5;
 enum Cmd {
     Open,
     Add(Vec<PathBuf>),
+    /// The computer goes to sleep, or a lock screen came up.
+    Lock(&'static str),
 }
 
 /// Where opening the vault has got to.
@@ -55,6 +57,8 @@ enum Then {
     Close,
     Window,
     Unlock(u32),
+    /// Ask for the recovery key.
+    Recover,
     /// Show this recovery key, then the window.
     Key(Box<RecoveryKeyDialog>),
 }
@@ -72,7 +76,25 @@ pub struct VaultModule {
     folder: PathBuf,
     out: PathBuf,
     passes: u32,
+    options: Options,
+    /// The thread that wipes the copies of a vault that was just closed.
+    closing: Vec<std::thread::JoinHandle<()>>,
+    /// Runs while the vault is open and asks the desktop about its lock screen; dropping this ends it.
+    watching: Option<std::sync::mpsc::Sender<()>>,
 }
+
+/// The vault's switches in Settings.
+#[derive(Debug, Clone, Copy, Default)]
+struct Options {
+    save_edits: bool,
+    lock_on_sleep: bool,
+    lock_on_screen_lock: bool,
+    dim: bool,
+    dim_click_locks: bool,
+}
+
+/// How often the lock screen is asked after. Hyprland's do not announce themselves anywhere.
+const LOOK_AT_LOCK: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl std::fmt::Debug for VaultModule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -88,6 +110,16 @@ fn message(title: &str, text: &str, icon: Icon, screen: Option<crate::window::Sc
         AskDialog::message(id, title, text, icon)
     };
     DialogWindow::new(dialog, screen)
+}
+
+fn recovery_question(screen: Option<crate::window::Screen>) -> DialogWindow {
+    let ask = AskDialog::ask_text(
+        Id::unique("vault-recovery-key"),
+        "Recovery",
+        "Enter your recovery key (XXXX-XXXX-…):",
+        "",
+    );
+    DialogWindow::new(ask, screen)
 }
 
 impl VaultModule {
@@ -107,6 +139,48 @@ impl VaultModule {
             folder: PathBuf::new(),
             out: PathBuf::new(),
             passes: 3,
+            options: Options::default(),
+            closing: Vec::new(),
+            watching: None,
+        }
+    }
+
+    fn journal(&self) -> PathBuf {
+        self.services.data_file("vault-copies.json")
+    }
+
+    /// Asks after the lock screen for as long as the vault is unlocked, off the UI thread.
+    fn watch_lock_screen(&mut self) {
+        if !(self.live && self.options.lock_on_screen_lock) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let inbox = self.inbox.clone();
+        let spawned = std::thread::Builder::new().name("vault-lock-screen".into()).spawn(move || {
+            // ends when the vault closes and drops the other end
+            while rx.recv_timeout(LOOK_AT_LOCK) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                match lum_platform::power::screen_locked() {
+                    Some(true) => return inbox.push(Cmd::Lock("the screen was locked")),
+                    Some(false) => {}
+                    None => return,
+                }
+            }
+        });
+        match spawned {
+            Ok(_) => self.watching = Some(tx),
+            Err(e) => tracing::warn!("can not watch for the lock screen: {e}"),
+        }
+    }
+
+    fn lock_now(&mut self, why: &str) {
+        if !self.is_open() {
+            return;
+        }
+        tracing::info!("locking the vault: {why}");
+        let busy = self.vault.as_ref().is_some_and(|v| v.snapshot().busy.is_some());
+        match &mut self.window {
+            Some(w) if busy => w.close_pending = true,
+            _ => self.close(),
         }
     }
 
@@ -150,7 +224,12 @@ impl VaultModule {
             );
             return;
         }
-        let store = VaultStore::new(&self.folder, &self.out, self.passes);
+        let mut store = VaultStore::new(&self.folder, &self.out, self.passes).with_journal(self.journal());
+        store.save_edits = self.options.save_edits;
+        // the last vault may still be wiping its copies, and both would write the same list
+        for closing in self.closing.drain(..) {
+            let _ = closing.join();
+        }
         let services = self.services.clone();
         match Vault::start(store, Box::new(move || services.wake())) {
             Ok(vault) => {
@@ -177,13 +256,15 @@ impl VaultModule {
     /// their size.
     fn close(&mut self) {
         self.stage = Stage::Closed;
+        self.watching = None;
         if let Some(mut window) = self.window.take() {
             window.forget_pictures();
         }
         if let Some(vault) = self.vault.take() {
             let ended = std::thread::Builder::new().name("vault-close".into()).spawn(move || vault.finish());
-            if let Err(e) = ended {
-                tracing::warn!("could not hand the vault's locking to a thread: {e}");
+            match ended {
+                Ok(thread) => self.closing.push(thread),
+                Err(e) => tracing::warn!("could not hand the vault's locking to a thread: {e}"),
             }
         }
     }
@@ -202,6 +283,7 @@ impl VaultModule {
         let screen = self.screen.clone().unwrap_or_else(|| crate::window::fallback_screen(ctx));
         self.window = Some(VaultWindow::new(mode, screen.work, self.lock_minutes, self.thumbnails));
         self.stage = Stage::Open;
+        self.watch_lock_screen();
     }
 
     fn after(&mut self, ctx: &Context, then: Then) {
@@ -212,6 +294,7 @@ impl VaultModule {
                 Some(mode) => self.open_window(ctx, mode),
                 None => self.close(),
             },
+            Then::Recover => self.stage = Stage::AskRecovery(recovery_question(self.screen.clone())),
             Then::Unlock(tries) => self.stage = self.unlock_dialog(tries, &snap),
             Then::Key(dialog) => self.stage = Stage::Recovery(*dialog, Then::Window),
         }
@@ -241,6 +324,18 @@ impl VaultModule {
                         self.folder.display()
                     );
                     Stage::Message(message("Ghost Vault", &text, Icon::Critical, screen), Then::Close)
+                }
+                None if snap.parts_left => {
+                    let mut text = format!(
+                        "This folder has parts of a vault, but its key file (.master) is missing:\n{}\n\nPut .master \
+                         back from a backup of the folder.",
+                        self.folder.display()
+                    );
+                    if snap.has_recovery {
+                        text.push_str(" Or press OK and open it with your recovery key.");
+                    }
+                    let then = if snap.has_recovery { Then::Recover } else { Then::Close };
+                    Stage::Message(message("Ghost Vault", &text, Icon::Critical, screen), then)
                 }
                 None if !snap.exists => Stage::Create(
                     PasswordDialog::new("Create vault password", "Choose a strong password:")
@@ -342,13 +437,7 @@ impl VaultModule {
                     }
                     (Answer::Forgot, _) => {
                         if snap.has_recovery {
-                            let ask = AskDialog::ask_text(
-                                Id::unique("vault-recovery-key"),
-                                "Recovery",
-                                "Enter your recovery key (XXXX-XXXX-…):",
-                                "",
-                            );
-                            Stage::AskRecovery(DialogWindow::new(ask, screen))
+                            Stage::AskRecovery(recovery_question(screen))
                         } else {
                             let text = "This vault has no recovery key file (.recovery). It was created before \
                                         recovery keys worked; the password is the only way in.";
@@ -420,14 +509,29 @@ impl VaultModule {
             match event {
                 Event::Done(Finished::Decrypted { folder, temp }) => {
                     open_path(&folder);
-                    window.note = if temp {
-                        "Temporary copies are wiped when the vault locks.".into()
-                    } else {
-                        String::new()
-                    };
+                    window.note = if temp { copies_note(self.options.save_edits) } else { String::new() };
+                    window.opened = true;
+                }
+                Event::Done(Finished::Added { left_alone }) if left_alone > 0 => {
+                    let s = if left_alone == 1 { "" } else { "s" };
+                    window.note =
+                        format!("{left_alone} link{s} or special file{s} were left where they are.");
                 }
                 Event::Done(_) => window.note.clear(),
+                Event::Warning(text) => window.show_message("Vault", &text, true),
+                Event::Checked(0) => {
+                    window.show_message("Check vault", "Nothing is lost: every file has a name.", false);
+                }
+                Event::Checked(n) => {
+                    let text = format!(
+                        "{n} file{} had lost their names and are back in the folder “Recovered”.",
+                        if n == 1 { "" } else { "s" }
+                    );
+                    window.show_message("Check vault", &text, false);
+                }
                 Event::Opened(path) => {
+                    window.opened = true;
+                    window.note = copies_note(self.options.save_edits);
                     if let Err(e) = lum_platform::runner::open_path(&path.to_string_lossy()) {
                         let name =
                             path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -441,10 +545,16 @@ impl VaultModule {
                 _ => {}
             }
         }
-        // the dim behind the window, as Python's DimOverlay: a click on it locks
-        let screens: Vec<_> = self.screen.iter().cloned().collect();
-        if (DimOverlay { opacity: 0.35, click_through: false }).show(ctx, &screens) && !window.has_dialog() {
-            acts.push(Act::Close);
+        // The dim behind the window, as Python's DimOverlay: a click on it locks. Not once a file is open in another
+        // app, which it would be in front of, and not behind a vault that is a normal window: the desktop puts a
+        // layer above every window, so the dim lay over the vault and a click on a file locked it.
+        let behind = ctx.embed_viewports() || !crate::window::layers_on(ctx) || window.panel.is_layer();
+        if self.options.dim && !window.opened && behind {
+            let dim = DimOverlay { opacity: 0.35, click_through: !self.options.dim_click_locks };
+            let screens: Vec<_> = self.screen.iter().cloned().collect();
+            if dim.show(ctx, &screens) && !window.has_dialog() {
+                acts.push(Act::Close);
+            }
         }
         window.show(ctx, &snap, &mut acts);
         if !window.panel.is_open() {
@@ -463,6 +573,18 @@ impl VaultModule {
                     });
                 }
                 Act::OpenFolder(path) => open_path(&path),
+                Act::WarnOfLock => {
+                    let text = if self.options.save_edits {
+                        "Save what you opened from it: your changes go back into the vault, and the copies are wiped."
+                    } else {
+                        "Files you opened from it are wiped then, with any changes in them."
+                    };
+                    self.services.send(Request::Notify {
+                        title: "Ghost Vault locks in 30 seconds".into(),
+                        text: text.into(),
+                        ms: 12_000,
+                    });
+                }
                 Act::OpenSettings => self.services.send(Request::OpenSettings("vault".into())),
                 Act::Close => {
                     // locking wipes the key: a job still encrypting would fail half-way, after it may already have
@@ -488,6 +610,14 @@ impl VaultModule {
     }
 }
 
+fn copies_note(save_edits: bool) -> String {
+    if save_edits {
+        "When the vault locks, your changes go back into it and the temporary copies are wiped.".into()
+    } else {
+        "Temporary copies are wiped when the vault locks.".into()
+    }
+}
+
 fn open_path(path: &std::path::Path) {
     if let Err(e) = lum_platform::runner::open_path(&path.to_string_lossy()) {
         tracing::warn!("could not open {}: {e}", path.display());
@@ -505,6 +635,15 @@ impl Module for VaultModule {
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
         self.read_settings(cx);
+        // copies a crash or a power cut left behind
+        let (journal, passes) = (self.journal(), self.passes);
+        if journal.exists() {
+            let wipe = std::thread::Builder::new().name("vault-wipe".into());
+            match wipe.spawn(move || lum_vault::wipe_left_behind(&journal, passes)) {
+                Ok(thread) => self.closing.push(thread),
+                Err(e) => tracing::warn!("could not wipe the vault's old copies: {e}"),
+            }
+        }
         Ok(())
     }
 
@@ -512,8 +651,13 @@ impl Module for VaultModule {
         // the launcher quitting: let a running operation finish, then lock
         self.stage = Stage::Closed;
         self.window = None;
+        self.watching = None;
         if let Some(vault) = self.vault.take() {
             vault.finish();
+        }
+        // locked just before quitting: the copies have to be gone before the app is
+        for closing in self.closing.drain(..) {
+            let _ = closing.join();
         }
     }
 
@@ -533,6 +677,13 @@ impl VaultModule {
         self.lock_minutes = s.get_i64("vault.lock_minutes").unwrap_or(5);
         self.thumbnails = s.get_bool("vault.thumbnails", true);
         self.passes = s.get_i64("vault.secure_delete_passes").unwrap_or(3).clamp(1, 10) as u32;
+        self.options = Options {
+            save_edits: s.get_bool("vault.save_edits_on_lock", true),
+            lock_on_sleep: s.get_bool("vault.lock_on_sleep", true),
+            lock_on_screen_lock: s.get_bool("vault.lock_on_screen_lock", true),
+            dim: s.get_bool("vault.dim", true),
+            dim_click_locks: s.get_bool("vault.dim_click_locks", true),
+        };
         if self.live {
             self.folder = PathBuf::from(s.get_str("vault.storage_path").unwrap_or_default());
             self.out = PathBuf::from(s.get_str("vault.decrypt_output").unwrap_or_default());
@@ -544,6 +695,20 @@ impl VaultModule {
 }
 
 impl UiModule for VaultModule {
+    fn desktop_event(&mut self, event: &lum_platform::desktop::DesktopEvent) {
+        use lum_platform::desktop::DesktopEvent;
+        match event {
+            // on waking as well: the computer may have been asleep before the first one was heard
+            DesktopEvent::Sleeping | DesktopEvent::Woke if self.options.lock_on_sleep => {
+                self.lock_now("the computer goes to sleep");
+            }
+            DesktopEvent::Locked if self.options.lock_on_screen_lock => {
+                self.lock_now("the screen was locked");
+            }
+            _ => {}
+        }
+    }
+
     fn binds(&self) -> Vec<Bind> {
         vec![Bind { setting: "hotkey", id: "open", label: "open vault" }]
     }
@@ -562,6 +727,7 @@ impl UiModule for VaultModule {
         for cmd in self.inbox.take() {
             match cmd {
                 Cmd::Open => self.open(),
+                Cmd::Lock(why) => self.lock_now(why),
                 Cmd::Add(paths) => {
                     if let Some(w) = &mut self.window {
                         w.ask_add(paths);

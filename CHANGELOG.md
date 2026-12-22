@@ -25,7 +25,17 @@
 * **The theme editor asks where you can see it.** "Close without saving?", Reset and the Caelestia extras asked in an
   invisible window, so Cancel seemed to do nothing. Enter saves again in the theme editor, the colour picker and
   the quick tools.
-* **Ghost Vault**: the Confirm box in Change password and Decoy password can be typed in.
+* **Ghost Vault keeps your edits and leaves nothing behind.** A file opened from the vault and changed goes back into
+  it when the vault locks; the change was wiped before. It says so 30 seconds before it locks by itself. Copies
+  left by a crash are wiped at the next start, and a new option for each of these is in Settings → Ghost Vault.
+* **The vault locks when the computer sleeps or the screen is locked.** It stayed open all night.
+* **Moving a folder into the vault no longer destroys what its links point at.** Links stay where they are.
+* **A damaged vault list comes back** from a second copy, with a message instead of an empty vault. **Vault options →
+  Check vault** finds files that lost their name, and a vault whose key file is missing is never written over.
+* The Confirm box in the vault's Change password and Decoy password can be typed in, and a click on a file no longer
+  locks the vault when it is a normal window.
+* **Timers count while the computer sleeps**, and one that ran out rings as soon as it wakes up. **Settings → Timer →
+  Keep counting while the PC sleeps** turns it off.
 * **Snoozed reminders come back.** Snooze on a one-off reminder ("remind me in 20m", a to-do's due date) lost it for
   good, and 30 minutes or an hour went off again at once. After a night asleep, "every 30 minutes" is one reminder
   and not a burst of them.

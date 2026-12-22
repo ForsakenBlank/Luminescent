@@ -75,6 +75,8 @@ pub struct TimerModule {
     /// When a moved or resized panel is written to the file.
     geometry_due: Option<Instant>,
     page: PageState,
+    /// `timer.count_sleep`, as it was when the module started: the two clocks do not mix.
+    count_sleep: bool,
 }
 
 impl std::fmt::Debug for TimerModule {
@@ -100,7 +102,13 @@ impl TimerModule {
             writer: Writer::new("timers-save"),
             geometry_due: None,
             page: PageState::default(),
+            count_sleep: true,
         }
+    }
+
+    /// The clock the timers run on: it goes on while the computer sleeps, unless that is switched off.
+    fn now(&self) -> Instant {
+        if self.count_sleep { lum_platform::power::now() } else { Instant::now() }
     }
 
     fn path(&self) -> std::path::PathBuf {
@@ -114,7 +122,7 @@ impl TimerModule {
     /// Writes every open panel that has a time (a panel still asking for one is not kept).
     fn save(&mut self) {
         self.geometry_due = None;
-        let now = Instant::now();
+        let now = self.now();
         let wall = wall_seconds();
         let list: Vec<Value> = self
             .panels
@@ -163,7 +171,7 @@ impl TimerModule {
 
     fn restore(&mut self, settings: &Settings) {
         let saved = store::load_json(&self.path());
-        let now = Instant::now();
+        let now = self.now();
         let wall = wall_seconds();
         for cfg in saved.as_ref().and_then(Value::as_array).into_iter().flatten() {
             let Some(cfg) = cfg.as_object() else { continue };
@@ -209,8 +217,9 @@ impl TimerModule {
                     }
                 }
                 Cmd::Lap => {
+                    let now = self.now();
                     if let Some(i) = self.lap_target()
-                        && self.panels[i].state.lap(Instant::now())
+                        && self.panels[i].state.lap(now)
                     {
                         self.save();
                     }
@@ -240,7 +249,7 @@ impl TimerModule {
     /// Does what a click on a timer asked for. Gives back whether anything changed that is kept or shown in
     /// the tray.
     fn act(&mut self, index: usize, act: Act) -> bool {
-        let now = Instant::now();
+        let now = self.now();
         let p = &mut self.panels[index];
         let name = p.state.name();
         match act {
@@ -354,6 +363,7 @@ impl Module for TimerModule {
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
         self.running = true;
+        self.count_sleep = cx.settings.get_bool("timer.count_sleep", true);
         if cx.settings.get_bool("timer.restore_on_start", true) {
             self.restore(cx.settings);
         }
@@ -426,7 +436,7 @@ impl UiModule for TimerModule {
     }
 
     fn status_lines(&self) -> Vec<String> {
-        let now = Instant::now();
+        let now = self.now();
         self.panels
             .iter()
             .filter(|p| p.state.is_running() || p.state.finished)
@@ -439,7 +449,7 @@ impl UiModule for TimerModule {
         if !self.running {
             return;
         }
-        let now = Instant::now();
+        let now = self.now();
         let progress = Progress::from_setting(cx.settings.get_str("timer.progress"));
         let mut changed = false;
         for i in 0..self.panels.len() {
@@ -532,7 +542,7 @@ impl UiModule for TimerModule {
         if !self.running {
             return PageFrame::default();
         }
-        let now = Instant::now();
+        let now = self.now();
         let tokens = Tokens::of(cx.ctx);
         let inner = rect.shrink2(vec2(24.0, 0.0));
         let mut page = ui.new_child(

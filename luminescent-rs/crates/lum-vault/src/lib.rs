@@ -8,7 +8,7 @@ pub mod service;
 pub mod store;
 pub mod thumbs;
 
-pub use store::{Index, Mode, VaultStore};
+pub use store::{Index, Mode, VaultStore, wipe_left_behind};
 
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {
@@ -28,6 +28,10 @@ pub enum VaultError {
     Missing(String),
     #[error("cannot move a folder into itself")]
     IntoItself,
+    #[error("{0} holds the vault itself or its decrypted files, so it can not go into the vault")]
+    OwnFolder(String),
+    #[error("this folder has parts of a vault already, and a new one would destroy them")]
+    PartsLeft,
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }

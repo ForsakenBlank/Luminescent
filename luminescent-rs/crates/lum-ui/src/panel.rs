@@ -557,6 +557,11 @@ impl FloatingPanel {
         Some(wanted)
     }
 
+    /// It is drawn as a layer of the desktop (or will be) rather than as a normal window.
+    pub fn is_layer(&self) -> bool {
+        self.above || !crate::window::panels_as_windows()
+    }
+
     /// Whether a viewport is a window or a layer is settled when it opens, so each is a viewport of its own.
     fn viewport(&self) -> ViewportId {
         if self.above {

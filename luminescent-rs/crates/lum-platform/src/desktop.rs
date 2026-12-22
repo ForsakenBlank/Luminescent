@@ -118,17 +118,28 @@ pub fn describe_windows() -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopEvent {
     /// A bind of ours fired: its id, and when we heard of it (for the hotkey latency counter).
-    Bind { id: String, at: std::time::Instant },
+    Bind {
+        id: String,
+        at: std::time::Instant,
+    },
     /// The compositor reloaded its config. Our rules are back already; binds must be made again.
     Reloaded,
     /// A monitor was plugged in or pulled out.
     MonitorsChanged,
     /// Another program's layer (a bar, say) came or went: what the bars leave free may be different now.
     BarsChanged,
+    /// The computer goes to sleep, or the screen was locked.
+    Sleeping,
+    Locked,
+    /// It woke up: what waits for a time may be late.
+    Woke,
     /// These monitors show a full-screen window now (the bars are gone there).
     Fullscreen(Vec<String>),
     /// Another program opened a window.
-    ForeignWindow { addr: String, class: String },
+    ForeignWindow {
+        addr: String,
+        class: String,
+    },
 }
 
 /// The desktop the app runs in: who places the windows and where desktop events come from.

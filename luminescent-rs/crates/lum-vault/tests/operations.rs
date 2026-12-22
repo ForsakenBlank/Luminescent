@@ -227,7 +227,7 @@ fn the_vault_thread_answers_and_wakes_only_for_news() {
     let picture = dir.path().join("p.png");
     image::RgbaImage::from_pixel(10, 10, image::Rgba([0, 0, 255, 255])).save(&picture).expect("saved");
     vault.send(Job::Add { paths: vec![picture.clone()], at: vec![], move_them: false });
-    wait_for(&vault, |e| *e == Event::Done(Finished::Added));
+    wait_for(&vault, |e| *e == Event::Done(Finished::Added { left_alone: 0 }));
     assert!(vault.snapshot().index.tree.contains_key("p.png"));
 
     vault.send(Job::Thumbs { at: vec![], names: vec!["p.png".into()] });
@@ -260,4 +260,153 @@ fn the_vault_thread_answers_and_wakes_only_for_news() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(wakes.load(std::sync::atomic::Ordering::SeqCst), before);
     vault.finish();
+}
+
+fn open_vault(dir: &Path) -> VaultStore {
+    let mut store =
+        VaultStore::new(dir.join("vault"), dir.join("out"), 1).with_journal(dir.join("copies.json"));
+    if store.exists() {
+        assert_eq!(store.unlock("pw").expect("read"), Some(Mode::Real));
+    } else {
+        store.create("pw", None).expect("made");
+    }
+    store
+}
+
+fn with_note(dir: &Path) -> VaultStore {
+    let mut store = open_vault(dir);
+    fs::write(dir.join("note.txt"), "first").expect("written");
+    store.add_files(&[dir.join("note.txt")], &[], false, &mut |_| {}).expect("added");
+    store
+}
+
+fn note_in(store: &VaultStore) -> String {
+    String::from_utf8(store.read_bytes(&[], "note.txt").expect("read").to_vec()).expect("text")
+}
+
+#[cfg(unix)]
+#[test]
+fn moving_a_folder_leaves_what_its_links_point_at_alone() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut store = open_vault(dir.path());
+    let (src, outside) = (dir.path().join("src"), dir.path().join("outside"));
+    fs::create_dir_all(src.join("deep")).expect("made");
+    fs::create_dir_all(&outside).expect("made");
+    fs::write(outside.join("keep.txt"), "mine").expect("written");
+    fs::write(outside.join("twice.txt"), "two names").expect("written");
+    fs::write(src.join("deep/a.txt"), "a").expect("written");
+    symlink(outside.join("keep.txt"), src.join("link.txt")).expect("linked");
+    symlink(&outside, src.join("deep/folder")).expect("linked");
+    fs::hard_link(outside.join("twice.txt"), src.join("twice.txt")).expect("linked");
+    store.add_files(std::slice::from_ref(&src), &[], true, &mut |_| {}).expect("added");
+    assert_eq!(store.skipped, 2);
+    assert_eq!(fs::read_to_string(outside.join("keep.txt")).expect("there"), "mine");
+    assert_eq!(fs::read_to_string(outside.join("twice.txt")).expect("there"), "two names");
+    assert!(!src.join("deep/a.txt").exists() && !src.join("twice.txt").exists(), "these moved in");
+    assert!(src.join("link.txt").symlink_metadata().is_ok(), "the links are still there");
+    assert!(store.index().node(&["src".into(), "deep".into()]).expect("folder").contains_key("a.txt"));
+}
+
+#[test]
+fn the_vault_does_not_swallow_itself() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut store = open_vault(dir.path());
+    for own in [dir.path().to_path_buf(), dir.path().join("vault"), dir.path().join("out")] {
+        let refused = store.add_files(&[own], &[], true, &mut |_| {});
+        assert!(matches!(refused, Err(VaultError::OwnFolder(_))));
+    }
+    assert!(dir.path().join("vault/.master").exists());
+}
+
+#[test]
+fn edits_to_an_opened_file_go_back_in_when_the_vault_locks() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut store = with_note(dir.path());
+    let copy = store.decrypt_file(&[], "note.txt", true, None).expect("opened");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&copy).expect("there").permissions().mode() & 0o777, 0o600);
+    }
+    fs::write(&copy, "second").expect("edited");
+    store.lock();
+    assert!(!copy.exists() && !dir.path().join("copies.json").exists());
+    let mut store = open_vault(dir.path());
+    assert_eq!(note_in(&store), "second");
+
+    store.save_edits = false;
+    let copy = store.decrypt_file(&[], "note.txt", true, None).expect("opened");
+    fs::write(&copy, "third").expect("edited");
+    store.lock();
+    assert!(!copy.exists());
+    assert_eq!(note_in(&open_vault(dir.path())), "second", "switched off");
+}
+
+#[test]
+fn a_crash_leaves_no_copy_behind_and_loses_no_edit() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut store = with_note(dir.path());
+    let same = store.decrypt_file(&[], "note.txt", true, None).expect("opened");
+    let edited = store.decrypt_file(&[], "note.txt", true, None).expect("opened");
+    fs::write(&edited, "edited before the crash").expect("edited");
+    std::mem::forget(store);
+    lum_vault::wipe_left_behind(&dir.path().join("copies.json"), 1);
+    assert!(!same.exists(), "nothing in it that is not in the vault");
+    assert!(edited.exists(), "the edits are nowhere else yet");
+    let mut store = open_vault(dir.path());
+    store.lock();
+    assert!(!edited.exists());
+    assert_eq!(note_in(&open_vault(dir.path())), "edited before the crash");
+}
+
+#[test]
+fn folders_made_for_temporary_copies_go_too() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut store = open_vault(dir.path());
+    fs::create_dir_all(dir.path().join("private")).expect("made");
+    fs::write(dir.path().join("private/a.txt"), "a").expect("written");
+    store.add_files(&[dir.path().join("private")], &[], false, &mut |_| {}).expect("added");
+    store.decrypt_folder(&[], "private", true, &mut |_| {}).expect("decrypted");
+    assert!(dir.path().join("out/private/a.txt").exists());
+    store.lock();
+    assert!(!dir.path().join("out/private").exists(), "its name is the vault's business");
+}
+
+#[test]
+fn a_damaged_index_comes_back_and_a_lost_one_can_be_searched_for() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    drop(with_note(dir.path()));
+    let index = dir.path().join("vault/.meta");
+    fs::write(&index, b"nonsense").expect("damaged");
+    let store = open_vault(dir.path());
+    assert!(store.warning.as_ref().is_some_and(|w| w.contains("second copy")), "{:?}", store.warning);
+    assert_eq!(note_in(&store), "first");
+    drop(store);
+
+    fs::remove_file(&index).expect("gone");
+    fs::remove_file(dir.path().join("vault/.meta.bak")).expect("gone");
+    let mut store = open_vault(dir.path());
+    assert!(store.index().tree.is_empty() && store.warning.is_some());
+    assert_eq!(store.recover_lost(&mut |_| {}).expect("searched"), 1);
+    assert_eq!(&**store.read_bytes(&["Recovered".into()], "file.txt").expect("read"), b"first");
+    assert_eq!(store.recover_lost(&mut |_| {}).expect("searched"), 0);
+}
+
+#[test]
+fn a_vault_without_its_key_file_is_not_made_anew() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut store = VaultStore::new(dir.path().join("vault"), dir.path().join("out"), 1);
+    let recovery = store.create("pw", None).expect("made");
+    fs::write(dir.path().join("note.txt"), "first").expect("written");
+    store.add_files(&[dir.path().join("note.txt")], &[], false, &mut |_| {}).expect("added");
+    store.lock();
+    fs::remove_file(dir.path().join("vault/.master")).expect("gone");
+    assert!(!store.exists() && store.has_parts_left());
+    assert!(matches!(store.create("new", None), Err(VaultError::PartsLeft)));
+    assert!(store.unlock_with_recovery(&recovery).expect("read"));
+    store.set_password("again").expect("saved");
+    assert_eq!(note_in(&store), "first");
+    store.lock();
+    assert_eq!(store.unlock("again").expect("read"), Some(Mode::Real));
 }

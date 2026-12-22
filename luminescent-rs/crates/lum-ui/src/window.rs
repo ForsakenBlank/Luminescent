@@ -34,6 +34,14 @@ pub fn capture(ctx: &Context) -> Arc<dyn Capture> {
     ctx.data(|d| d.get_temp::<Arc<dyn Capture>>(capture_id())).unwrap_or_else(lum_platform::capture::system)
 }
 
+/// The number of the pass under way, the same one for everything drawn in it. egui counts passes per window, and
+/// the overlay is a window of its own: a module that drew its page there and then compared `cumulative_pass_nr`
+/// with the main window's believed its page was gone, and back again, in every single frame. Performance switched
+/// its sampler on and off with it, hundreds of times a second.
+pub fn root_pass(ctx: &Context) -> u64 {
+    ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)
+}
+
 /// Tells the placer a window was drawn this frame at `at` (desktop coordinates; None when a rule places it).
 pub fn shown(ctx: &Context, title: &str, at: Option<egui::Pos2>, focus: bool) {
     let at = at.map(|p| (p.x.round() as i32, p.y.round() as i32));
@@ -424,6 +432,17 @@ pub fn set_panels_as_windows(on: bool) {
 
 pub fn panels_as_windows() -> bool {
     PANELS_AS_WINDOWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `ui.clear_of_side_bars`: the overlay lays its pages out next to a bar on the left or right, not under it.
+static CLEAR_OF_SIDE_BARS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_clear_of_side_bars(on: bool) {
+    CLEAR_OF_SIDE_BARS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn clear_of_side_bars() -> bool {
+    CLEAR_OF_SIDE_BARS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The screens the layer-shell host sees, for desktops nothing else lists them on (Sway, river, KDE).

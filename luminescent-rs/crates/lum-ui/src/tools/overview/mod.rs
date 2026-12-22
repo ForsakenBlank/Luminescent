@@ -82,7 +82,7 @@ impl Overview {
 
 /// Whether the page has come back after being away: it was not drawn in the pass before this one.
 pub(crate) fn returning(ctx: &egui::Context, last: &mut Option<u64>) -> bool {
-    let pass = ctx.cumulative_pass_nr();
+    let pass = crate::window::root_pass(ctx);
     let back = last.is_none_or(|l| l + 1 < pass);
     *last = Some(pass);
     back

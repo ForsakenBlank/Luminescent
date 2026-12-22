@@ -137,6 +137,9 @@ pub struct FrozenScreens {
     reported: bool,
     /// The screen that was last given the keyboard.
     focused: Option<usize>,
+    /// The screen the mouse was on when they came up. Asked once: it is a question to the desktop, and asking on
+    /// every frame made the loupe trail behind the mouse.
+    start: usize,
 }
 
 impl std::fmt::Debug for FrozenScreens {
@@ -149,7 +152,9 @@ impl FrozenScreens {
     /// `tool` is the cover prefix the app registered for this tool ("Luminescent colour picker").
     pub fn new(tool: &'static str, shots: Vec<Shot>, requested: Instant) -> FrozenScreens {
         let textures = shots.iter().map(|_| None).collect();
-        FrozenScreens { tool, shots, textures, requested, reported: false, focused: None }
+        let screens: Vec<Screen> = shots.iter().map(|s: &Shot| s.screen.clone()).collect();
+        let start = window::cursor_screen(&screens).unwrap_or(0);
+        FrozenScreens { tool, shots, textures, requested, reported: false, focused: None, start }
     }
 
     pub fn shots(&self) -> &[Shot] {
@@ -180,8 +185,6 @@ impl FrozenScreens {
     /// frame while the tool is open; the windows close when it is no longer called.
     pub fn show(&mut self, ctx: &Context, mut paint: impl FnMut(&mut Ui, &ScreenCx<'_>, &Response)) {
         let embedded = ctx.embed_viewports();
-        let mouse_screen =
-            window::cursor_screen(&self.shots.iter().map(|s| s.screen.clone()).collect::<Vec<_>>());
         for i in 0..self.shots.len() {
             let texture = self.texture(ctx, i);
             let screen = self.shots[i].screen.clone();
@@ -203,7 +206,7 @@ impl FrozenScreens {
                 continue;
             }
             let title = desktop::cover_title(self.tool, &screen.name);
-            let front = mouse_screen.unwrap_or(0) == i;
+            let front = self.start == i;
             let builder = ViewportBuilder::default()
                 .with_title(title.clone())
                 .with_app_id(APP_ID)
@@ -218,7 +221,7 @@ impl FrozenScreens {
             let mut focused = false;
             let shot = &self.shots[i];
             let viewport = ViewportId::from_hash_of(("lum-frozen", self.tool, &screen.name));
-            let keys = self.focused.or(mouse_screen).unwrap_or(0) == i;
+            let keys = self.focused.unwrap_or(self.start) == i;
             let layered = window::layer(ctx, viewport, layer_spec(&screen, keys));
             ctx.show_viewport_immediate(viewport, builder, |ui, _| {
                 let area = Rect::from_min_size(Pos2::ZERO, ui.ctx().content_rect().size());

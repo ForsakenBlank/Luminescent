@@ -47,11 +47,8 @@ impl Updates {
         self.program.is_some() && self.writable
     }
 
-    /// After an update swapped the folders on Linux, the old one is left for the restart: gone now.
-    pub fn clean_old(&self) {
-        if let Some(program) = &self.program {
-            lum_update::clean_old(program);
-        }
+    pub fn program(&self) -> Option<&Program> {
+        self.program.as_ref()
     }
 }
 
@@ -215,7 +212,7 @@ impl App {
     }
 
     /// Runs `job` on a service thread (or here, before they exist) and hands its answer to the main thread.
-    fn background(&self, job: impl FnOnce() -> AppMsg + Send + 'static) {
+    pub(super) fn background(&self, job: impl FnOnce() -> AppMsg + Send + 'static) {
         let mailbox = self.mailbox.clone();
         let run = move || mailbox.send(job());
         match &self.runtime {

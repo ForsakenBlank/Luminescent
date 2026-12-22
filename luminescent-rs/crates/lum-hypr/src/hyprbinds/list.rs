@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::eval::{Lua, evaluate, join};
 use super::lex::{Kind, Tok};
 use super::parse::{Call, parse_config};
+use super::{is_lua, lua_dispatcher};
 use crate::lua::BIND_DESC;
 
 pub const MOD_BITS: [(i64, &str); 8] = [
@@ -121,6 +122,8 @@ const ACTIONS: [(&str, &str); 40] = [
 ];
 
 const DIRECTIONS: [&str; 4] = ["left", "right", "up", "down"];
+/// The same as Hyprland counts them since 0.57.
+const DIRECTIONS_CLOCKWISE: [&str; 4] = ["up", "right", "down", "left"];
 
 /// One row of the list: one of Hyprland's binds, or one of Luminescent's own hotkeys.
 #[derive(Debug, Clone)]
@@ -371,7 +374,7 @@ pub fn describe(call: Option<&Call>, b: &Value) -> (String, String) {
     let lua = b.get("lua").filter(|l| l.is_object());
     let values = lua_values(b);
     let dispatcher_name = b.get("dispatcher").and_then(Value::as_str);
-    if let Some(d) = dispatcher_name.filter(|d| *d != "__lua") {
+    if let Some(d) = dispatcher_name.filter(|_| !is_lua(b)) {
         // a hyprlang config: already readable
         let action = if d == "exec" { "Run".to_owned() } else { capitalize(&d.replace('_', " ")) };
         return (action, text_of(b.get("arg")));
@@ -384,11 +387,13 @@ pub fn describe(call: Option<&Call>, b: &Value) -> (String, String) {
             let line = lua.and_then(|l| l.get("line")).and_then(Value::as_i64).unwrap_or(0);
             return ("Lua function".into(), format!("{base}:{line}"));
         }
-        let strings: Vec<String> =
-            values.iter().filter_map(|v| if let Lua::Str(s) = v { Some(s.clone()) } else { None }).collect();
-        return ("Lua bind".into(), strings.join(" "));
+        return from_registry(b, &values);
     };
     let (kind, inner) = dispatcher(call);
+    if kind.is_empty() && lua_dispatcher(b).is_some() {
+        // the config hands the dispatcher through a function of its own: `ui(hl.dsp.exec_cmd(...), "menu")`
+        return from_registry(b, &values);
+    }
     if kind == "function" {
         let body = FUNCTION_HEAD.replace(call.arg_text(1), "").into_owned();
         let body = FUNCTION_END.replace(&body, "").into_owned();
@@ -456,6 +461,27 @@ pub fn describe(call: Option<&Call>, b: &Value) -> (String, String) {
     (label, detail)
 }
 
+/// (action, detail) from what Hyprland itself knows, for a bind whose line in the config says too little.
+fn from_registry(b: &Value, values: &[Lua]) -> (String, String) {
+    let strings: Vec<&str> =
+        values.iter().filter_map(|v| if let Lua::Str(s) = v { Some(s.as_str()) } else { None }).collect();
+    let Some(name) = lua_dispatcher(b) else { return ("Lua bind".into(), strings.join(" ")) };
+    if name == "exec_cmd" || name == "exec_raw" {
+        let command = strings.first().copied().unwrap_or("");
+        return ("Run".into(), LAUNCHER_PREFIX.replace(command, "").into_owned());
+    }
+    let known = ACTIONS.iter().find(|(path, _)| path.rsplit('.').next() == Some(name));
+    let label = known.map_or_else(|| capitalize(&name.replace('_', " ")), |(_, label)| (*label).to_owned());
+    let mut detail = strings.join(" ");
+    if detail.is_empty()
+        && matches!(name, "focus" | "move" | "swap")
+        && let Some(Lua::Num(n)) = values.first()
+    {
+        detail = DIRECTIONS_CLOCKWISE.get(*n as usize).map_or("", |d| d).to_owned();
+    }
+    (label, detail)
+}
+
 fn flags(b: &Value) -> Vec<&'static str> {
     let names = [
         ("repeat", "repeats"),
@@ -486,7 +512,7 @@ pub fn load(dir: &Path, runtime: &[Value], own: &[OwnBind]) -> Vec<Bind> {
             key = format!("code:{keycode}");
         }
         let mut found: Option<usize> = None;
-        if b.get("dispatcher").and_then(Value::as_str) == Some("__lua") {
+        if is_lua(b) {
             let lua = b.get("lua");
             let kind = lua.and_then(|l| l.get("kind")).and_then(Value::as_str);
             let source = lua.and_then(|l| l.get("source")).and_then(Value::as_str).unwrap_or("");
@@ -520,7 +546,7 @@ pub fn load(dir: &Path, runtime: &[Value], own: &[OwnBind]) -> Vec<Bind> {
         let mut keys = mods.clone();
         keys.push(key_label(&key));
         let (mut file, mut line) = call.as_ref().map_or((PathBuf::new(), 0), |c| (c.file.clone(), c.line));
-        if file.as_os_str().is_empty() && b.get("dispatcher").and_then(Value::as_str) != Some("__lua") {
+        if file.as_os_str().is_empty() && !is_lua(b) {
             (file, line) = find_conf_line(dir, &key, &mods, &text_of(b.get("arg")));
         }
         rows.push(Bind {
@@ -650,4 +676,30 @@ pub fn runs_command(bind: &Bind) -> Option<String> {
         return Some(String::new());
     }
     join(&evaluate(&inner, &call.local_vars).0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Hyprland 0.57 names the dispatcher instead of saying "__lua"; the list then showed its registry number.
+    #[test]
+    fn binds_that_name_their_dispatcher_are_readable() {
+        let bind = |name: &str, values: Value| {
+            json!({"dispatcher": format!("HL.Dispatcher({name})"), "arg": "7",
+                "lua": {"kind": "C", "values": values}})
+        };
+        let shown = |name: &str, values: Value| describe(None, &bind(name, values));
+        assert_eq!(shown("exec_cmd", json!(["uwsm app -- kitty", null])), ("Run".into(), "kitty".into()));
+        assert_eq!(shown("close", json!([null])), ("Close window".into(), String::new()));
+        assert_eq!(shown("focus", json!([3.0])), ("Focus".into(), "left".into()));
+        assert_eq!(
+            shown("global", json!(["caelestia:launcher"])),
+            ("Global shortcut".into(), "caelestia:launcher".into())
+        );
+        let function = json!({"dispatcher": "function: 0x562506460fd0", "arg": "119",
+            "lua": {"kind": "L", "source": "/x/binds.lua", "line": 87}});
+        assert_eq!(describe(None, &function), ("Lua function".into(), "binds.lua:87".into()));
+    }
 }

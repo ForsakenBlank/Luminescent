@@ -249,7 +249,8 @@ mod tests {
         assert!(schema.is_shared("appearance"));
         let general = schema.section("general").expect("general");
         let at = |key: &str| general.fields.iter().position(|f| f.key == key);
-        assert_eq!(at("enter_saves").map(|i| i + 1), at("backup"));
+        assert_eq!(at("enter_saves").map(|i| i + 1), at("setup_check"));
+        assert_eq!(at("setup_check").map(|i| i + 1), at("backup"));
         let ui = schema.section("ui").expect("ui");
         let at = |key: &str| ui.fields.iter().position(|f| f.key == key);
         assert_eq!(at("layer_surfaces").map(|i| i + 1), at("performance_mode"));

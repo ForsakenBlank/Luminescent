@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.0.5
+
+* **Opening Performance no longer freezes everything.** The page switched its measuring on and off hundreds of
+  times a second, until the window waited for ever for a lock. The overlay covers every screen and holds the
+  keyboard, so the whole computer looked frozen. It now measures once a second, as it should. System Monitor,
+  Media Controls and Hearing Guard had the first half of the same mistake.
+* **If Luminescent ever hangs, it starts again by itself** after about 7 seconds and writes to crash.log where it
+  hung. **Settings → General → Restart when it hangs**.
+* **Performance asks the graphics driver much less.** Only one thread talks to it, a driver that does not answer is
+  left alone, and clocks, fan and the use of each app are read every few seconds instead of every round.
+  **Settings → Performance** can switch off the graphics card, or only the use of each app. **Remember what is being
+  read** finds the reading that freezes a computer, and leaves it out from then on.
+* **Updates are safe against a power cut.** The new version is put on the disk before it replaces the old one, an
+  empty download is refused, and the old version stays until the new one has run for 20 seconds.
+* **Check my setup** in Settings → General lists what did not start, hotkeys that were refused and missing
+  programs, with the command that installs each.
+* **Panels snap to edges** of screens, bars and other panels (hold Alt to leave one where it is), remember their
+  place for each set of monitors, and can have a hotkey that moves them to the other screen. All in Settings →
+  Overlay & Interface.
+* **Screen Doodle**: redo (Alt+Shift+F), a spotlight around the mouse (no hotkey until you set one), and the last
+  tool is remembered after a restart.
+* **Keybinds**: a Test button runs the selected keybind, and the list is readable again on Hyprland 0.57.
+* The sections in Settings are grouped under four headings. **Settings → Overlay & Interface → Group the sections
+  in Settings** turns it off.
+* **Keep pages clear of a bar on the side** can be switched off, so dashboard boxes sit where the Python version had
+  them.
+* **Settings → General → Hotkeys also reach the app you are in** can really be switched off on Hyprland; it had no
+  effect there before.
+* With two monitors, the dashboard no longer forgets the boxes of one screen while it draws the other.
+* The colour picker's loupe keeps up with the mouse.
+* The Windows download has the helper program it was missing.
+
 ## 2.0.4
 
 (2.0.3 was only a test build and never published; everything in it is here.)

@@ -73,6 +73,9 @@ impl App {
                 )
             });
         }
+        if out.check_setup {
+            self.check_setup();
+        }
         if out.check_releases {
             self.list_releases();
         }
@@ -116,6 +119,8 @@ impl App {
     /// and only the modules whose section changed restart.
     pub(crate) fn settings_saved(&mut self, changed: &[String]) {
         self.settings_changed();
+        // every hotkey is registered again below; what is still refused is noted again
+        self.refused_keys.borrow_mut().clear();
         self.hotkeys.unregister_all("launcher");
         self.register_hotkeys();
         self.register_dashboard_hotkeys();

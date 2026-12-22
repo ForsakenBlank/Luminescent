@@ -1433,10 +1433,10 @@ impl AutomationUi {
                                     })
                                 }));
                             }
-                            if menu::item(ui, "Duplicate   (Ctrl+D)").clicked() {
+                            if menu::item_with_hint(ui, "Duplicate", "Ctrl+D").clicked() {
                                 act = Some(Box::new(move |s| s.duplicate(now)));
                             }
-                            if menu::item(ui, "Copy   (Ctrl+C)").clicked() {
+                            if menu::item_with_hint(ui, "Copy", "Ctrl+C").clicked() {
                                 act = Some(Box::new(|s| {
                                     s.copy();
                                 }));
@@ -1487,17 +1487,17 @@ impl AutomationUi {
                             menu::separator(ui);
                             let can_paste = self.clipboard.is_some();
                             if ui
-                                .add_enabled_ui(can_paste, |ui| menu::item(ui, "Paste   (Ctrl+V)"))
+                                .add_enabled_ui(can_paste, |ui| menu::item_with_hint(ui, "Paste", "Ctrl+V"))
                                 .inner
                                 .clicked()
                             {
                                 let at = m.scene;
                                 act = Some(Box::new(move |s| s.paste(Some(at), now)));
                             }
-                            if menu::item(ui, "Select all   (Ctrl+A)").clicked() {
+                            if menu::item_with_hint(ui, "Select all", "Ctrl+A").clicked() {
                                 act = Some(Box::new(AutomationUi::select_all));
                             }
-                            if menu::item(ui, "Fit everything in view   (F)").clicked() {
+                            if menu::item_with_hint(ui, "Fit everything in view", "F").clicked() {
                                 let fitted = canvas::fit(rect, layouts);
                                 act = Some(Box::new(move |s| {
                                     s.view = fitted;
@@ -1507,14 +1507,14 @@ impl AutomationUi {
                             menu::separator(ui);
                             let (can_undo, can_redo) = (self.can_undo(false), self.can_undo(true));
                             if ui
-                                .add_enabled_ui(can_undo, |ui| menu::item(ui, "Undo   (Ctrl+Z)"))
+                                .add_enabled_ui(can_undo, |ui| menu::item_with_hint(ui, "Undo", "Ctrl+Z"))
                                 .inner
                                 .clicked()
                             {
                                 act = Some(Box::new(|s| s.undo(false)));
                             }
                             if ui
-                                .add_enabled_ui(can_redo, |ui| menu::item(ui, "Redo   (Ctrl+Y)"))
+                                .add_enabled_ui(can_redo, |ui| menu::item_with_hint(ui, "Redo", "Ctrl+Y"))
                                 .inner
                                 .clicked()
                             {

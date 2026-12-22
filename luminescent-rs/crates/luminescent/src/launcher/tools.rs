@@ -39,6 +39,7 @@ impl App {
                     &format!("Hold key '{combo}' not usable ({e}); using toggle mode instead."),
                     4000,
                 );
+                self.note_refused(&format!("{title}: hold {combo}"), &e);
                 refused.push((owner, e));
             }
         }
@@ -75,6 +76,7 @@ impl App {
                 && !combo.is_empty()
             {
                 self.notifier.notify(title, &format!("{} hotkey not registered: {e}", bind.label), 4000);
+                self.note_refused(&format!("{title}: {}", bind.label), &e);
             }
         }
         // your own keybinds come last, so they never take keys from a module
@@ -92,6 +94,7 @@ impl App {
                 let keys = hotkeys::pretty(&bind.combo, hotkeys::Os::current());
                 let text = format!("{keys} ({}) not bound: {e}", bind.name);
                 self.notifier.notify(lum_ui::keybinds::TITLE, &text, 4000);
+                self.note_refused(&format!("your keybind {}", bind.name), &e);
             }
         }
     }

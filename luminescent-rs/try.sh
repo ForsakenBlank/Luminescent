@@ -10,6 +10,8 @@
 # It builds with the `try` profile: nearly as quick as a release, but a rebuild takes seconds, not minutes.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
+# rustup puts cargo in ~/.cargo/bin, which not every terminal has on its PATH
+command -v cargo >/dev/null || PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
 
 home="${XDG_CACHE_HOME:-$HOME/.cache}/luminescent-try"
 real="${LUMINESCENT_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/Luminescent}"

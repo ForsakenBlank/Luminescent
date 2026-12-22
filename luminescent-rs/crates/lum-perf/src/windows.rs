@@ -466,7 +466,7 @@ impl Windows {
         })
     }
 
-    pub fn sensors(&mut self) -> Vec<Sensor> {
+    pub fn sensors(&mut self, _gpu: bool) -> Vec<Sensor> {
         // Windows has no temperatures without extra drivers
         Vec::new()
     }

@@ -602,7 +602,7 @@ impl SnippetsModule {
     }
 
     fn draw_page(&mut self, ui: &mut Ui, rect: Rect, cx: &mut UiCx<'_>) -> bool {
-        let pass = cx.ctx.cumulative_pass_nr();
+        let pass = crate::window::root_pass(cx.ctx);
         let returning = self.page.pass.is_none_or(|last| last + 1 < pass);
         self.page.pass = Some(pass);
         if !self.base.is_dir() {

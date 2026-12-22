@@ -181,21 +181,36 @@ impl SettingsUi {
         let index_of = |key: &str| schema.sections.iter().position(|s| s.key == key);
         let mut order: Vec<usize> = pins.iter().filter_map(|k| index_of(k)).collect();
         let pinned_count = order.len();
-        let rest: Vec<usize> = (0..schema.sections.len()).filter(|i| !order.contains(i)).collect();
+        let mut rest: Vec<usize> = (0..schema.sections.len()).filter(|i| !order.contains(i)).collect();
+        let grouped = settings.get_bool("ui.settings_groups", true);
+        if grouped {
+            // a stable sort: within a group the sections keep the schema's order
+            rest.sort_by_key(|&i| group_of(&schema.sections[i].key));
+        }
         order.extend(rest);
+        let mut group = None;
         let mut chose = None;
         let mut pin_change: Option<(String, bool)> = None;
         for (place, &i) in order.iter().enumerate() {
             if place == 0 && pinned_count > 0 {
                 heading(ui, "★  PINNED");
             }
-            if place == pinned_count && pinned_count > 0 {
+            if place == pinned_count && pinned_count > 0 && !grouped {
                 ui.add_space(6.0);
                 heading(ui, "ALL SETTINGS");
             }
             let section = &schema.sections[i];
             if model::section_hidden(section, &q, only) {
                 continue;
+            }
+            if grouped && place >= pinned_count {
+                let here = group_of(&section.key);
+                if group.replace(here) != Some(here) {
+                    if place > 0 {
+                        ui.add_space(6.0);
+                    }
+                    heading(ui, GROUPS[here]);
+                }
             }
             let hits = (!q.is_empty()).then(|| section_hits(section, &q));
             let entry = Entry {
@@ -341,6 +356,19 @@ impl SettingsUi {
 
 fn reset_response_end(left: &Ui, inner: Rect) -> f32 {
     left.min_rect().max.x.max(inner.min.x)
+}
+
+/// The headings in the list of sections.
+const GROUPS: [&str; 4] = ["LUMINESCENT", "PAGES", "TOOLS", "SYSTEM"];
+
+/// The heading a section goes under; one this does not know is a tool.
+fn group_of(section: &str) -> usize {
+    match section {
+        "general" | "ui" | "animations" | "appearance" => 0,
+        "dashboard" | "automation" | "snippets" => 1,
+        "keybinds" | "sysmon" | "syscontrol" | "performance" | "atlas_sync" | "caelestia" => 3,
+        _ => 2,
+    }
 }
 
 fn heading(ui: &mut Ui, text: &str) {

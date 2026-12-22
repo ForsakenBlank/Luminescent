@@ -60,6 +60,8 @@ enum Cmd {
     Toggle,
     Clear,
     Undo,
+    Redo,
+    Spotlight,
     Blackboard,
     Panic,
     Copy,
@@ -102,6 +104,8 @@ pub struct DoodleModule {
     bg_down_at: Option<f64>,
     /// The blackboard key is held: the canvas covers everything.
     bg_held: bool,
+    /// Everything but a circle around the mouse is dimmed while drawing is on.
+    spotlight: bool,
 }
 
 impl std::fmt::Debug for DoodleModule {
@@ -137,6 +141,7 @@ impl DoodleModule {
             bg_hold_covers: true,
             bg_down_at: None,
             bg_held: false,
+            spotlight: false,
         }
     }
 
@@ -209,6 +214,7 @@ impl DoodleModule {
             settings: &self.settings,
             tool: self.tool,
             fill: self.fill,
+            spotlight: self.spotlight,
             now,
         }
     }
@@ -253,6 +259,7 @@ impl DoodleModule {
 
     fn deactivated(&mut self) {
         self.masked = false;
+        self.spotlight = false;
         for o in &mut self.overlays {
             o.stop();
         }
@@ -268,6 +275,9 @@ impl DoodleModule {
 
     /// One step of the shared history; the screens of steps that fell off keep their oldest mark for good.
     fn record(&mut self, screens: Vec<usize>) {
+        for o in &mut self.overlays {
+            o.canvas.forget_undone();
+        }
         for i in self.history.record(screens, self.settings.undo_levels) {
             if let Some(o) = self.overlays.get_mut(i) {
                 o.canvas.bake_oldest();
@@ -290,6 +300,33 @@ impl DoodleModule {
                 }
             }
         }
+    }
+
+    fn redo(&mut self) {
+        for i in self.history.redo().unwrap_or_default() {
+            if let Some(o) = self.overlays.get_mut(i) {
+                o.canvas.redo();
+            }
+        }
+    }
+
+    /// The spotlight follows the mouse, so it needs drawing to be on; switching it off ends both.
+    fn toggle_spotlight(&mut self, ctx: &Context) {
+        self.spotlight = !self.spotlight;
+        let effects = if self.spotlight { self.hold.activate() } else { self.hold.deactivate() };
+        self.apply(ctx, effects);
+    }
+
+    /// Keeps the tool for the next start (`doodle.remember_tool`).
+    fn remember_tool(&self) {
+        if !self.settings.remember_tool {
+            return;
+        }
+        let set = |key: &str, value| {
+            self.services.send(Request::SetSetting { key: format!("doodle.{key}"), value });
+        };
+        set("last_tool", self.tool.id().into());
+        set("last_fill", self.fill.into());
     }
 
     /// The blackboard key: a tap switches the blackboard on or off; held, it blacks out everything until let go.
@@ -374,12 +411,18 @@ impl DoodleModule {
                     self.clear();
                 }
                 Cmd::Undo => self.undo(),
+                Cmd::Redo => self.redo(),
+                Cmd::Spotlight => self.toggle_spotlight(ctx),
                 Cmd::Blackboard => self.blackboard_pressed(ctx),
                 Cmd::BlackboardUp(known) => self.blackboard_released(ctx.input(|i| i.time), known),
                 Cmd::Panic => self.panic(ctx),
                 Cmd::Copy => self.copy_screen(ctx),
                 Cmd::Escape => {
-                    let effects = self.hold.escape();
+                    let mut effects = self.hold.escape();
+                    if !self.held {
+                        // drawing was on without the draw key (the spotlight): there is no release to wait for
+                        effects.extend(self.hold.released());
+                    }
                     self.apply(ctx, effects);
                 }
                 Cmd::Focused(addr) => {
@@ -479,8 +522,14 @@ impl DoodleModule {
                     o.canvas.add(mark);
                 }
             }
-            Act::Tool(tool) => self.tool = tool,
-            Act::ToggleFill => self.fill = !self.fill,
+            Act::Tool(tool) => {
+                self.tool = tool;
+                self.remember_tool();
+            }
+            Act::ToggleFill => {
+                self.fill = !self.fill;
+                self.remember_tool();
+            }
             Act::Close => {
                 let effects = self.hold.deactivate();
                 self.apply(ctx, effects);
@@ -616,6 +665,10 @@ impl Module for DoodleModule {
         let section =
             cx.settings.section("doodle").cloned().map(serde_json::Value::Object).unwrap_or_default();
         self.settings = Settings::from_section(&section);
+        if self.settings.remember_tool {
+            self.tool = self.settings.last_tool.unwrap_or(self.tool);
+            self.fill = self.settings.last_fill;
+        }
         let own = self.settings.own_keys(hotkeys::normalize);
         let s = &self.settings;
         self.hold = Hold::new(s.hold_mode, s.solo_only, s.solo_delay_ms, s.clear_on_release, own);
@@ -644,6 +697,7 @@ impl Module for DoodleModule {
             self.inbox.action("panic", "Clear doodles & stop drawing", || Cmd::Panic),
             self.inbox.action("copy", "Copy the screen with the drawing", || Cmd::Copy),
             self.inbox.action("blackboard", "Toggle the doodle blackboard", || Cmd::Blackboard),
+            self.inbox.action("spotlight", "Spotlight around the mouse on / off", || Cmd::Spotlight),
         ]
     }
 }
@@ -657,6 +711,8 @@ impl UiModule for DoodleModule {
         binds.extend([
             Bind { setting: "clear_hotkey", id: "clear", label: "clear" },
             Bind { setting: "undo_hotkey", id: "undo", label: "undo" },
+            Bind { setting: "redo_hotkey", id: "redo", label: "redo" },
+            Bind { setting: "spotlight_hotkey", id: "spotlight", label: "spotlight" },
             Bind { setting: "bg_hotkey", id: "blackboard", label: "blackboard" },
             Bind { setting: "exit_hotkey", id: "panic", label: "panic" },
             Bind { setting: "copy_hotkey", id: "copy", label: "copy screen + drawing" },
@@ -705,6 +761,8 @@ impl UiModule for DoodleModule {
             "toggle" => Cmd::Toggle,
             "clear" => Cmd::Clear,
             "undo" => Cmd::Undo,
+            "redo" => Cmd::Redo,
+            "spotlight" => Cmd::Spotlight,
             "blackboard" => Cmd::Blackboard,
             "panic" => Cmd::Panic,
             "copy" => Cmd::Copy,

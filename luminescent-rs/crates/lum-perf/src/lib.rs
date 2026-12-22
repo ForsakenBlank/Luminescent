@@ -17,6 +17,7 @@ mod other;
 #[cfg(any(windows, test))]
 mod pdh;
 pub mod power;
+pub mod reads;
 pub mod root;
 pub mod sample;
 mod sampler;

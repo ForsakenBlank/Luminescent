@@ -296,7 +296,9 @@ impl DashboardUi {
     }
 
     fn begin_pass(&mut self, ctx: &Context, slot: &PageSlot<'_>, host: bool) {
-        let frame = ctx.cumulative_frame_nr();
+        // the main window's count: each screen's overlay has one of its own, and with two screens the boxes of
+        // the other one were forgotten halfway through a frame
+        let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
         if frame != self.frame {
             self.frame = frame;
             self.drawn = std::mem::take(&mut self.drawn_now);

@@ -111,6 +111,14 @@ pub struct Settings {
     pub smoothing_performance: u32,
     /// Use every mouse movement egui saw in a frame, not only where the mouse ended up.
     pub every_sample: bool,
+    pub redo_hotkey: String,
+    pub spotlight_hotkey: String,
+    /// How far the spotlight reaches from the mouse.
+    pub spotlight_size: u32,
+    /// Keep the tool and Fill shapes for the next start.
+    pub remember_tool: bool,
+    pub last_tool: Option<Tool>,
+    pub last_fill: bool,
 }
 
 impl Default for Settings {
@@ -155,6 +163,12 @@ impl Settings {
             smoothing: n("smoothing", 50, 0, 100) as u32,
             smoothing_performance: n("smoothing_performance", 20, 0, 100) as u32,
             every_sample: b("every_sample", true),
+            redo_hotkey: s("redo_hotkey", "alt+shift+f"),
+            spotlight_hotkey: s("spotlight_hotkey", ""),
+            spotlight_size: n("spotlight_size", 160, 40, 800) as u32,
+            remember_tool: b("remember_tool", true),
+            last_tool: Tool::from_id(&s("last_tool", "pen")),
+            last_fill: b("last_fill", false),
         }
     }
 
@@ -191,9 +205,15 @@ impl Settings {
     pub fn own_keys(&self, normalise: impl Fn(&str) -> String) -> Vec<String> {
         let hold = normalise(&self.hotkey);
         let mut keys = vec!["esc".to_owned()];
-        for combo in
-            [&self.clear_hotkey, &self.undo_hotkey, &self.bg_hotkey, &self.exit_hotkey, &self.copy_hotkey]
-        {
+        for combo in [
+            &self.clear_hotkey,
+            &self.undo_hotkey,
+            &self.bg_hotkey,
+            &self.exit_hotkey,
+            &self.copy_hotkey,
+            &self.redo_hotkey,
+            &self.spotlight_hotkey,
+        ] {
             for part in normalise(combo).split('+') {
                 if !part.is_empty() && part != hold && !keys.iter().any(|k| k == part) {
                     keys.push(part.to_owned());
@@ -209,12 +229,15 @@ impl Settings {
 #[derive(Debug, Default)]
 pub struct History {
     steps: VecDeque<Vec<usize>>,
+    /// Steps taken back, the last one on top, until something new is drawn.
+    undone: Vec<Vec<usize>>,
 }
 
 impl History {
     /// Records a step; gives back the screens of steps dropped off the end (their oldest mark can no longer be
     /// undone, so it is baked into the canvas).
     pub fn record(&mut self, screens: Vec<usize>, limit: usize) -> Vec<usize> {
+        self.undone.clear();
         self.steps.push_back(screens);
         let mut dropped = Vec::new();
         while self.steps.len() > limit.max(1) {
@@ -225,7 +248,16 @@ impl History {
 
     /// The screens of the last step, taken off the history.
     pub fn undo(&mut self) -> Option<Vec<usize>> {
-        self.steps.pop_back()
+        let step = self.steps.pop_back()?;
+        self.undone.push(step.clone());
+        Some(step)
+    }
+
+    /// The screens of the last step that was undone, back on the history.
+    pub fn redo(&mut self) -> Option<Vec<usize>> {
+        let step = self.undone.pop()?;
+        self.steps.push_back(step.clone());
+        Some(step)
     }
 
     pub fn len(&self) -> usize {
@@ -238,6 +270,7 @@ impl History {
 
     pub fn clear(&mut self) {
         self.steps.clear();
+        self.undone.clear();
     }
 }
 
@@ -288,5 +321,11 @@ mod tests {
         assert_eq!(h.undo(), Some(vec![1]));
         assert_eq!(h.undo(), Some(vec![0, 1]));
         assert_eq!(h.len(), 1);
+        assert_eq!(h.redo(), Some(vec![0, 1]));
+        assert_eq!(h.redo(), Some(vec![1]));
+        assert_eq!(h.redo(), None);
+        h.undo();
+        h.record(vec![0], 3);
+        assert_eq!(h.redo(), None, "a new stroke ends what can be redone");
     }
 }

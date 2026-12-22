@@ -840,6 +840,13 @@ impl PerformanceModule {
                 self.hud_on = !self.hud_on;
                 return;
             }
+            options::Act::RetryReads => {
+                self.work("retry-reads", || {
+                    lum_perf::reads::retry();
+                    Some(Cmd::Notify("Performance", "Everything is read again.".to_owned()))
+                });
+                return;
+            }
         }
         self.save();
     }
@@ -1032,6 +1039,8 @@ impl Module for PerformanceModule {
 
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
         self.panel.opacity = cx.settings.get_f64("performance.bg_opacity").unwrap_or(0.95) as f32;
+        // whether the graphics card may be read decides what Boost lists
+        self.boost_asked = false;
         Ok(())
     }
 
@@ -1086,7 +1095,7 @@ impl UiModule for PerformanceModule {
             return;
         }
         self.take_sample();
-        self.refresh_wants(cx.ctx.cumulative_pass_nr());
+        self.refresh_wants(crate::window::root_pass(cx.ctx));
         let now = Instant::now();
         for act in self.boost.settled(now) {
             self.handle_boost(act);
@@ -1118,7 +1127,7 @@ impl UiModule for PerformanceModule {
         if !self.running {
             return PageFrame::default();
         }
-        self.page_pass = cx.ctx.cumulative_pass_nr();
+        self.page_pass = crate::window::root_pass(cx.ctx);
         self.take_sample();
         self.refresh_wants(self.page_pass);
         let tokens = cx.tokens.clone();

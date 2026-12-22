@@ -730,7 +730,7 @@ impl NotesModule {
     fn draw_page(&mut self, ui: &mut Ui, rect: Rect, cx: &mut UiCx<'_>, env: &Env) {
         let tokens = Tokens::of(cx.ctx);
         let Some(notes) = self.notes.as_mut() else { return };
-        let pass = cx.ctx.cumulative_pass_nr();
+        let pass = crate::window::root_pass(cx.ctx);
         let returning = self.page.pass.is_none_or(|last| last + 1 < pass);
         self.page.pass = Some(pass);
         if self.page.current.as_deref().is_some_and(|id| notes.index_of(id).is_none()) {

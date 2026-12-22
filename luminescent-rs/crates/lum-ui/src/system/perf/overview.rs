@@ -125,6 +125,11 @@ fn row(label: &str, value: impl Into<String>) -> Part {
     Part::Row { label: label.to_owned(), value: value.into(), colour: None }
 }
 
+/// Why a graphics card's widget is empty.
+fn no_gpu() -> &'static str {
+    if lum_perf::reads::gpu() { "No GPU found" } else { "Off: Settings → Performance" }
+}
+
 fn temp_text(t: Option<f64>) -> String {
     t.map_or("–".to_owned(), |t| format!("{t:.0} °C"))
 }
@@ -275,7 +280,7 @@ impl<'a> Builder<'a> {
     fn gpu_card(&mut self, d: &'a Sample) {
         let Some(g) = self.gpu(d) else {
             if self.on("name") {
-                self.parts.push(Part::Name("No GPU found".into()));
+                self.parts.push(Part::Name(no_gpu().into()));
             }
             return;
         };
@@ -338,7 +343,10 @@ impl<'a> Builder<'a> {
     }
 
     fn vram(&mut self, d: &'a Sample) {
-        let Some(g) = self.gpu(d) else { return };
+        let Some(g) = self.gpu(d) else {
+            self.parts.push(Part::Name(no_gpu().into()));
+            return;
+        };
         if self.cfg["title"].as_str().is_none_or(str::is_empty) {
             self.title = format!("VRAM · {}", short_gpu(&g.name)).to_uppercase();
         }

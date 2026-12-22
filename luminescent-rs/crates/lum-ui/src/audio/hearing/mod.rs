@@ -761,7 +761,7 @@ impl UiModule for HearingModule {
         if self.service.is_none() {
             return;
         }
-        let pass = cx.ctx.cumulative_pass_nr();
+        let pass = crate::window::root_pass(cx.ctx);
         self.update_wants(pass);
         if !(self.panel.is_open() || self.calibrate.is_some()) {
             return;
@@ -802,7 +802,7 @@ impl UiModule for HearingModule {
         if self.service.is_none() {
             return PageFrame::default();
         }
-        self.page_pass = cx.ctx.cumulative_pass_nr();
+        self.page_pass = crate::window::root_pass(cx.ctx);
         self.update_wants(self.page_pass);
         if let Some(service) = self.service.as_ref().filter(|_| !self.panel.is_open()) {
             self.snapshot = service.snapshot();

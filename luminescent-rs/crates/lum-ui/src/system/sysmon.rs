@@ -336,7 +336,7 @@ impl UiModule for SysmonModule {
             return;
         }
         self.take_sample();
-        self.refresh_wants(cx.ctx.cumulative_pass_nr());
+        self.refresh_wants(crate::window::root_pass(cx.ctx));
         if self.panel.is_open() {
             let tokens = cx.tokens.clone();
             let mut panel = self.panel.clone();
@@ -366,7 +366,7 @@ impl UiModule for SysmonModule {
         if !self.running {
             return PageFrame::default();
         }
-        self.page_pass = cx.ctx.cumulative_pass_nr();
+        self.page_pass = crate::window::root_pass(cx.ctx);
         self.take_sample();
         self.refresh_wants(self.page_pass);
         let tokens = cx.tokens.clone();

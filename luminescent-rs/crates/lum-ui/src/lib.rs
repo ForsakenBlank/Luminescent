@@ -21,6 +21,7 @@ pub mod overlay;
 pub mod paint;
 pub mod palette;
 pub mod panel;
+pub mod panel_places;
 pub mod password;
 pub mod picker;
 pub mod promptlog;

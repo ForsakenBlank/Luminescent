@@ -376,7 +376,7 @@ pub mod eyedropper {
 
     /// The picker runs, so the dialog's eyedropper button can be used.
     pub fn available(ctx: &Context) -> bool {
-        let pass = ctx.cumulative_pass_nr();
+        let pass = crate::window::root_pass(ctx);
         ctx.data(|d| d.get_temp::<u64>(super::running_id())).is_some_and(|seen| seen + 2 >= pass)
     }
 }
@@ -431,7 +431,7 @@ impl UiModule for ColorPickerModule {
             return;
         }
         let ctx = cx.ctx.clone();
-        let pass = ctx.cumulative_pass_nr();
+        let pass = crate::window::root_pass(&ctx);
         ctx.data_mut(|d| d.insert_temp(running_id(), pass));
         if let Some(who) = eyedropper::take_ask(&ctx) {
             self.inbox.push(Cmd::Pick { asked: Instant::now(), for_dialog: Some(who) });

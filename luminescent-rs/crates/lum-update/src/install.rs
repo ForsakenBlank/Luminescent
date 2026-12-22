@@ -13,6 +13,8 @@ pub enum UpdateError {
     NotInDownload,
     #[error("{0}")]
     Net(#[from] NetError),
+    #[error("{0} came out of the download empty, so nothing was changed.")]
+    Empty(String),
     #[error("The download could not be unpacked: {0}")]
     Unpack(String),
     #[error("{0}")]
@@ -107,6 +109,10 @@ pub fn install(
         let _ = fs::remove_dir_all(&stage);
         return Err(UpdateError::NotInDownload);
     }
+    if let Err(e) = settle(&new) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
     if program.windows {
         let script = script_dir.join("luminescent-update.bat");
         fs::write(&script, swap_script(program, &stage, &new, pid))?;
@@ -120,6 +126,10 @@ pub fn install(
     if let Err(e) = fs::rename(&new, &program.dir) {
         let _ = fs::rename(&old, &program.dir);
         return Err(e.into());
+    }
+    // both renames are done; if they can not be made safe now, the old version is still next to the new one
+    if let Err(e) = sync_folder(&program.container()) {
+        tracing::warn!("could not sync {}: {e}", program.container().display());
     }
     let _ = fs::remove_dir_all(&stage);
     Ok(Installed::Swapped)
@@ -166,8 +176,36 @@ fn untar(archive: &Path, out: &Path) -> Result<(), String> {
     tar.unpack(out).map_err(|e| e.to_string())
 }
 
-/// Waits for this process to end, swaps the folders (retrying while Windows still holds a file), starts the
-/// new version and cleans up after itself. The same script the 1.9.x updater wrote.
+/// Puts every file of a program folder on the disk, then the folders that name them. Unpacking only fills the
+/// system's cache: a power cut after the swap once left a program of 0 bytes. An empty file is refused, because
+/// no release has one.
+fn settle(dir: &Path) -> Result<(), UpdateError> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            settle(&path)?;
+        } else if kind.is_file() {
+            // Windows only syncs a file that is open for writing
+            let file = fs::OpenOptions::new().read(true).write(cfg!(windows)).open(&path)?;
+            if file.metadata()?.len() == 0 {
+                return Err(UpdateError::Empty(entry.file_name().to_string_lossy().into_owned()));
+            }
+            file.sync_all()?;
+        }
+    }
+    sync_folder(dir)?;
+    Ok(())
+}
+
+/// Windows has no call to sync a folder.
+fn sync_folder(dir: &Path) -> io::Result<()> {
+    if cfg!(unix) { File::open(dir)?.sync_all() } else { Ok(()) }
+}
+
+/// Waits for this process to end, swaps the folders (retrying while Windows still holds a file) and starts the
+/// new version, which removes the old one once it runs ([`clean_old`]).
 fn swap_script(program: &Program, stage: &Path, new: &Path, pid: u32) -> String {
     let here = program.dir.display();
     let old = program.old();
@@ -192,21 +230,27 @@ fn swap_script(program: &Program, stage: &Path, new: &Path, pid: u32) -> String 
         format!("rmdir /s /q \"{stage}\""),
         ":start".to_owned(),
         format!("start \"\" \"{exe}\""),
-        format!("rmdir /s /q \"{old}\" >nul 2>&1"),
         "del \"%~f0\"".to_owned(),
         String::new(),
     ]
     .join("\r\n")
 }
 
-/// After a Linux build swapped itself the old folder is left for the restart; the new version removes it.
+/// The version before an update stays next to the new one until that has run for a while; then it calls this.
+/// The new one is put on the disk first: versions up to 2.0.4 swapped it in without doing that.
 pub fn clean_old(program: &Program) {
     let old = program.old();
-    if old.exists() {
-        match fs::remove_dir_all(&old) {
-            Ok(()) => tracing::info!("removed the old version in {}", old.display()),
-            Err(e) => tracing::warn!("could not remove {}: {e}", old.display()),
-        }
+    if !old.exists() {
+        return;
+    }
+    let safe = settle(&program.dir).and_then(|()| Ok(sync_folder(&program.container())?));
+    if let Err(e) = safe {
+        tracing::warn!("kept the old version in {}: {e}", old.display());
+        return;
+    }
+    match fs::remove_dir_all(&old) {
+        Ok(()) => tracing::info!("removed the old version in {}", old.display()),
+        Err(e) => tracing::warn!("could not remove {}: {e}", old.display()),
     }
 }
 
@@ -344,6 +388,19 @@ mod tests {
             Err(UpdateError::Net(NetError::Offline))
         ));
         assert_eq!(fs::read_to_string(program.exe()).unwrap(), "1.9.21");
+    }
+
+    #[test]
+    fn an_empty_program_is_never_swapped_in() {
+        let root = tempfile::tempdir().unwrap();
+        let program = installed_copy(root.path(), false);
+        let downloads = tempfile::tempdir().unwrap();
+        let url = "https://dl.invalid/Luminescent-linux.tar.gz";
+        let net = Files::default().with(url, archive(downloads.path(), false, ""));
+        let done = install(&program, url, &net, root.path(), 1, &mut |_| {});
+        assert!(matches!(done, Err(UpdateError::Empty(_))));
+        assert_eq!(fs::read_to_string(program.exe()).unwrap(), "1.9.21");
+        assert!(!program.stage().exists());
     }
 
     #[test]

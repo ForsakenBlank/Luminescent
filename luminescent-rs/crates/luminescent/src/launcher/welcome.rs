@@ -32,6 +32,19 @@ impl Welcome {
     pub fn new(first_run: FirstRun) -> Welcome {
         Welcome { first_run, ..Welcome::default() }
     }
+
+    /// The last run (often the whole computer) stopped inside these hardware readings.
+    pub fn froze_in(&mut self, names: &[String]) {
+        if names.is_empty() {
+            return;
+        }
+        let text = format!(
+            "The last run ended while reading: {}. That is left out from now on. Performance → Options & HUD \
+             can try it again.",
+            names.join(", ")
+        );
+        self.cards.push(("A hardware reading was switched off".to_owned(), text));
+    }
 }
 
 /// What the first-run checks found, for the log (before anything else is written there).

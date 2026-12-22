@@ -215,7 +215,7 @@ impl DashboardUi {
         if menu::item(ui, "Unfold every box").clicked() {
             acts.push(Act::Fold(shown, false));
         }
-        if self.undo.is_some() && menu::item(ui, "Undo the last tidy up   (Ctrl+Z)").clicked() {
+        if self.undo.is_some() && menu::item_with_hint(ui, "Undo the last tidy up", "Ctrl+Z").clicked() {
             acts.push(Act::UndoTidy);
         }
         let _ = store;

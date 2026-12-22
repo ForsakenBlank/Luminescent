@@ -27,6 +27,7 @@ lum-screen.workspace = true
 lum-theme.workspace = true
 nucleo-matcher.workspace = true
 pulldown-cmark.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 

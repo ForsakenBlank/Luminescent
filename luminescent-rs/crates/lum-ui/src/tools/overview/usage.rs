@@ -185,7 +185,7 @@ fn paint_rows(
         ui.painter().text(
             rect.min,
             Align2::LEFT_TOP,
-            "Nothing counted yet.",
+            "Nothing counted yet. What you use shows up here.",
             tokens.font(12.0, Weight::Regular, false),
             p.text_muted,
         );

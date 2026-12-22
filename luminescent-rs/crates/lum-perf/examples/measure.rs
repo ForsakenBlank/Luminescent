@@ -42,6 +42,7 @@ fn main() {
     let want: usize = args.next().and_then(|a| a.parse().ok()).unwrap_or(400);
     let seconds: u64 = args.next().and_then(|a| a.parse().ok()).unwrap_or(20);
 
+    lum_perf::reads::configure(true, true, false);
     let mut sampler = Sampler::new();
     let first = sampler.sample(true, true);
     let have = first.procs.as_ref().map_or(0, Vec::len);

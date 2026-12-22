@@ -9,6 +9,7 @@
 //!
 //! Reading and setting can be slow (powercfg, D-Bus, a password dialog): call these on a worker thread.
 
+use crate::reads;
 #[cfg(target_os = "linux")]
 use crate::root::Write;
 
@@ -160,21 +161,27 @@ fn choices(list: &[(&str, &str)]) -> Vec<(Val, String)> {
     list.iter().map(|(v, t)| (Val::Text((*v).to_owned()), (*t).to_owned())).collect()
 }
 
-/// Every speed setting this computer has, with its value now.
+/// Every speed setting this computer has, with its value now. The graphics card's are left out unless Settings
+/// lets it be read.
 pub fn read_all() -> Vec<Tweak> {
     let mut out = power_tweaks();
     #[cfg(target_os = "linux")]
     {
         let sys = linux::Sys::real();
-        out.extend(linux::cpu(&sys));
+        out.extend(reads::read("processor settings", || linux::cpu(&sys)).unwrap_or_default());
         out.extend(linux::memory(&sys));
     }
     #[cfg(windows)]
     out.extend(win::options());
-    out.extend(gpu::options());
+    if reads::gpu() {
+        out.extend(gpu::options());
+    }
     #[cfg(target_os = "linux")]
     {
-        out.extend(gpu::amd(&linux::Sys::real()));
+        if reads::gpu() {
+            let amd = reads::read("AMD performance level", || gpu::amd(&linux::Sys::real()));
+            out.extend(amd.unwrap_or_default());
+        }
         out.extend(hypr_effects());
     }
     out
@@ -602,47 +609,11 @@ pub(crate) mod linux {
 }
 
 mod gpu {
-    use nvml_wrapper::Nvml;
-
     use super::{Kind, Tweak, Val};
 
-    /// (lowest, highest, now) in watts, and persistence mode, of the first NVIDIA card.
-    fn nvidia_now() -> Option<(i64, i64, Option<i64>, Option<bool>)> {
-        if let Ok(nvml) = Nvml::init() {
-            let dev = nvml.device_by_index(0).ok()?;
-            let limits = dev.power_management_limit_constraints().ok()?;
-            let now = dev.power_management_limit().ok().map(|mw| i64::from(mw / 1000));
-            #[cfg(windows)]
-            let persist = None;
-            // NVML only has persistence mode on Linux
-            #[cfg(not(windows))]
-            let persist = dev.is_in_persistent_mode().ok();
-            return Some((
-                i64::from(limits.min_limit / 1000),
-                i64::from(limits.max_limit / 1000),
-                now,
-                persist,
-            ));
-        }
-        // no NVML library: nvidia-smi still answers, as the Python app always asked it
-        let smi = crate::nvidia::find_program("nvidia-smi")?;
-        let out = crate::nvidia::run(
-            &smi,
-            &[
-                "--query-gpu=power.min_limit,power.max_limit,power.limit,persistence_mode",
-                "--format=csv,noheader,nounits",
-                "-i",
-                "0",
-            ],
-            std::time::Duration::from_secs(5),
-        )?;
-        let parts: Vec<&str> = out.split(',').map(str::trim).collect();
-        let num = |i: usize| parts.get(i).and_then(|p| p.parse::<f64>().ok()).map(|f| f as i64);
-        Some((num(0)?, num(1)?, num(2), parts.get(3).map(|p| *p == "Enabled")))
-    }
-
     pub fn options() -> Vec<Tweak> {
-        let Some((lo, hi, now, persist)) = nvidia_now() else { return Vec::new() };
+        let Some(power) = crate::nvidia::power() else { return Vec::new() };
+        let crate::nvidia::Power { min: lo, max: hi, now, persistence } = power;
         let mut out = Vec::new();
         if hi > lo && lo > 0 {
             let mut help = "Lower runs the card cooler and quieter for a few % less speed; it goes back to the card's own limit after a restart.".to_owned();
@@ -669,7 +640,7 @@ mod gpu {
                     Kind::Bool,
                 )
                 .help("Games and CUDA apps start a little faster; the card idles a few watts higher.")
-                .value(persist.map(Val::Bool)),
+                .value(persistence.map(Val::Bool)),
             );
         }
         out
@@ -703,11 +674,7 @@ mod gpu {
         #[cfg(target_os = "linux")]
         return crate::root::run(&[crate::root::Write::NvidiaPowerLimit(watts)]);
         #[cfg(not(target_os = "linux"))]
-        {
-            let nvml = Nvml::init().map_err(|e| e.to_string())?;
-            let mut dev = nvml.device_by_index(0).map_err(|e| e.to_string())?;
-            dev.set_power_management_limit(watts * 1000).map_err(|e| e.to_string())
-        }
+        crate::nvidia::set_power_limit(watts)
     }
 
     pub fn set_persistence(on: bool) -> Result<(), String> {

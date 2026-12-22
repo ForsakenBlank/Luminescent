@@ -125,7 +125,8 @@ fn popup_dark() {
 #[test]
 fn popup_light() {
     let dir = tempfile::tempdir().unwrap();
-    let mut state = make(dir.path(), true, vec![once_due(0)]);
+    // not due itself: on a slow run it went off as well, and there were two pop-ups
+    let mut state = make(dir.path(), true, vec![weekly_rem()]);
     state.module.preview_reminder(&once_due(0));
     photograph(&mut harness(state, true), "reminders_popup_light");
 }

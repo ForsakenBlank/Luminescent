@@ -35,6 +35,7 @@ mod atlas;
 mod automation;
 mod dashboard;
 mod desktop;
+mod health;
 mod settings;
 mod tools;
 pub(crate) mod updates;
@@ -97,6 +98,8 @@ pub enum AppMsg {
     CheckUpdates,
     /// GitHub's latest release when it is newer (`true`: someone asked, so "you have the latest" is said too).
     UpdateFound(Result<Option<lum_update::Release>, String>, bool),
+    /// What "Check my setup" found.
+    SetupChecked(Vec<lum_ui::settings::Check>),
     /// The list of releases for Settings → Updates.
     Releases(Result<Vec<lum_update::Release>, String>),
     /// How far a download got, for a notification.
@@ -354,6 +357,10 @@ pub struct App {
     pub mode: String,
     /// The pixels are drawn by the CPU, whose driver memory then shows up in ours.
     pub software_renderer: bool,
+    /// The layer-shell host is running (the shell says so on every pass).
+    pub layers_up: bool,
+    /// Hotkeys that could not be registered and why, for "Check my setup".
+    refused_keys: std::cell::RefCell<Vec<(String, String)>>,
     /// Settings → Overlay & Interface → "Draw the overlay as a desktop layer" (the shell makes the host from it).
     pub layer_surfaces: bool,
     /// The screens that show a full-screen window, as the desktop last said.
@@ -492,6 +499,8 @@ impl App {
         };
         let perf = lum_perf::Perf::new();
         let live = !(options.smoke || options.bench);
+        let froze_in = if live { lum_perf::reads::open(&paths.data) } else { Vec::new() };
+        configure_reads(&settings);
         let mut app = App {
             usage: Usage::new(&paths, clock.clone()),
             host: ModuleHost::new(modules(&services, &perf, live, desktop::places(&paths, live))),
@@ -509,6 +518,8 @@ impl App {
             quitting: false,
             mode: "no windows".to_owned(),
             software_renderer: false,
+            layers_up: false,
+            refused_keys: std::cell::RefCell::default(),
             layer_surfaces: true,
             fullscreen: Vec::new(),
             fonts_ready: false,
@@ -580,7 +591,7 @@ impl App {
         if !options.bench {
             app.greet(options.smoke);
         }
-        app.updates.clean_old();
+        app.welcome.froze_in(&froze_in);
         app.with_modules(|host, cx, actions| host.start_enabled(cx, actions));
         app.start_automation(mailbox.clone());
         app.start_theme_desktop(&mailbox, !(options.smoke || options.bench));
@@ -639,10 +650,15 @@ impl App {
                 started.send(AppMsg::Emit { name: "luminescent.started".into(), text: VERSION.into() });
             });
             if let Some(start_guard) = self.start_guard.clone() {
+                let program = self.updates.program().cloned();
                 runtime.spawn(async move {
                     // 20 s in without a crash: the start is fine
                     tokio::time::sleep(Duration::from_secs(20)).await;
                     start_guard.ok();
+                    // and only now can the version before an update go
+                    if let Some(program) = program {
+                        let _ = tokio::task::spawn_blocking(move || lum_update::clean_old(&program)).await;
+                    }
                 });
             }
             let check = messages.clone();
@@ -688,6 +704,7 @@ impl App {
             self.desktop.listen(runtime.handle(), move |event| mailbox.send(AppMsg::Desktop(event)));
         }
         self.notifier.running = true;
+        lum_ui::panel_places::load(self.paths.data_file("panel-places.json"));
         self.settings_changed();
         self.overlay_config = OverlayConfig::from_settings(&self.settings, self.safe_mode);
         self.register_hotkeys();
@@ -718,10 +735,21 @@ impl App {
         self.themes.set_keep_shades(self.settings.get_bool("appearance.keep_shades", true));
         self.layer_surfaces = self.settings.get_bool("ui.layer_surfaces", true);
         lum_ui::window::set_panels_as_windows(self.settings.get_bool("ui.panels_as_windows", true));
+        lum_ui::window::set_clear_of_side_bars(self.settings.get_bool("ui.clear_of_side_bars", true));
+        let rules = lum_ui::panel_places::Rules {
+            on_open: lum_ui::panel_places::OnOpen::from_key(
+                self.settings.get_str("ui.panel_place").unwrap_or("centre"),
+            ),
+            on_cursor_screen: self.settings.get_str("ui.overlay_screen").unwrap_or("cursor") == "cursor",
+        };
+        lum_ui::panel_places::set_rules(rules, self.settings.get_bool("ui.panel_snap", true));
+        hotkeys::set_pass_keys(self.settings.get_bool("general.pass_keys", true));
         lum_ui::window::set_panels_above_overlay(self.settings.get_bool("ui.apps_over_overlay", true));
         self.follow_fullscreen();
         // a layer has no title for the blur marker: Hyprland blurs behind it by a layer rule instead
         self.desktop.set_layer_blur(self.layer_surfaces && self.overlay_config.blur);
+        configure_reads(&self.settings);
+        crate::watchdog::set_on(self.settings.get_bool("general.restart_when_stuck", true));
         self.settings_ui.mark_stale();
     }
 
@@ -742,6 +770,7 @@ impl App {
             ("ui.theme_cycle_hotkey", "next theme"),
             ("ui.theme_prev_hotkey", "previous theme"),
             ("general.keep_awake_hotkey", "keep awake"),
+            ("ui.panel_screen_hotkey", "move panel to the other screen"),
         ]
         .into_iter()
         .map(|(key, label)| (key.to_owned(), label.to_owned()))
@@ -882,6 +911,7 @@ impl App {
         let mut chars = label.chars();
         let label: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
         self.notifier.notify(APP_NAME, &format!("{label} hotkey not registered: {error}"), 4000);
+        self.note_refused(&label, error);
     }
 
     fn tooltip(&self) -> String {
@@ -1350,6 +1380,10 @@ impl App {
                         "cheat sheet" => self.cheat_sheet(&combo, false),
                         "next theme" => self.next_theme(1),
                         "previous theme" => self.next_theme(-1),
+                        "move panel to the other screen" => {
+                            lum_ui::panel_places::ask_to_move();
+                            self.waker.wake();
+                        }
                         other => {
                             if let Some(page) = other.strip_prefix("overlay ") {
                                 self.open_overlay(page);
@@ -1389,6 +1423,7 @@ impl App {
             }
             HotkeyEvent::Refused { owner, combo, reason } => {
                 tracing::warn!("{owner}: {combo} was refused: {reason}");
+                self.note_refused(&hotkeys::pretty(&combo, hotkeys::Os::current()), &reason);
                 if owner == "launcher" {
                     self.hotkey_refused(&combo, &reason);
                 } else if owner == "automation" {
@@ -1526,6 +1561,10 @@ impl App {
             AppMsg::SourceCopied(result) => self.source_copied(result),
             AppMsg::CheckUpdates => self.check_updates(false),
             AppMsg::UpdateFound(found, force) => self.update_found(found, force),
+            AppMsg::SetupChecked(found) => {
+                self.settings_ui.setup_checked(found);
+                self.waker.wake();
+            }
             AppMsg::Releases(got) => {
                 self.settings_ui.releases_got(got);
                 self.waker.wake();
@@ -2058,6 +2097,8 @@ impl App {
         tracing::info!("shutting down");
         self.stop_automation();
         self.perf.shutdown();
+        lum_perf::reads::close();
+        lum_ui::panel_places::flush();
         self.flush_stores();
         self.toasts.clear();
         self.with_modules(|host, cx, actions| host.stop_all(cx, actions));
@@ -2077,6 +2118,16 @@ impl App {
             runtime.shutdown_timeout(Duration::from_secs(1));
         }
     }
+}
+
+/// Which hardware readings Settings → Performance allows. It counts for everything that measures, also while the
+/// Performance module is off.
+fn configure_reads(settings: &Settings) {
+    lum_perf::reads::configure(
+        settings.get_bool("performance.gpu_details", true),
+        settings.get_bool("performance.gpu_apps", true),
+        settings.get_bool("performance.read_notes", false),
+    );
 }
 
 /// The palette's own entries (`lum:` ids), with the Python labels.

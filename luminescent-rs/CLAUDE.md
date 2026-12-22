@@ -12,16 +12,20 @@ Run these from `luminescent-rs/`. The toolchain is pinned in `rust-toolchain.tom
 ```
 cargo fmt
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+./test.sh                                                             # every test, side by side, in seconds; ./test.sh lum-ui for one crate
+./try.sh                                                              # build and start it on a copy of your data
+./try.sh ctl ping                                                     # talk to that copy; also log, stop, fresh
 LUMINESCENT_HOME=$(mktemp -d) cargo run -p luminescent -- --smoke    # starts headless, checks every part, exits 0
 cargo run --release -p luminescent -- --bench-startup                 # prints the time from start to ready
-LUMINESCENT_HOME=/tmp/lumhome cargo run -p luminescent                # runs until Ctrl+C or `ctl quit`
-LUMINESCENT_HOME=/tmp/lumhome cargo run -p luminescent -- ctl ping    # talks to the running copy
 cargo deny check                                                      # licences and advisories (CI runs it)
 cargo run --release -p luminescent -- --idle-check 20                 # idle CPU, wake-ups, memory and painted frames
 cargo run -p luminescent -- --spike list                              # the UI checks; --spike gallery shows every widget
-UPDATE_SNAPSHOTS=1 cargo test -p lum-ui --test snapshots              # after a deliberate change to the look
+UPDATE_SNAPSHOTS=1 ./test.sh lum-ui                                   # after a deliberate change to the look
 ```
+
+`test.sh` and `try.sh` work from any folder; the `cargo` commands only from `luminescent-rs/`. Prefer `test.sh` to
+`cargo test --workspace` on a desktop: plain `cargo test` copies text to the real clipboard, and it never ends on
+NVIDIA, whose Vulkan driver locks up when many tests open it at once (`test.sh` uses Mesa and no display, like CI).
 
 To catch Windows-only lint errors before CI: `rustup target add x86_64-pc-windows-gnu` and
 `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`. To try windows in this

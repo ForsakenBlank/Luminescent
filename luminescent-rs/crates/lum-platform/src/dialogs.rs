@@ -5,6 +5,30 @@
 //! callback; the UI thread is never blocked (D30).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+
+/// One of our file dialogs is waiting for an answer. It is another program's window, which the overlay would cover.
+pub fn any_open() -> bool {
+    OPEN.load(Ordering::Relaxed) > 0
+}
+
+/// Counts a dialog as open for as long as it lives.
+struct Waiting;
+
+impl Waiting {
+    fn new() -> Waiting {
+        OPEN.fetch_add(1, Ordering::Relaxed);
+        Waiting
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        OPEN.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// What a dialog asks: a title, a starting folder and the kinds of file to show.
 #[derive(Debug, Clone, Default)]
@@ -59,9 +83,13 @@ pub fn open_file(request: Request, done: impl FnOnce(Option<PathBuf>) + Send + '
 
 /// Asks for files to open (several at once). `done` gets them, empty when the dialog was cancelled.
 pub fn open_files(request: Request, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
-    let started = std::thread::Builder::new()
-        .name("file-dialog".into())
-        .spawn(move || done(request.build().pick_files().unwrap_or_default()));
+    let waiting = Waiting::new();
+    let started = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
+        let picked = request.build().pick_files().unwrap_or_default();
+        // before the answer: it wakes the app, which then shows the overlay again
+        drop(waiting);
+        done(picked);
+    });
     if let Err(e) = started {
         tracing::warn!("could not open a file dialog: {e}");
     }
@@ -81,7 +109,13 @@ fn spawn(
     ask: impl FnOnce() -> Option<PathBuf> + Send + 'static,
     done: impl FnOnce(Option<PathBuf>) + Send + 'static,
 ) {
-    let started = std::thread::Builder::new().name("file-dialog".into()).spawn(move || done(ask()));
+    let waiting = Waiting::new();
+    let started = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
+        let picked = ask();
+        // before the answer: it wakes the app, which then shows the overlay again
+        drop(waiting);
+        done(picked);
+    });
     if let Err(e) = started {
         tracing::warn!("could not open a file dialog: {e}");
     }

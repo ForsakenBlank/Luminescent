@@ -260,11 +260,31 @@ pub fn run(options: Options, started: Instant) -> anyhow::Result<u8> {
     paths.create_dirs().with_context(|| format!("could not make {}", paths.data.display()))?;
 
     let lock_path = paths.data_file("instance.lock");
-    let Some(lock) =
-        instance::acquire(&lock_path, Duration::from_secs(3)).context("could not lock the data folder")?
-    else {
-        return Ok(already_running(&paths, options.smoke));
-    };
+    let lock =
+        match instance::acquire(&lock_path, Duration::ZERO).context("could not lock the data folder")? {
+            Some(lock) => lock,
+            None if options.smoke => {
+                println!("SMOKE skipped: already running");
+                return Ok(2);
+            }
+            // A copy is running: hand it the request at once. Waiting for the lock first made every start from
+            // the app launcher take 3 s. Only a copy that does not answer (quitting for a restart or an update,
+            // which lets go within a second or two) is waited for.
+            None => match ask_running_copy(&paths) {
+                Ok(()) => return Ok(0),
+                Err(e) => {
+                    match instance::acquire(&lock_path, Duration::from_secs(3))
+                        .context("could not lock the data folder")?
+                    {
+                        Some(lock) => lock,
+                        None => {
+                            eprintln!("{APP_NAME} is already running but did not answer ({e}).");
+                            return Ok(1);
+                        }
+                    }
+                }
+            },
+        };
     // before anything is written: the safety backup of a setup from before 2.0, and the load check
     let first_run = if options.bench {
         lum_core::migrate::FirstRun::default()
@@ -308,21 +328,10 @@ pub fn run(options: Options, started: Instant) -> anyhow::Result<u8> {
 }
 
 /// A second start hands its request to the first copy and goes away.
-fn already_running(paths: &Paths, smoke: bool) -> u8 {
-    if smoke {
-        println!("SMOKE skipped: already running");
-        return 2;
-    }
-    match CtlEndpoint::for_home(paths).request("overlay", Duration::from_secs(5)) {
-        Ok(_) => {
-            println!("{APP_NAME} is already running, so it was asked to open.");
-            0
-        }
-        Err(e) => {
-            eprintln!("{APP_NAME} is already running but did not answer ({e}).");
-            1
-        }
-    }
+fn ask_running_copy(paths: &Paths) -> Result<(), String> {
+    CtlEndpoint::for_home(paths).request("overlay", Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    println!("{APP_NAME} is already running, so it was asked to open.");
+    Ok(())
 }
 
 pub struct App {
@@ -347,6 +356,8 @@ pub struct App {
     pub software_renderer: bool,
     /// Settings → Overlay & Interface → "Draw the overlay as a desktop layer" (the shell makes the host from it).
     pub layer_surfaces: bool,
+    /// The screens that show a full-screen window, as the desktop last said.
+    fullscreen: Vec<String>,
     /// The font picker's favourites file is installed and the theme's font followed.
     fonts_ready: bool,
     notifier: AppNotifier,
@@ -377,6 +388,8 @@ pub struct App {
     ask_args: Option<(String, lum_ui::dialog::DialogWindow)>,
     /// Other programs' windows put on top of the overlay while it is up.
     floated: Vec<String>,
+    /// The app the overlay made way for: it gets the keyboard once the overlay is gone.
+    made_way_for: Option<String>,
     /// New tokens a theme switch made, for the UI thread to install into egui's context.
     restyle: Option<Tokens>,
     pub overlay: MainOverlay,
@@ -390,6 +403,8 @@ pub struct App {
     last_repair: Option<Instant>,
     pub palette: lum_ui::palette::Palette,
     pub cheatsheet: lum_ui::cheatsheet::CheatSheet,
+    /// The module waiting for its keys to be let go (`Request::WatchRelease`); none means the cheat sheet.
+    release_watcher: Option<&'static str>,
     pub toasts: lum_ui::toast::Toasts,
     toast_look: lum_ui::toast::Look,
     pub alerts: lum_ui::alert::Alerts,
@@ -495,6 +510,7 @@ impl App {
             mode: "no windows".to_owned(),
             software_renderer: false,
             layer_surfaces: true,
+            fullscreen: Vec::new(),
             fonts_ready: false,
             clock,
             start_guard,
@@ -522,6 +538,7 @@ impl App {
             dash: dashboard::Running::default(),
             ask_args: None,
             floated: Vec::new(),
+            made_way_for: None,
             restyle: None,
             overlay: MainOverlay::default(),
             overlay_config: OverlayConfig::from_settings(&settings, safe_mode),
@@ -530,6 +547,7 @@ impl App {
             last_repair: None,
             palette: lum_ui::palette::Palette::new(paths.data_file("palette.json")),
             cheatsheet: lum_ui::cheatsheet::CheatSheet::default(),
+            release_watcher: None,
             toasts: lum_ui::toast::Toasts::default(),
             toast_look: lum_ui::toast::Look::from_settings(&settings),
             alerts: lum_ui::alert::Alerts::default(),
@@ -628,7 +646,12 @@ impl App {
                 });
             }
             let check = messages.clone();
+            // `--idle-check` measures what goes on all the time, and would catch this one in the act
+            let measuring = options.idle_check.is_some();
             runtime.spawn(async move {
+                if measuring {
+                    return;
+                }
                 // the first check half a minute in, then once a day for a copy that runs for days
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 loop {
@@ -695,9 +718,17 @@ impl App {
         self.themes.set_keep_shades(self.settings.get_bool("appearance.keep_shades", true));
         self.layer_surfaces = self.settings.get_bool("ui.layer_surfaces", true);
         lum_ui::window::set_panels_as_windows(self.settings.get_bool("ui.panels_as_windows", true));
+        lum_ui::window::set_panels_above_overlay(self.settings.get_bool("ui.apps_over_overlay", true));
+        self.follow_fullscreen();
         // a layer has no title for the blur marker: Hyprland blurs behind it by a layer rule instead
         self.desktop.set_layer_blur(self.layer_surfaces && self.overlay_config.blur);
         self.settings_ui.mark_stale();
+    }
+
+    /// The overlay, the blackboard and the cheat sheet go over full-screen apps, unless that is switched off.
+    fn follow_fullscreen(&self) {
+        let on = self.settings.get_bool("ui.overlay_over_fullscreen", true);
+        lum_ui::window::set_fullscreen(if on { self.fullscreen.clone() } else { Vec::new() });
     }
 
     /// The launcher's own hotkeys, with the Python labels.
@@ -959,6 +990,7 @@ impl App {
 
     /// Shows the overlay on `page`, or switches to it when the overlay is up already.
     pub fn open_overlay(&mut self, page: &str) {
+        self.made_way_for = None;
         if self.overlay.is_open() {
             self.overlay.show_page(page);
         } else {
@@ -1085,6 +1117,7 @@ impl App {
         let screens = lum_ui::window::screens();
         self.cheatsheet.open(groups, screens, toggle);
         if !toggle {
+            self.release_watcher = None;
             self.hotkeys.watch_release(Some(combo));
         }
         self.waker.wake();
@@ -1143,6 +1176,10 @@ impl App {
             self.hotkeys.set_suspended(false);
         }
         self.unfloat_foreign();
+        if let Some(addr) = self.made_way_for.take() {
+            // it asks the compositor, so not here
+            std::thread::spawn(move || lum_platform::desktop::focus_app(&addr));
+        }
         let page = self.overlay.current().to_owned();
         if self.settings.get_str("ui.last_page") != Some(page.as_str()) {
             self.settings.set("ui.last_page", json!(page));
@@ -1336,12 +1373,18 @@ impl App {
             HotkeyEvent::Interrupted { owner, key } => {
                 self.module_hold(&owner, lum_ui::HoldEvent::Interrupted(key))
             }
-            HotkeyEvent::Released { .. } => {
-                self.cheatsheet.close();
+            HotkeyEvent::Released { combo } => {
+                match self.release_watcher.take() {
+                    Some(owner) => self.module_released(owner, &combo, true),
+                    None => self.cheatsheet.close(),
+                }
                 self.waker.wake();
             }
-            HotkeyEvent::ReleaseUnknown { .. } => {
-                self.cheatsheet.switch_to_toggle();
+            HotkeyEvent::ReleaseUnknown { combo } => {
+                match self.release_watcher.take() {
+                    Some(owner) => self.module_released(owner, &combo, false),
+                    None => self.cheatsheet.switch_to_toggle(),
+                }
                 self.waker.wake();
             }
             HotkeyEvent::Refused { owner, combo, reason } => {
@@ -1449,6 +1492,11 @@ impl App {
                 tracing::debug!("desktop: {event:?}");
                 if matches!(event, DesktopEvent::MonitorsChanged | DesktopEvent::Reloaded) {
                     lum_ui::window::refresh_screens_soon();
+                }
+                if let DesktopEvent::Fullscreen(screens) = &event {
+                    self.fullscreen.clone_from(screens);
+                    self.follow_fullscreen();
+                    self.waker.wake();
                 }
                 if let DesktopEvent::ForeignWindow { addr, .. } = &event {
                     self.foreign_opened(addr);

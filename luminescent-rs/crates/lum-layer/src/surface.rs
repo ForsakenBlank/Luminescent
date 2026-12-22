@@ -148,6 +148,7 @@ impl Surface {
             self.layer.set_keyboard_interactivity(keyboard_of(spec.keyboard));
             changed = true;
         }
+        self.spec.aside = spec.aside;
         if self.spec.input != spec.input || zoomed {
             self.spec.input = spec.input.clone();
             self.set_input(compositor);
@@ -255,6 +256,7 @@ impl Surface {
             viewport.set_destination(self.size[0] as i32, self.size[1] as i32);
         }
         g.painter.clear(buffer, [0.0, 0.0, 0.0, 0.0]);
+        let prims = if self.spec.aside { &[] } else { prims };
         g.painter.paint_and_update_textures(buffer, pixels_per_point, prims, textures);
         window.swap_buffers(g.context).map_err(|e| e.to_string())?;
         Ok(true)

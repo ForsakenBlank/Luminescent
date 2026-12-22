@@ -9,9 +9,10 @@ use lum_platform::process;
 
 use crate::launcher::{AppMsg, Mailbox, Passes};
 
-/// The start-up work (the "started" event at 1.5 s, the overlay's prewarm at 3 s, and the open and close of
-/// the overlay below) is done by then.
-const SETTLE: Duration = Duration::from_secs(5);
+/// The start-up work (the "started" event at 1.5 s, the overlay's prewarm at 3 s, the open and close of the
+/// overlay below, Atlas Sync's first look at 5 s and the calculator's daily exchange rates at 8 s) is done by
+/// then: each happens once, and this measures what goes on for ever.
+const SETTLE: Duration = Duration::from_secs(12);
 
 /// Over this the process counts as busy; 0.1 % of a core is what one wake-up a second with a little work
 /// costs, which is already more than the budget.
@@ -35,6 +36,8 @@ pub struct Numbers {
     pub software_renderer: bool,
     /// With windows, the overlay is opened and hidden again before measuring: its first frame took this long.
     pub overlay_ms: Option<f64>,
+    /// The threads that woke up most while measuring, and how often: where to look next.
+    pub busiest: Vec<(String, u64)>,
 }
 
 impl Numbers {
@@ -60,6 +63,12 @@ impl Numbers {
         let overlay = self.overlay_ms.map_or(String::new(), |ms| {
             format!("\n  overlay      opened and hidden before measuring (first frame after {ms:.1} ms)")
         });
+        let busiest = if self.busiest.is_empty() {
+            String::new()
+        } else {
+            let list: Vec<String> = self.busiest.iter().map(|(name, n)| format!("{name} {n}")).collect();
+            format!("  threads that woke up   {}\n", list.join(", "))
+        };
         let desktop =
             std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| std::env::consts::OS.to_owned());
         format!(
@@ -69,6 +78,7 @@ impl Numbers {
              \x20 memory       {rss:.0} MB RSS{private} (target {RSS_TARGET_MB:.0} MB, limit {RSS_LIMIT_MB:.0} MB){software}\n\
              \x20 threads      {threads}\n\
              \x20 UI passes    {logic} woken, {ui} painted (budget 0 painted){overlay}\n\
+{busiest}\
              \x20 result       {verdict}\n\
              | {desktop} | {mode} | {cpu:.2} % | {wakeups} | {rss:.0} MB | {threads} | {logic} / {ui} | {verdict} |",
             secs = self.secs,
@@ -87,9 +97,28 @@ pub async fn check(length: Duration, passes: Arc<Passes>, mailbox: Mailbox) {
     tokio::time::sleep(Duration::from_secs(1)).await;
     mailbox.send(AppMsg::IdleOverlay(false));
     tokio::time::sleep(SETTLE - Duration::from_secs(2)).await;
+    let threads_before = process::thread_switches();
     let (before, passes_before, started) = (process::sample(), passes.read(), Instant::now());
     tokio::time::sleep(length).await;
     let (after, passes_after, secs) = (process::sample(), passes.read(), started.elapsed().as_secs_f64());
+    let mut busiest: Vec<(String, u64)> = process::thread_switches()
+        .into_iter()
+        .map(|(id, name, switches)| {
+            let had = threads_before.iter().find(|t| t.0 == id).map_or(0, |t| t.2);
+            (name, switches.saturating_sub(had))
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    if let (Some(a), Some(b)) = (before.context_switches, after.context_switches) {
+        // one that started and ended in between is in the total but not in the list
+        let listed: u64 = busiest.iter().map(|(_, n)| n).sum();
+        let gone = b.saturating_sub(a).saturating_sub(listed);
+        if gone > 0 {
+            busiest.push(("(threads that ended)".to_owned(), gone));
+        }
+    }
+    busiest.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    busiest.truncate(6);
     let cpu = after.cpu.saturating_sub(before.cpu).as_secs_f64();
     let numbers = Numbers {
         secs,
@@ -105,6 +134,7 @@ pub async fn check(length: Duration, passes: Arc<Passes>, mailbox: Mailbox) {
         ui_passes: passes_after.1 - passes_before.1,
         software_renderer: false,
         overlay_ms: None,
+        busiest,
     };
     mailbox.send(AppMsg::IdleReport(numbers));
 }
@@ -125,6 +155,7 @@ mod tests {
             ui_passes: 0,
             software_renderer: false,
             overlay_ms: None,
+            busiest: Vec::new(),
         }
     }
 

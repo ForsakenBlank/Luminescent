@@ -195,6 +195,72 @@ fn the_drawing_stays_after_letting_go_and_the_blackboard_goes_under_it() {
     photograph(&mut h, "doodle_blackboard_dark");
 }
 
+fn watches(state: &State) -> Vec<Option<String>> {
+    state
+        .services
+        .take()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::WatchRelease { owner: "doodle", combo } => Some(combo),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_tap_switches_the_blackboard_and_a_hold_covers_everything_until_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[]), false);
+    // a tap: on, and it stays on under the bars
+    h.state_mut().module.bind_pressed("blackboard");
+    h.step();
+    assert!(h.state().module.blackboard());
+    assert_eq!(watches(h.state()), [Some("alt+g".to_owned())], "asks to hear when the keys are let go");
+    h.state_mut().module.keys_released("alt+g", true);
+    h.step();
+    assert!(h.state().module.blackboard() && !h.state().module.covers_everything());
+    h.state_mut().module.bind_pressed("blackboard");
+    h.step();
+    assert!(!h.state().module.blackboard(), "a second tap takes it away");
+
+    // a hold: everything covered while the key is down, gone when it is let go
+    h.state_mut().module.bind_pressed("blackboard");
+    for _ in 0..40 {
+        h.step();
+    }
+    assert!(h.state().module.blackboard() && h.state().module.covers_everything());
+    h.state_mut().module.keys_released("alt+g", true);
+    h.step();
+    assert!(!h.state().module.blackboard() && !h.state().module.covers_everything());
+
+    // where the system can not tell when the keys came up, a press is a tap
+    h.state_mut().module.bind_pressed("blackboard");
+    for _ in 0..40 {
+        h.step();
+    }
+    h.state_mut().module.keys_released("alt+g", false);
+    h.step();
+    assert!(h.state().module.blackboard() && !h.state().module.covers_everything());
+}
+
+#[test]
+fn the_canvas_follows_the_overlay_over_the_bars_and_a_hold_can_be_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = [
+        ("ui.overlay_over_bars", serde_json::json!(true)),
+        ("doodle.bg_hold_covers", serde_json::json!(false)),
+    ];
+    let mut h = harness(make(dir.path(), false, &set), false);
+    assert!(h.state().module.covers_everything(), "as the overlay does");
+    h.state_mut().module.bind_pressed("blackboard");
+    h.step();
+    assert!(watches(h.state()).is_empty(), "no hold to watch for");
+    for _ in 0..40 {
+        h.step();
+    }
+    assert!(h.state().module.blackboard(), "held or not, it is a plain switch");
+}
+
 #[test]
 fn alt_shortcuts_during_the_delay_never_start_drawing() {
     let dir = tempfile::tempdir().unwrap();

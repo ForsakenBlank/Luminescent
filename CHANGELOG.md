@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.0.4
+
+(2.0.3 was only a test build and never published; everything in it is here.)
+
+* **The overlay can cover Caelestia's border and bar.** It used to be above them after a fresh open and below
+  them after Caelestia restarted or reloaded. **Settings → Overlay & Interface → Overlay covers Caelestia's border
+  and bar** puts it above them every time and dims the whole screen; off leaves them their room as before.
+* **The overlay fills the screen over full-screen apps.** With an app or game full screen, Caelestia's border went
+  away but the overlay kept its room free, or was not seen at all. The overlay, the blackboard and the cheat sheet
+  now take the whole screen above it, and go back when it ends. **Settings → Overlay & Interface → Overlay shows
+  over full-screen apps** turns it off.
+* **Hold the blackboard key to black out everything.** A tap of Alt+G switches the blackboard on and off as before;
+  held, it covers the whole screen, Caelestia's border and bar and full-screen apps included, until you let go.
+  **Settings → Screen Doodle → Holding the blackboard key covers everything**.
+* **What you open from the overlay is in front of it.** Keybinds, Notes, Timers and the other panels opened behind
+  the overlay; they are now above it. No other program's window can be, so the overlay makes way for an app you
+  start and gives it the keyboard, and steps aside while a file dialog is open.
+* **Dragging boxes on the dashboard.** A dropped box flicked back to its old place for a frame and could land a few
+  pixels away from where you let go. It now stays exactly where it was drawn, and is carried along when you drag it
+  to the other monitor.
+* **The look of the Python version is back.** Menus were a quarter too tall, text half a weight too heavy, text
+  fields 20 px too short, small labels blurry, and boxes had lost the line under their title and their right edge.
+  Notification cards and gradient fills have smooth corners again.
+* **Sharp text on the Automation canvas at every zoom.** It was a stretched picture of the text at 100 %.
+* **Esc closes an open menu**, not the overlay under it.
+* The calculator's daily exchange rates no longer wake the hidden window when they arrive.
+* Ghost Vault: a lock or unlock is shown the moment it is announced, not a blink later.
+* `luminescent ctl` reports a failure when the app does not answer in time; it used to count as a success.
+* **The tray icon shows after login.** Luminescent often starts before Caelestia's bar (or waybar), and the icon
+  never came when the tray was not up yet. It now appears as soon as the tray starts, and comes back when the bar
+  restarts.
+* **Opening Luminescent from the app launcher is instant.** While it was already running, every start waited 3 s
+  before asking the running copy to open the overlay. It now asks at once.
+* **Closing the hidden main window no longer quits.** A "close window" from a bind, a window list or a dock could
+  reach Luminescent's hidden window and end the whole app. Quit it from the tray or Settings → General.
+* Updating from 2.0.0: its Updates page stays on "Asking GitHub…" (fixed in 2.0.1), so download
+  `Luminescent-linux.tar.gz` once by hand and replace the program folder; later updates work from Settings.
+
 ## 2.0.2
 
 * **The UI no longer freezes on Hyprland.** Luminescent's hidden main window is now pinned, so it is on whichever

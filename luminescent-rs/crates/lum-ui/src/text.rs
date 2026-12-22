@@ -163,8 +163,8 @@ mod tests {
     fn spacing_is_in_em_of_the_scaled_size() {
         let tokens = Tokens::new(crate::Palette::dark(), 1.25);
         let f = caps("notes").format(&tokens);
-        assert!((f.font_id.size - 13.125).abs() < 1e-4);
-        assert!((f.extra_letter_spacing - 13.125 * 0.16).abs() < 1e-4);
+        assert_eq!(f.font_id.size, 13.0, "13.125 is drawn at whole pixels");
+        assert!((f.extra_letter_spacing - 13.0 * 0.16).abs() < 1e-4);
         assert_eq!(caps("notes").job(&tokens).text, "NOTES");
         assert_eq!(hint("x").format(&tokens).color, tokens.p.text_muted);
     }

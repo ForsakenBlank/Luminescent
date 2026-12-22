@@ -34,7 +34,9 @@ pub const LAYER: Layer = Layer::Top;
 /// What a card asks of the layer-shell host: a small surface where its window would be, the mouse on all of it
 /// (hover keeps it up, and it has buttons), never the keys.
 pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
-    LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::None).input(crate::window::Input::Whole)
+    // above the overlay while it covers the bars, or the card would be hidden under it
+    let layer = if crate::overlay::covering() { Layer::Overlay } else { LAYER };
+    LayerSpec::at(screen, rect, layer).keyboard(Keyboard::None).input(crate::window::Input::Whole)
 }
 
 const GAP: f32 = 10.0;
@@ -160,7 +162,8 @@ pub fn paint_card(
     opacity: f32,
 ) {
     let rad = tokens.r();
-    let shape = rect.shrink(0.5);
+    // on whole pixels: half a pixel in, the border was rounded one way and the fill the other
+    let shape = rect;
     let background = crate::glass::alpha(painter.ctx(), "notifications", opacity);
     paint::fill(painter, shape, rad, tokens, Role::BgBase, background);
     let clip = painter.with_clip_rect(shape.intersect(painter.clip_rect()));

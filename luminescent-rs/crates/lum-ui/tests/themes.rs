@@ -376,6 +376,8 @@ mod behaviour {
         harness.run();
     }
 
+    /// Caelestia's pages, and the other desktop ones but Terminal, are for Linux only.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_quick_tool_on_caelestia_colours_saves_them_with_the_theme() {
         let dir = tempfile::tempdir().unwrap();
@@ -407,6 +409,7 @@ mod behaviour {
         assert!(colours.contains_key("background"), "the terminal's colours were saved: {colours:?}");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn every_desktop_page_draws() {
         let dir = tempfile::tempdir().unwrap();

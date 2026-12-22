@@ -31,6 +31,11 @@ pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
     LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::OnDemand).input(Input::Whole)
 }
 
+/// The same for a panel opened while the overlay is up: above it, whichever layer the overlay is on.
+pub fn layer_spec_above(screen: &Screen, rect: Rect) -> LayerSpec {
+    LayerSpec::at(screen, rect, Layer::Overlay).keyboard(Keyboard::OnDemand).input(Input::Whole)
+}
+
 /// A drag on a panel that is a layer: a layer surface can not be moved by the system, so the panel follows the
 /// mouse itself and the host moves the surface by its margins.
 #[derive(Debug, Clone, PartialEq)]
@@ -204,6 +209,8 @@ pub struct FloatingPanel {
     accent: Option<(Color32, f32)>,
     open: bool,
     closing: bool,
+    /// Opened while the overlay was up, so it is a layer above it until the overlay goes.
+    above: bool,
     /// Opened since the last frame: its fades start over.
     fresh: bool,
     /// How many times the border blinks, and when the blinking started (known on the first frame it is drawn).
@@ -257,6 +264,7 @@ impl FloatingPanel {
             accent: None,
             open: false,
             closing: false,
+            above: false,
             fresh: false,
             flash: None,
             hold: None,
@@ -348,6 +356,8 @@ impl FloatingPanel {
     }
 
     pub fn open(&mut self) {
+        // one that was open already sat behind the overlay: asking for it again brings it up
+        self.above = crate::window::panels_go_above();
         if !self.open || self.closing {
             self.open = true;
             self.closing = false;
@@ -363,7 +373,8 @@ impl FloatingPanel {
     }
 
     pub fn toggle(&mut self) {
-        if self.open && !self.closing { self.close() } else { self.open() }
+        let behind = crate::window::panels_go_above() && !self.above;
+        if self.open && !self.closing && !behind { self.close() } else { self.open() }
     }
 
     fn forget_fades(&self, ctx: &Context) {
@@ -442,7 +453,7 @@ impl FloatingPanel {
         } else if let Some(screen) = layer {
             response.geometry_changed = self.follow(ctx, &drawn, screen);
         } else {
-            let viewport = ViewportId::from_hash_of(self.id);
+            let viewport = self.viewport();
             if drawn.drag_started {
                 ctx.send_viewport_cmd_to(viewport, ViewportCommand::StartDrag);
                 self.moving = true;
@@ -491,12 +502,21 @@ impl FloatingPanel {
             return None;
         }
         if !layer && !ctx.embed_viewports() {
-            let viewport = ViewportId::from_hash_of(self.id);
+            let viewport = self.viewport();
             ctx.send_viewport_cmd_to(viewport, ViewportCommand::InnerSize(wanted.size()));
             // the place follows on the next frame: the placer moves the window to the new geometry
             ctx.send_viewport_cmd_to(viewport, ViewportCommand::OuterPosition(wanted.min));
         }
         Some(wanted)
+    }
+
+    /// Whether a viewport is a window or a layer is settled when it opens, so each is a viewport of its own.
+    fn viewport(&self) -> ViewportId {
+        if self.above {
+            ViewportId::from_hash_of((self.id, "above the overlay"))
+        } else {
+            ViewportId::from_hash_of(self.id)
+        }
     }
 
     /// The window's title as the desktop sees it.
@@ -617,10 +637,17 @@ impl FloatingPanel {
         let mut drawn = None;
         let mut header = Some(header);
         let mut body = Some(body);
-        let viewport = ViewportId::from_hash_of(self.id);
+        let was_above = self.above;
+        self.above &= crate::window::panels_go_above();
+        let above = self.above;
+        let fresh = fresh || was_above != above;
+        if above {
+            crate::window::note_panel_above(ctx);
+        }
+        let viewport = self.viewport();
         let mut layer = None;
         crate::window::layer_with(ctx, viewport, || {
-            if crate::window::panels_as_windows() {
+            if crate::window::panels_as_windows() && !above {
                 return None;
             }
             let screen = match &self.hold {
@@ -628,7 +655,9 @@ impl FloatingPanel {
                 None => crate::window::layer_screen(g.rect().center()),
             }?;
             layer = Some(screen.name.clone());
-            Some(layer_spec(&screen, g.rect()).blur(crate::glass::on(ctx, self.glass)))
+            let spec =
+                if above { layer_spec_above(&screen, g.rect()) } else { layer_spec(&screen, g.rect()) };
+            Some(spec.blur(crate::glass::on(ctx, self.glass)))
         });
         ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
             let rect = ui.max_rect();
@@ -813,6 +842,15 @@ mod tests {
         let shrunk = resized(r, ResizeDirection::NorthWest, vec2(250.0, 250.0), min);
         assert_eq!((shrunk.width(), shrunk.height()), (200.0, 120.0));
         assert_eq!(shrunk.max, r.max, "the opposite corner stays put");
+    }
+
+    #[test]
+    fn a_panel_opened_over_the_overlay_is_above_it() {
+        let screen = Screen::new("HDMI-A-1", Rect::from_min_size(pos2(1920.0, 0.0), vec2(1280.0, 1024.0)));
+        let at = Rect::from_min_size(pos2(2000.0, 300.0), vec2(360.0, 260.0));
+        // the overlay itself is on this layer over a full-screen app, and the later one of a layer is on top
+        assert_eq!(layer_spec_above(&screen, at).layer, Layer::Overlay);
+        assert_eq!(layer_spec_above(&screen, at).place, layer_spec(&screen, at).place);
     }
 
     #[test]

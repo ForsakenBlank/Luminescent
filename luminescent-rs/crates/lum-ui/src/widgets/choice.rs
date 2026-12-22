@@ -76,6 +76,8 @@ impl Widget for Checkbox<'_> {
         let box_size = 16.0;
         let text_width = galley.as_ref().map_or(0.0, |g| 9.0 + g.size().x);
         let height = galley.as_ref().map_or(box_size, |g| g.size().y.max(box_size)).max(22.0);
+        // a caller with less room than that (a node on the Automation canvas) gets a lower one
+        let height = height.min(ui.available_height().max(box_size));
         let (rect, mut response) =
             ui.allocate_exact_size(vec2(box_size + text_width, height), Sense::click());
         if response.clicked() {

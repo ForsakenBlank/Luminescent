@@ -36,6 +36,11 @@ fn harness(dir: &tempfile::TempDir, look: Look, page: &str) -> Harness<'static, 
             let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| {
                 if slot.key == "themes" {
                     demo.page(ui, slot.on_desktop);
+                } else if slot.key == "automation" {
+                    let all = ui.interact(ui.max_rect(), ui.scope_id().with("menu"), egui::Sense::click());
+                    all.context_menu(|ui| {
+                        lum_ui::widgets::menu::item(ui, "Paste");
+                    });
                 } else if slot.extra_screen.is_none() {
                     pages::placeholder(ui, slot.key, None);
                 }
@@ -128,6 +133,32 @@ fn ctrl_and_a_number_switch_pages_and_esc_closes() {
     harness.run();
     assert!(!harness.state().overlay.is_visible());
     assert!(harness.state().out.iter().any(|o| o.closed));
+}
+
+#[test]
+fn esc_closes_an_open_menu_before_the_overlay() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = harness(&dir, Look::Dark, "automation");
+    harness.run();
+    let at = pos2(500.0, 400.0);
+    harness.hover_at(at);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    harness.run();
+    harness.get_by_label("Paste");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label("Paste").is_none(), "the menu is gone");
+    assert!(harness.state().overlay.is_visible(), "the overlay is not");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(!harness.state().overlay.is_visible());
 }
 
 #[test]

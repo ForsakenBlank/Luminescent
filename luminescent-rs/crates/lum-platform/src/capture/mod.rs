@@ -57,9 +57,11 @@ pub struct Fake {
 
 impl Fake {
     /// The colour the fake puts at a real pixel: red counts columns of 16 pixels, green rows, blue is the
-    /// monitor's place in the list with a checkerboard of single pixels on top (so a loupe shows them).
+    /// monitor's place in the list with a checkerboard on top (so a loupe shows it). Its squares are two pixels
+    /// wide: a monitor at 2x is drawn at half size, exactly between two pixels, and each graphics driver picks its
+    /// own one of the two.
     pub fn colour_at(index: usize, x: u32, y: u32) -> [u8; 3] {
-        let checker = if (x + y).is_multiple_of(2) { 0 } else { 40 };
+        let checker = if (x / 2 + y / 2).is_multiple_of(2) { 0 } else { 40 };
         [(x / 16 % 256) as u8, (y / 16 % 256) as u8, ((index * 60 + checker) % 256) as u8]
     }
 

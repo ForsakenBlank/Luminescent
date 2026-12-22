@@ -466,7 +466,7 @@ impl DashboardUi {
             let w = self.sizes.get(&id).map_or(264, |s| s.0 as i64);
             let g = env.snap;
             let (x, y) = Self::clamp(
-                on.rect.translate(-on.rect.min.to_vec2()),
+                crate::overlay::layout_rect(on.rect, on),
                 snap_to(x as f64, g),
                 snap_to(y as f64, g),
                 w,

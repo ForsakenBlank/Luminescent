@@ -46,7 +46,16 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Keep the pictures that did not match
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshots-${{ matrix.os }}
+          path: |
+            luminescent-rs/crates/lum-ui/tests/snapshots/*.new.png
+            luminescent-rs/crates/lum-ui/tests/snapshots/*.diff.png
+          if-no-files-found: ignore
       - name: Tests with a display (start, hand over and quit inside eframe)
         if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1280x800x24" cargo test -p luminescent --test instance --locked

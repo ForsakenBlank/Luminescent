@@ -113,6 +113,8 @@ pub struct LayerSpec {
     pub place: Place,
     /// Blur what is behind it, where the desktop can (a Hyprland layer rule matches these by namespace).
     pub blur: bool,
+    /// Still there but see-through and out of the way, while one of our file dialogs is open below it.
+    pub aside: bool,
 }
 
 impl LayerSpec {
@@ -126,6 +128,7 @@ impl LayerSpec {
             input: Input::Through,
             place: Place::Cover,
             blur: false,
+            aside: false,
         }
     }
 
@@ -154,6 +157,16 @@ impl LayerSpec {
         self
     }
 
+    /// Over the whole screen and above everything while a full-screen window is on it: the desktop puts those above
+    /// the top layer, so a surface there would not be seen at all, and the bars it leaves room for are gone.
+    pub fn over_fullscreen(mut self) -> LayerSpec {
+        if fullscreen_on(&self.screen) {
+            self.layer = Layer::Overlay;
+            self.zone = -1;
+        }
+        self
+    }
+
     /// Where the screen's top-left corner is in the surface. A cover surface that leaves the bars' room starts
     /// below a top bar, so a whole-screen drawing goes up by the bar's height and its top part is never seen.
     pub fn origin(&self, screen: &Screen) -> egui::Pos2 {
@@ -162,6 +175,67 @@ impl LayerSpec {
             _ => egui::Pos2::ZERO,
         }
     }
+}
+
+/// The screens that show a full-screen window now.
+static FULLSCREEN: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_fullscreen(screens: Vec<String>) {
+    if let Ok(mut list) = FULLSCREEN.write() {
+        *list = screens;
+    }
+}
+
+pub fn fullscreen_on(screen: &str) -> bool {
+    FULLSCREEN.read().is_ok_and(|list| list.iter().any(|s| s == screen))
+}
+
+/// The overlay is open as layers of the desktop, which are above every window. A tool panel opened now has to be
+/// a layer above it, or it opens where nobody can reach it.
+static OVERLAY_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_overlay_up(up: bool) {
+    OVERLAY_UP.store(up, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn overlay_up() -> bool {
+    OVERLAY_UP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `ui.apps_over_overlay`, for our own tool panels.
+static PANELS_ABOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_panels_above_overlay(on: bool) {
+    PANELS_ABOVE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A tool panel opened now has to go above the overlay.
+pub fn panels_go_above() -> bool {
+    overlay_up() && PANELS_ABOVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn above_id() -> Id {
+    Id::unique("lum-panel-above-overlay")
+}
+
+/// A panel is drawn above the overlay in this pass, so the overlay must not keep all the keys to itself.
+pub fn note_panel_above(ctx: &Context) {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let before = ctx.data_mut(|d| {
+        let before = d.get_temp::<u64>(above_id());
+        d.insert_temp(above_id(), pass);
+        before
+    });
+    if before.is_none_or(|b| b + 1 < pass) {
+        // the overlay was drawn first in this pass and does not know yet
+        ctx.request_repaint();
+    }
+}
+
+/// Whether [`note_panel_above`] was called in this pass or the one before.
+pub fn panel_above(ctx: &Context) -> bool {
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(above_id())).is_some_and(|at| at + 1 >= pass)
 }
 
 fn layers_id() -> Id {
@@ -219,7 +293,15 @@ pub fn layer_with(ctx: &Context, id: egui::ViewportId, spec: impl FnOnce() -> Op
         claims.0.retain(|_, c| c.pass + 1 >= pass);
         claims.0.get(&id).map(|c| c.layered)
     });
-    let spec = if latched.unwrap_or(on) { spec() } else { None };
+    let mut spec = if latched.unwrap_or(on) { spec() } else { None };
+    if let Some(spec) = &mut spec
+        && spec.input != Input::Through
+        && lum_platform::dialogs::any_open()
+    {
+        spec.aside = true;
+        spec.keyboard = Keyboard::None;
+        spec.input = Input::Through;
+    }
     let layered = spec.is_some();
     ctx.data_mut(|d| {
         d.get_temp_mut_or_default::<Claims>(claims_id()).0.insert(id, Claim { layered, pass, spec });
@@ -472,6 +554,22 @@ mod tests {
         assert_eq!(LayerSpec::cover(&screen, Layer::Top, -1).origin(&screen), pos2(0.0, 0.0));
         let monitor = screen.monitor();
         assert_eq!((monitor.left_inset, monitor.top_inset, monitor.right_inset), (60, 10, 10));
+    }
+
+    #[test]
+    fn a_full_screen_window_is_covered_whole_and_only_on_its_own_screen() {
+        let screen = |name: &str| {
+            let mut s = Screen::new(name, Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0)));
+            s.work.min = pos2(60.0, 10.0);
+            s
+        };
+        set_fullscreen(vec!["TEST-GAME".into()]);
+        let game = LayerSpec::cover(&screen("TEST-GAME"), Layer::Top, 0).over_fullscreen();
+        assert_eq!((game.layer, game.zone), (Layer::Overlay, -1), "the top layer is under it");
+        let other = LayerSpec::cover(&screen("TEST-OTHER"), Layer::Top, 0).over_fullscreen();
+        assert_eq!((other.layer, other.zone), (Layer::Top, 0), "the bars there keep their room");
+        set_fullscreen(Vec::new());
+        assert!(!fullscreen_on("TEST-GAME"));
     }
 
     #[test]

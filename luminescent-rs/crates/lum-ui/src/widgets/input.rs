@@ -110,11 +110,11 @@ impl Widget for TextInput<'_> {
             ui,
             |ui| {
                 let mut edit = TextEdit::singleline(self.text)
-                    .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 7)))
+                    .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 7)))
                     .font(font)
                     .text_color(colour)
                     .password(self.password)
-                    .desired_width(width - 20.0)
+                    .desired_width(width)
                     .min_size(egui::vec2(0.0, 30.0));
                 if !self.hint.is_empty() {
                     edit = edit.hint_text(self.hint);
@@ -139,17 +139,24 @@ pub struct TextArea<'a> {
     text: &'a mut String,
     hint: String,
     rows: usize,
+    height: f32,
     mono: bool,
     name: Option<String>,
 }
 
 impl<'a> TextArea<'a> {
     pub fn new(text: &'a mut String) -> TextArea<'a> {
-        TextArea { text, hint: String::new(), rows: 4, mono: false, name: None }
+        TextArea { text, hint: String::new(), rows: 4, height: 0.0, mono: false, name: None }
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> TextArea<'a> {
         self.hint = hint.into();
+        self
+    }
+
+    /// At least this tall, however few lines there are.
+    pub fn height(mut self, height: f32) -> TextArea<'a> {
+        self.height = height;
         self
     }
 
@@ -184,11 +191,12 @@ impl Widget for TextArea<'_> {
             ui,
             |ui| {
                 let mut edit = TextEdit::multiline(self.text)
-                    .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 7)))
+                    .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 7)))
                     .font(font)
                     .text_color(tokens.p.text_primary)
                     .desired_rows(self.rows)
-                    .desired_width(width - 20.0);
+                    .desired_width(width)
+                    .min_size(egui::vec2(0.0, self.height));
                 if !self.hint.is_empty() {
                     edit = edit.hint_text(self.hint);
                 }

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "2.0.2"
+version = "2.0.4"
 edition = "2024"
 rust-version = "1.97"
 
@@ -80,8 +80,26 @@ codegen-units = 1
 panic = "unwind"
 strip = "symbols"
 
+# For trying a change on the desktop: nearly as quick as release, and a rebuild takes seconds instead of minutes.
+[profile.try]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 64
+incremental = true
+strip = "none"
+
+[profile.try.package."*"]
+opt-level = 3
+
+# Full debug info made target/debug 24 GB and most of a test build was spent writing it. Line numbers are all a
+# backtrace needs, and only for our own code.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 1
+debug = false
 
 # a vault password is 480 000 rounds of SHA-256: at opt-level 1 each unlock in a test takes a second
 [profile.dev.package.sha2]

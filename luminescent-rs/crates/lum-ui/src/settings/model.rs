@@ -584,7 +584,8 @@ mod tests {
         let section = schema().section("general").expect("general");
         assert!(section_hits(section, "tray") > 0);
         let field = section.field("run_at_startup").expect("run_at_startup");
-        assert!(field_hit(field, "autostart"));
+        // each system's help text says how it is done there
+        assert!(field_hit(field, if cfg!(windows) { "registry" } else { "autostart" }));
         assert!(!field_hit(field, "zzzz"));
         assert!(section_hidden(section, "zzzz", false));
         // a match in the section's own name keeps it unless only matching settings are wanted

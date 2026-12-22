@@ -152,7 +152,8 @@ async fn answer(
         wake();
         match tokio::time::timeout(ANSWER_WITHIN, answered).await {
             Ok(Ok(text)) => text,
-            _ => "Luminescent did not answer in time.".to_owned(),
+            // "error:" makes `ctl` exit with a failure, so a script does not take this for an answer
+            _ => "error: Luminescent is running but did not answer in time.".to_owned(),
         }
     };
     let mut writer = &conn;

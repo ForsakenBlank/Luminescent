@@ -121,7 +121,8 @@ pub fn with_logo(text: &str, value: Option<&str>) -> Result<Option<String>, Stri
 pub fn logo_value(t: &TerminalTheme, home: &Path) -> Option<String> {
     let logo = t.get("logo").and_then(Value::as_str).filter(|l| !l.is_empty())?;
     let source = match logo.strip_prefix("~/") {
-        Some(rest) => home.join(rest).to_string_lossy().into_owned(),
+        // always with "/", which Windows takes too: joining there mixed both kinds in one path
+        Some(rest) => format!("{}/{rest}", home.to_string_lossy()),
         None if logo == "~" => home.to_string_lossy().into_owned(),
         None => logo.to_owned(),
     };

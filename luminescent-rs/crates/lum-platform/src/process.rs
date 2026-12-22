@@ -42,6 +42,27 @@ pub fn sample() -> Sample {
     }
 }
 
+/// How often each thread has woken up so far: its id, its name and its context switches. Empty where the system
+/// does not say.
+pub fn thread_switches() -> Vec<(u32, String, u64)> {
+    let mut list = Vec::new();
+    if !cfg!(target_os = "linux") {
+        return list;
+    }
+    for task in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+        let Some(id) = task.file_name().to_str().and_then(|n| n.parse().ok()) else { continue };
+        let name = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default().trim().to_owned();
+        let status = std::fs::read_to_string(task.path().join("status")).unwrap_or_default();
+        let switches = status
+            .lines()
+            .filter(|l| l.contains("ctxt_switches:"))
+            .filter_map(|l| l.split_whitespace().last()?.parse::<u64>().ok())
+            .sum();
+        list.push((id, name, switches));
+    }
+    list
+}
+
 #[cfg(windows)]
 pub fn sample() -> Sample {
     use windows_sys::Win32::Foundation::FILETIME;

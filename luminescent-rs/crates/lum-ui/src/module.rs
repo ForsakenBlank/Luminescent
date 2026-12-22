@@ -123,6 +123,12 @@ pub enum Request {
     RunAction(String),
     /// Ignore every hotkey while a new one is being recorded, so the keys reach the recorder.
     SuspendKeys(bool),
+    /// Tell this module ([`UiModule::keys_released`]) when every key of this combo is let go; `None` stops.
+    /// One combo at a time for the whole app, shared with the cheat sheet.
+    WatchRelease {
+        owner: &'static str,
+        combo: Option<String>,
+    },
     /// Store a setting and apply it, as Save & Apply would: modules bind their hotkeys again.
     SaveSetting {
         key: String,
@@ -352,6 +358,13 @@ impl<C: Send + 'static> Inbox<C> {
         self.services.wake();
     }
 
+    /// The same without a wake-up: for what nobody is waiting to see, taken the next time something draws.
+    pub fn push_quietly(&self, command: C) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.push_back(command);
+        }
+    }
+
     pub fn take(&self) -> Vec<C> {
         self.queue.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
     }
@@ -394,6 +407,10 @@ pub trait UiModule: Module {
     }
 
     fn hold_event(&mut self, _event: HoldEvent) {}
+
+    /// The combo asked for with [`Request::WatchRelease`] was let go. `known` false: the system could not tell
+    /// whether its keys were held, so treat it as a quick press.
+    fn keys_released(&mut self, _combo: &str, _known: bool) {}
 
     /// The key of the overlay page this module draws (`calculator`), when it has one.
     fn page_key(&self) -> Option<&'static str> {

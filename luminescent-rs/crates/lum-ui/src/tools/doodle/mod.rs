@@ -34,14 +34,25 @@ pub const COVER_PREFIX: &str = "Luminescent doodle";
 const TITLE: &str = "Screen Doodle";
 
 /// The canvas's layer and exclusive zone where it is a layer of the desktop (D83): above windows, below the bars
-/// as its window is. Zone -1 would let you draw over the bars; the user's call.
+/// as its window is.
 pub const LAYER: window::Layer = window::Layer::Top;
 pub const ZONE: i32 = 0;
 
+/// The same while it covers everything (`ui.overlay_over_bars`, or the blackboard key held): the whole monitor
+/// on the overlay layer, which is above Caelestia's border and bar and above full-screen apps. The top layer is
+/// under a full-screen window, so a blackboard there could not be seen at all over a game.
+pub const LAYER_COVER: window::Layer = window::Layer::Overlay;
+pub const ZONE_COVER: i32 = -1;
+
+/// How long the blackboard key has to stay down to count as held rather than tapped.
+const HOLD_SECS: f64 = 0.35;
+
 /// What one screen's canvas asks of the layer-shell host: the mouse and the keys (for the text tool) while you
-/// draw or type, and nothing at all otherwise, so a doodle left on screen never blocks a click.
-pub fn layer_spec(screen: &Screen, taking: bool) -> LayerSpec {
-    let spec = LayerSpec::cover(screen, LAYER, ZONE);
+/// draw or type, and nothing at all otherwise, so a doodle left on screen never blocks a click. `cover`: over
+/// the bars and full-screen apps too.
+pub fn layer_spec(screen: &Screen, taking: bool, cover: bool) -> LayerSpec {
+    let (layer, zone) = if cover { (LAYER_COVER, ZONE_COVER) } else { (LAYER, ZONE) };
+    let spec = LayerSpec::cover(screen, layer, zone).over_fullscreen();
     if taking { spec.keyboard(Keyboard::OnDemand).input(window::Input::Whole) } else { spec }
 }
 
@@ -56,6 +67,8 @@ enum Cmd {
     /// The window that had the keyboard when drawing started (to give it back).
     Focused(Option<String>),
     Copied(String),
+    /// The blackboard key was let go (`false`: the system could not tell when).
+    BlackboardUp(bool),
 }
 
 pub struct DoodleModule {
@@ -81,6 +94,14 @@ pub struct DoodleModule {
     prev_focus: Option<String>,
     /// Hold key events, taken at the top of the next frame (they need the context).
     pending_hold: Vec<HoldEvent>,
+    /// `ui.overlay_over_bars`: the canvas covers the bars like the overlay does.
+    over_bars: bool,
+    /// `doodle.bg_hold_covers`: holding the blackboard key blacks out everything until it is let go.
+    bg_hold_covers: bool,
+    /// When the blackboard key went down, while it may still be held.
+    bg_down_at: Option<f64>,
+    /// The blackboard key is held: the canvas covers everything.
+    bg_held: bool,
 }
 
 impl std::fmt::Debug for DoodleModule {
@@ -112,6 +133,10 @@ impl DoodleModule {
             masked: false,
             prev_focus: None,
             pending_hold: Vec::new(),
+            over_bars: false,
+            bg_hold_covers: true,
+            bg_down_at: None,
+            bg_held: false,
         }
     }
 
@@ -267,8 +292,68 @@ impl DoodleModule {
         }
     }
 
+    /// The blackboard key: a tap switches the blackboard on or off; held, it blacks out everything until let go.
+    fn blackboard_pressed(&mut self, ctx: &Context) {
+        self.ensure_overlays(ctx);
+        if self.show_bg {
+            self.show_bg = false;
+            self.end_blackboard_hold();
+            return;
+        }
+        self.show_bg = true;
+        if self.bg_hold_covers {
+            self.bg_down_at = Some(ctx.input(|i| i.time));
+            let combo = Some(self.settings.bg_hotkey.clone());
+            self.services.send(Request::WatchRelease { owner: "doodle", combo });
+            ctx.request_repaint_after(Duration::from_secs_f64(HOLD_SECS));
+        }
+    }
+
+    fn blackboard_released(&mut self, now: f64, known: bool) {
+        if let Some(at) = self.bg_down_at.take() {
+            let held = now - at;
+            if known && held >= HOLD_SECS {
+                // a hold: the blackboard was only for while the key was down
+                self.show_bg = false;
+            }
+            tracing::info!(
+                "doodle: blackboard key up after {held:.2} s{}",
+                if known { "" } else { " (can not tell)" }
+            );
+        }
+        self.bg_held = false;
+    }
+
+    fn end_blackboard_hold(&mut self) {
+        if self.bg_down_at.take().is_some() {
+            self.services.send(Request::WatchRelease { owner: "doodle", combo: None });
+        }
+        self.bg_held = false;
+    }
+
+    /// Turns a press of the blackboard key into a hold once it has been down long enough.
+    fn check_blackboard_hold(&mut self, ctx: &Context) {
+        let Some(at) = self.bg_down_at else { return };
+        if self.bg_held {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        if now - at >= HOLD_SECS {
+            self.bg_held = true;
+            tracing::info!("doodle: blackboard key held, covering everything");
+        } else {
+            ctx.request_repaint_after(Duration::from_secs_f64(HOLD_SECS - (now - at)));
+        }
+    }
+
+    /// The canvas covers the bars and full-screen apps.
+    pub fn covers_everything(&self) -> bool {
+        self.over_bars || self.bg_held
+    }
+
     fn panic(&mut self, ctx: &Context) {
         self.show_bg = false;
+        self.end_blackboard_hold();
         let effects = self.hold.panic(self.held);
         for o in &mut self.overlays {
             o.text = None;
@@ -289,10 +374,8 @@ impl DoodleModule {
                     self.clear();
                 }
                 Cmd::Undo => self.undo(),
-                Cmd::Blackboard => {
-                    self.ensure_overlays(ctx);
-                    self.show_bg = !self.show_bg;
-                }
+                Cmd::Blackboard => self.blackboard_pressed(ctx),
+                Cmd::BlackboardUp(known) => self.blackboard_released(ctx.input(|i| i.time), known),
                 Cmd::Panic => self.panic(ctx),
                 Cmd::Copy => self.copy_screen(ctx),
                 Cmd::Escape => {
@@ -363,12 +446,13 @@ impl DoodleModule {
         let mut overlays = std::mem::take(&mut self.overlays);
         {
             let look = self.look(now, crate::Tokens::of(ctx).performance);
+            let cover = self.covers_everything();
             for (i, o) in overlays.iter_mut().enumerate() {
                 if !wanted[i] {
                     continue;
                 }
                 let mut mine = Vec::new();
-                show_overlay(ctx, o, &look, embedded, &mut mine);
+                show_overlay(ctx, o, &look, embedded, cover, &mut mine);
                 acts.extend(mine.into_iter().map(|a| (i, a)));
             }
         }
@@ -462,7 +546,14 @@ fn put_away(picture: lum_screen::Frame, save: bool) -> String {
 }
 
 /// One overlay for this frame: a window of its own over its screen, or drawn in place (tests).
-fn show_overlay(ctx: &Context, o: &mut Overlay, look: &Look<'_>, embedded: bool, acts: &mut Vec<Act>) {
+fn show_overlay(
+    ctx: &Context,
+    o: &mut Overlay,
+    look: &Look<'_>,
+    embedded: bool,
+    cover: bool,
+    acts: &mut Vec<Act>,
+) {
     let rect = o.screen.rect;
     let id = egui::Id::unique(("lum-doodle", &o.screen.name));
     if embedded {
@@ -480,7 +571,7 @@ fn show_overlay(ctx: &Context, o: &mut Overlay, look: &Look<'_>, embedded: bool,
     let through =
         window::click_through(ctx, ("lum-doodle", &o.screen.name), !(look.active || o.text.is_some()));
     let id = ViewportId::from_hash_of(("lum-doodle", &o.screen.name));
-    let spec = layer_spec(&o.screen, !through);
+    let spec = layer_spec(&o.screen, !through, cover);
     // a layer that leaves the bars their room starts below them: the canvas is drawn from above it
     let origin = spec.origin(&o.screen);
     let layered = window::layer(ctx, id, spec);
@@ -537,6 +628,7 @@ impl Module for DoodleModule {
     fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
         self.hold.panic(false);
         self.show_bg = false;
+        self.end_blackboard_hold();
         self.overlays.clear();
         self.history.clear();
         self.solo_at = None;
@@ -604,6 +696,10 @@ impl UiModule for DoodleModule {
         self.services.wake();
     }
 
+    fn keys_released(&mut self, _combo: &str, known: bool) {
+        self.inbox.push(Cmd::BlackboardUp(known));
+    }
+
     fn bind_pressed(&mut self, id: &str) {
         let cmd = match id {
             "toggle" => Cmd::Toggle,
@@ -627,6 +723,8 @@ impl UiModule for DoodleModule {
             return;
         }
         let ctx = cx.ctx.clone();
+        self.over_bars = cx.settings.get_bool("ui.overlay_over_bars", false);
+        self.bg_hold_covers = cx.settings.get_bool("doodle.bg_hold_covers", true);
         for event in std::mem::take(&mut self.pending_hold) {
             let effects = match event {
                 HoldEvent::Down => self.hold.pressed(),
@@ -640,6 +738,7 @@ impl UiModule for DoodleModule {
             self.apply(&ctx, effects);
         }
         self.take_commands(&ctx);
+        self.check_blackboard_hold(&ctx);
         if let Some(at) = self.solo_at {
             let now = ctx.input(|i| i.time);
             if now >= at {
@@ -664,11 +763,26 @@ mod tests {
     fn the_canvas_as_a_layer_never_blocks_clicks_while_idle() {
         let mut screen = Screen::new("DP-2", Rect::from_min_size(pos2(1920.0, 0.0), vec2(2560.0, 1440.0)));
         screen.work.min.y = 36.0;
-        let drawing = layer_spec(&screen, true);
+        let drawing = layer_spec(&screen, true, false);
         assert_eq!((drawing.layer, drawing.zone), (window::Layer::Top, 0));
         assert_eq!((drawing.keyboard, &drawing.input), (Keyboard::OnDemand, &window::Input::Whole));
-        let idle = layer_spec(&screen, false);
+        let idle = layer_spec(&screen, false, false);
         assert_eq!((idle.keyboard, &idle.input), (Keyboard::None, &window::Input::Through));
         assert_eq!(idle.origin(&screen), pos2(0.0, -36.0), "marks keep their place on the screen");
+    }
+
+    #[test]
+    fn covering_everything_is_the_whole_monitor_above_the_bars_and_full_screen_apps() {
+        let mut screen =
+            Screen::new("HDMI-A-2", Rect::from_min_size(pos2(1920.0, 0.0), vec2(1920.0, 1080.0)));
+        screen.work = Rect::from_min_max(pos2(1980.0, 10.0), pos2(3830.0, 1070.0));
+        let cover = layer_spec(&screen, false, true);
+        assert_eq!((cover.layer, cover.zone), (window::Layer::Overlay, -1));
+        assert_eq!(cover.origin(&screen), pos2(0.0, 0.0), "marks keep their place on the screen");
+        assert_eq!(
+            layer_spec(&screen, true, true).input,
+            window::Input::Whole,
+            "still takes the mouse to draw"
+        );
     }
 }

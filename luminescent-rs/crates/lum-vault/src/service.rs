@@ -309,6 +309,8 @@ impl Worker {
         }
         let result = self.run_job(job, &label);
         self.set_busy(None);
+        // before the event: whoever hears "locked" and looks must not find the vault still open
+        self.publish(true);
         match result {
             Ok(Some(event)) => self.event(event),
             Ok(None) => {}
@@ -317,7 +319,6 @@ impl Worker {
                 self.event(Event::Failed(e.to_string()));
             }
         }
-        self.publish(true);
     }
 
     fn run_job(&mut self, job: Job, label: &str) -> Result<Option<Event>, crate::VaultError> {

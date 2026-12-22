@@ -184,7 +184,8 @@ fn your_own_command_replaces_everything_and_quotes_the_file() {
     assert_eq!(fs::read_to_string(&log).expect("the command ran").trim(), pic);
     assert!(rig.calls().is_empty(), "swww must not be asked");
 
-    let failing = Options { custom_command: "echo nope >&2; exit 3".into(), ..Options::default() };
+    // the file is put on the end; bash's `exit` complains about it where dash's does not, `false` never does
+    let failing = Options { custom_command: "echo nope >&2; false".into(), ..Options::default() };
     assert_eq!(rig.wallpapers().apply(&pic, &failing), Err("nope".to_owned()));
     let _ = Path::new("");
 }

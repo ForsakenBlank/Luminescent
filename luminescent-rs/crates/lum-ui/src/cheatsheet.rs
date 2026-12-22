@@ -30,7 +30,7 @@ pub const ZONE: i32 = 0;
 /// for a moment. In hold mode it never takes the keyboard from the app you are in.
 pub fn layer_spec(screen: &Screen, keys: bool) -> LayerSpec {
     let keyboard = if keys { Keyboard::Exclusive } else { Keyboard::None };
-    LayerSpec::cover(screen, LAYER, ZONE).keyboard(keyboard).input(Input::Whole)
+    LayerSpec::cover(screen, LAYER, ZONE).keyboard(keyboard).input(Input::Whole).over_fullscreen()
 }
 
 /// One card: the module's name, whether it is on, and its hotkeys as (label, keys as they are written).

@@ -20,7 +20,7 @@ use lum_core::module::{LogNotifier, Module, ModuleCx};
 use lum_core::settings::Settings;
 use lum_fixtures::{read_json, read_text};
 use lum_hypr::hyprbinds::{Hyprland, Places};
-use lum_ui::keybinds::{ADD, EDIT, KeybindsModule, NEW, REMOVE, Session};
+use lum_ui::keybinds::{ADD, EDIT, KeybindsModule, REMOVE, Session};
 use lum_ui::{HotkeyRow, MY_KEYS, Request, Services, Tokens, UiCx, UiModule};
 use serde_json::{Value, json};
 
@@ -201,6 +201,7 @@ fn type_keys(h: &mut Harness<'_, State>, caps: &str, combo: &str) {
 }
 
 /// Types over whatever app the dialog suggested first.
+#[cfg(not(windows))]
 fn type_app(h: &mut Harness<'_, State>, app: &str) {
     h.get_by_label("App").focus();
     h.step();
@@ -340,11 +341,13 @@ fn luminescent_hotkeys_change_through_their_setting() {
     );
 }
 
+/// On Windows a mouse button can not be a hotkey.
+#[cfg(not(windows))]
 #[test]
 fn my_keybinds_from_the_dialog_to_the_key_press() {
     let sample = Sample::new();
     let mut h = open(&sample);
-    h.get_by_label(NEW).click();
+    h.get_by_label(lum_ui::keybinds::NEW).click();
     steps(&mut h, 4);
     let start = Instant::now();
     while !h.state().module.apps_loaded() {
@@ -380,7 +383,7 @@ fn my_keybinds_from_the_dialog_to_the_key_press() {
     );
 
     // a key already taken is refused, and the dialog comes back
-    h.get_by_label(NEW).click();
+    h.get_by_label(lum_ui::keybinds::NEW).click();
     steps(&mut h, 4);
     type_keys(&mut h, "Hotkey: Not set", "super+c");
     type_app(&mut h, "lum-test-app");
@@ -435,5 +438,5 @@ fn the_smoke_stand_in_reads_no_real_config() {
     let services = Services::detached(dir.path().to_path_buf());
     let module = KeybindsModule::new(&services, false);
     let inside = dir.path().join("smoke-home").join(".config").join("hypr");
-    assert!(format!("{module:?}").contains(&*inside.to_string_lossy()), "{module:?}");
+    assert!(format!("{module:?}").contains(&format!("{inside:?}")), "{module:?}");
 }

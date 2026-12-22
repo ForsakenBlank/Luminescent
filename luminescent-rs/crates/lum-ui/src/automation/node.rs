@@ -77,7 +77,7 @@ impl Layout {
 
 fn editor_height(spec: &NodeSpec, f: &FieldSpec) -> f32 {
     match f.kind.as_str() {
-        "bool" => 24.0,
+        "bool" => 16.0,
         "multiline" => match spec.id.as_str() {
             "command" => 96.0,
             "comment" => 140.0,
@@ -308,7 +308,7 @@ pub fn fields(
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(id));
         if wired(&format!("field:{}", f.key)) {
             child.disable();
-            child.set_opacity(0.6);
+            child.set_opacity(0.9);
         }
         if let Some(d) = editor(&mut child, id, rect, f, value, env) {
             did.push((f.key.clone(), d));
@@ -341,7 +341,8 @@ fn editor(
                 .id_salt(id)
                 .max_height(rect.height())
                 .show(ui, |ui| {
-                    ui.add(TextArea::new(&mut text).rows(rows).hint(f.hint.clone()).name(name)).changed()
+                    let area = TextArea::new(&mut text).rows(rows).height(rect.height());
+                    ui.add(area.hint(f.hint.clone()).name(name)).changed()
                 })
                 .inner;
             changed.then(|| FieldDid::Changed(Value::String(text)))

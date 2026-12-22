@@ -16,3 +16,6 @@ _old/
 assets/build_info.json
 refresh-*.md
 assets/luminescent.ico
+
+# graphify knowledge graph (rebuild with: graphify update .)
+graphify-out/

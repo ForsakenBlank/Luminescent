@@ -210,6 +210,14 @@ fn saving_writes_what_the_python_app_would() {
     // normaliser writes them ("super" is "windows" there)
     let mut expected = before;
     expected["general"]["tray_messages"] = serde_json::json!(false);
+    if cfg!(windows) {
+        // the sample is from Linux; "bash" is not a choice here, so saving puts the default
+        for section in expected.values_mut() {
+            if section["shell"] == "bash" {
+                section["shell"] = serde_json::json!("cmd");
+            }
+        }
+    }
     for section in Schema::get().sections.iter() {
         for field in section.fields.iter().filter(|f| f.kind == FieldType::Hotkey) {
             let value = expected[&section.key][&field.key].as_str().unwrap().to_owned();
@@ -253,7 +261,7 @@ fn search_hides_other_sections_and_counts_matches() {
     let search = h.get_by_label("Search settings");
     search.focus();
     h.run();
-    h.get_by_label("Search settings").type_text("autostart");
+    h.get_by_label("Search settings").type_text(if cfg!(windows) { "registry" } else { "autostart" });
     h.run();
     h.run();
     assert!(h.query_by_role_and_label(egui::Role::Button, "General").is_some());
@@ -273,7 +281,7 @@ fn only_matching_settings_hides_the_other_rows() {
     h.run();
     h.get_by_label("Search settings").focus();
     h.run();
-    h.get_by_label("Search settings").type_text("autostart");
+    h.get_by_label("Search settings").type_text(if cfg!(windows) { "registry" } else { "autostart" });
     h.run();
     h.run();
     assert!(h.query_by_label("Notification style").is_none());

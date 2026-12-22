@@ -316,9 +316,10 @@ impl Tokens {
         (self.r() - 2.0).max(0.0)
     }
 
-    /// A font size in pixels at the chosen text size, like `fs()`.
+    /// A font size in pixels at the chosen text size, like `fs()`: always a whole number, because letters drawn
+    /// at 10.5 px are softer than at 10.
     pub fn fs(&self, px: f32) -> f32 {
-        (px * self.text_scale).max(1.0)
+        (px * self.text_scale).round_ties_even().max(1.0)
     }
 
     /// `qfont(px, weight, mono)`: scaled with the text size.
@@ -413,6 +414,11 @@ impl Tokens {
             slider_trailing_fill: true,
             interact_cursor: Some(egui::CursorIcon::PointingHand),
             image_loading_spinners: false,
+            // egui thickens light text on dark by default, which made every label look half a weight too bold
+            text_options: egui::epaint::TextOptions {
+                color_transfer_function: egui::epaint::FontColorTransferFunction::Off,
+                ..Default::default()
+            },
             ..if light { Visuals::light() } else { Visuals::dark() }
         };
 
@@ -437,7 +443,22 @@ impl Tokens {
         s.icon_spacing = 9.0;
         s.slider_rail_height = 4.0;
         s.combo_height = 300.0;
-        s.scroll = ScrollStyle { bar_width: 8.0, floating: true, ..ScrollStyle::thin() };
+        // `QScrollBar`: a thin handle and nothing behind it, inside the box's edge
+        s.scroll = ScrollStyle {
+            floating: true,
+            bar_width: 6.0,
+            floating_width: 4.0,
+            floating_allocated_width: 8.0,
+            bar_outer_margin: 2.0,
+            handle_min_length: 24.0,
+            dormant_background_opacity: 0.0,
+            active_background_opacity: 0.0,
+            interact_background_opacity: 0.0,
+            dormant_handle_opacity: 1.0,
+            active_handle_opacity: 1.0,
+            interact_handle_opacity: 1.0,
+            ..ScrollStyle::thin()
+        };
         style.interaction.tooltip_delay = 0.4;
         // the Animator decides how long things take; egui's own fades stay short
         style.animation_time = 0.12;

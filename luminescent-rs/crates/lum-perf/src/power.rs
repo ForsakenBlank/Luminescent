@@ -90,7 +90,17 @@ mod imp {
             let bus = zbus::Connection::system().await.map_err(|e| e.to_string())?;
             let mut last = "power-profiles-daemon is not running".to_owned();
             for (name, path) in NAMES {
-                let proxy = match zbus::Proxy::new_owned(bus.clone(), name, path, name).await {
+                // one question, so nothing to keep: filling a cache logged a warning for each name nobody has
+                let built = async {
+                    zbus::proxy::Builder::<zbus::Proxy<'static>>::new(&bus)
+                        .destination(name)?
+                        .path(path)?
+                        .interface(name)?
+                        .cache_properties(zbus::proxy::CacheProperties::No)
+                        .build()
+                        .await
+                };
+                let proxy = match built.await {
                     Ok(p) => p,
                     Err(e) => {
                         last = e.to_string();

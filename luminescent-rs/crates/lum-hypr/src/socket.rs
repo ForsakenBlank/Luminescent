@@ -148,6 +148,14 @@ impl Hypr {
         self.query_as("monitors").unwrap_or_default()
     }
 
+    /// The monitors that show a full-screen window right now. A maximised one leaves the bars, so it does not count.
+    pub fn fullscreen_monitors(&self) -> Vec<String> {
+        match (self.query("monitors"), self.query("clients")) {
+            (Some(monitors), Some(clients)) => fullscreen_in(&monitors, &clients),
+            _ => Vec::new(),
+        }
+    }
+
     /// The pointer in layout coordinates, wherever it is.
     pub fn cursor_pos(&self) -> Option<(i32, i32)> {
         #[derive(Deserialize)]
@@ -224,6 +232,27 @@ impl Hypr {
     }
 }
 
+fn fullscreen_in(monitors: &Value, clients: &Value) -> Vec<String> {
+    // by name: a named workspace has no number of its own (0.57 leaves the id out)
+    fn on<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+        v.get(key)?.get("name")?.as_str()
+    }
+    let filled: Vec<&str> = clients
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c.get("fullscreen").and_then(Value::as_i64).is_some_and(|mode| mode >= 2))
+        .filter_map(|c| on(c, "workspace"))
+        .collect();
+    monitors
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| on(m, "activeWorkspace").is_some_and(|w| filled.contains(&w)))
+        .filter_map(|m| m.get("name")?.as_str().map(str::to_owned))
+        .collect()
+}
+
 fn request_at(path: &Path, command: &str) -> io::Result<String> {
     let mut stream = UnixStream::connect(path)?;
     stream.set_read_timeout(Some(Duration::from_secs(1)))?;
@@ -294,5 +323,24 @@ impl Monitor {
             [l, t, r, b] => [l, t, r, b],
             _ => [0; 4],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_full_screen_window_on_the_workspace_you_see_counts() {
+        let monitors = serde_json::json!([
+            {"name": "HDMI-A-2", "activeWorkspace": {"name": "gaming"}},
+            {"name": "HDMI-A-3", "activeWorkspace": {"id": 4, "name": "4"}}
+        ]);
+        let clients =
+            |name: &str, mode: i64| serde_json::json!([{"workspace": {"name": name}, "fullscreen": mode}]);
+        assert_eq!(fullscreen_in(&monitors, &clients("4", 2)), ["HDMI-A-3"]);
+        assert_eq!(fullscreen_in(&monitors, &clients("gaming", 2)), ["HDMI-A-2"], "a named one has no id");
+        assert!(fullscreen_in(&monitors, &clients("4", 1)).is_empty(), "maximised keeps the bars");
+        assert!(fullscreen_in(&monitors, &clients("9", 2)).is_empty(), "on a workspace nobody sees");
     }
 }

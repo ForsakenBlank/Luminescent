@@ -603,7 +603,6 @@ fn screen_tools(app: &mut App) -> Result<(), String> {
 /// The Settings page drawn section by section: every shown field gets a widget, and applying what changed does
 /// not trouble the app.
 fn settings_page(app: &mut App) -> Result<(), String> {
-    use lum_core::settings::FieldType;
     app.open_settings("");
     let ctx = headless_context();
     let pass = |app: &mut App| {
@@ -616,7 +615,7 @@ fn settings_page(app: &mut App) -> Result<(), String> {
         .schema()
         .sections
         .iter()
-        .map(|s| (s.key.clone(), s.fields.iter().filter(|f| f.kind != FieldType::Hidden).count()))
+        .map(|s| (s.key.clone(), s.fields.iter().filter(|f| lum_ui::settings::model::is_shown(f)).count()))
         .collect();
     for (key, shown) in sections {
         app.settings_ui.open_section(&key);

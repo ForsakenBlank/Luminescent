@@ -24,6 +24,7 @@ use tools::{BulkDialog, Tool};
 use values::{Fields, picked_from_value, value_of};
 
 mod desktop;
+mod nav;
 mod pages;
 mod preview;
 pub mod tools;
@@ -41,6 +42,8 @@ enum Page {
     General,
     Colours,
     Applied,
+    /// The navigation bar the theme brings.
+    Bar,
     /// A page of the desktop around Luminescent (`caelestia_colours`, `caelestia_look`, `glass`, `borders`,
     /// `terminal`, `extras`).
     Desktop(&'static str),
@@ -214,7 +217,8 @@ impl ThemeEditor {
 
     /// Every page by key, in the order of the left column.
     pub fn page_keys() -> Vec<String> {
-        let mut keys = vec!["general".to_owned(), "colours".to_owned(), "applied".to_owned()];
+        let mut keys =
+            vec!["general".to_owned(), "colours".to_owned(), "applied".to_owned(), "nav".to_owned()];
         keys.extend(DESKTOP.iter().map(|d| d.0.to_owned()));
         keys.extend(EXTRA.iter().map(|e| e.0.to_owned()));
         keys.extend(MODULES.iter().map(|m| m.0.to_owned()));
@@ -227,6 +231,7 @@ impl ThemeEditor {
             "general" => Page::General,
             "colours" => Page::Colours,
             "applied" => Page::Applied,
+            "nav" => Page::Bar,
             other => match DESKTOP.iter().find(|d| d.0 == other) {
                 Some(d) => Page::Desktop(d.0),
                 None => Page::Section(other.to_owned()),
@@ -840,6 +845,7 @@ impl ThemeEditor {
                 self.side_button(ui, Page::General, "General");
                 self.side_button(ui, Page::Colours, "Colours");
                 self.side_button(ui, Page::Applied, "When it is applied");
+                self.side_button(ui, Page::Bar, "Navigation bar");
                 self.heading(ui, "DESKTOP");
                 for (key, icon, title) in DESKTOP {
                     let shown = match key {

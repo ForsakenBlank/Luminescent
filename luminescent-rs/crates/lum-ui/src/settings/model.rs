@@ -48,7 +48,10 @@ pub fn is_edited(section: &Section, field: &Field) -> bool {
 pub fn has_editor(section: &str, field: &str) -> bool {
     matches!(
         (section, field),
-        ("ui", "nav_order") | ("general", "start_panels" | "tray_items") | ("reminders", "items")
+        ("ui", "nav_order")
+            | ("nav", "start" | "end")
+            | ("general", "start_panels" | "tray_items")
+            | ("reminders", "items")
     )
 }
 
@@ -66,6 +69,7 @@ pub enum Control {
     Choice,
     NavOrder,
     CheckList,
+    BarStyles,
     Backup,
     Quit,
     Updates,
@@ -88,7 +92,9 @@ pub fn control_of(section: &str, field: &Field) -> Option<Control> {
         FieldType::Choice => Control::Choice,
         FieldType::Hidden => return None,
         FieldType::Custom | FieldType::Widget => match (section, field.key.as_str()) {
-            ("ui", "nav_order") => Control::NavOrder,
+            ("ui", "nav_order") | ("nav", "pages") => Control::NavOrder,
+            ("nav", "style") => Control::BarStyles,
+            ("nav", "start" | "end") => Control::CheckList,
             ("general", "start_panels" | "tray_items") => Control::CheckList,
             ("general", "backup") => Control::Backup,
             ("general", "quit") => Control::Quit,
@@ -100,9 +106,10 @@ pub fn control_of(section: &str, field: &Field) -> Option<Control> {
     })
 }
 
-/// A field that is listed on the page (everything but the hidden ones).
+/// A field that is listed on the page (everything but the hidden ones). The list of the bar's pages is kept with the
+/// overlay's options, where it always was, and is edited in Navigation bar.
 pub fn is_shown(field: &Field) -> bool {
-    field.kind != FieldType::Hidden
+    field.kind != FieldType::Hidden && field.key != "nav_order"
 }
 
 /// The values on the page. `data` has the same shape as settings.json; only sections that were built (shown
@@ -373,6 +380,7 @@ fn strings(value: &Value) -> Vec<String> {
 fn normalise_list(section: &str, field: &str, value: &Value) -> Value {
     let list = match (section, field) {
         ("ui", "nav_order") => NavState::from_value(&strings(value)).value(),
+        ("nav", "start" | "end") => ticked(super::nav::EXTRAS, &strings(value)),
         ("general", "start_panels") => ticked(START_PANELS, &strings(value)),
         ("general", "tray_items") => ticked(TRAY_ITEMS, &strings(value)),
         _ => return value.clone(),
@@ -456,7 +464,7 @@ pub fn section_hidden(section: &Section, query: &str, only_matching: bool) -> bo
 
 /// How many settings the sidebar counts for a section: the ones with something to show.
 pub fn field_count(section: &Section) -> usize {
-    section.fields.iter().filter(|f| !matches!(f.kind, FieldType::Widget | FieldType::Hidden)).count()
+    section.fields.iter().filter(|f| is_shown(f) && f.kind != FieldType::Widget).count()
 }
 
 fn enabled(data: &Map<String, Value>, section: &str) -> bool {

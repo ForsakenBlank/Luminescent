@@ -5,6 +5,7 @@
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 
 use crate::fonts::{self, Weight};
+use crate::overlay::nav::NavStyle;
 use crate::paint;
 use crate::text::Text;
 use crate::theme::{Palette, Role, Tokens, alpha};
@@ -87,17 +88,31 @@ fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 
-/// A small mock-up of the overlay: page switcher, a title, three cards.
-pub fn paint_overlay(c: &Canvas<'_>, area: Rect, s: f32, reg: &mut Reg) {
+/// The navigation bar a theme brings, if it does.
+pub fn bar_of(theme: &lum_theme::Theme) -> Option<NavStyle> {
+    let options = theme.0.get("nav")?.as_object().filter(|o| !o.is_empty())?;
+    Some(NavStyle::from_map(options))
+}
+
+/// A small mock-up of the overlay: the page switcher (or the theme's own `bar`), a title, three cards.
+pub fn paint_overlay(c: &Canvas<'_>, area: Rect, s: f32, bar: Option<&NavStyle>, reg: &mut Reg) {
     let p = c.p().clone();
     reg.add(area, &[Role::BgBase]);
     let rad = (f32::from(p.radius) - 4.0).max(0.0) * s;
     c.fill(area, rad, Role::BgBase);
     let clip = Canvas { painter: &c.painter.with_clip_rect(area), tokens: c.tokens.clone() };
-    let pad = 10.0 * s;
     let w = area.width();
     // the page switcher pill hanging from the top
     let nav = r(area.min.x + w * 0.28, area.min.y, w * 0.44, 15.0 * s);
+    if let Some(bar) = bar {
+        let pages = ["dashboard", "themes", "settings"].map(str::to_owned);
+        let data = crate::overlay::ChromeData::default();
+        // drawn last, over the cards, as it is on the overlay
+        let small = bar.scaled((0.42 * s).min(1.0));
+        paint_rest(&clip, area, s, nav, reg);
+        crate::overlay::nav::picture(clip.painter, area, &small, &clip.tokens, &pages, 0, &data);
+        return;
+    }
     clip.fill(Rect::from_min_max(nav.min - vec2(0.0, 8.0 * s), nav.max), 8.0 * s, Role::BgHeader);
     reg.add(nav, &[Role::BgHeader]);
     let pill = r(nav.min.x + 4.0 * s, nav.min.y + 3.0 * s, nav.width() * 0.3, 9.0 * s);
@@ -113,6 +128,14 @@ pub fn paint_overlay(c: &Canvas<'_>, area: Rect, s: f32, reg: &mut Reg) {
         );
         reg.add(r(x, pill.min.y, 18.0 * s, 9.0 * s), &[Role::TextSecondary]);
     }
+    paint_rest(&clip, area, s, nav, reg);
+}
+
+/// The page under the bar of [`paint_overlay`].
+fn paint_rest(clip: &Canvas<'_>, area: Rect, s: f32, nav: Rect, reg: &mut Reg) {
+    let p = clip.p().clone();
+    let pad = 10.0 * s;
+    let w = area.width();
     // a title, an accent tick
     let top = nav.max.y + 9.0 * s;
     clip.painter.rect_filled(r(area.min.x + pad, top, 46.0 * s, 5.0 * s), 2.5 * s, p.text_primary);
@@ -365,7 +388,7 @@ pub fn paint_luminescent(
     reg: &mut Reg,
 ) -> f32 {
     let h = (w * 0.6).min(230.0);
-    paint_overlay(c, Rect::from_min_size(origin, vec2(w, h)), h / 112.0, reg);
+    paint_overlay(c, Rect::from_min_size(origin, vec2(w, h)), h / 112.0, None, reg);
     paint_panel(c, Rect::from_min_size(origin + vec2(0.0, h + 14.0), vec2(w, 250.0)), "A PANEL", reg);
     if let Some(role) = highlight {
         for rect in reg.rects(role) {

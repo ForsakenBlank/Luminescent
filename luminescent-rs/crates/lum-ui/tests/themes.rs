@@ -200,6 +200,26 @@ mod editor {
     }
 
     #[test]
+    fn a_theme_brings_its_own_bar() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = editing(Look::Dark, &dir);
+        harness.run();
+        harness.state_mut().ui.editor().unwrap().show_page("nav");
+        harness.run();
+        harness.get_by_label("This theme has its own navigation bar").click();
+        harness.run_steps(8);
+        harness.get_by_label("Dock").click();
+        harness.run_steps(8);
+        photograph(&mut harness, "editor_nav_dark");
+        harness.get_by_label("Save").click();
+        harness.run();
+        let theme = harness.state().store.get("dark").unwrap().clone();
+        let bar = lum_ui::themes::previews::bar_of(&theme);
+        assert_eq!(bar, lum_ui::overlay::nav::preset("dock"));
+        photograph(&mut harness, "themes_card_with_a_bar");
+    }
+
+    #[test]
     fn a_quick_tool() {
         let dir = tempfile::tempdir().unwrap();
         let mut harness = editing(Look::Dark, &dir);

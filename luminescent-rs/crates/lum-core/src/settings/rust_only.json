@@ -811,6 +811,88 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "ui",
+      "before": "remember_page",
+      "field": {
+        "key": "start_page",
+        "label": "Open on",
+        "type": "choice",
+        "default": "dashboard",
+        "help": "The page the overlay opens on. The next option, when it is on, goes before this one.",
+        "choices": [
+          [
+            "dashboard",
+            "Dashboard"
+          ],
+          [
+            "automation",
+            "Automation"
+          ],
+          [
+            "themes",
+            "Themes"
+          ],
+          [
+            "clipboard",
+            "Clipboard"
+          ],
+          [
+            "settings",
+            "Settings"
+          ],
+          [
+            "notes",
+            "Notes"
+          ],
+          [
+            "timers",
+            "Timers"
+          ],
+          [
+            "calculator",
+            "Calculator"
+          ],
+          [
+            "today",
+            "Today"
+          ],
+          [
+            "stats",
+            "Usage"
+          ],
+          [
+            "calendar",
+            "Calendar"
+          ],
+          [
+            "hearing",
+            "Hearing Guard"
+          ],
+          [
+            "sysmon",
+            "System Monitor"
+          ],
+          [
+            "media",
+            "Media"
+          ],
+          [
+            "syscontrol",
+            "System Settings"
+          ],
+          [
+            "performance",
+            "Performance"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [
@@ -898,6 +980,746 @@
         }
       ],
       "shared": true
+    },
+    {
+      "key": "nav",
+      "title": "Navigation bar",
+      "icon": "▭",
+      "description": "The bar with the overlay's pages: where it is and how it looks.",
+      "shared": true,
+      "fields": [
+        {
+          "key": "style",
+          "label": "Style",
+          "type": "widget",
+          "default": null,
+          "help": "A ready-made style fills in the options below. Change any of them and it is your own.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "pages",
+          "label": "Pages on the bar",
+          "type": "widget",
+          "default": null,
+          "help": "Tick the pages you want and put them in order. You can also drag them along the bar itself.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "edge",
+          "label": "Edge of the screen",
+          "type": "choice",
+          "default": "top",
+          "help": "In the ✎ edit mode of the overlay you can drag the bar to another edge.",
+          "choices": [
+            [
+              "top",
+              "Top"
+            ],
+            [
+              "bottom",
+              "Bottom"
+            ],
+            [
+              "left",
+              "Left"
+            ],
+            [
+              "right",
+              "Right"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "place",
+          "label": "Place along the edge",
+          "type": "choice",
+          "default": "centre",
+          "help": "At the start or the end, move the logo or the ✕ out of the way in the ✎ edit mode if they meet.",
+          "choices": [
+            [
+              "centre",
+              "In the middle"
+            ],
+            [
+              "start",
+              "At the start"
+            ],
+            [
+              "end",
+              "At the end"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "gap",
+          "label": "Gap to the edge",
+          "type": "int",
+          "default": 0,
+          "help": "In pixels. 0 hangs from the edge, more floats.",
+          "choices": [],
+          "min": 0,
+          "max": 48,
+          "step": 2,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "shape",
+          "label": "Shape",
+          "type": "choice",
+          "default": "tab",
+          "help": "Flowing into the border grows out of Caelestia's border, as round as the border itself.",
+          "choices": [
+            [
+              "tab",
+              "A tab that hangs from the edge"
+            ],
+            [
+              "pill",
+              "Pill"
+            ],
+            [
+              "rounded",
+              "Rounded"
+            ],
+            [
+              "square",
+              "Square"
+            ],
+            [
+              "full",
+              "As wide as the screen"
+            ],
+            [
+              "flow",
+              "Flowing into the border"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "theme_rounding",
+          "label": "Round as the theme",
+          "type": "bool",
+          "default": false,
+          "help": "Corners as round as the theme's panels, instead of the number below.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "rounding",
+          "label": "Rounding",
+          "type": "int",
+          "default": 16,
+          "help": "In pixels, for the shapes with round corners.",
+          "choices": [],
+          "min": 0,
+          "max": 32,
+          "step": 2,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "shows",
+          "label": "Pages show",
+          "type": "choice",
+          "default": "names",
+          "help": "When there is no room for the names, the bar goes over to icons by itself.",
+          "choices": [
+            [
+              "names",
+              "Their names"
+            ],
+            [
+              "icons",
+              "Icons"
+            ],
+            [
+              "both",
+              "Icons and names"
+            ],
+            [
+              "open",
+              "Icons, and the open page's name"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "marker",
+          "label": "The open page has",
+          "type": "choice",
+          "default": "pill",
+          "help": "How you see which page is open.",
+          "choices": [
+            [
+              "pill",
+              "A filled pill"
+            ],
+            [
+              "tint",
+              "A soft tint"
+            ],
+            [
+              "outline",
+              "An outline"
+            ],
+            [
+              "underline",
+              "A line under it"
+            ],
+            [
+              "edge",
+              "A line on the bar's edge"
+            ],
+            [
+              "dot",
+              "A dot"
+            ],
+            [
+              "glow",
+              "A glowing pill"
+            ],
+            [
+              "card",
+              "A raised card"
+            ],
+            [
+              "brackets",
+              "[ Brackets ]"
+            ],
+            [
+              "text",
+              "Only another colour"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "motion",
+          "label": "The marker moves by",
+          "type": "choice",
+          "default": "slide",
+          "help": "Settings → Animations turns this off with the rest, or makes it faster or slower.",
+          "choices": [
+            [
+              "slide",
+              "Sliding"
+            ],
+            [
+              "stretch",
+              "Stretching"
+            ],
+            [
+              "fade",
+              "Fading"
+            ],
+            [
+              "none",
+              "Jumping"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "text_size",
+          "label": "Text size",
+          "type": "int",
+          "default": 14,
+          "help": "Icons grow with it. Text size in Overlay & Interface comes on top.",
+          "choices": [],
+          "min": 11,
+          "max": 20,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "pad",
+          "label": "Room inside a page's button",
+          "type": "int",
+          "default": 20,
+          "help": "In pixels, left and right of the name.",
+          "choices": [],
+          "min": 4,
+          "max": 40,
+          "step": 2,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "pad_across",
+          "label": "Room above and below",
+          "type": "int",
+          "default": 9,
+          "help": "In pixels. More makes the bar thicker.",
+          "choices": [],
+          "min": 2,
+          "max": 24,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "spacing",
+          "label": "Room between the pages",
+          "type": "int",
+          "default": 2,
+          "help": "In pixels.",
+          "choices": [],
+          "min": 0,
+          "max": 32,
+          "step": 2,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "font",
+          "label": "Font",
+          "type": "choice",
+          "default": "ui",
+          "help": "The fonts themselves come from the theme and Overlay & Interface.",
+          "choices": [
+            [
+              "ui",
+              "The interface font"
+            ],
+            [
+              "mono",
+              "The fixed-width font"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "weight",
+          "label": "Weight of the text",
+          "type": "choice",
+          "default": "medium",
+          "help": "How heavy the names are.",
+          "choices": [
+            [
+              "regular",
+              "Regular"
+            ],
+            [
+              "medium",
+              "Medium"
+            ],
+            [
+              "bold",
+              "Bold"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "capitals",
+          "label": "Capitals",
+          "type": "bool",
+          "default": false,
+          "help": "Write the names in capitals.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "letters",
+          "label": "Room between letters",
+          "type": "int",
+          "default": 0,
+          "help": "In hundredths of the text size: 12 is airy.",
+          "choices": [],
+          "min": 0,
+          "max": 40,
+          "step": 2,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "background",
+          "label": "Background",
+          "type": "choice",
+          "default": "base",
+          "help": "Glass lets the blurred screen through. Caelestia's colour is the one of its own bar; without Caelestia it is the theme's base.",
+          "choices": [
+            [
+              "base",
+              "The theme's base"
+            ],
+            [
+              "card",
+              "The theme's card colour"
+            ],
+            [
+              "accent",
+              "The accent"
+            ],
+            [
+              "gradient",
+              "The accent as a gradient"
+            ],
+            [
+              "glass",
+              "Glass"
+            ],
+            [
+              "caelestia",
+              "Caelestia's colour"
+            ],
+            [
+              "none",
+              "None"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "opacity",
+          "label": "Solid",
+          "type": "opacity",
+          "default": 1.0,
+          "help": "100 % hides what is behind the bar.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "border",
+          "label": "Border",
+          "type": "choice",
+          "default": "line",
+          "help": "A gradient border takes the theme's accent gradient.",
+          "choices": [
+            [
+              "line",
+              "A thin line"
+            ],
+            [
+              "accent",
+              "The accent"
+            ],
+            [
+              "gradient",
+              "A gradient"
+            ],
+            [
+              "none",
+              "None"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "border_width",
+          "label": "Border width",
+          "type": "int",
+          "default": 1,
+          "help": "In pixels.",
+          "choices": [],
+          "min": 1,
+          "max": 3,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "accent_line",
+          "label": "Accent line",
+          "type": "choice",
+          "default": "outer",
+          "help": "The line in the accent colour along the bar.",
+          "choices": [
+            [
+              "outer",
+              "At the edge of the screen"
+            ],
+            [
+              "inner",
+              "On the inner side"
+            ],
+            [
+              "none",
+              "None"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "accent_width",
+          "label": "Accent line width",
+          "type": "int",
+          "default": 2,
+          "help": "In pixels. The open page's line on the bar's edge is as wide.",
+          "choices": [],
+          "min": 1,
+          "max": 4,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "shadow",
+          "label": "Shadow",
+          "type": "int",
+          "default": 0,
+          "help": "0 to 100.",
+          "choices": [],
+          "min": 0,
+          "max": 100,
+          "step": 5,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "glow",
+          "label": "Glow",
+          "type": "int",
+          "default": 0,
+          "help": "0 to 100, in the accent colour. Off in performance mode.",
+          "choices": [],
+          "min": 0,
+          "max": 100,
+          "step": 5,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "dividers",
+          "label": "Lines between the pages",
+          "type": "bool",
+          "default": false,
+          "help": "Thin lines, as on a segmented switch.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "grow",
+          "label": "Icons grow under the mouse",
+          "type": "bool",
+          "default": false,
+          "help": "A little, as on a dock.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "numbers",
+          "label": "Page numbers",
+          "type": "choice",
+          "default": "ctrl",
+          "help": "Ctrl+1 to Ctrl+9 go straight to a page.",
+          "choices": [
+            [
+              "ctrl",
+              "While Ctrl is held"
+            ],
+            [
+              "always",
+              "Always"
+            ],
+            [
+              "never",
+              "Never"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "hides",
+          "label": "Hides itself",
+          "type": "choice",
+          "default": "never",
+          "help": "It comes back when the mouse reaches its edge, or while you hold Ctrl.",
+          "choices": [
+            [
+              "never",
+              "Never"
+            ],
+            [
+              "full",
+              "On pages that fill the screen"
+            ],
+            [
+              "always",
+              "Always"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "island",
+          "label": "Only the open page",
+          "type": "bool",
+          "default": false,
+          "help": "The bar opens to all its pages under the mouse or while you hold Ctrl.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "start",
+          "label": "At the start of the bar",
+          "type": "custom",
+          "default": [],
+          "help": "Left of the pages, or above them on a bar at the side. Things with nothing to show stay away.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "end",
+          "label": "At the end of the bar",
+          "type": "custom",
+          "default": [],
+          "help": "Right of the pages, or below them. With ✎ or ✕ here, the ones in the corner of the screen go away.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "temp_page",
+          "label": "Show an open page that is not on the bar",
+          "type": "bool",
+          "default": true,
+          "help": "Calendar opened from the palette, for example, has a button on the bar while it is open.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "wheel",
+          "label": "Change pages with the wheel",
+          "type": "bool",
+          "default": true,
+          "help": "Turn the mouse wheel over the bar to go to the next or the previous page.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "themes",
+          "label": "Themes can bring their own bar",
+          "type": "bool",
+          "default": true,
+          "help": "A theme with its own navigation bar (Theme settings → Navigation bar) shows that one instead of yours.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "styles",
+          "label": "Your own styles",
+          "type": "hidden",
+          "default": [],
+          "help": "",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        }
+      ]
     }
   ]
 }

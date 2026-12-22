@@ -92,6 +92,7 @@ impl ThemeEditor {
                         Page::General => self.general(ui, store, env, out),
                         Page::Colours => self.colours(ui, store, picker, out),
                         Page::Applied => self.applied(ui, env, out),
+                        Page::Bar => self.bar_page(ui, out),
                         Page::Desktop(key) => self.desktop_page(ui, key, store, picker, env, out),
                         Page::Section(key) => self.section_page(ui, picker, &key),
                     }

@@ -7,6 +7,7 @@
 
 use egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
+use super::nav::Room;
 use crate::gif::Gifs;
 use crate::paint;
 use crate::theme::{Role, Tokens};
@@ -101,13 +102,23 @@ pub fn panel(painter: &Painter, rect: Rect, tokens: &Tokens) {
 }
 
 /// Where the panel goes in `area`, the part of the screen the overlay lays itself out in: at most 1180 x 780,
-/// centred, below the switcher.
-pub fn panel_rect(area: Rect) -> Rect {
-    const PANEL_TOP: f32 = 96.0;
-    let w = 1180.0_f32.min((area.width() * 0.84).floor());
-    let h = 780.0_f32.min(area.height() - PANEL_TOP - 56.0).max(200.0);
-    let x = ((area.width() - w) / 2.0).floor();
-    let y = PANEL_TOP.max(((area.height() - h) / 2.0).floor() + 20.0);
+/// centred, clear of the navigation bar.
+pub fn panel_rect(area: Rect, bar: &Room) -> Rect {
+    // the ✕ and ✎ are in the top corner whichever edge the bar is on
+    const TOP: f32 = 72.0;
+    const BOTTOM: f32 = 56.0;
+    let top = if bar.top > 0.0 { (bar.top + 46.0).max(96.0) } else { TOP };
+    let bottom = if bar.bottom > 0.0 { (bar.bottom + 24.0).max(BOTTOM) } else { BOTTOM };
+    let beside = |taken: f32| if taken > 0.0 { taken + 20.0 } else { 0.0 };
+    let (left, right) = (beside(bar.left), beside(bar.right));
+    let wide = area.width() - left - right;
+    let w = 1180.0_f32.min((wide * 0.84).floor());
+    let h = 780.0_f32.min(area.height() - top - bottom).max(200.0);
+    let x = left + ((wide - w) / 2.0).floor();
+    // a little under the middle when a bar hangs over it
+    let nudge = if bar.top > 0.0 { 20.0 } else { 0.0 };
+    let lowest = (area.height() - bottom - h).max(top);
+    let y = (((area.height() - h) / 2.0).floor() + nudge).clamp(top, lowest);
     Rect::from_min_size(area.min + vec2(x, y), vec2(w, h))
 }
 
@@ -117,13 +128,24 @@ mod tests {
 
     #[test]
     fn the_panel_sits_below_the_switcher_and_keeps_its_size_limits() {
-        let r = panel_rect(Rect::from_min_size(Pos2::ZERO, vec2(2560.0, 1440.0)));
+        let bar = Room { top: 50.0, ..Room::default() };
+        let r = panel_rect(Rect::from_min_size(Pos2::ZERO, vec2(2560.0, 1440.0)), &bar);
         assert_eq!(r.size(), vec2(1180.0, 780.0));
         assert_eq!(r.min.x, 690.0);
         assert_eq!(r.min.y, 350.0);
-        let small = panel_rect(Rect::from_min_max(pos2(0.0, 40.0), pos2(1280.0, 720.0)));
+        let small = panel_rect(Rect::from_min_max(pos2(0.0, 40.0), pos2(1280.0, 720.0)), &bar);
         assert_eq!(small.width(), 1075.0);
         assert_eq!(small.min.y, 40.0 + 96.0);
         assert!(small.max.y <= 720.0 - 56.0 + 0.5);
+        for bar in [
+            Room { bottom: 90.0, ..Room::default() },
+            Room { left: 70.0, ..Room::default() },
+            Room { right: 180.0, ..Room::default() },
+            Room { top: 110.0, ..Room::default() },
+        ] {
+            let area = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+            let r = panel_rect(area, &bar);
+            assert!(bar.leave(area).shrink(16.0).contains_rect(r), "{r:?} is under the bar: {bar:?}");
+        }
     }
 }

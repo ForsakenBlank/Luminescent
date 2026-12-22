@@ -726,7 +726,7 @@ pub(crate) fn label_sensors(raw: Vec<(String, String, f64)>) -> Vec<Sensor> {
     out
 }
 
-fn battery() -> Option<Battery> {
+pub(crate) fn battery() -> Option<Battery> {
     let root = "/sys/class/power_supply";
     let mut names: Vec<String> = std::fs::read_dir(root)
         .ok()?

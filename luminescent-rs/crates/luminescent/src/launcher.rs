@@ -823,7 +823,18 @@ impl App {
     /// The tokens of the active theme, with Text size, Hover effects and Performance mode from the settings.
     pub fn tokens(&self) -> Tokens {
         let (palette, sections) = self.themes.active_look();
-        Tokens::of_theme(&palette, &sections, &self.settings)
+        let mut tokens = Tokens::of_theme(&palette, &sections, &self.settings);
+        tokens.nav = self.themes_own_bar();
+        tokens
+    }
+
+    /// The navigation bar the active theme brings, if it does.
+    pub(crate) fn themes_own_bar(
+        &self,
+    ) -> Option<std::sync::Arc<serde_json::Map<String, serde_json::Value>>> {
+        let theme = self.themes.active();
+        let nav = theme.0.get("nav")?.as_object().filter(|nav| !nav.is_empty())?;
+        Some(std::sync::Arc::new(nav.clone()))
     }
 
     /// Glass on Luminescent's own windows: the active theme's choice, else the settings (`_apply_glass`).
@@ -1778,6 +1789,7 @@ impl App {
             status: self.host.running_refs().flat_map(|m| m.chips()).collect(),
             timers: self.status_lines().into_iter().take(6).map(|line| ("⏱".to_owned(), line)).collect(),
             media: self.host.running_refs().flat_map(|m| m.overlay_lines("media")).collect(),
+            battery: self.battery_line(),
             ..Default::default()
         };
         let mut themes_out = lum_ui::themes::Out::default();
@@ -1961,6 +1973,9 @@ impl App {
                 tracing::warn!("could not save the overlay's layout: {e}");
             }
             self.overlay_config.chrome_items = list;
+        }
+        for act in out.nav {
+            self.bar_asked(act);
         }
         if out.closed {
             self.overlay_closed();

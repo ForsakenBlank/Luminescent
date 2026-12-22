@@ -161,7 +161,16 @@ impl SettingsUi {
             field.kind == FieldType::Custom || (field.kind == FieldType::Bool && !field.help.is_empty());
         let pad = if tall { 14.0 } else { 10.0 };
         let stacked = ui.available_width() < 520.0;
-        let hide_label = section.key == "reminders" && field.key == "items";
+        let hide_label =
+            matches!((section.key.as_str(), field.key.as_str()), ("reminders", "items") | ("nav", "style"));
+        if section.key == "nav"
+            && query.is_empty()
+            && let Some(heading) = super::nav::heading_above(&field.key)
+        {
+            ui.add_space(18.0);
+            ui.add(crate::text::caps(heading).px(10.0).spacing(0.14).tone(Tone::Muted));
+            ui.add_space(4.0);
+        }
         let start = ui.cursor().min.y;
         ui.add_space(pad);
         if stacked {

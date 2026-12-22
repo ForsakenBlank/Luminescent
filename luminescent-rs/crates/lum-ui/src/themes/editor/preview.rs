@@ -33,7 +33,7 @@ pub(super) fn role_help(role: Role) -> &'static str {
 fn height_of(page: &Page, w: f32) -> f32 {
     match page {
         Page::Colours => (w * 0.6).min(230.0) + 14.0 + 250.0,
-        Page::General | Page::Applied => (w * 0.6).min(260.0) + 16.0 + 250.0,
+        Page::General | Page::Applied | Page::Bar => (w * 0.6).min(260.0) + 16.0 + 250.0,
         Page::Desktop(_) => 0.0,
         Page::Section(key) if key == "toasts" => 168.0,
         Page::Section(key) if key == "alerts" => 170.0,
@@ -67,10 +67,12 @@ impl ThemeEditor {
                         let lit = self.hover.or(self.flash.map(|f| f.0));
                         paint_luminescent(&Canvas::new(&painter, &base), at, width, lit, &mut reg);
                     }
-                    Page::General | Page::Applied => {
+                    Page::General | Page::Applied | Page::Bar => {
                         let canvas = Canvas::new(&painter, &base);
                         let h = (width * 0.6).min(260.0);
-                        paint_overlay(&canvas, Rect::from_min_size(at, vec2(width, h)), h / 112.0, &mut reg);
+                        let bar = crate::themes::previews::bar_of(&self.t);
+                        let area = Rect::from_min_size(at, vec2(width, h));
+                        paint_overlay(&canvas, area, h / 112.0, bar.as_ref(), &mut reg);
                         let panel = Rect::from_min_size(at + vec2(0.0, h + 16.0), vec2(width, 250.0));
                         paint_panel(&canvas, panel, "A PANEL", &mut reg);
                     }
@@ -128,6 +130,7 @@ impl ThemeEditor {
                     &rest,
                     Rect::from_min_size(pos2(at.x, y + 22.0), vec2(w, h)),
                     h / 112.0,
+                    crate::themes::previews::bar_of(&self.t).as_ref(),
                     &mut unused,
                 );
             }

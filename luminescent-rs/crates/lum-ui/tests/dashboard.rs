@@ -630,6 +630,7 @@ mod two_screens {
                         to_desktop: vec2(0.0, 0.0),
                         screens: &state.screens,
                         chrome_bottom: 0.0,
+                        bar_below: 0.0,
                     };
                     let mut child = ui.new_child(UiBuilder::new().max_rect(canvas));
                     let mut sub = |_: &mut egui::Ui, _: &str, _: Rect| PageFrame::default();

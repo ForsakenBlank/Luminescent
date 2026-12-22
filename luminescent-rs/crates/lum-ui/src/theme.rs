@@ -207,6 +207,8 @@ pub struct Tokens {
     pub gif_speed: f64,
     /// The looks a theme gives single modules, notifications (`toasts`) and warnings (`alerts`), as whole palettes.
     pub sections: Vec<(String, Palette)>,
+    /// The theme's own navigation bar: the options of `nav` it sets.
+    pub nav: Option<Arc<serde_json::Map<String, serde_json::Value>>>,
 }
 
 /// The colour a label takes, as the `tone` property in the Python stylesheet.
@@ -238,6 +240,7 @@ impl Tokens {
             enter_saves: true,
             gif_speed: 1.0,
             sections: Vec::new(),
+            nav: None,
         }
     }
 

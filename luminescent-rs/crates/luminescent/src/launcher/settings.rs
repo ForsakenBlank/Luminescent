@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use lum_core::module::Notifier;
 use lum_core::{APP_NAME, backup};
+use lum_ui::overlay::nav::NavAct;
 use lum_ui::settings::{FileAsk, FileJob, Out};
 use serde_json::Value;
 
@@ -27,6 +28,46 @@ impl App {
             self.settings_ui.open_section(&key);
         }
         self.open_overlay("settings");
+    }
+
+    /// What was done with the navigation bar itself: its menu, a page dragged along it, the bar dragged to
+    /// another edge.
+    pub(crate) fn bar_asked(&mut self, act: NavAct) {
+        match act {
+            NavAct::Order(pages) => self.settings.set("ui.nav_order", serde_json::json!(pages)),
+            NavAct::StartOn(page) => self.settings.set("ui.start_page", serde_json::json!(page)),
+            NavAct::Style(options) => {
+                for (key, value) in options {
+                    self.settings.set(&format!("nav.{key}"), value);
+                }
+                if self.settings.get_bool("nav.themes", true) && self.themes_own_bar().is_some() {
+                    self.settings.set("nav.themes", serde_json::json!(false));
+                    let text = "This theme brings its own bar. Yours is shown instead now: Settings → Navigation bar → Themes can bring their own bar.";
+                    self.notifier.notify("Navigation bar", text, 6000);
+                }
+            }
+            NavAct::Settings => {
+                self.open_settings("nav");
+                return;
+            }
+            NavAct::Panel(page) => {
+                let module = lum_ui::overlay::pages::page_module(&page).to_owned();
+                if self.host.keys().contains(&module.as_str()) {
+                    let action = if module == "snippets" { "open" } else { "toggle" };
+                    let answer = self.run_action(&format!("{module}:{action}"));
+                    if let Some(problem) = answer.strip_prefix("error: ") {
+                        self.notifier.notify("Navigation bar", problem, 4000);
+                    }
+                }
+                return;
+            }
+            // these are the overlay's own
+            NavAct::Go(_) | NavAct::Edit | NavAct::Close | NavAct::Search => return,
+        }
+        if let Err(e) = self.settings.save_quiet() {
+            tracing::warn!("could not save the navigation bar: {e}");
+        }
+        self.settings_changed();
     }
 
     /// What the page decided on the last frame.

@@ -366,7 +366,7 @@ const GROUPS: [&str; 4] = ["LUMINESCENT", "PAGES", "TOOLS", "SYSTEM"];
 /// The heading a section goes under; one this does not know is a tool.
 fn group_of(section: &str) -> usize {
     match section {
-        "general" | "ui" | "animations" | "appearance" => 0,
+        "general" | "ui" | "nav" | "animations" | "appearance" => 0,
         "dashboard" | "automation" | "snippets" => 1,
         "keybinds" | "sysmon" | "syscontrol" | "performance" | "atlas_sync" | "caelestia" => 3,
         _ => 2,

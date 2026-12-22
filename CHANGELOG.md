@@ -82,6 +82,17 @@
   that game is opened.
 * The clock, the logo and the hints on the overlay have a soft shadow behind them, so they can be read on any
   wallpaper. Settings → Overlay & Interface can make it a pill or take it away.
+* A navigation bar of your own (Settings → Navigation bar): twelve ready-made styles (Classic is the bar as it was),
+  and options for its edge, place, shape, rounding, icons, marker, text, colours, border, shadow, glow and more, with a
+  live preview. Save your own styles, and copy and paste them as a line of text. A clock, battery, what is playing,
+  search and other things can sit at its ends, and it can hide until the mouse reaches the edge.
+* The bar can be used in more ways: right-click it for styles and places, drag a page to another place, drag the bar to
+  another edge in the ✎ edit mode, turn the wheel over it, press Ctrl+Tab, or middle-click a page to open it as a panel.
+  Holding Ctrl shows the numbers for Ctrl+1 to 9. It never runs off the screen: with many pages it goes over to
+  icons, and then to a menu.
+* An open page that is not on the bar has a place there while it is open, and you can choose which page Luminescent
+  opens on.
+* Themes can bring their own navigation bar (Theme settings → Navigation bar). It goes along in shared themes.
 
 ## 2.0.5
 

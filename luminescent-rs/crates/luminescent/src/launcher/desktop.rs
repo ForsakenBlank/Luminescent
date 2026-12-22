@@ -66,10 +66,46 @@ impl App {
         let spawned = std::thread::Builder::new().name("lum-edge".into()).spawn(move || {
             let round = lum_desktop::caelestia::look::border_of(&places).map(|(_, round)| round);
             lum_ui::window::set_border_round(round);
+            let surface = round.and_then(|_| {
+                let colours = lum_desktop::caelestia::scheme::colours(&places);
+                colours.into_iter().find(|(name, _)| name == "surface")
+            });
+            let surface = surface.and_then(|(_, hex)| lum_theme::Rgb::parse(&hex));
+            lum_ui::overlay::nav::set_caelestia_colour(surface.map(lum_ui::theme::colour));
         });
         if let Err(e) = spawned {
             tracing::warn!("could not read Caelestia's border: {e}");
         }
+    }
+
+    /// The battery for the navigation bar, when it is on it: `84 %`. It is read on a thread of its own, once a
+    /// minute while the overlay is up.
+    pub(super) fn battery_line(&self) -> String {
+        use lum_ui::overlay::nav::Extra;
+        static READ: std::sync::Mutex<(Option<std::time::Instant>, String)> =
+            std::sync::Mutex::new((None, String::new()));
+        let bar = self.overlay_config.bar_with(&self.tokens());
+        if !bar.start.iter().chain(&bar.end).any(|e| *e == Extra::Battery) {
+            return String::new();
+        }
+        let Ok(mut read) = READ.lock() else { return String::new() };
+        if read.0.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(55)) {
+            read.0 = Some(std::time::Instant::now());
+            let waker = self.waker.clone();
+            let spawned = std::thread::Builder::new().name("lum-battery".into()).spawn(move || {
+                let text = lum_perf::battery().map(|b| format!("{:.0} %", b.percent)).unwrap_or_default();
+                if let Ok(mut read) = READ.lock()
+                    && read.1 != text
+                {
+                    read.1 = text;
+                    waker.wake();
+                }
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("could not read the battery: {e}");
+            }
+        }
+        read.1.clone()
     }
 
     pub(super) fn start_theme_desktop(&mut self, mailbox: &Mailbox, live: bool) {

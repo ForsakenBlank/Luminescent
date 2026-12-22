@@ -67,11 +67,12 @@ fn item(kind: &str, x: f32, y: f32) -> Map<String, Value> {
 }
 
 /// The layout Luminescent always had: logo top left, the clock under it, the chips under that.
-pub fn default_items(top: f32) -> Vec<Map<String, Value>> {
+pub fn default_items(corner: Vec2) -> Vec<Map<String, Value>> {
+    let Vec2 { x: left, y: top } = corner;
     vec![
-        item("logo", 36.0 - PAD, top + 30.0 - PAD),
-        item("clock", 38.0 - PAD, top + 82.0 - PAD),
-        item("status", 36.0 - PAD, top + 164.0 - PAD),
+        item("logo", left + 36.0 - PAD, top + 30.0 - PAD),
+        item("clock", left + 38.0 - PAD, top + 82.0 - PAD),
+        item("status", left + 36.0 - PAD, top + 164.0 - PAD),
     ]
 }
 
@@ -90,6 +91,8 @@ pub struct ChromeData {
     pub timers: Vec<(String, String)>,
     pub media: Vec<(String, String)>,
     pub system: Vec<(String, String)>,
+    /// `84 %`, empty without a battery.
+    pub battery: String,
 }
 
 impl ChromeData {
@@ -282,6 +285,8 @@ pub struct ChromeLayer {
     items: Vec<Map<String, Value>>,
     /// The settings list the items came from, so they are read again only when it changes.
     source: Option<Vec<Value>>,
+    /// The corner the default layout was made for.
+    corner: Vec2,
     pub editing: bool,
     drag: Option<Drag>,
     ask: Option<(String, AskDialog)>,
@@ -291,15 +296,17 @@ pub struct ChromeLayer {
 
 impl ChromeLayer {
     /// Reads `ui.chrome_items` again when the settings hold a different list (not while you are editing it).
-    pub fn load(&mut self, saved: &[Value], top: f32) {
-        if self.editing || self.source.as_deref() == Some(saved) {
+    pub fn load(&mut self, saved: &[Value], corner: Vec2) {
+        let same = self.source.as_deref() == Some(saved) && (self.corner == corner || !saved.is_empty());
+        if self.editing || same {
             return;
         }
+        self.corner = corner;
         let known = |kind: &str| KINDS.iter().any(|(k, _)| *k == kind);
         self.items =
             saved.iter().filter_map(|v| v.as_object()).filter(|m| known(get_s(m, "kind"))).cloned().collect();
         if self.items.is_empty() {
-            self.items = default_items(top);
+            self.items = default_items(corner);
         }
         self.source = Some(saved.to_vec());
     }
@@ -493,7 +500,7 @@ impl ChromeLayer {
             self.add(kind, place, screen.size());
         }
         if reset.clicked() {
-            self.items = default_items(place.top);
+            self.items = default_items(self.corner);
             self.save();
         }
         if done.clicked() {
@@ -690,13 +697,13 @@ mod tests {
     #[test]
     fn the_default_layout_and_unknown_kinds() {
         let mut layer = ChromeLayer::default();
-        layer.load(&[], 40.0);
+        layer.load(&[], vec2(0.0, 40.0));
         let kinds: Vec<&str> = layer.items().iter().map(|m| get_s(m, "kind")).collect();
         assert_eq!(kinds, ["logo", "clock", "status"]);
         assert_eq!(get_f(&layer.items()[0], "y", 0.0), 64.0);
         let saved =
             vec![json!({"id": "a", "kind": "date", "x": 5, "y": 6, "mine": 1}), json!({"kind": "rocket"})];
-        layer.load(&saved, 0.0);
+        layer.load(&saved, Vec2::ZERO);
         assert_eq!(layer.items().len(), 1);
         assert_eq!(layer.items()[0].get("mine"), Some(&json!(1)), "keys it does not know stay");
         assert!(layer.take_changes().is_none());
@@ -705,12 +712,12 @@ mod tests {
     #[test]
     fn editing_the_default_layout_saves_it() {
         let mut layer = ChromeLayer::default();
-        layer.load(&[], 0.0);
+        layer.load(&[], Vec2::ZERO);
         layer.set_editing(true, true);
         let saved = layer.take_changes().expect("the default layout is saved");
         assert_eq!(saved.len(), 3);
         layer.set_editing(false, false);
-        layer.load(&saved, 0.0);
+        layer.load(&saved, Vec2::ZERO);
         assert_eq!(layer.items().len(), 3);
     }
 

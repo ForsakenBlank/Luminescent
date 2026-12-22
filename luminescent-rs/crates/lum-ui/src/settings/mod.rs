@@ -10,6 +10,7 @@ mod bars;
 mod custom;
 mod fields;
 pub mod model;
+pub(crate) mod nav;
 mod reminders;
 mod setup;
 mod updates;
@@ -178,6 +179,9 @@ enum Ask {
     Restart,
     Import(PathBuf),
     Downgrade(lum_update::Release),
+    /// The bar as it is now goes into the list of own styles.
+    KeepBarStyle,
+    PasteBarStyle,
 }
 
 /// What waits behind the "discard your changes?" question.
@@ -530,6 +534,8 @@ impl SettingsUi {
             Ask::Restart => self.out.restart = true,
             Ask::Import(path) => self.out.restore = Some(path),
             Ask::Downgrade(release) => self.install(release),
+            Ask::KeepBarStyle => self.keep_bar_style(&text),
+            Ask::PasteBarStyle => self.paste_bar_style(&text),
         }
     }
 

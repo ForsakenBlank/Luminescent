@@ -16,20 +16,21 @@
 pub mod backdrop;
 pub mod backing;
 pub mod chrome;
+pub mod nav;
 pub mod pages;
-pub mod switcher;
 
 use std::panic::AssertUnwindSafe;
 
 use egui::{
     Align, Area, Color32, Context, Event, Id, Key, Layout, Modifiers, Order, Rect, Sense, Ui, UiBuilder,
-    ViewportBuilder, ViewportId, pos2, vec2,
+    Vec2, ViewportBuilder, ViewportId, pos2, vec2,
 };
 use lum_core::settings::Settings;
 use lum_platform::desktop::{self, APP_ID, marker};
 use lum_platform::hotkeys::{self, Os};
 
 use self::backing::Backing;
+use self::nav::{Extra, NavAct, NavBar, NavStyle, Room, Side};
 use crate::anim::{self, Ease, Kind};
 use crate::fonts::Weight;
 use crate::paint;
@@ -94,8 +95,18 @@ pub fn layout_rect(whole: Rect, screen: &Screen) -> Rect {
 pub struct Config {
     /// How dark the backdrop is, 0 to 1.
     pub dim: f32,
-    /// The switcher's pages: key, name and tooltip.
+    /// The navigation bar's pages: key, name and tooltip.
     pub nav: Vec<(String, String, String)>,
+    /// How the navigation bar looks.
+    pub bar: NavStyle,
+    /// `nav.themes`: a theme's own bar replaces it.
+    pub theme_bars: bool,
+    /// `nav.temp_page`: a page that is not on the bar is there while it is open.
+    pub temporary_page: bool,
+    /// `nav.wheel`
+    pub wheel: bool,
+    /// `ui.start_page`, when the last page is not remembered.
+    pub first_page: String,
     /// The overlay hotkey in capitals, shown top right.
     pub hotkey_hint: String,
     pub safe_mode: bool,
@@ -126,6 +137,11 @@ impl Default for Config {
         Config {
             dim: 0.64,
             nav: nav_entries(&order, |_| String::new()),
+            bar: NavStyle::default(),
+            theme_bars: true,
+            temporary_page: true,
+            wheel: true,
+            first_page: "dashboard".to_owned(),
             hotkey_hint: hotkeys::pretty("ctrl+shift+space", Os::current()).to_uppercase(),
             safe_mode: false,
             click_outside_closes: true,
@@ -177,6 +193,11 @@ impl Config {
         Config {
             dim: settings.get_f64("ui.overlay_dim").unwrap_or(0.64) as f32,
             nav,
+            bar: NavStyle::from_settings(settings),
+            theme_bars: settings.get_bool("nav.themes", true),
+            temporary_page: settings.get_bool("nav.temp_page", true),
+            wheel: settings.get_bool("nav.wheel", true),
+            first_page: settings.get_str("ui.start_page").unwrap_or("dashboard").to_owned(),
             hotkey_hint: hotkeys::pretty(settings.get_str("ui.overlay_hotkey").unwrap_or_default(), os)
                 .to_uppercase(),
             safe_mode,
@@ -204,7 +225,21 @@ impl Config {
         if self.remember_page && self.nav.iter().any(|(k, _, _)| *k == self.last_page) {
             return self.last_page.clone();
         }
+        if pages::title(&self.first_page).is_some() {
+            return self.first_page.clone();
+        }
         "dashboard".to_owned()
+    }
+
+    /// The bar with this theme: the theme's options over the person's own.
+    pub fn bar_with(&self, tokens: &Tokens) -> NavStyle {
+        match tokens.nav.as_ref().filter(|_| self.theme_bars) {
+            None => self.bar.clone(),
+            Some(theme) => {
+                let own = self.bar.to_map();
+                NavStyle::read(|key| theme.get(key).or_else(|| own.get(key)).cloned())
+            }
+        }
     }
 }
 
@@ -229,6 +264,8 @@ pub struct PageSlot<'a> {
     /// How far down the logo, clock and chips reach on the switcher's screen (0 on the others), so the
     /// Dashboard's boxes start below them.
     pub chrome_bottom: f32,
+    /// What the navigation bar takes at the bottom of this screen.
+    pub bar_below: f32,
 }
 
 /// What a page says about itself after a frame.
@@ -242,7 +279,7 @@ pub struct PageFrame {
 pub type PageFn<'a> = dyn FnMut(&mut Ui, &PageSlot<'_>) -> PageFrame + 'a;
 
 /// What happened on the overlay this frame, for the app to act on.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Out {
     /// It finished going away (after its fade).
     pub closed: bool,
@@ -256,6 +293,8 @@ pub struct Out {
     pub repair: Option<String>,
     /// The chrome elements changed: save this list as `ui.chrome_items`.
     pub chrome: Option<Vec<serde_json::Value>>,
+    /// What was done with the navigation bar that the overlay cannot do itself.
+    pub nav: Vec<NavAct>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,6 +325,7 @@ pub struct MainOverlay {
     first_frame_pending: bool,
     backdrop: Backdrop,
     pub chrome: ChromeLayer,
+    nav: NavBar,
 }
 
 impl Default for MainOverlay {
@@ -304,6 +344,7 @@ impl Default for MainOverlay {
             first_frame_pending: false,
             backdrop: Backdrop::default(),
             chrome: ChromeLayer::default(),
+            nav: NavBar::default(),
         }
     }
 }
@@ -396,7 +437,7 @@ impl MainOverlay {
             if i == host {
                 paint::top_halo(&painter, rect, &tokens);
             }
-            backdrop::panel(&painter, backdrop::panel_rect(edge.free), &tokens);
+            backdrop::panel(&painter, backdrop::panel_rect(edge.free, &Room::default()), &tokens);
         }
         for (_, name, _) in &config.nav {
             drop(painter.layout_no_wrap(
@@ -467,12 +508,13 @@ impl MainOverlay {
             return out;
         }
         if self.first_frame_pending {
-            switcher::snap(ctx, base_id().with("switcher"));
+            nav::snap(ctx, base_id().with("switcher"));
             tracing::info!("opening {} the bars", if config.over_bars { "over" } else { "clear of" });
         }
         let top =
             self.screens.get(self.host).map_or(0.0, |s| window::Edge::of(s, config.over_bars).free.min.y);
-        self.chrome.load(&config.chrome_items, top);
+        let corner = vec2(0.0, top) + corner_under(&config.bar_with(&Tokens::of(ctx)));
+        self.chrome.load(&config.chrome_items, corner);
         let pass = Pass { reveal, config, data };
 
         if ctx.embed_viewports() {
@@ -598,6 +640,33 @@ impl MainOverlay {
             top: host_top,
         };
         config.backing.install(ui.ctx());
+        let bar_id = base_id().with("switcher");
+        let bar_pages = nav::Shown {
+            pages: &config.nav,
+            current: &current,
+            temporary: config.temporary_page,
+            wheel: config.wheel,
+            data,
+            full_page: full,
+            editing: self.chrome.editing,
+            menu_open: self.menu_open,
+            start_page: &config.first_page,
+        };
+        let bar = host.then(|| {
+            let style = config.bar_with(&tokens);
+            // the ✕ and ✎ stay in their corner
+            let corner =
+                if style.side == Side::Top && !style.end.contains(&Extra::Close) { 128.0 } else { 0.0 };
+            self.nav.measure(ui, bar_id, area, &style, &bar_pages, (0.0, corner))
+        });
+        let room = bar.as_ref().map(nav::Measured::room).unwrap_or_default();
+        // pages that fill the screen go on under a bar that hangs from the top, but not under any other
+        let across = bar.as_ref().is_some_and(|b| b.style.shape == nav::Shape::Full);
+        let beside = Room { top: if across { room.top } else { 0.0 }, ..room };
+        // the ✕ and ✎ go under a bar as wide as the screen
+        let under = if across && room.top > 0.0 { 14.0 } else { 0.0 };
+        let panel_room = Room { top: room.top + under, ..room };
+        let middle = Room { top: 0.0, bottom: 0.0, ..room }.leave(area);
         let chrome_bottom = if host && self.current == "dashboard" {
             self.chrome.bottom_on_host(ui, &place, data)
         } else {
@@ -605,20 +674,22 @@ impl MainOverlay {
         };
         if host {
             if full {
+                let surface = if self.current == "dashboard" { surface } else { beside.leave(surface) };
                 let slot = PageSlot {
                     key: &self.current,
                     on_desktop: surface.translate(to_desktop),
                     extra_screen: None,
                     screen: &screen.name,
                     canvas: rect,
-                    area,
+                    area: middle,
                     to_desktop,
                     screens: &screens,
-                    chrome_bottom,
+                    chrome_bottom: if across { chrome_bottom.max(room.top) } else { chrome_bottom },
+                    bar_below: room.bottom,
                 };
                 frame = self.draw_page(ui, surface, &slot, false, page, out);
             } else {
-                let panel = backdrop::panel_rect(area);
+                let panel = backdrop::panel_rect(area, &panel_room);
                 let fade = self.page_fade(ui.ctx(), self.from_full);
                 ui.scope(|ui| {
                     ui.multiply_opacity(fade);
@@ -632,26 +703,31 @@ impl MainOverlay {
                     extra_screen: None,
                     screen: &screen.name,
                     canvas: rect,
-                    area,
+                    area: middle,
                     to_desktop,
                     screens: &screens,
                     chrome_bottom: 0.0,
+                    bar_below: room.bottom,
                 };
                 frame = self.draw_page(ui, inner, &slot, true, page, out);
             }
             self.chrome.show(ui, &place, data);
-            let (clicked, _) =
-                switcher::show(ui, base_id().with("switcher"), area, area.min.y, &config.nav, &self.current);
-            if let Some(key) = clicked {
-                self.switch_to(&key, out);
-            }
-            match self.top_right(ui, area, config) {
-                Some(TopRight::Close) => self.hide(),
-                Some(TopRight::Edit) => {
-                    let on = !self.chrome.editing;
-                    self.chrome.set_editing(on, config.chrome_items.is_empty());
+            if let Some(bar) = &bar {
+                let shown = nav::Shown { editing: self.chrome.editing, ..bar_pages };
+                for act in self.nav.show(ui, bar_id, bar, &shown) {
+                    match act {
+                        NavAct::Go(key) => self.switch_to(&key, out),
+                        NavAct::Close => self.hide(),
+                        NavAct::Edit => self.toggle_editing(config),
+                        NavAct::Search => out.palette = Some(String::new()),
+                        other => out.nav.push(other),
+                    }
                 }
-                None => {}
+                match self.top_right(ui, area, config, bar) {
+                    Some(TopRight::Close) => self.hide(),
+                    Some(TopRight::Edit) => self.toggle_editing(config),
+                    None => {}
+                }
             }
         } else if self.current == "dashboard" {
             let slot = PageSlot {
@@ -664,6 +740,7 @@ impl MainOverlay {
                 to_desktop,
                 screens: &screens,
                 chrome_bottom: 0.0,
+                bar_below: 0.0,
             };
             frame = self.draw_page(ui, surface, &slot, false, page, out);
         }
@@ -715,6 +792,11 @@ impl MainOverlay {
         anim::value_from(ctx, id, 0.0, 1.0, Kind::Pages, 170.0, Ease::Out)
     }
 
+    fn toggle_editing(&mut self, config: &Config) {
+        let on = !self.chrome.editing;
+        self.chrome.set_editing(on, config.chrome_items.is_empty());
+    }
+
     fn switch_to(&mut self, key: &str, out: &mut Out) {
         if key != self.current {
             self.show_page(key);
@@ -723,19 +805,31 @@ impl MainOverlay {
     }
 
     /// The overlay hotkey, SAFE MODE when it applies, ✎ and the round ✕.
-    fn top_right(&self, ui: &mut Ui, area: Rect, config: &Config) -> Option<TopRight> {
-        let right = pos2(area.max.x - 28.0, area.min.y + 26.0);
+    fn top_right(&self, ui: &mut Ui, area: Rect, config: &Config, bar: &nav::Measured) -> Option<TopRight> {
+        let mut right = pos2(area.max.x - 28.0, area.min.y + 26.0);
+        let corner = Rect::from_min_max(pos2(right.x - 100.0, right.y), pos2(right.x, right.y + 36.0));
+        // a bar that reaches the corner moves them out of its way
+        if bar.layout.dock.expand(6.0).intersects(corner) {
+            match bar.style.side {
+                Side::Right => right.x = bar.layout.dock.min.x - 14.0,
+                _ => right.y = bar.layout.dock.max.y + 12.0,
+            }
+        }
         let area = Rect::from_min_max(pos2(right.x - 600.0, right.y), pos2(right.x, right.y + 36.0));
         let mut clicked = None;
         let mut row =
             ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)));
         row.spacing_mut().item_spacing.x = 14.0;
         let tip = "Hide (Esc). Luminescent keeps running; quit from Settings → General.";
-        if row.add(IconButton::new("✕").size(36.0).font_px(13.0).tooltip(tip)).clicked() {
+        if !bar.has(Extra::Close)
+            && row.add(IconButton::new("✕").size(36.0).font_px(13.0).tooltip(tip)).clicked()
+        {
             clicked = Some(TopRight::Close);
         }
         let tip = "Edit the layout: move, add, copy, resize or freeze the logo, clock, date and status chips";
-        if row.add(IconButton::new("✎").size(36.0).font_px(13.0).tooltip(tip)).clicked() {
+        if !bar.has(Extra::Edit)
+            && row.add(IconButton::new("✎").size(36.0).font_px(13.0).tooltip(tip)).clicked()
+        {
             clicked = Some(TopRight::Edit);
         }
         let behind = row.painter().add(egui::Shape::Noop);
@@ -796,6 +890,10 @@ impl MainOverlay {
         if frame.busy || self.chrome.busy() {
             return;
         }
+        if let Some(key) = nav::stepped(ui, &config.nav, &self.current) {
+            self.switch_to(&key, out);
+            return;
+        }
         if escape && self.menu_open {
             // that Esc is the menu's, also when the menu is on another screen than the keyboard
             egui::Popup::close_all(ui.ctx());
@@ -848,6 +946,20 @@ fn title(screen: &Screen, host: bool, blur: bool) -> String {
         title.push(marker::BLUR);
     }
     title
+}
+
+/// How far the logo and the clock move into the screen for a bar that is in their corner.
+fn corner_under(bar: &NavStyle) -> Vec2 {
+    let there = bar.shape == nav::Shape::Full || bar.along == nav::Along::Start;
+    let deep = bar.gap + bar.text_size * 1.4 + 2.0 * bar.pad.1 + 14.0;
+    match bar.side {
+        _ if !there || bar.hides == nav::Hides::Always => Vec2::ZERO,
+        Side::Top => vec2(0.0, deep.round()),
+        Side::Left if !matches!(bar.shows, nav::Shows::Names | nav::Shows::Both) => {
+            vec2((bar.gap + bar.text_size * 1.3 + 2.0 * bar.pad.0 + 12.0).round(), 0.0)
+        }
+        _ => Vec2::ZERO,
+    }
 }
 
 #[cfg(test)]

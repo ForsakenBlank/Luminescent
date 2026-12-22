@@ -118,7 +118,8 @@ fn every_field_of_both_schema_dumps_gets_a_widget() {
             for field in &section.fields {
                 let full = format!("{}.{}", section.key, field.key);
                 let found = drawn.iter().find(|(key, _)| *key == full);
-                if field.kind == FieldType::Hidden {
+                // the list of the bar's pages is edited in Navigation bar, which these dumps do not have
+                if field.kind == FieldType::Hidden || full == "ui.nav_order" {
                     assert!(found.is_none(), "{dump}: {full} is hidden but was drawn");
                     continue;
                 }
@@ -551,8 +552,10 @@ fn test_this_reminder_asks_the_app_to_fire_it() {
 #[test]
 fn the_page_switcher_list_keeps_dashboard_and_settings() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(&dir, [1000.0, 3200.0]);
+    let mut h = harness(&dir, [1000.0, 5200.0]);
     open(&mut h, "ui");
+    assert!(h.query_by_label("Dashboard in the bar").is_none(), "the list moved to Navigation bar");
+    open(&mut h, "nav");
     assert!(h.query_by_label("Dashboard in the bar").is_some());
     h.get_by_label("Notes in the bar").click();
     h.run();
@@ -562,12 +565,51 @@ fn the_page_switcher_list_keeps_dashboard_and_settings() {
 }
 
 #[test]
+fn a_style_of_the_bar_fills_in_the_options_and_can_be_kept_and_shared() {
+    use lum_ui::overlay::nav::{NavStyle, preset, preset_of};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 5200.0]);
+    open(&mut h, "nav");
+    let style = |h: &Harness<'_, State>| {
+        let draft = h.state().ui.draft().unwrap();
+        NavStyle::read(|key| draft.value("nav", key).cloned())
+    };
+    assert_eq!(preset_of(&style(&h)), Some("classic"), "nobody's bar changes with the update");
+    h.get_by_label("Island").click();
+    h.run();
+    assert_eq!(Some(style(&h)), preset("island"));
+    check(&h, "Capitals").click();
+    h.run();
+    assert_eq!(preset_of(&style(&h)), None);
+    h.get_by_label("Save as my own style…").click();
+    h.run();
+    h.event(egui::Event::Text("Shouting".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let mine = style(&h);
+    h.get_by_label("Classic").click();
+    h.run();
+    h.get_by_label("Shouting").click();
+    h.run();
+    assert_eq!(style(&h), mine);
+
+    h.get_by_label("Paste style…").click();
+    h.run();
+    h.event(egui::Event::Text(preset("dock").unwrap().to_text()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(Some(style(&h)), preset("dock"));
+}
+
+#[test]
 fn it_draws_in_a_small_box() {
     for size in [[360.0, 220.0], [360.0, 640.0], [500.0, 300.0]] {
         let dir = tempfile::tempdir().unwrap();
         let mut h = harness(&dir, size);
         settle(&mut h);
-        for key in ["general", "ui", "dashboard", "doodle"] {
+        for key in ["general", "ui", "nav", "dashboard", "doodle"] {
             open(&mut h, key);
         }
         h.get_by_label("Save & Apply");

@@ -564,7 +564,8 @@ impl ThemesPage {
         }
         let canvas = Canvas::new(ui.painter(), &palette);
         let mut reg = Reg::default();
-        paint_overlay(&canvas, area, PREVIEW_HEIGHT / 112.0, &mut reg);
+        let bar = crate::themes::previews::bar_of(t);
+        paint_overlay(&canvas, area, PREVIEW_HEIGHT / 112.0, bar.as_ref(), &mut reg);
     }
 
     // ── doing things ───────────────────────────────────────────────────────

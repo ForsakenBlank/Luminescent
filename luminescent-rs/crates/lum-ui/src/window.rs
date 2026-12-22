@@ -220,6 +220,10 @@ pub fn set_border_round(round: Option<f32>) {
     }
 }
 
+pub fn border_round() -> Option<f32> {
+    BORDER_ROUND.read().ok().and_then(|r| *r)
+}
+
 /// `ui.fit_caelestia_edge` with `ui.edge_overlap`: `None` when the dim is not to follow the border.
 pub fn set_border_fit(overlap: Option<f32>) {
     if let Ok(mut o) = BORDER_FIT.write() {

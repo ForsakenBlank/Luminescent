@@ -36,3 +36,12 @@ pub use sample::{
 };
 pub use sampler::{Sampler, cpu_temp};
 pub use service::{Perf, Waker, Want};
+
+/// The battery now, without a sampler. It reads files, so not on the UI thread. `None` without one, and on Windows,
+/// where only the sampler asks.
+pub fn battery() -> Option<sample::Battery> {
+    #[cfg(target_os = "linux")]
+    return linux::battery();
+    #[cfg(not(target_os = "linux"))]
+    None
+}

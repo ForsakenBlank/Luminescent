@@ -24,6 +24,7 @@
 * **Sharp text on the Automation canvas at every zoom.** It was a stretched picture of the text at 100 %.
 * **Esc closes an open menu**, not the overlay under it.
 * The calculator's daily exchange rates no longer wake the hidden window when they arrive.
+* Ghost Vault: a lock or unlock is shown the moment it is announced, not a blink later.
 * `luminescent ctl` reports a failure when the app does not answer in time; it used to count as a success.
 * **The tray icon shows after login.** Luminescent often starts before Caelestia's bar (or waybar), and the icon
   never came when the tray was not up yet. It now appears as soon as the tray starts, and comes back when the bar

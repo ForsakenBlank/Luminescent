@@ -26,6 +26,10 @@
   invisible window, so Cancel seemed to do nothing. Enter saves again in the theme editor, the colour picker and
   the quick tools.
 * **Ghost Vault**: the Confirm box in Change password and Decoy password can be typed in.
+* **Snoozed reminders come back.** Snooze on a one-off reminder ("remind me in 20m", a to-do's due date) lost it for
+  good, and 30 minutes or an hour went off again at once. After a night asleep, "every 30 minutes" is one reminder
+  and not a burst of them.
+* **Calculator**: `max(100,200)` is 200 and no longer 100,200.
 
 ## 2.0.5
 

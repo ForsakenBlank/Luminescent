@@ -425,15 +425,36 @@ impl State {
         let entry = self.entry(id_of(rem));
         entry.insert("last".into(), json!(iso(now)));
         entry.insert("sched".into(), json!(sig));
-        entry.remove("snoozed_until");
+        for key in SNOOZE_KEYS {
+            entry.remove(key);
+        }
     }
 
     pub fn forget(&mut self, id: &str) {
         self.map.remove(id);
     }
 
-    pub fn snooze(&mut self, id: &str, until: DateTime) {
-        self.entry(id).insert("snoozed_until".into(), json!(iso(until)));
+    /// Puts `rem` off for `minutes`. A "once" reminder switched itself off when it fired, so its snooze has to be
+    /// marked as good without that switch, or it never came back.
+    pub fn snooze(&mut self, rem: &Value, now: DateTime, minutes: i64) {
+        let until = now.checked_add(minutes.minutes()).unwrap_or(now);
+        let once = is_once(rem);
+        let entry = self.entry(id_of(rem));
+        entry.insert("snoozed_until".into(), json!(iso(until)));
+        entry.insert("snooze_for".into(), json!(minutes));
+        if once {
+            entry.insert("snooze_once".into(), json!(true));
+        } else {
+            entry.remove("snooze_once");
+        }
+    }
+
+    /// Whether `rem` can go off: it is on, or it is a "once" reminder that waits for its snooze.
+    fn waits(&self, rem: &Value) -> bool {
+        enabled(rem)
+            || self
+                .entry_ref(id_of(rem))
+                .is_some_and(|e| e.contains_key("snooze_once") && e.contains_key("snoozed_until"))
     }
 
     /// Which reminders are due. The state is brought up to date; `true` in the second place says it changed.
@@ -450,10 +471,18 @@ impl State {
         let grace = catch_up_minutes.max(2).minutes();
         let mut fired = Vec::new();
         let mut changed = false;
-        for rem in items_with_ids(items).filter(|r| enabled(r)) {
+        for rem in items_with_ids(items) {
+            if !self.waits(rem) {
+                continue;
+            }
             let id = id_of(rem).to_owned();
+            if enabled(rem) && self.entry_ref(&id).is_some_and(|e| e.contains_key("snooze_once")) {
+                // switched on again by hand: from now on its switch counts, also when it goes off again
+                self.entry(&id).remove("snooze_once");
+                changed = true;
+            }
             if self.entry_ref(&id).is_some_and(|e| e.contains_key("snoozed_until")) {
-                changed |= self.tick_snoozed(&id, now, snooze_minutes, &mut fired);
+                changed |= self.tick_snoozed(rem, now, snooze_minutes, &mut fired);
                 continue;
             }
             let mut last = self.last(&id).unwrap_or(now);
@@ -464,39 +493,55 @@ impl State {
                 changed = true;
             }
             let earliest = now.checked_sub(grace).unwrap_or(now);
-            let Some(due) = next_due(rem, last.max(earliest)).filter(|due| *due <= now) else { continue };
+            let Some(mut due) = next_due(rem, last.max(earliest)).filter(|due| *due <= now) else { continue };
+            // several can be behind us after a night asleep: they are one reminder, not a burst of them
+            while let Some(later) = next_due(rem, due).filter(|later| *later <= now && *later > due) {
+                due = later;
+            }
             self.entry(&id).insert("last".into(), json!(iso(due)));
             changed = true;
-            let once = text(&schedule_of(rem), "type", "daily") == "once";
-            fired.push(Fired { id, once });
+            fired.push(Fired { id, once: is_once(rem) });
         }
         (fired, changed)
     }
 
-    fn tick_snoozed(&mut self, id: &str, now: DateTime, snooze_minutes: i64, fired: &mut Vec<Fired>) -> bool {
+    fn tick_snoozed(
+        &mut self,
+        rem: &Value,
+        now: DateTime,
+        snooze_minutes: i64,
+        fired: &mut Vec<Fired>,
+    ) -> bool {
+        let id = id_of(rem);
         let Some(until) = self.snoozed_until(id) else {
             self.entry(id).remove("snoozed_until");
             return true;
         };
-        // saved while the clock was ahead
-        let limit = now.checked_add((snooze_minutes + 5).minutes()).unwrap_or(now);
+        // Further away than it was put off for: it was saved while the clock was ahead. Without the length (older
+        // files) the longest choice of the pop-up counts, which used to go off again at once.
+        let longest = SNOOZE_CHOICES.iter().copied().max().unwrap_or(60);
+        let asked = self.entry_ref(id).and_then(|e| e.get("snooze_for")).and_then(Value::as_i64);
+        let limit = snooze_minutes.max(asked.unwrap_or(longest)) + 5;
+        let limit = now.checked_add(limit.minutes()).unwrap_or(now);
         let until = if until > limit { now } else { until };
         if until > now {
             return false;
         }
         let entry = self.entry(id);
-        entry.remove("snoozed_until");
+        for key in SNOOZE_KEYS {
+            entry.remove(key);
+        }
         // the snoozed firing replaces the one it postponed: without this an "every N min" reminder fired twice
         // in a row when the snooze was at least N minutes long
         entry.insert("last".into(), json!(iso(now)));
-        fired.push(Fired { id: id.to_owned(), once: false });
+        fired.push(Fired { id: id.to_owned(), once: is_once(rem) });
         true
     }
 
     /// The next reminder that will fire, for the overlay's status chips.
     pub fn next_reminder(&self, items: &[Value], now: DateTime) -> Option<(DateTime, String)> {
         let mut best: Option<(DateTime, String)> = None;
-        for rem in items_with_ids(items).filter(|r| enabled(r)) {
+        for rem in items_with_ids(items).filter(|r| self.waits(r)) {
             let due = self.snoozed_until(id_of(rem)).or_else(|| next_due(rem, now));
             let title =
                 rem.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Reminder");
@@ -512,7 +557,7 @@ impl State {
     /// How long until anything needs a look: the soonest a reminder is due or a snooze ends.
     pub fn next_wake(&self, items: &[Value], now: DateTime, catch_up_minutes: i64) -> Option<DateTime> {
         let mut soonest: Option<DateTime> = None;
-        for rem in items_with_ids(items).filter(|r| enabled(r)) {
+        for rem in items_with_ids(items).filter(|r| self.waits(r)) {
             let id = id_of(rem);
             let due = match self.snoozed_until(id) {
                 Some(until) => Some(until),
@@ -541,6 +586,13 @@ impl State {
     pub fn flush(&self) {
         self.writer.flush();
     }
+}
+
+/// What a snooze leaves in a reminder's state.
+const SNOOZE_KEYS: [&str; 3] = ["snoozed_until", "snooze_for", "snooze_once"];
+
+fn is_once(rem: &Value) -> bool {
+    text(&schedule_of(rem), "type", "daily") == "once"
 }
 
 /// A change another module asks for in the reminders list.

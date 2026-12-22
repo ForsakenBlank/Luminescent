@@ -86,12 +86,29 @@ pub fn prepare(text: &str) -> String {
     OR.replace_all(&t, "|").into_owned()
 }
 
-/// `1,000,000` becomes `1000000`: a comma after a digit and before exactly three digits.
+/// The functions that take more than one number.
+const SEVERAL: &[&str] = &["round", "log", "min", "max", "hypot"];
+
+/// `1,000,000` becomes `1000000`: a comma after a digit and before exactly three digits. Between the numbers of
+/// a function it is the comma that parts them, so `max(100,200)` keeps it; only `,000` and the like can not start
+/// a number of its own.
 fn drop_thousands_commas(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
+    // for each open bracket: whether it holds the numbers of such a function
+    let mut brackets: Vec<bool> = Vec::new();
     for (i, &c) in chars.iter().enumerate() {
+        if c == '(' {
+            let named = out.trim_end();
+            let start = named.rfind(|c: char| !c.is_ascii_alphanumeric()).map_or(0, |at| at + 1);
+            brackets.push(SEVERAL.contains(&named[start..].to_lowercase().as_str()));
+        } else if c == ')' {
+            brackets.pop();
+        }
+        let parts_numbers =
+            brackets.last().copied().unwrap_or(false) && chars.get(i + 1).is_some_and(|d| *d != '0');
         let thousands = c == ','
+            && !parts_numbers
             && i > 0
             && chars[i - 1].is_ascii_digit()
             && chars.get(i + 1..i + 4).is_some_and(|d| d.iter().all(char::is_ascii_digit))
@@ -646,6 +663,22 @@ mod tests {
         assert_eq!(prepare("12,34"), "12,34");
         assert_eq!(prepare("6 xor 3"), "6 ^ 3");
         assert_eq!(prepare("2^10"), "2**10");
+    }
+
+    #[test]
+    fn a_comma_parts_the_numbers_of_a_function() {
+        let is = |sum: &str, want: i64| {
+            let got = evaluate(sum, &scope()).unwrap_or_else(|e| panic!("{sum}: {e:?}"));
+            assert!((got.to_f64().expect("a number") - want as f64).abs() < 1e-9, "{sum} is {got:?}");
+        };
+        is("max(100,200)", 200);
+        is("min(1,500)", 1);
+        is("hypot(300,400)", 500);
+        is("max(2, max(100,200))", 200);
+        is("1,000+1", 1001);
+        is("sqrt(1,000,000)", 1000);
+        is("max(1,000, 2)", 1000);
+        is("max(1, (1,500))", 1500);
     }
 
     #[test]

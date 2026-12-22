@@ -191,11 +191,10 @@ impl RemindersModule {
         let Some(at) = self.popups.iter().position(|p| p.serial == serial) else { return };
         let popup = self.popups.remove(at);
         if let Answer::Snooze(minutes) = answer
-            && let Some(id) = popup.rem.get("id").and_then(Value::as_str)
+            && popup.rem.get("id").and_then(Value::as_str).is_some()
             && let Some(state) = self.state.as_mut()
         {
-            let until = now().checked_add(jiff::Span::new().minutes(minutes)).unwrap_or_else(|_| now());
-            state.snooze(id, until);
+            state.snooze(&popup.rem, now(), minutes);
             state.save();
             self.check_at = Instant::now();
         }

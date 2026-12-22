@@ -23,6 +23,7 @@ use crate::panel::{FloatingPanel, Geometry};
 use crate::text::{caps, hint, mono};
 use crate::theme::{Gradient, Tokens, Tone, alpha, colour};
 use crate::widgets::{self, Button, Combo, IconButton, Slider, SpinBox, TextInput};
+use crate::window::Screen;
 
 /// What the picker holds or hands back.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +62,8 @@ pub struct PickerEvent {
 const WIDTH: f32 = 380.0;
 const SOLID_HEIGHT: f32 = 560.0;
 const GRADIENT_HEIGHT: f32 = 1020.0;
+/// The strip at the bottom with Done and Cancel.
+const FOOT: f32 = 48.0;
 
 pub struct ColourDialog {
     panel: FloatingPanel,
@@ -85,6 +88,8 @@ pub struct ColourDialog {
     /// The screen colour picker (phase 9) is there to ask.
     pub screen_picker: bool,
     wants_screen: bool,
+    /// The window has to be as tall as what it holds now, on the next frame.
+    refit: bool,
 }
 
 impl std::fmt::Debug for ColourDialog {
@@ -133,6 +138,7 @@ impl ColourDialog {
             events: Vec::new(),
             screen_picker: false,
             wants_screen: false,
+            refit: false,
         }
     }
 
@@ -179,6 +185,7 @@ impl ColourDialog {
         self.panel.set_title(if title.is_empty() { "Pick a colour" } else { title }, "");
         let size = self.size();
         self.panel.geometry = Geometry::from_rect(Rect::from_center_size(near.center(), size));
+        self.refit = true;
         let start_colour = if self.gradient_mode { self.stops[0].1 } else { self.solid };
         self.hsv = picker::hsv_of(start_colour);
         self.hex = start_colour.hex();
@@ -269,8 +276,7 @@ impl ColourDialog {
             self.solid
         };
         self.set_colour(c, None, false);
-        self.panel.geometry =
-            Geometry::from_rect(Rect::from_min_size(self.panel.geometry.rect().min, self.size()));
+        self.refit = true;
         self.emit_live();
     }
 
@@ -314,6 +320,10 @@ impl ColourDialog {
                 self.picked_from_screen(c);
             }
         }
+        if std::mem::take(&mut self.refit) {
+            let rect = Rect::from_min_size(self.panel.geometry.rect().min, self.size());
+            self.panel.geometry = Geometry::from_rect(fitted(rect, &crate::window::screens_in(ctx)));
+        }
         if self.panel.is_open() {
             let tokens = Tokens::of(ctx);
             let mut panel = std::mem::replace(
@@ -345,6 +355,9 @@ impl ColourDialog {
             if let Some(i) = mode_change {
                 self.set_mode(i == 1);
             }
+            if self.refit {
+                ctx.request_repaint();
+            }
             if done {
                 self.finish(true);
             } else if cancel || response.closed || response.escape {
@@ -358,29 +371,38 @@ impl ColourDialog {
     fn body(&mut self, ui: &mut Ui, tokens: &Tokens) -> (bool, bool) {
         let mut accept = false;
         let mut dismiss = false;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let margin = egui::Margin { left: 16, right: 16, top: 12, bottom: 14 };
-            egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 10.0);
-                if self.gradient_mode {
-                    self.gradient_tools(ui, tokens);
-                }
-                self.picker_area(ui, tokens);
-                self.hex_row(ui, tokens, &mut accept);
-                self.readable_line(ui, tokens);
-                self.chip_rows(ui, tokens);
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(Button::primary("Done")).clicked() {
-                            accept = true;
-                        }
-                        if ui.add(Button::ghost("Cancel")).clicked() {
-                            dismiss = true;
-                        }
-                    });
+        // the buttons stay in sight however much there is above them
+        let whole = ui.available_rect_before_wrap();
+        let foot = Rect::from_min_max(pos2(whole.min.x, whole.max.y - FOOT), whole.max);
+        let above = Rect::from_min_max(whole.min, pos2(whole.max.x, foot.min.y));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let margin = egui::Margin { left: 16, right: 16, top: 12, bottom: 8 };
+                egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 10.0);
+                    if self.gradient_mode {
+                        self.gradient_tools(ui, tokens);
+                    }
+                    self.picker_area(ui, tokens);
+                    self.hex_row(ui, tokens, &mut accept);
+                    self.readable_line(ui, tokens);
+                    self.chip_rows(ui, tokens);
                 });
             });
         });
+        let row = foot.shrink2(vec2(16.0, 0.0));
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if ui.add(Button::primary("Done")).clicked() {
+                    accept = true;
+                }
+                if ui.add(Button::ghost("Cancel")).clicked() {
+                    dismiss = true;
+                }
+            },
+        );
         (accept, dismiss)
     }
 
@@ -458,14 +480,12 @@ impl ColourDialog {
             Picked::Gradient(g) if self.allow_gradient => {
                 self.use_gradient(&g);
                 self.gradient_mode = true;
-                self.panel.geometry =
-                    Geometry::from_rect(Rect::from_min_size(self.panel.geometry.rect().min, self.size()));
+                self.refit = true;
             }
             Picked::Colour(c) => {
                 if self.gradient_mode {
                     self.gradient_mode = false;
-                    self.panel.geometry =
-                        Geometry::from_rect(Rect::from_min_size(self.panel.geometry.rect().min, self.size()));
+                    self.refit = true;
                 }
                 self.set_colour(c, None, true);
             }
@@ -790,6 +810,23 @@ impl ColourDialog {
             self.remove_stop(i);
         }
     }
+}
+
+/// `rect` moved, and made lower if it has to be, so that all of it is on the screen it is on and clear of the
+/// bars. What does not fit then scrolls.
+fn fitted(rect: Rect, screens: &[Screen]) -> Rect {
+    let on = |s: &&Screen| s.rect.contains(rect.center_top());
+    let shared = |s: &Screen| s.rect.intersect(rect).size().max(Vec2::ZERO);
+    let screen = screens.iter().find(on).or_else(|| {
+        screens.iter().max_by(|a, b| {
+            let (a, b) = (shared(a), shared(b));
+            (a.x * a.y).total_cmp(&(b.x * b.y))
+        })
+    });
+    let Some(work) = screen.map(|s| s.work) else { return rect };
+    let size = rect.size().min(work.size());
+    let min = rect.min.clamp(work.min, work.max - size);
+    Rect::from_min_size(min, size)
 }
 
 fn rgb_of(c: Color32) -> Rgb {
@@ -1175,4 +1212,24 @@ pub fn swatch(ui: &mut Ui, value: Option<&Picked>, unset_text: &str, width: f32,
 
 fn rounded_dash(r: Rect) -> Vec<Pos2> {
     vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dialog_stays_on_its_screen_when_it_grows() {
+        let mut right = Screen::new("HDMI-A-2", Rect::from_min_size(pos2(1920.0, 0.0), vec2(1920.0, 1080.0)));
+        right.work = Rect::from_min_max(pos2(1980.0, 10.0), pos2(3830.0, 1070.0));
+        let left = Screen::new("HDMI-A-3", Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0)));
+        let screens = [left, right];
+        let big = vec2(WIDTH, GRADIENT_HEIGHT);
+        let grown = fitted(Rect::from_min_size(pos2(2700.0, 260.0), big), &screens);
+        assert_eq!(grown, Rect::from_min_size(pos2(2700.0, 50.0), big));
+        let tall = fitted(Rect::from_min_size(pos2(3700.0, 260.0), vec2(WIDTH, 1400.0)), &screens);
+        assert_eq!(tall, Rect::from_min_max(pos2(3830.0 - WIDTH, 10.0), pos2(3830.0, 1070.0)));
+        let fits = Rect::from_min_size(pos2(300.0, 200.0), vec2(WIDTH, SOLID_HEIGHT));
+        assert_eq!(fitted(fits, &screens), fits);
+    }
 }

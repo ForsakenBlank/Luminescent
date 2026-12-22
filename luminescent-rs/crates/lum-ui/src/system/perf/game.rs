@@ -54,6 +54,8 @@ pub enum Act {
 pub struct Status {
     pub on: bool,
     pub auto: bool,
+    /// Stopped by hand while a game that starts it is still running.
+    pub held: bool,
 }
 
 fn choices() -> Vec<(&'static str, &'static str)> {
@@ -117,6 +119,8 @@ pub fn page(
             }
             sub.push_str(if status.on {
                 "Stop it to put everything back."
+            } else if status.held {
+                "Stopped by you. It starts by itself again the next time the game is opened."
             } else {
                 "It can also be switched with a key: Settings → Performance."
             });

@@ -55,7 +55,7 @@ impl ThemeEditor {
         let mut changes = Map::new();
         changes.insert(key.to_owned(), value.map_or(Value::Null, |c| json!(c.hex())));
         let name = table::info(key).1;
-        self.apply_bulk_in("cael", changes, &name);
+        self.edit_desktop_colours("cael", changes, &name);
     }
 
     pub(super) fn caelestia_colours(
@@ -342,7 +342,8 @@ impl ThemeEditor {
             self.cael_jump = None;
         }
         if clear {
-            self.set_cael(key, None);
+            let changes = Map::from_iter([(key.to_owned(), Value::Null)]);
+            self.apply_bulk_in("cael", changes, &name);
         }
         starred
     }

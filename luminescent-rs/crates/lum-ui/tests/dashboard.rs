@@ -455,6 +455,45 @@ fn tidy_up_lines_the_boxes_up_and_undo_puts_them_back() {
 }
 
 #[test]
+fn tidying_beside_a_bar_on_the_left_puts_back_exactly_and_does_not_drift() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    let mut screen = Screen::new("screen", Rect::from_min_size(pos2(0.0, 0.0), vec2(SIZE[0], SIZE[1])));
+    screen.work.min.x += 60.0;
+    screen.work.max.x -= 10.0;
+    h.state_mut().overlay.open("dashboard", vec![screen], 0);
+    h.run();
+    let before = tab_xy(&h, "games");
+    h.get_by_label("Tidy up").click();
+    h.run();
+    h.run();
+    let tidied = tab_xy(&h, "games");
+    assert_ne!(tidied, before);
+    h.get_by_label("Tidy up").click();
+    h.run();
+    h.run();
+    assert_eq!(tab_xy(&h, "games"), tidied, "a second time changes nothing");
+    h.get_by_label_contains("Undo").click();
+    h.run();
+    h.run();
+    assert_eq!(tab_xy(&h, "games"), tidied);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    let mut screen = Screen::new("screen", Rect::from_min_size(pos2(0.0, 0.0), vec2(SIZE[0], SIZE[1])));
+    screen.work.min.x += 60.0;
+    h.state_mut().overlay.open("dashboard", vec![screen], 0);
+    h.run();
+    h.get_by_label("Tidy up").click();
+    h.run();
+    h.run();
+    h.get_by_label_contains("Undo").click();
+    h.run();
+    h.run();
+    assert_eq!(tab_xy(&h, "games"), before, "Undo puts it back to the pixel");
+}
+
+#[test]
 fn the_search_box_runs_the_first_match() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, Look::Dark, &layout());

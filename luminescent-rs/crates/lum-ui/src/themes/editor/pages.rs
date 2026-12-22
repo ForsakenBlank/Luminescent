@@ -463,7 +463,7 @@ impl ThemeEditor {
             self.write(scope, role, None);
         }
         if let Some(start) = open {
-            self.pick(picker, target, &title, start, true);
+            self.pick(picker, target, &title, start, true, value);
         }
         starred
     }
@@ -587,6 +587,7 @@ impl ThemeEditor {
                         &format!("{title}: accent"),
                         start,
                         false,
+                        accent,
                     );
                 }
                 if clear {

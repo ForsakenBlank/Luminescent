@@ -147,6 +147,8 @@ pub struct PerformanceModule {
     alerts: Alerts,
     rules: Rules,
     game_on: bool,
+    /// Stopped by hand while a listed game runs: it does not start by itself until that game has closed.
+    auto_held: bool,
     /// Game mode started by itself because a game from the list runs.
     game_auto: bool,
     /// Processes Game mode lowered, with the priority each had.
@@ -191,6 +193,7 @@ impl PerformanceModule {
             alerts: Alerts::default(),
             rules: Rules::default(),
             game_on: false,
+            auto_held: false,
             game_auto: false,
             lowered: HashMap::new(),
             procs_until: None,
@@ -274,7 +277,7 @@ impl PerformanceModule {
                     self.panel_view.page = page;
                 }
                 Cmd::ToggleHud => self.hud_on = !self.hud_on,
-                Cmd::ToggleGame => self.set_game(!self.game_on, false, String::new()),
+                Cmd::ToggleGame => self.toggle_game(),
                 Cmd::Tweaks(list) => self.boost.tweaks = Some(list),
                 Cmd::TweakDone { key, label, result, now } => match result {
                     Ok(()) => self.notify_as("Boost", format!("{label}: done.")),
@@ -341,10 +344,15 @@ impl PerformanceModule {
             }
         }
         let auto = lum_perf::watch::names(&self.data["game"]["auto"]);
-        if !auto.is_empty() {
+        if auto.is_empty() {
+            self.auto_held = false;
+        } else {
             let running = lum_perf::watch::running_game(procs, &auto).map(|p| p.name().to_owned());
+            if running.is_none() {
+                self.auto_held = false;
+            }
             match running {
-                Some(name) if !self.game_on => {
+                Some(name) if !self.game_on && !self.auto_held => {
                     self.set_game(true, false, name);
                     self.game_auto = true;
                 }
@@ -359,6 +367,16 @@ impl PerformanceModule {
                 let _ = lum_perf::actions::set_priority(pid, Priority::Low);
             }
         }
+    }
+
+    /// The person's own switch. Stopping it while a listed game runs holds until that game has closed.
+    fn toggle_game(&mut self) {
+        let on = !self.game_on;
+        let auto = lum_perf::watch::names(&self.data["game"]["auto"]);
+        let procs = self.last.as_ref().and_then(|s| s.procs.as_ref());
+        self.auto_held = !on
+            && (self.game_auto || procs.is_some_and(|p| lum_perf::watch::running_game(p, &auto).is_some()));
+        self.set_game(on, false, String::new());
     }
 
     /// Game mode on or off. Turning it on changes things on a worker thread; what it changed comes back as
@@ -739,7 +757,7 @@ impl PerformanceModule {
 
     fn handle_game(&mut self, act: game::Act) {
         match act {
-            game::Act::Toggle => self.set_game(!self.game_on, false, String::new()),
+            game::Act::Toggle => self.toggle_game(),
             game::Act::Choice(key, on) => {
                 self.data["game"][key] = json!(on);
                 self.save();
@@ -931,7 +949,7 @@ impl PerformanceModule {
             }
             "game" => {
                 let apps = self.last.as_ref().is_some_and(|s| s.procs.is_some()).then(|| self.apps());
-                let status = game::Status { on: self.game_on, auto: self.game_auto };
+                let status = game::Status { on: self.game_on, auto: self.game_auto, held: self.auto_held };
                 let view = if embedded { &mut self.page_view } else { &mut self.panel_view };
                 let acts = game::page(
                     ui,

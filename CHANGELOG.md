@@ -73,6 +73,15 @@
   keeps the commands you ran since the list was opened.
 * **Shared themes bring everything along**: terminal, glass, window borders, cursor, cava, cmatrix, GIF speed and the
   pictures for the terminal and the lock screen were left out.
+* Colour picker: Cancel really puts everything back. A part's colour that followed the theme follows it again, and
+  ◐ goes back to one colour. Dragging a Caelestia or terminal colour is one step to undo and one line in Recently
+  changed. The picker stays on the screen when it grows for a gradient, and Done and Cancel are always in sight.
+* Dashboard: Tidy up and its Undo no longer move boxes sideways when a bar is on the left.
+* Media keys reach the player that is playing, also when the media panel was never opened.
+* Game mode stays off when you stop it while a game from the list is running. It starts by itself again the next time
+  that game is opened.
+* The clock, the logo and the hints on the overlay have a soft shadow behind them, so they can be read on any
+  wallpaper. Settings → Overlay & Interface can make it a pill or take it away.
 
 ## 2.0.5
 

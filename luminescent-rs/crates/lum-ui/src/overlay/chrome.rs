@@ -14,6 +14,7 @@ use egui::{
 use serde_json::{Map, Value, json};
 
 use crate::dialog::{AskDialog, Outcome};
+use crate::overlay::backing::Backing;
 use crate::paint;
 use crate::text::Text;
 use crate::theme::{Role, Tokens, Tone, alpha};
@@ -180,9 +181,7 @@ fn lay_out(ui: &Ui, tokens: &Tokens, map: &Map<String, Value>, data: &ChromeData
     let sparkle = (Vec2::splat(30.0 * s), Part::Sparkle(30.0 * s));
     let title = || text(ui, tokens, Text::new("LUMINESCENT").px(15.0 * s).semibold().mono().spacing(0.3));
     let time = || text(ui, tokens, Text::new(&data.time).px(26.0 * s).medium().mono().spacing(-0.02));
-    let date = || {
-        text(ui, tokens, Text::new(&data.date).px(10.5 * s).medium().mono().spacing(0.12).tone(Tone::Muted))
-    };
+    let date = || text(ui, tokens, Text::new(&data.date).px(10.5 * s).medium().mono().spacing(0.12));
     let big = |words: String| text(ui, tokens, Text::new(words).px(18.0 * s).medium());
     let laid = match kind {
         "logo" => Laid::row(vec![sparkle, title()], 14.0 * s),
@@ -231,6 +230,9 @@ fn lay_out(ui: &Ui, tokens: &Tokens, map: &Map<String, Value>, data: &ChromeData
 
 fn paint_laid(ui: &Ui, tokens: &Tokens, laid: Laid, at: Pos2) {
     let painter = ui.painter();
+    if !laid.parts.iter().any(|(_, part)| matches!(part, Part::Chip(..))) {
+        painter.add(Backing::of(ui.ctx()).shape(Rect::from_min_size(at, laid.size), tokens));
+    }
     for (offset, part) in laid.parts {
         let min = at + offset;
         match part {

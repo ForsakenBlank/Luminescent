@@ -48,6 +48,9 @@ impl Mpris {
     }
 }
 
+/// A player that hangs must not hold up the key that pauses another one.
+const ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_millis(700);
+
 impl Backend for Mpris {
     fn query(&mut self) -> Result<Vec<Player>, String> {
         let (runtime, bus) = self.bus()?;
@@ -61,9 +64,9 @@ impl Backend for Mpris {
                 }
                 let properties =
                     zbus::fdo::PropertiesProxy::builder(bus).destination(name)?.path(PATH)?.build().await?;
+                let all = properties.get_all(InterfaceName::from_static_str_unchecked(PLAYER));
                 // a player that is going away or never answers is left out, as playerctl does
-                if let Ok(values) = properties.get_all(InterfaceName::from_static_str_unchecked(PLAYER)).await
-                {
+                if let Ok(Ok(values)) = tokio::time::timeout(ANSWERS_WITHIN, all).await {
                     found.push((name.to_owned(), values));
                 }
             }

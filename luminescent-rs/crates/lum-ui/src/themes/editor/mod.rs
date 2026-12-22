@@ -300,7 +300,11 @@ impl ThemeEditor {
             return;
         }
         if scope != "lum" {
-            self.apply_desktop_colours(scope, changes, label);
+            self.commit("Change");
+            self.close_recent();
+            self.edit_desktop_colours(scope, changes, label);
+            self.close_recent();
+            self.commit(label);
             return;
         }
         self.commit("Change");
@@ -313,18 +317,23 @@ impl ThemeEditor {
                 self.set_global(role, &picked);
             }
         }
-        if let Some(top) = self.recents.first_mut() {
-            top.live = false;
-        }
+        self.close_recent();
         note_change(&mut self.recents, "lum", old, changes, label, Map::new());
-        if let Some(top) = self.recents.first_mut() {
-            top.live = false;
-        }
+        self.close_recent();
         self.change();
         self.commit(label);
     }
 
-    fn apply_desktop_colours(&mut self, scope: &str, changes: Map<String, Value>, label: &str) {
+    /// The newest entry of the recent changes is finished: the next change to the same colour is a new one.
+    fn close_recent(&mut self) {
+        if let Some(top) = self.recents.first_mut() {
+            top.live = false;
+        }
+    }
+
+    /// Changes colours of the `cael` or `term` scope and notes them. The step to undo is the caller's: a colour
+    /// being dragged in the dialog calls this every frame, and the pause after it makes one step of the drag.
+    fn edit_desktop_colours(&mut self, scope: &str, changes: Map<String, Value>, label: &str) {
         let path: &[&str] =
             if scope == "cael" { &["caelestia", "colours"] } else { &["terminal", "colours"] };
         let own = self.part(path);
@@ -340,7 +349,6 @@ impl ThemeEditor {
         if new.is_empty() {
             return;
         }
-        self.commit("Change");
         let old: Map<String, Value> =
             new.keys().map(|k| (k.clone(), own.get(k).cloned().unwrap_or(Value::Null))).collect();
         let base: Map<String, Value> = if scope == "cael" {
@@ -357,14 +365,7 @@ impl ThemeEditor {
                 desktop_put(d, k, v.clone());
             }
         });
-        if let Some(top) = self.recents.first_mut() {
-            top.live = false;
-        }
         note_change(&mut self.recents, scope, old, new, label, base);
-        if let Some(top) = self.recents.first_mut() {
-            top.live = false;
-        }
-        self.commit(label);
     }
 
     fn reset_recent(&mut self, index: usize) {
@@ -374,7 +375,9 @@ impl ThemeEditor {
 
     // ── the colour dialog ──────────────────────────────────────────────────
 
-    /// Opens the shared colour dialog for `target`.
+    /// Opens the shared colour dialog for `target`. `before` is what Cancel puts back, which is not always what
+    /// the dialog starts on: `None` for a part's colour that followed the theme, the plain colour for ◐.
+    #[allow(clippy::too_many_arguments)]
     fn pick(
         &mut self,
         picker: &mut ColourDialog,
@@ -382,9 +385,10 @@ impl ThemeEditor {
         title: &str,
         start: Picked,
         gradient: bool,
+        before: Option<Picked>,
     ) {
-        picker.open(&target, title, start.clone(), gradient, self.panel.geometry.rect());
-        self.picking = Some(Picking { target, before: Some(start) });
+        picker.open(&target, title, start, gradient, self.panel.geometry.rect());
+        self.picking = Some(Picking { target, before });
     }
 
     /// Opens the colour dialog for a colour that may be unset (`was_set` false): Cancel unsets it again.
@@ -918,5 +922,74 @@ impl ThemeEditor {
 
     pub(super) fn ui_palette(&self) -> Palette {
         Palette::from(&self.palette())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lum_theme::Rgb;
+
+    use super::*;
+
+    fn editor() -> ThemeEditor {
+        let theme = Theme::builtin("dark", "Dark");
+        ThemeEditor::new(&theme, Vec::new(), Rect::from_min_size(pos2(0.0, 0.0), vec2(1360.0, 900.0)))
+    }
+
+    fn picker(dir: &tempfile::TempDir) -> ColourDialog {
+        ColourDialog::new(dir.path().join("picker.json"), dir.path().join("colours.json"))
+    }
+
+    fn say(e: &mut ThemeEditor, target: &str, kind: PickerKind) {
+        assert!(e.picked(&PickerEvent { target: target.to_owned(), kind }));
+    }
+
+    fn shade(n: u32) -> Picked {
+        Picked::Colour(Rgb::from_u32(0x203040 + n))
+    }
+
+    #[test]
+    fn cancel_leaves_a_parts_colour_following_the_theme() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let (mut e, mut p) = (editor(), picker(&dir));
+        let start = e.global(Role::BgCard);
+        for (target, before) in [("section:notes:bg_card", None), ("section:notes:accent", None)] {
+            let target = format!("editor:{target}");
+            e.pick(&mut p, target.clone(), "Cards", start.clone(), true, before);
+            say(&mut e, &target, PickerKind::Live(shade(1)));
+            assert!(e.dirty());
+            say(&mut e, &target, PickerKind::Cancelled);
+            assert!(!e.dirty(), "{target} follows the theme again");
+        }
+    }
+
+    #[test]
+    fn cancel_after_making_a_gradient_gives_the_plain_colour_back() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let (mut e, mut p) = (editor(), picker(&dir));
+        let plain = e.global(Role::Primary);
+        let gradient = Picked::Gradient(lum_theme::Gradient::from_colour(plain.first()));
+        e.set_global_tracked(Role::Primary, &gradient);
+        let target = "editor:role:primary";
+        e.pick(&mut p, target.into(), "Accent", gradient, true, Some(plain.clone()));
+        say(&mut e, target, PickerKind::Cancelled);
+        assert_eq!(e.global(Role::Primary), plain);
+        assert!(!e.dirty() && e.recents.is_empty(), "nothing is left of it: {:?}", e.recents);
+    }
+
+    #[test]
+    fn a_drag_on_a_caelestia_or_terminal_colour_is_one_step_and_one_recent_change() {
+        for target in ["editor:cael:primary", "editor:term:background"] {
+            let mut e = editor();
+            let clean = e.snapshot();
+            for n in 0..50 {
+                say(&mut e, target, PickerKind::Live(shade(n)));
+            }
+            say(&mut e, target, PickerKind::Done(shade(49)));
+            assert_eq!(e.recents.len(), 1, "{target}");
+            assert_ne!(e.snapshot(), clean);
+            e.undo();
+            assert_eq!(e.snapshot(), clean, "{target}: one undo goes back to before the drag");
+        }
     }
 }

@@ -431,13 +431,13 @@ impl DashboardUi {
         let galley = ui.painter().layout_no_wrap(
             text,
             tokens.font(13.0, crate::fonts::Weight::Regular, false),
-            tokens.p.text_muted,
+            tokens.p.text_primary,
         );
         let at = pos2(
             slot.area.center().x - galley.size().x / 2.0,
             slot.canvas.min.y + slot.canvas.height() / 3.0,
         );
-        ui.painter().galley(at, galley, tokens.p.text_muted);
+        crate::overlay::backing::words(ui, at, galley, &tokens);
     }
 
     // ── selection ───────────────────────────────────────────────────────

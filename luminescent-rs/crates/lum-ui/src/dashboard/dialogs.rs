@@ -505,7 +505,9 @@ impl DashboardUi {
             if only.is_some_and(|o| o != screen.name) {
                 continue;
             }
-            let local = |d: &super::Drawn| d.desktop.min - screen.rect.min;
+            // a box's place counts from the free part of the screen, not from under a bar at the side
+            let area = crate::overlay::layout_rect(screen.rect, screen);
+            let local = |d: &super::Drawn| d.desktop.min - area.min;
             let here: Vec<&super::Drawn> = self
                 .drawn
                 .iter()
@@ -536,8 +538,8 @@ impl DashboardUi {
             } else {
                 (tiles.iter().map(|t| t.x).min().unwrap_or(0), tiles.iter().map(|t| t.y).min().unwrap_or(0))
             };
-            let right = screen.rect.width() as i64 - lum_core::dashboard::ORIGIN.0 / 2;
-            let size = screen.rect.size();
+            let right = area.width() as i64 - lum_core::dashboard::ORIGIN.0 / 2;
+            let size = area.size();
             for spot in tidy::arrange(tiles.clone(), x0, y0, right, env.tidy_style, env.tidy_order) {
                 let (x, y) = Self::clamp(egui::Rect::from_min_size(Pos2::ZERO, size), spot.x, spot.y, spot.w);
                 if let Some(old) = tiles.iter().find(|t| t.id == spot.id) {

@@ -142,9 +142,7 @@ impl MediaModule {
 
     fn send(&self, what: Control) {
         if let Some(media) = &self.media {
-            let players = media.players().list.clone();
-            let id = media::current(&players, &self.chosen).map(|p| p.id.clone()).unwrap_or_default();
-            media.control(&id, what);
+            media.control(&self.chosen, what);
         }
     }
 

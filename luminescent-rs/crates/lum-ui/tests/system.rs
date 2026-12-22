@@ -578,6 +578,22 @@ fn rules_and_automatic_game_mode_act_on_new_processes() {
     h.state().perf.publish(s);
     h.step();
     assert!(!h.state().perf_module.game_on(), "and it stops when the game closes");
+
+    let playing = |h: &mut Harness<'static, State>, n: usize, on: bool| {
+        let mut s = sample(n);
+        let game = proc(4_000_000, "gamey", "/games/gamey", 90.0, 900, 50.0, 2000);
+        s.procs = Some(if on { vec![game] } else { Vec::new() });
+        h.state().perf.publish(s);
+        h.step();
+        h.state().perf_module.game_on()
+    };
+    assert!(playing(&mut h, 2, true));
+    h.state_mut().perf_module.bind_pressed("game");
+    h.step();
+    assert!(!h.state().perf_module.game_on(), "stopped by hand");
+    assert!(!playing(&mut h, 3, true), "and it stays off while that game runs");
+    assert!(!playing(&mut h, 4, false));
+    assert!(playing(&mut h, 5, true), "the next time the game is opened it starts again");
     let _ = child.kill();
     let _ = child.wait();
 }

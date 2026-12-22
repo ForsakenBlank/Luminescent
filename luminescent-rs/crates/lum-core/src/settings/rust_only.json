@@ -781,6 +781,36 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "ui",
+      "before": "click_outside_closes",
+      "field": {
+        "key": "chrome_backing",
+        "label": "Behind the clock, logo and hints",
+        "type": "choice",
+        "default": "shadow",
+        "help": "The clock, the logo and the hints sit straight on the overlay, so on a bright or busy wallpaper they need something behind them to be read. A soft shadow is hardly seen on a dark wallpaper. A pill looks like the status chips.",
+        "choices": [
+          [
+            "shadow",
+            "A soft shadow"
+          ],
+          [
+            "pill",
+            "A pill"
+          ],
+          [
+            "none",
+            "Nothing"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

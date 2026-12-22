@@ -14,6 +14,7 @@
 //! can throw its state away and build it again (`repair` in the Python app).
 
 pub mod backdrop;
+pub mod backing;
 pub mod chrome;
 pub mod pages;
 pub mod switcher;
@@ -28,6 +29,7 @@ use lum_core::settings::Settings;
 use lum_platform::desktop::{self, APP_ID, marker};
 use lum_platform::hotkeys::{self, Os};
 
+use self::backing::Backing;
 use crate::anim::{self, Ease, Kind};
 use crate::fonts::Weight;
 use crate::paint;
@@ -113,6 +115,8 @@ pub struct Config {
     pub snap: f32,
     /// `ui.overlay_over_bars`: the backdrop covers the bars and is drawn above them.
     pub over_bars: bool,
+    /// `ui.chrome_backing`: what is behind words drawn straight on the overlay.
+    pub backing: Backing,
 }
 
 impl Default for Config {
@@ -135,6 +139,7 @@ impl Default for Config {
             show_status: true,
             snap: 8.0,
             over_bars: false,
+            backing: Backing::default(),
         }
     }
 }
@@ -190,6 +195,7 @@ impl Config {
             show_status: settings.get_bool("ui.show_status", true),
             snap: settings.get_f64("dashboard.snap").unwrap_or(8.0).max(1.0) as f32,
             over_bars: settings.get_bool("ui.overlay_over_bars", false),
+            backing: Backing::from_key(settings.get_str("ui.chrome_backing").unwrap_or_default()),
         }
     }
 
@@ -591,6 +597,7 @@ impl MainOverlay {
             snap: config.snap,
             top: host_top,
         };
+        config.backing.install(ui.ctx());
         let chrome_bottom = if host && self.current == "dashboard" {
             self.chrome.bottom_on_host(ui, &place, data)
         } else {
@@ -731,11 +738,19 @@ impl MainOverlay {
         if row.add(IconButton::new("✎").size(36.0).font_px(13.0).tooltip(tip)).clicked() {
             clicked = Some(TopRight::Edit);
         }
+        let behind = row.painter().add(egui::Shape::Noop);
+        let mut words = Rect::NOTHING;
         if config.safe_mode {
-            row.add(Text::new("SAFE MODE").px(10.0).semibold().mono().spacing(0.08).tone(Tone::Danger));
+            words |= row
+                .add(Text::new("SAFE MODE").px(10.0).semibold().mono().spacing(0.08).tone(Tone::Danger))
+                .rect;
         }
         if !config.hotkey_hint.is_empty() {
-            row.add(Text::new(&config.hotkey_hint).px(10.0).medium().mono().spacing(0.08).tone(Tone::Muted));
+            let hint = Text::new(&config.hotkey_hint).px(10.0).medium().mono().spacing(0.08);
+            words |= row.add(hint).rect;
+        }
+        if words.is_positive() {
+            row.painter().set(behind, config.backing.shape(words, &Tokens::of(row.ctx())));
         }
         clicked
     }

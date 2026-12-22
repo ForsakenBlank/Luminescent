@@ -245,7 +245,8 @@ impl ThemeEditor {
             });
         });
         if let Some(name) = clear {
-            self.set_term_colour(&name, None);
+            let changes = Map::from_iter([(name.clone(), Value::Null)]);
+            self.apply_bulk_in("term", changes, &term_label(&name));
         }
         if let Some((changes, text)) = bulk {
             self.apply_bulk_in("term", changes, text);
@@ -540,7 +541,7 @@ impl ThemeEditor {
     pub(in crate::themes::editor) fn set_term_colour(&mut self, name: &str, value: Option<Rgb>) {
         let mut changes = Map::new();
         changes.insert(name.to_owned(), value.map_or(Value::Null, |c| json!(c.hex())));
-        self.apply_bulk_in("term", changes, &term_label(name));
+        self.edit_desktop_colours("term", changes, &term_label(name));
     }
 }
 

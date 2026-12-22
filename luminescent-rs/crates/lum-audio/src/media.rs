@@ -147,8 +147,9 @@ impl Media {
         let _ = self.tx.send(Command::Refresh);
     }
 
-    pub fn control(&self, id: &str, what: Control) {
-        let _ = self.tx.send(Command::Control(id.to_owned(), what));
+    /// Tells the player `chosen`, or the one that plays now when nothing is chosen or it has gone.
+    pub fn control(&self, chosen: &str, what: Control) {
+        let _ = self.tx.send(Command::Control(chosen.to_owned(), what));
     }
 
     pub fn players(&self) -> MutexGuard<'_, Players> {
@@ -207,6 +208,9 @@ impl Worker {
                     }
                 }
                 Some(Command::Control(id, what)) => {
+                    // nothing asks while no player is shown, so what was last heard may be long out of date
+                    self.ask();
+                    let id = current(&self.players().list, &id).map(|p| p.id.clone()).unwrap_or_default();
                     self.backend.control(&id, what);
                     due = Some(Instant::now() + AFTER_CONTROL);
                 }
@@ -222,13 +226,17 @@ impl Worker {
         self.backend.rest();
     }
 
+    fn players(&self) -> MutexGuard<'_, Players> {
+        self.players.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn ask(&mut self) {
         self.asked = Some(Instant::now());
         let answer = match self.backend.query() {
             Ok(list) => Players { list, error: None },
             Err(e) => Players { list: Vec::new(), error: Some(e) },
         };
-        let mut players = self.players.lock().unwrap_or_else(|e| e.into_inner());
+        let mut players = self.players();
         let new = players.list != answer.list || players.error != answer.error;
         *players = answer;
         drop(players);
@@ -317,6 +325,27 @@ mod tests {
     }
 
     #[test]
+    fn a_key_reaches_the_player_that_plays_with_nothing_shown() {
+        struct Two(Arc<Mutex<Vec<String>>>);
+        impl Backend for Two {
+            fn query(&mut self) -> Result<Vec<Player>, String> {
+                Ok(vec![player("firefox", "Paused"), player("spotify", "Playing")])
+            }
+
+            fn control(&mut self, id: &str, _what: Control) {
+                self.0.lock().expect("log").push(id.to_owned());
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let media = Media::start(Box::new(Two(log.clone())), Box::new(|| {})).expect("thread");
+        media.control("", Control::PlayPause);
+        media.control("firefox", Control::PlayPause);
+        media.control("a player that has closed", Control::PlayPause);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(*log.lock().expect("log"), ["spotify", "firefox", "spotify"]);
+    }
+
+    #[test]
     fn the_thread_asks_only_when_asked_or_watched() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let media = Media::start(Box::new(Counting(log.clone())), Box::new(|| {})).expect("thread");
@@ -329,7 +358,7 @@ mod tests {
         assert_eq!(media.players().list.len(), 1);
         media.control("p", Control::Next);
         std::thread::sleep(Duration::from_millis(600));
-        assert_eq!(log.lock().expect("log")[1..], ["p Next".to_owned(), "query".to_owned()]);
+        assert_eq!(log.lock().expect("log")[1..], ["query", "p Next", "query"]);
         media.watch(true);
         std::thread::sleep(Duration::from_millis(1300));
         media.watch(false);

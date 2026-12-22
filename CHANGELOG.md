@@ -5,6 +5,10 @@
 * **The page switcher is at the very top** when the overlay covers Caelestia's border and bar, and it, the page and
   the ✕ are centred on the whole screen. They still kept 10 px free for the border underneath. The dashboard's
   boxes stay where they are.
+* **One fixed speed for gaming mice.** The DPI buttons of a mouse like the G502 change its speed inside the mouse,
+  where Hyprland can not see it. **System Settings → Mouse → Mouse buttons and DPI** sets the speed and the polling
+  rate in the mouse itself, makes every step of those buttons the same speed, and can turn them into plain buttons
+  for Keybinds. Restore puts everything back. It needs ratbagd; the page shows the command that installs it.
 * **No more thin line between Caelestia's border and the overlay.** The border ends in a pixel you can half see
   through, which the overlay could not reach. **Settings → Overlay & Interface → How far the dim reaches under the
   border** sets how much it goes under.

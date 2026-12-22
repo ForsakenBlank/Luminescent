@@ -594,6 +594,57 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "syscontrol",
+      "before": "bg_opacity",
+      "field": {
+        "key": "mouse_card",
+        "label": "Mouse buttons and DPI",
+        "type": "bool",
+        "default": true,
+        "help": "Shows the speed (DPI), polling rate and speed buttons kept inside a gaming mouse on the Mouse page. Needs ratbagd (the package libratbag). Nothing is written to the mouse until you press Apply.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "bg_opacity",
+      "field": {
+        "key": "mouse_keep",
+        "label": "Put my mouse setting back if something changes it",
+        "type": "bool",
+        "default": true,
+        "help": "Reads the mouse when Luminescent starts and writes what you applied again, only if it is different by then. Only for a mouse you pressed Apply for.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "",
+      "field": {
+        "key": "mouse",
+        "label": "",
+        "type": "hidden",
+        "default": {},
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

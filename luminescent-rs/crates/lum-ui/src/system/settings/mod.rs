@@ -14,6 +14,7 @@
 //! goes back on after a reload and when Luminescent starts.
 
 pub mod displays;
+pub mod mouse;
 pub mod pages;
 pub mod workspaces;
 
@@ -101,6 +102,15 @@ enum Cmd {
         order: Vec<String>,
     },
     NightFailed(String),
+    OpenMouse,
+    Mice(sys::mouse::Found),
+    /// A mouse was written to: what was asked (`None` after Restore), how it went and what it is now.
+    MouseDone {
+        model: String,
+        want: Option<sys::mouse::Want>,
+        result: Result<bool, String>,
+        now: sys::mouse::Found,
+    },
     Notify(&'static str, String),
 }
 
@@ -132,6 +142,10 @@ struct Saved {
     night_on: bool,
     night_kelvin: u32,
     workspaces: Value,
+    /// `syscontrol.mouse_card`, `mouse_keep`, and what was applied to each mouse by its model.
+    mouse_card: bool,
+    mouse_keep: bool,
+    mice: serde_json::Map<String, Value>,
 }
 
 pub struct SystemModule {
@@ -170,6 +184,7 @@ pub struct SystemModule {
     ws_state: Option<(bool, Vec<String>)>,
     ws_asked: bool,
     ws_due: Option<Instant>,
+    mouse: mouse::Card,
 }
 
 impl std::fmt::Debug for SystemModule {
@@ -223,7 +238,14 @@ impl SystemModule {
             ws_state: None,
             ws_asked: false,
             ws_due: None,
+            mouse: mouse::Card::default(),
         }
+    }
+
+    /// What ratbagd would answer (tests have no such service).
+    pub fn set_mice(&mut self, found: sys::mouse::Found) {
+        self.mouse.asked = true;
+        self.mouse.found = Some(found);
     }
 
     /// The time the 15 s of "keep these?" are counted in (tests pass a made-up clock).
@@ -310,6 +332,9 @@ impl SystemModule {
             night_kelvin: settings.get_i64("syscontrol.night_kelvin").unwrap_or(4000).clamp(1500, 6500)
                 as u32,
             workspaces: settings.get("syscontrol.workspaces").cloned().unwrap_or_else(|| json!({})),
+            mouse_card: settings.get_bool("syscontrol.mouse_card", true),
+            mouse_keep: settings.get_bool("syscontrol.mouse_keep", true),
+            mice: settings.get("syscontrol.mouse").and_then(Value::as_object).cloned().unwrap_or_default(),
         };
         self.panel.opacity = settings.get_f64("syscontrol.bg_opacity").unwrap_or(0.96) as f32;
     }
@@ -325,6 +350,12 @@ impl SystemModule {
                     }
                 }
                 Cmd::OpenDisplays => self.open_page("displays"),
+                Cmd::OpenMouse => self.open_page("mouse"),
+                Cmd::Mice(found) => {
+                    self.mouse.busy = false;
+                    self.mouse.found = Some(found);
+                }
+                Cmd::MouseDone { model, want, result, now } => self.mouse_done(model, want, result, now),
                 Cmd::Identify => {
                     let desk = self.desk.clone();
                     self.work("identify", move || Some(Cmd::IdentifyThese(sys::displays::monitors(&desk))));
@@ -413,6 +444,7 @@ impl SystemModule {
                     Some(Cmd::Sound(Box::new(devices)))
                 });
             }
+            "mouse" if !self.mouse.asked && self.saved.mouse_card && self.desk.system => self.look_for_mice(),
             "about" if !self.about_asked => {
                 self.about_asked = true;
                 let desk = self.desk.clone();
@@ -865,6 +897,94 @@ impl SystemModule {
         }
     }
 
+    // ── the mouse's own memory ─────────────────────────────────────────────
+
+    fn look_for_mice(&mut self) {
+        self.mouse.asked = true;
+        self.work("mice", || Some(Cmd::Mice(sys::mouse::look())));
+    }
+
+    fn handle_mouse(&mut self, act: mouse::Act) {
+        let backup = self.services.data_file("mouse-backup.json");
+        match act {
+            mouse::Act::Look => {
+                self.mouse.found = None;
+                self.look_for_mice();
+            }
+            mouse::Act::Copy(command) => match lum_platform::clipboard::set_text(command) {
+                Ok(()) => self.notify("System Settings", "Copied. Paste it into a terminal."),
+                Err(e) => self.notify("System Settings", e),
+            },
+            mouse::Act::Apply(model, want) => {
+                self.mouse.busy = true;
+                self.work("mouse-apply", move || {
+                    let result = sys::mouse::apply(&model, &want, &backup);
+                    Some(Cmd::MouseDone { model, want: Some(want), result, now: sys::mouse::look() })
+                });
+            }
+            mouse::Act::Restore(model) => {
+                self.mouse.busy = true;
+                self.work("mouse-restore", move || {
+                    let result = sys::mouse::restore(&model, &backup);
+                    Some(Cmd::MouseDone { model, want: None, result, now: sys::mouse::look() })
+                });
+            }
+        }
+    }
+
+    fn mouse_done(
+        &mut self,
+        model: String,
+        want: Option<sys::mouse::Want>,
+        result: Result<bool, String>,
+        now: sys::mouse::Found,
+    ) {
+        self.mouse.busy = false;
+        self.mouse.found = Some(now);
+        let said = match (&result, &want) {
+            (Err(e), _) => (e.clone(), false),
+            (Ok(true), Some(_)) => ("The mouse has it now.".to_owned(), true),
+            (Ok(false), Some(_)) => ("The mouse was like that already.".to_owned(), true),
+            (Ok(_), None) => ("The mouse is as it was before.".to_owned(), true),
+        };
+        self.mouse.said.insert(model.clone(), said);
+        if result.is_err() {
+            return;
+        }
+        match want {
+            Some(want) => {
+                self.saved.mice.insert(model, want.to_json());
+            }
+            None => {
+                self.saved.mice.remove(&model);
+                self.mouse.edits.remove(&model);
+            }
+        }
+        self.set_setting("mouse", Value::Object(self.saved.mice.clone()));
+    }
+
+    /// Another program, or another computer the mouse was plugged into, may have changed it: what was applied goes
+    /// back, and is only written when it is different.
+    fn keep_mice(&self) {
+        if !(self.saved.mouse_card && self.saved.mouse_keep && self.desk.system) || self.saved.mice.is_empty()
+        {
+            return;
+        }
+        let (mice, backup) = (self.saved.mice.clone(), self.services.data_file("mouse-backup.json"));
+        self.work("mouse-keep", move || {
+            std::thread::sleep(Duration::from_secs(4));
+            for (model, want) in mice {
+                let Some(want) = sys::mouse::Want::from_json(&want) else { continue };
+                match sys::mouse::apply(&model, &want, &backup) {
+                    Ok(true) => tracing::info!("put the settings of the mouse {model} back"),
+                    Ok(false) => {}
+                    Err(e) => tracing::info!("the mouse {model} was left alone: {e}"),
+                }
+            }
+            None
+        });
+    }
+
     // ── drawing ────────────────────────────────────────────────────────────
 
     /// The pages down the side, in order, with the options' groups once they are read.
@@ -982,11 +1102,23 @@ impl SystemModule {
                     scroll_page(ui, rect, &salt, title, "", |ui| hint(ui, "Reading settings…"));
                     return;
                 };
+                let mut mouse_acts = Vec::new();
+                let mut card = std::mem::take(&mut self.mouse);
+                let with_card = group == "mouse" && self.saved.mouse_card && card.asked;
+                let mice = &self.saved.mice;
+                let saved = |model: &str| sys::mouse::Want::from_json(mice.get(model)?);
                 let pending = &mut self.pending;
                 scroll_page(ui, rect, &salt, title, pages::group_sub(group), |ui| {
-                    pages::options(ui, &mut list, group, pending, &mut acts)
+                    pages::options(ui, &mut list, group, pending, &mut acts);
+                    if with_card {
+                        card.show(ui, saved, &mut mouse_acts);
+                    }
                 });
+                self.mouse = card;
                 self.options = Some(list);
+                for act in mouse_acts {
+                    self.handle_mouse(act);
+                }
             }
         }
         for act in acts {
@@ -1041,6 +1173,7 @@ impl Module for SystemModule {
         self.night_slider = self.saved.night_kelvin;
         self.restore(Duration::from_millis(1500));
         self.apply_workspaces(Duration::from_millis(1800));
+        self.keep_mice();
         let k = self.saved.night_kelvin;
         if self.saved.night_on && k < 6500 {
             let night = self.night.clone();
@@ -1083,6 +1216,7 @@ impl Module for SystemModule {
         self.about_asked = false;
         self.ws_asked = false;
         self.ws_due = None;
+        self.mouse = mouse::Card::default();
     }
 
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
@@ -1095,6 +1229,7 @@ impl Module for SystemModule {
             self.inbox
                 .action("toggle", "System settings (displays, mouse, keyboard, power…)", || Cmd::Toggle),
             self.inbox.action("displays", "Display settings", || Cmd::OpenDisplays),
+            self.inbox.action("mouse", "Mouse DPI and speed buttons", || Cmd::OpenMouse),
             self.inbox.action("identify", "Identify monitors (show their numbers)", || Cmd::Identify),
             self.inbox.action("night", "Night light on / off", || Cmd::ToggleNight),
         ];

@@ -293,3 +293,71 @@ fn every_character_the_side_bar_uses_is_in_the_fonts() {
     let missing: String = text.chars().filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&font, *c))).collect();
     assert!(missing.is_empty(), "missing in the fonts: {missing}");
 }
+
+/// The owner's mouse: its DPI buttons step through four speeds.
+fn g502() -> lum_perf::settings::mouse::Mouse {
+    use lum_perf::settings::mouse::{Button, Mapping, Mouse, Profile, Slot};
+    let slot = |i: usize, dpi| Slot {
+        path: format!("/r{i}"),
+        dpi,
+        dpi_y: None,
+        active: i == 1,
+        disabled: false,
+        choices: (2..=512).map(|n| n * 50).collect(),
+    };
+    let button = |index, mapping| Button { path: format!("/b{index}"), index, mapping };
+    Mouse {
+        path: "/d".into(),
+        name: "Logitech G502 HERO".into(),
+        model: "usb:046d:c08b:0".into(),
+        profiles: vec![Profile {
+            path: "/p0".into(),
+            index: 0,
+            active: true,
+            disabled: false,
+            rate: 1000,
+            rates: vec![125, 250, 500, 1000],
+            slots: [800, 1600, 2400, 3200].into_iter().enumerate().map(|(i, dpi)| slot(i, dpi)).collect(),
+            buttons: vec![
+                button(0, Mapping::Button(1)),
+                button(7, Mapping::Special((1 << 30) + 9)),
+                button(8, Mapping::Special((1 << 30) + 10)),
+            ],
+        }],
+    }
+}
+
+fn mouse_page(found: lum_perf::settings::mouse::Found, render: bool) -> Harness<'static, State> {
+    let fake = fake();
+    let mut state = make(&fake, &[]);
+    state.module.set_mice(found);
+    state.module.open_page("mouse");
+    let mut h = harness_with(state, render);
+    wait_for(&mut h, "the options", |s| s.module.options().is_some());
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+#[test]
+fn the_mouse_card_says_what_the_mouse_does_and_how_to_get_ratbagd() {
+    use egui_kittest::kittest::Queryable;
+    use lum_perf::settings::mouse::{Found, INSTALL};
+    let h = mouse_page(Found::Mice(vec![g502()]), false);
+    h.get_by_label("Now 1600 DPI, and its buttons switch to other speeds.");
+    h.get_by_label("One speed only");
+    h.get_by_label("Apply");
+    let h = mouse_page(Found::Missing, false);
+    h.get_by_label(INSTALL);
+    h.get_by_label("Copy the command");
+}
+
+#[test]
+fn mouse_card_dark() {
+    use lum_perf::settings::mouse::Found;
+    let mut h = mouse_page(Found::Mice(vec![g502()]), cfg!(target_os = "linux"));
+    if cfg!(target_os = "linux") {
+        h.snapshot("syssettings_mouse_dark");
+    }
+}

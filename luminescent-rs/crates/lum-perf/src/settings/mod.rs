@@ -20,6 +20,7 @@ pub mod about;
 pub mod brightness;
 pub mod displays;
 pub mod idle;
+pub mod mouse;
 pub mod night;
 #[cfg(unix)]
 mod options;

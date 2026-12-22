@@ -151,8 +151,11 @@ impl CalculatorModule {
         let path = self.services.data_file("currency.json");
         let spawned = std::thread::Builder::new().name("currency".into()).spawn(move || {
             std::thread::sleep(wait);
-            if let Some(rates) = lum_calc::refresh_rates(&path, force) {
-                inbox.push(Cmd::Rates(rates));
+            match lum_calc::refresh_rates(&path, force) {
+                Some(rates) if force => inbox.push(Cmd::Rates(rates)),
+                // the update after a start: nobody asked, so it does not wake the windows for it
+                Some(rates) => inbox.push_quietly(Cmd::Rates(rates)),
+                None => {}
             }
         });
         if let Err(e) = spawned {

@@ -358,6 +358,13 @@ impl<C: Send + 'static> Inbox<C> {
         self.services.wake();
     }
 
+    /// The same without a wake-up: for what nobody is waiting to see, taken the next time something draws.
+    pub fn push_quietly(&self, command: C) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.push_back(command);
+        }
+    }
+
     pub fn take(&self) -> Vec<C> {
         self.queue.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
     }

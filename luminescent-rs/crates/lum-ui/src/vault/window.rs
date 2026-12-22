@@ -326,7 +326,7 @@ impl VaultWindow {
         let full = ui.max_rect();
         let busy = snap.busy.clone();
         let progress_h = if busy.is_some() || !self.note.is_empty() { 24.0 } else { 0.0 };
-        let crumb_rect = Rect::from_min_size(full.min, vec2(full.width(), 34.0));
+        let crumb_rect = Rect::from_min_size(full.min, vec2(full.width(), 38.0));
         let bar_rect = Rect::from_min_max(
             pos2(full.min.x, full.max.y - 52.0 - progress_h),
             pos2(full.max.x, full.max.y - progress_h),

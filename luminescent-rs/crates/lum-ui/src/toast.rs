@@ -162,7 +162,8 @@ pub fn paint_card(
     opacity: f32,
 ) {
     let rad = tokens.r();
-    let shape = rect.shrink(0.5);
+    // on whole pixels: half a pixel in, the border was rounded one way and the fill the other
+    let shape = rect;
     let background = crate::glass::alpha(painter.ctx(), "notifications", opacity);
     paint::fill(painter, shape, rad, tokens, Role::BgBase, background);
     let clip = painter.with_clip_rect(shape.intersect(painter.clip_rect()));

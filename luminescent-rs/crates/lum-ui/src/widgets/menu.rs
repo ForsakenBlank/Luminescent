@@ -45,6 +45,8 @@ struct Entry<'a> {
 fn entry(ui: &mut Ui, e: &Entry<'_>) -> (Response, egui::layers::ShapeIdx) {
     let tokens = Tokens::of(ui.ctx());
     let p = &tokens.p;
+    // the rows have their own padding: a gap between them as well made every menu a quarter too tall
+    ui.spacing_mut().item_spacing.y = 0.0;
     let enabled = ui.is_enabled();
     let colour = match (enabled, e.look) {
         (false, _) => p.text_muted,
@@ -75,7 +77,7 @@ fn entry(ui: &mut Ui, e: &Entry<'_>) -> (Response, egui::layers::ShapeIdx) {
     let width = (left + galley.size().x + right + 24.0).max(MIN_WIDTH);
     let behind = ui.painter().add(Shape::Noop);
     // at least this wide; the justified menu layout widens it to the menu's width
-    let (rect, response) = ui.allocate_at_least(vec2(width, galley.size().y + 14.0), Sense::click());
+    let (rect, response) = ui.allocate_at_least(vec2(width, galley.size().y + 13.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, e.text));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -109,8 +111,9 @@ fn entry(ui: &mut Ui, e: &Entry<'_>) -> (Response, egui::layers::ShapeIdx) {
         painter.galley(pos2(rect.min.x + left, rect.center().y - galley.size().y / 2.0), galley, colour);
         let mut end = rect.max.x - 12.0;
         if e.arrow {
-            let arrow = Rect::from_center_size(pos2(end - 4.0, rect.center().y), vec2(8.0, 10.0));
-            painter.add(egui_menu::SubMenuButton::arrow_shape(arrow, p.text_muted));
+            let (x, y) = (end - 6.0, rect.center().y);
+            let arrow = vec![pos2(x, y - 3.5), pos2(x + 4.0, y), pos2(x, y + 3.5)];
+            painter.add(Shape::convex_polygon(arrow, p.text_secondary, Stroke::NONE));
             end -= 18.0;
         }
         if let Some(hint) = hint_galley {
@@ -183,6 +186,7 @@ pub fn submenu<R>(ui: &mut Ui, text: &str, content: impl FnOnce(&mut Ui) -> R) -
 /// A thin line between groups of entries.
 pub fn separator(ui: &mut Ui) {
     let tokens = Tokens::of(ui.ctx());
+    ui.spacing_mut().item_spacing.y = 0.0;
     // as narrow as can be: the menu's other entries decide its width
     let (rect, _) = ui.allocate_at_least(vec2(16.0, 9.0), Sense::hover());
     ui.painter().hline(rect.x_range().shrink(8.0), rect.center().y, Stroke::new(1.0, tokens.p.border));
@@ -191,6 +195,7 @@ pub fn separator(ui: &mut Ui) {
 /// A small muted heading inside a menu ("RECENT COLOURS").
 pub fn heading(ui: &mut Ui, text: &str) {
     let tokens = Tokens::of(ui.ctx());
+    ui.spacing_mut().item_spacing.y = 0.0;
     let galley =
         ui.painter().layout_job(crate::text::caps(text).px(9.5).tone(crate::Tone::Muted).job(&tokens));
     let (rect, _) =

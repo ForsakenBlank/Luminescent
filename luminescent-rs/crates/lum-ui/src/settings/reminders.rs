@@ -369,6 +369,7 @@ fn form(
                 }
             });
             form_row(ui, "", |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
                 let mut window = flag(&schedule, "window", false);
                 if ui.add(Checkbox::new(&mut window, "Only between")).changed() {
                     set(rem, "schedule", "window", json!(window));
@@ -384,7 +385,7 @@ fn form(
                         if key == "from" { "From" } else { "To" },
                         now,
                         valid_time,
-                        86.0,
+                        66.0,
                     ) {
                         let hhmm =
                             parse_time(&typed, Time::constant(9, 0, 0, 0)).strftime("%H:%M").to_string();

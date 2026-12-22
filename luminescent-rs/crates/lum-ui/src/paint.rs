@@ -151,7 +151,7 @@ struct MeshCache(HashMap<u64, Arc<Mesh>>);
 
 /// The mesh for a gradient-filled rounded rectangle, with a fringe `feather` wide around it.
 pub fn gradient_mesh(rect: Rect, radius: impl Into<Corners>, g: &Gradient, alpha: f32, feather: f32) -> Mesh {
-    let outline = rounded_outline(rect, radius.into());
+    let outline = soft_outline(rect, radius.into(), feather);
     let colour = |t: f32| g.at(t).gamma_multiply(alpha.clamp(0.0, 1.0));
     let mut mesh = Mesh::default();
     match g.kind {
@@ -288,6 +288,16 @@ pub fn rounded_outline(rect: Rect, radius: impl Into<Corners>) -> Vec<Pos2> {
     points
 }
 
+/// The outline to fill when a fringe `feather` wide goes around it. The edge has to be in the middle of the
+/// fringe, as it is for egui's own shapes: with all of it outside, a fill showed past the border drawn on it.
+fn soft_outline(rect: Rect, radius: Corners, feather: f32) -> Vec<Pos2> {
+    let half = feather / 2.0;
+    if rect.width().min(rect.height()) <= 2.0 * feather {
+        return rounded_outline(rect, radius);
+    }
+    rounded_outline(rect.shrink(half), Corners(radius.0.map(|r| (r - half).max(0.0))))
+}
+
 /// Twice the signed area: positive for points that run clockwise on screen (y grows downwards).
 fn area2(poly: &[Pos2]) -> f32 {
     poly.iter().zip(poly.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum()
@@ -371,7 +381,8 @@ pub fn radial_glow(painter: &Painter, rect: Rect, radius: f32, centre: Pos2, rea
     if !rect.contains(centre) || reach <= 0.0 {
         return;
     }
-    let outline = rounded_outline(rect, radius);
+    let feather = 1.0 / painter.ctx().pixels_per_point();
+    let outline = soft_outline(rect, radius.into(), feather);
     let mut mesh = Mesh::default();
     mesh.colored_vertex(centre, colour);
     let at = |d: f32| colour.gamma_multiply((1.0 - d / reach).clamp(0.0, 1.0));
@@ -390,11 +401,16 @@ pub fn radial_glow(painter: &Painter, rect: Rect, radius: f32, centre: Pos2, rea
         mesh.add_triangle(ring_i, edge_i, edge_j);
         mesh.add_triangle(ring_i, edge_j, ring_j);
     }
+    fringe(&mut mesh, &outline, feather, |p| at(p.distance(centre)));
     painter.add(Shape::mesh(mesh));
 }
 
 /// The Luminescent mark: a four-pointed sparkle with curved sides, `size` across, centred on `centre`.
 pub fn sparkle(painter: &Painter, centre: Pos2, size: f32, colour: Color32) {
+    let pixel = 1.0 / painter.ctx().pixels_per_point();
+    // the points of a small one are a pixel wide: between two pixels they would be two soft ones
+    let snap = |v: f32| ((v / pixel).floor() + 0.5) * pixel;
+    let centre = if size < 40.0 { pos2(snap(centre.x), snap(centre.y)) } else { centre };
     let origin = centre - vec2(size, size) / 2.0;
     let s = size / 100.0;
     let pt = |a: f32, b: f32| origin + vec2(a * s, b * s);
@@ -411,6 +427,10 @@ pub fn sparkle(painter: &Painter, centre: Pos2, size: f32, colour: Color32) {
         flat.pop();
         outline.extend(flat);
     }
+    // half a pixel in, for the fringe to have the edge in its middle
+    for p in &mut outline {
+        *p = centre + (*p - centre) * (1.0 - pixel / size.max(1.0));
+    }
     // the shape is star-shaped around its centre, so a fan from there covers it exactly
     let mut mesh = Mesh::default();
     let hub = mesh.vertices.len() as u32;
@@ -422,7 +442,7 @@ pub fn sparkle(painter: &Painter, centre: Pos2, size: f32, colour: Color32) {
     for i in 0..n {
         mesh.add_triangle(hub, hub + 1 + i, hub + 1 + (i + 1) % n);
     }
-    fringe(&mut mesh, &outline, 1.0 / painter.ctx().pixels_per_point(), |_| colour);
+    fringe(&mut mesh, &outline, pixel, |_| colour);
     painter.add(Shape::mesh(mesh));
 }
 
@@ -647,6 +667,74 @@ fn dot_tile(colour: Color32) -> ColorImage {
     ColorImage::new([size, size], pixels)
 }
 
+/// Draws the text already on `layer` again at the size the layer's `zoom` will show it. egui makes the letters at
+/// the size they are laid out in and stretches those pictures with the layer, so text on a zoomed canvas was
+/// blurred or jagged at every zoom but 100 %. Call it once everything is on the layer.
+pub fn sharpen_text(ctx: &egui::Context, layer: egui::LayerId, zoom: f32) {
+    if (zoom - 1.0).abs() < 0.001 || zoom <= 0.0 {
+        return;
+    }
+    fn texts(shape: &mut egui::Shape, each: &mut dyn FnMut(&mut egui::epaint::TextShape)) {
+        match shape {
+            egui::Shape::Text(text) => each(text),
+            egui::Shape::Vec(list) => list.iter_mut().for_each(|s| texts(s, each)),
+            _ => {}
+        }
+    }
+    // the shapes come out of the context while the text is laid out, which needs it too
+    let taken = ctx.graphics_mut(|g| {
+        let list = g.entry(layer);
+        let mut out = Vec::new();
+        for n in 0..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(n), |s| {
+                if matches!(s.shape, egui::Shape::Text(_) | egui::Shape::Vec(_)) {
+                    out.push((n, std::mem::replace(&mut s.shape, egui::Shape::Noop)));
+                }
+            });
+        }
+        out
+    });
+    let mut done = Vec::with_capacity(taken.len());
+    for (n, mut shape) in taken {
+        texts(&mut shape, &mut |text| {
+            let mut job = (*text.galley.job).clone();
+            for section in &mut job.sections {
+                section.format.font_id.size *= zoom;
+                section.format.extra_letter_spacing *= zoom;
+                section.format.line_height = section.format.line_height.map(|h| h * zoom);
+                section.leading_space *= zoom;
+            }
+            job.first_row_min_height *= zoom;
+            // a hair of room, so a line that just fitted still does
+            job.wrap.max_width = job.wrap.max_width * zoom + 1.0;
+            let galley = ctx.fonts_mut(|f| f.layout_job(job));
+            let same = galley.rows.len() == text.galley.rows.len()
+                && galley
+                    .rows
+                    .iter()
+                    .zip(&text.galley.rows)
+                    .all(|(new, old)| new.visuals.mesh.vertices.len() == old.visuals.mesh.vertices.len());
+            if !same {
+                // its lines would break elsewhere, or part of it is selected (the highlight is drawn into the
+                // old one): soft letters are better than text that jumps
+                return;
+            }
+            let at = text.pos;
+            text.galley = galley;
+            text.transform(egui::emath::TSTransform::from_scaling(1.0 / zoom));
+            text.underline.width *= zoom;
+            text.pos = at;
+        });
+        done.push((n, shape));
+    }
+    ctx.graphics_mut(|g| {
+        let list = g.entry(layer);
+        for (n, shape) in done {
+            list.mutate_shape(egui::layers::ShapeIdx(n), |s| s.shape = shape);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -773,5 +861,41 @@ mod tests {
         assert_eq!(glow_strength(170.0, 0.26), 0.0);
         assert!(rounded_distance(50.0, 50.0, 100.0, 100.0, 10.0) < 0.0);
         assert!((rounded_distance(110.0, 50.0, 100.0, 100.0, 10.0) - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn text_on_a_zoomed_layer_is_laid_out_at_the_size_it_is_seen() {
+        let ctx = Context::default();
+        crate::setup(&ctx, Tokens::dark());
+        let layer = egui::LayerId::new(egui::Order::Middle, Id::unique("zoomed"));
+        let mut seen = Vec::new();
+        for zoom in [1.0, 0.82, 1.43] {
+            let _ = crate::headless_pass(&ctx, egui::RawInput::default(), |ui| {
+                let painter = ui.ctx().layer_painter(layer);
+                let font = Tokens::dark().font(13.0, crate::fonts::Weight::Regular, false);
+                let galley = painter.layout("Drag from a port".into(), font, Color32::WHITE, 60.0);
+                painter.galley(pos2(20.0, 30.0), galley, Color32::WHITE);
+                sharpen_text(ui.ctx(), layer, zoom);
+                let shape =
+                    ui.ctx().graphics(|g| g.get(layer).unwrap().all_entries().last().unwrap().clone());
+                let Shape::Text(text) = shape.shape else { panic!("still text") };
+                seen.push((text.galley.job.sections[0].format.font_id.size, text.pos, text.galley.size()));
+            });
+        }
+        assert_eq!(seen[0].0, 13.0);
+        assert!((seen[1].0 - 13.0 * 0.82).abs() < 0.01 && (seen[2].0 - 13.0 * 1.43).abs() < 0.01);
+        for (_, pos, size) in &seen {
+            assert_eq!(*pos, pos2(20.0, 30.0), "it stays put");
+            assert!((*size - seen[0].2).length() < 3.0, "and takes the same room: {size} and {}", seen[0].2);
+        }
+    }
+
+    #[test]
+    fn a_soft_edge_is_centred_on_the_rectangle() {
+        let g = Gradient::new(GradientKind::Linear, 90.0, vec![(0.0, Color32::RED), (1.0, Color32::BLUE)]);
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(100.0, 40.0));
+        let mesh = gradient_mesh(rect, 8.0, &g.unwrap(), 1.0, 1.0);
+        let most = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::MIN, f32::max);
+        assert!((most - 110.5).abs() < 0.05, "half a pixel out, not a whole one: {most}");
     }
 }

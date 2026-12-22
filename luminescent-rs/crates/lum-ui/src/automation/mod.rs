@@ -1337,6 +1337,7 @@ impl AutomationUi {
                 egui::StrokeKind::Inside,
             );
         }
+        crate::paint::sharpen_text(ui.ctx(), layer, self.view.zoom);
         events
     }
 

@@ -70,7 +70,7 @@ impl<K: KeyState> Matcher<K> {
     }
 
     pub fn add(&mut self, combo: &str, always: bool) {
-        let keys: BTreeSet<String> = combo.split('+').map(str::to_owned).collect();
+        let keys: BTreeSet<String> = keys::parts(combo).into_iter().map(str::to_owned).collect();
         let (mods, main) = keys::split(combo);
         self.combos.insert(combo.to_owned(), Entry { keys, main, mods, always });
     }

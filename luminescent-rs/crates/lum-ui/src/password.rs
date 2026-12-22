@@ -126,7 +126,8 @@ impl PasswordDialog {
     pub fn show_here(&mut self, ctx: &Context) -> Answer {
         let mut pressed = None;
         let busy = self.busy.clone();
-        let (ids, fresh) = ((self.box_id(1), self.box_id(2)), self.fresh);
+        // once: asked every frame, the first box took the keys back from "Confirm"
+        let (ids, fresh) = ((self.box_id(1), self.box_id(2)), std::mem::take(&mut self.fresh));
         let (prompt, confirm, forgot) = (self.prompt.clone(), self.confirm, self.forgot);
         let (password, again, show, error) =
             (&mut self.password, &mut self.again, &mut self.show, &self.error);
@@ -390,5 +391,30 @@ mod tests {
     #[test]
     fn the_recovery_file_reads_like_pythons() {
         assert_eq!(recovery_file_text("AB12-CD34"), "GHOST VAULT RECOVERY KEY\nAB12-CD34\n");
+    }
+
+    #[test]
+    fn the_second_box_can_be_typed_in_inside_another_window() {
+        let ctx = Context::default();
+        crate::setup(&ctx, crate::theme::Tokens::dark());
+        let mut dialog = PasswordDialog::new("Change password", "New password:").confirm();
+        let run = |dialog: &mut PasswordDialog, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut answer = Answer::Open;
+            let _ = crate::headless_pass(&ctx, input, |ui| answer = dialog.show_here(ui.ctx()));
+            answer
+        };
+        let text = |t: &str| vec![egui::Event::Text(t.to_owned())];
+        run(&mut dialog, Vec::new());
+        run(&mut dialog, text("pw"));
+        ctx.memory_mut(|m| m.request_focus(dialog.box_id(2)));
+        run(&mut dialog, Vec::new());
+        run(&mut dialog, text("p"));
+        run(&mut dialog, text("w"));
+        assert_eq!((dialog.password.as_str(), dialog.again.as_str()), ("pw", "pw"));
     }
 }

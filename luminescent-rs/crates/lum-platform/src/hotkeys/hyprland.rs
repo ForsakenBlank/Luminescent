@@ -375,7 +375,7 @@ impl Worker {
     /// True if every key in `combo` is held, False if one is not, None if Hyprland can not tell.
     fn key_state(&mut self, combo: &str) -> Option<bool> {
         let mut result = Some(true);
-        for part in keys::normalize(combo).split('+') {
+        for part in keys::parts(&keys::normalize(combo)) {
             let syms = keys::keysyms_of(part, keys::Os::Linux);
             let syms: Vec<&str> = syms.iter().map(String::as_str).collect();
             match self.hypr.key_down(&syms) {

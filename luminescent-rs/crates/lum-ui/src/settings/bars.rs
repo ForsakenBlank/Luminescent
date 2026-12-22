@@ -157,7 +157,8 @@ impl SettingsUi {
             ui.memory_mut(|m| m.request_focus(search_id()));
         }
         let width = ui.available_width();
-        let input = TextInput::new(&mut self.query).hint("Search settings").id(search_id()).width(width);
+        let input =
+            TextInput::new(&mut self.query).search().hint("Search settings").id(search_id()).width(width);
         let response = ui.add(input.name("Search settings"));
         if self.query.is_empty() {
             let cap = key_cap(ui, pos2(response.rect.max.x - 28.0, response.rect.center().y - 10.0), "/");
@@ -260,7 +261,8 @@ impl SettingsUi {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let half = ((ui.available_width() - 8.0) * 0.45).max(100.0);
-            let input = TextInput::new(&mut self.query).hint("Search settings").id(search_id()).width(half);
+            let input =
+                TextInput::new(&mut self.query).search().hint("Search settings").id(search_id()).width(half);
             ui.add(input.name("Search settings"));
             let titles: Vec<String> = visible.iter().map(|i| schema.sections[*i].title.clone()).collect();
             let mut at = visible.iter().position(|i| *i == self.current).unwrap_or(0);

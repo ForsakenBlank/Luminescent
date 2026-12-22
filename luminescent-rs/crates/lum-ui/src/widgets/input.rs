@@ -34,9 +34,23 @@ pub struct TextInput<'a> {
     invalid: bool,
     mono: bool,
     password: bool,
+    search: bool,
     width: Option<f32>,
     id: Option<egui::Id>,
     name: Option<String>,
+}
+
+/// Esc empties a search box that has something in it, instead of closing the window or the overlay around it.
+fn escape_clears(ui: &Ui, text: &mut String) -> bool {
+    let reachable = ui.memory(|m| m.allows_interaction(ui.layer_id())) && !egui::Popup::is_any_open(ui.ctx());
+    if text.is_empty() || !reachable {
+        return false;
+    }
+    let escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if escape {
+        text.clear();
+    }
+    escape
 }
 
 impl<'a> TextInput<'a> {
@@ -47,6 +61,7 @@ impl<'a> TextInput<'a> {
             invalid: false,
             mono: false,
             password: false,
+            search: false,
             width: None,
             id: None,
             name: None,
@@ -54,6 +69,12 @@ impl<'a> TextInput<'a> {
     }
 
     /// Grey text shown while it is empty.
+    /// A search box: Esc empties it first, and only the next Esc goes to what is around it.
+    pub fn search(mut self) -> TextInput<'a> {
+        self.search = true;
+        self
+    }
+
     pub fn hint(mut self, hint: impl Into<String>) -> TextInput<'a> {
         self.hint = hint.into();
         self
@@ -106,7 +127,8 @@ impl Widget for TextInput<'_> {
         let width = self.width.unwrap_or_else(|| ui.available_width());
         let invalid = self.invalid;
         let name = self.name.clone().or_else(|| (!self.hint.is_empty()).then(|| self.hint.clone()));
-        let response = frame_behind(
+        let cleared = self.search && escape_clears(ui, self.text);
+        let mut response = frame_behind(
             ui,
             |ui| {
                 let mut edit = TextEdit::singleline(self.text)
@@ -126,6 +148,9 @@ impl Widget for TextInput<'_> {
             },
             invalid,
         );
+        if cleared {
+            response.mark_changed();
+        }
         match name {
             Some(name) => response.accessible_name(name),
             None => response,

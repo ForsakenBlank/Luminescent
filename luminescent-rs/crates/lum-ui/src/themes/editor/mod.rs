@@ -562,8 +562,6 @@ impl ThemeEditor {
                 true,
             );
             self.ask = Some((Ask::Discard, dialog));
-            // the Esc that asked would close the question the moment it opens, in this same frame
-            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             ctx.request_repaint();
         } else {
             self.panel.close();
@@ -596,11 +594,8 @@ impl ThemeEditor {
         let response = panel.show(ctx, |ui| self.body(ui, store, picker, env, &mut out));
         let was_open = self.panel.is_open();
         self.panel = panel;
-        let free = self.ask.is_none() && !picker.is_open() && self.tool.is_none();
-        if response.escape && free {
+        if response.escape && !self.finished && self.free(picker) {
             self.cancel(ctx);
-        } else if free && was_open && !self.recording && crate::dialog::enter_saves(ctx) {
-            self.save(store);
         }
         if response.closed && was_open && self.ask.is_none() {
             // the ✕ was pressed: ask first when there is something to lose
@@ -612,10 +607,14 @@ impl ThemeEditor {
             }
         }
         self.tool_frame(ctx, picker);
-        self.ask_frame(ctx);
         self.after_frame(ctx, picker);
         out.asks.append(&mut self.asks);
         out
+    }
+
+    /// Nothing is open over the editor, so Enter and Esc are its own.
+    fn free(&self, picker: &ColourDialog) -> bool {
+        self.ask.is_none() && !picker.is_open() && self.tool.is_none()
     }
 
     fn tool_frame(&mut self, ctx: &Context, picker: &mut ColourDialog) {
@@ -723,6 +722,12 @@ impl ThemeEditor {
         });
         self.splitters(ui, main, side.max.x, preview.min.x, &tokens);
         self.footer(ui, footer, store, &tokens);
+        // here and not after the panel: outside it `ctx` is the hidden main window, where nobody sees a question
+        // and no key arrives
+        if self.free(picker) && !self.recording && crate::dialog::enter_saves(ui.ctx()) {
+            self.save(store);
+        }
+        self.ask_frame(ui.ctx());
     }
 
     fn splitters(&mut self, ui: &mut Ui, main: Rect, left_x: f32, right_x: f32, tokens: &Tokens) {

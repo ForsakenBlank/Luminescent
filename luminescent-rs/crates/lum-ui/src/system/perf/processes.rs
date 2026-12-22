@@ -283,7 +283,12 @@ pub fn page(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let w = (ui.available_width() - 360.0).max(160.0);
-        ui.add(TextInput::new(&mut state.search).hint("Search apps, scripts, PIDs, command lines…").width(w));
+        ui.add(
+            TextInput::new(&mut state.search)
+                .search()
+                .hint("Search apps, scripts, PIDs, command lines…")
+                .width(w),
+        );
         let mut grouped = group;
         if ui.add(Checkbox::new(&mut grouped, "Group by app")).changed() {
             acts.push(Act::Group(grouped));

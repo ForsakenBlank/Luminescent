@@ -90,6 +90,20 @@ impl Keys {
         (key_of(sym), text)
     }
 
+    /// The key without Shift or any other modifier: 1 for the key that types ! with Shift.
+    pub fn plain(&self, key: u32) -> Option<egui::Key> {
+        let code = key + 8;
+        // SAFETY: the state and keymap are valid; xkb gives a pointer to its own list of `n` keysyms, which lives as
+        // long as the keymap.
+        let sym = unsafe {
+            let layout = (self.xkb.xkb_state_key_get_layout)(self.state, code);
+            let mut syms = std::ptr::null();
+            let n = (self.xkb.xkb_keymap_key_get_syms_by_level)(self.keymap, code, layout, 0, &mut syms);
+            if n < 1 || syms.is_null() { None } else { Some(*syms) }
+        };
+        key_of(sym?)
+    }
+
     /// Whether holding the key types it again and again (letters do, Shift and Ctrl do not).
     pub fn repeats(&self, key: u32) -> bool {
         // SAFETY: the keymap is valid while Keys lives.
@@ -139,7 +153,7 @@ pub fn key_of(sym: u32) -> Option<egui::Key> {
         0x5d => Key::CloseBracket,
         0x5c => Key::Backslash,
         0x60 => Key::Backtick,
-        0xffbe..=0xffc9 => return Key::from_name(&format!("F{}", sym - 0xffbe + 1)),
+        0xffbe..=0xffd5 => return Key::from_name(&format!("F{}", sym - 0xffbe + 1)),
         0xffb0..=0xffb9 => return Key::from_name(&char::from_u32(sym - 0xffb0 + 0x30)?.to_string()),
         0x30..=0x39 | 0x41..=0x5a | 0x61..=0x7a => {
             return Key::from_name(&char::from_u32(sym)?.to_ascii_uppercase().to_string());
@@ -189,6 +203,7 @@ mod tests {
         assert_eq!(key_of(0xff8d), Some(Key::Enter), "the keypad's Enter");
         assert_eq!(key_of(0xffbe), Some(Key::F1));
         assert_eq!(key_of(0xffc9), Some(Key::F12));
+        assert_eq!(key_of(0xffd5), Some(Key::F24), "what some mice send from an extra button");
         assert_eq!(key_of(0xfe20), Some(Key::Tab), "Shift+Tab");
         assert_eq!(key_of(0xffe1), None, "Shift itself");
     }

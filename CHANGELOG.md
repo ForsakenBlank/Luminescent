@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.6
+
+* **Esc closes one thing at a time.** In a question, a text box or while a hotkey was being recorded, the same Esc
+  also closed the overlay, a panel or edit mode behind it, and locked the vault. A search box with text in it is
+  emptied first.
+* **Recording a hotkey hears Super**, extra mouse buttons and the media keys. In normal windows Ctrl alone ended the
+  recording, and Super+K was saved as K, which then took that letter from every app. Shift+1 is stored as that and
+  not as Shift+!, and Alt alone can be recorded for Screen Doodle.
+* **The theme editor asks where you can see it.** "Close without saving?", Reset and the Caelestia extras asked in an
+  invisible window, so Cancel seemed to do nothing. Enter saves again in the theme editor, the colour picker and
+  the quick tools.
+* **Ghost Vault**: the Confirm box in Change password and Decoy password can be typed in.
+
 ## 2.0.5
 
 * **Opening Performance no longer freezes everything.** The page switched its measuring on and off hundreds of

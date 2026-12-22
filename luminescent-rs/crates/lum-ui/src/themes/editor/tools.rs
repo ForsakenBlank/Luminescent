@@ -513,11 +513,13 @@ impl BulkDialog {
         }
         let near = self.panel.geometry.rect();
         let mut panel = self.panel.clone();
-        let response = panel.show(ctx, |ui| self.body(ui, picker, near));
+        let response = panel.show(ctx, |ui| {
+            self.body(ui, picker, near);
+            if !picker.is_open() && crate::dialog::enter_saves(ui.ctx()) {
+                self.use_these();
+            }
+        });
         self.panel = panel;
-        if !picker.is_open() && crate::dialog::enter_saves(ctx) {
-            self.use_these();
-        }
         if std::mem::take(&mut self.close) || response.escape && !picker.is_open() {
             self.panel.close();
         }

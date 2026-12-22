@@ -210,6 +210,7 @@ impl ThemeEditor {
             let room = (ui.available_width() - 230.0).max(160.0);
             ui.add(
                 TextInput::new(&mut self.cael_search)
+                    .search()
                     .hint("Find a colour: name, where it shows or #hex…")
                     .width(room)
                     .name("Find a colour"),

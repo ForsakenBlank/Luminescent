@@ -12,6 +12,7 @@ use crate::text::{Text, hint, label};
 use crate::theme::{Tokens, Tone, alpha};
 use crate::widgets::{
     Button, Checkbox, ColourButton, Combo, HotkeyField, OpacitySlider, SpinBox, TextInput, recorded_key,
+    recorded_key_or_modifier,
 };
 
 /// Text with every match of the search painted over, like `set_marked`.
@@ -357,7 +358,9 @@ impl SettingsUi {
             self.set_value(&section.key, &field.key, Value::String(String::new()));
         }
         let waiting = recording && !response.field.clicked() && !response.record.clicked();
-        if waiting && let Some(recorded) = recorded_key(ui) {
+        // Screen Doodle's draw key may be Alt on its own, which is its default
+        let read = if full == "doodle.hotkey" { recorded_key_or_modifier } else { recorded_key };
+        if waiting && let Some(recorded) = read(ui) {
             self.recording = None;
             self.out.suspend_keys = Some(false);
             if let Some(new) = recorded {

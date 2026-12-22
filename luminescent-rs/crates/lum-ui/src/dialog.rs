@@ -78,6 +78,11 @@ pub fn enter_saves(ctx: &Context) -> bool {
     if !Tokens::of(ctx).enter_saves {
         return false;
     }
+    let focused = ctx.memory(|m| m.focused());
+    if focused.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_none()) {
+        // a button reached with Tab: Enter presses that one
+        return false;
+    }
     let multiline = multiline_focused(ctx);
     ctx.input_mut(|i| {
         let fresh = i
@@ -160,7 +165,8 @@ pub fn rounded<R>(
                     Shape::rect_stroke(frame, radius, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside),
                 ]),
             );
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
+            // used up: what is behind the dialog (the overlay, a panel) would close on the same press
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 close = true;
             }
             inner

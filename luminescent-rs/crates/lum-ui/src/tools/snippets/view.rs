@@ -379,15 +379,13 @@ fn search_box(ui: &mut Ui, b: &mut Browser, width: f32, tokens: &Tokens) {
         ui.memory_mut(|m| m.request_focus(id));
     }
     let before = b.query.clone();
-    let response = ui.add(TextInput::new(&mut b.query).id(id).hint("Search every folder").width(width));
+    let response =
+        ui.add(TextInput::new(&mut b.query).search().id(id).hint("Search every folder").width(width));
     let hint = mono_caps(ui, "CTRL+F", 10.0, tokens.p.text_muted);
     if width > 150.0 {
         let at =
             pos2(response.rect.max.x - hint.size().x - 10.0, response.rect.center().y - hint.size().y / 2.0);
         ui.painter().galley(at, hint, tokens.p.text_muted);
-    }
-    if response.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) && !b.query.is_empty() {
-        b.query.clear();
     }
     if b.query != before {
         let now = ui.input(|i| i.time);

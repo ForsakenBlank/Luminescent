@@ -634,7 +634,7 @@ impl PromptLogModule {
         });
         let search_id = Id::unique("promptlog-search");
         let before = self.search.clone();
-        ui.add(TextInput::new(&mut self.search).hint(SEARCH_HINT).width(width).id(search_id));
+        ui.add(TextInput::new(&mut self.search).search().hint(SEARCH_HINT).width(width).id(search_id));
         if self.focus_search {
             ui.memory_mut(|m| m.request_focus(search_id));
             self.focus_search = false;

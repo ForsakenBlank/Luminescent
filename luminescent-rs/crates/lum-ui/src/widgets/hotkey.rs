@@ -1,7 +1,7 @@
 //! The hotkey field from Settings (`HotkeyEdit`): the combo as key caps, a Record button and a clear ✕. Only
 //! the look for now; recording keys and checking clashes arrive with the hotkey manager in phase 3.
 
-use egui::{Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Color32, Event, Key, Modifiers, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use lum_platform::hotkeys::{self, keys};
 
 use crate::fonts::Weight;
@@ -9,6 +9,7 @@ use crate::paint;
 use crate::text::Text;
 use crate::theme::{DANGER, Role, Tokens, Tone};
 use crate::widgets::button::IconButton;
+use crate::window;
 
 /// The red of the Record dot and of a combo that does not work (`_REC_RED`).
 pub const REC_RED: Color32 = DANGER;
@@ -188,62 +189,181 @@ pub fn key_cap(ui: &Ui, at: egui::Pos2, text: &str) -> Rect {
     cap
 }
 
-/// The combo a key press makes while a hotkey is being recorded, in the stored form (`ctrl+shift+space`).
-pub fn combo_of(modifiers: egui::Modifiers, key: egui::Key) -> Option<String> {
+/// The stored name of a key, `None` for one that only changes others (Ctrl on its own is not a hotkey yet). In
+/// a window egui sends the modifier keys as keys too, so the first key pressed of Ctrl+M is Ctrl.
+fn key_name(key: Key) -> Option<String> {
     let name = match key {
-        egui::Key::Escape => return None,
-        egui::Key::Space => "space".to_owned(),
-        egui::Key::Enter => "enter".to_owned(),
-        egui::Key::Tab => "tab".to_owned(),
-        egui::Key::Backspace => "backspace".to_owned(),
-        egui::Key::Delete => "delete".to_owned(),
-        egui::Key::Insert => "insert".to_owned(),
-        egui::Key::Home => "home".to_owned(),
-        egui::Key::End => "end".to_owned(),
-        egui::Key::PageUp => "page up".to_owned(),
-        egui::Key::PageDown => "page down".to_owned(),
-        egui::Key::ArrowUp => "up".to_owned(),
-        egui::Key::ArrowDown => "down".to_owned(),
-        egui::Key::ArrowLeft => "left".to_owned(),
-        egui::Key::ArrowRight => "right".to_owned(),
-        egui::Key::Minus => "-".to_owned(),
-        egui::Key::Equals => "=".to_owned(),
-        egui::Key::Comma => ",".to_owned(),
-        egui::Key::Period => ".".to_owned(),
-        egui::Key::Slash => "/".to_owned(),
-        egui::Key::Semicolon => ";".to_owned(),
-        egui::Key::Backslash => "\\".to_owned(),
-        egui::Key::OpenBracket => "[".to_owned(),
-        egui::Key::CloseBracket => "]".to_owned(),
-        egui::Key::Backtick => "`".to_owned(),
-        egui::Key::Quote => "'".to_owned(),
-        other => other.name().trim_start_matches("Num").to_lowercase(),
+        Key::ShiftLeft
+        | Key::ShiftRight
+        | Key::ControlLeft
+        | Key::ControlRight
+        | Key::AltLeft
+        | Key::AltRight
+        | Key::SuperLeft
+        | Key::SuperRight => return None,
+        Key::PageUp => "page up",
+        Key::PageDown => "page down",
+        Key::ArrowUp => "up",
+        Key::ArrowDown => "down",
+        Key::ArrowLeft => "left",
+        Key::ArrowRight => "right",
+        Key::Minus => "-",
+        Key::Equals => "=",
+        Key::Plus => "+",
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::Slash => "/",
+        Key::Semicolon => ";",
+        Key::Colon => ":",
+        Key::Backslash => "\\",
+        Key::Pipe => "|",
+        Key::Questionmark => "?",
+        Key::Exclamationmark => "!",
+        Key::OpenBracket | Key::OpenCurlyBracket => "[",
+        Key::CloseBracket | Key::CloseCurlyBracket => "]",
+        Key::Backtick => "`",
+        Key::Quote => "'",
+        Key::CapsLock => "caps lock",
+        Key::NumLock => "num lock",
+        Key::ScrollLock => "scroll lock",
+        Key::PrintScreen => "print",
+        Key::MediaPlayPause => "xf86audioplay",
+        Key::MediaTrackNext => "xf86audionext",
+        Key::MediaTrackPrevious => "xf86audioprev",
+        Key::MediaStop => "xf86audiostop",
+        Key::AudioVolumeMute => "xf86audiomute",
+        Key::AudioVolumeDown => "xf86audiolowervolume",
+        Key::AudioVolumeUp => "xf86audioraisevolume",
+        other => return Some(other.name().trim_start_matches("Num").to_lowercase()),
     };
-    let mut parts = Vec::new();
-    if modifiers.ctrl {
-        parts.push("ctrl");
+    Some(name.to_owned())
+}
+
+/// The modifiers of a combo in the stored form. egui has no place for Super on Linux, so it comes apart.
+fn modifier_names(modifiers: Modifiers, logo: bool) -> Vec<&'static str> {
+    let held =
+        [(logo, "windows"), (modifiers.ctrl, "ctrl"), (modifiers.alt, "alt"), (modifiers.shift, "shift")];
+    held.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect()
+}
+
+/// The combo a key press makes while a hotkey is being recorded, in the stored form (`ctrl+shift+space`).
+/// `logo` says whether Super is held.
+pub fn combo_of(modifiers: Modifiers, logo: bool, key: Key) -> Option<String> {
+    if key == Key::Escape {
+        return None;
     }
-    if modifiers.alt {
-        parts.push("alt");
-    }
-    if modifiers.shift {
-        parts.push("shift");
-    }
+    let mut parts = modifier_names(modifiers, logo);
+    let name = key_name(key)?;
     parts.push(&name);
     Some(keys::normalize(&parts.join("+")))
 }
 
-/// What a recording hotkey field reads from this frame's input: nothing yet, or the first key pressed. A key
-/// with no stored name (and Escape, which gives up) answers `Some(None)`.
+/// With Shift held `1` types `!`, but a bind names the key and not what it types (Hyprland looks keys up without
+/// their Shift), so a symbol that needs Shift goes back to the key it is on where the system says which.
+fn without_shift(key: Key, physical: Option<Key>, modifiers: Modifiers) -> Key {
+    let shifted = matches!(
+        key,
+        Key::Plus
+            | Key::Colon
+            | Key::Pipe
+            | Key::Questionmark
+            | Key::Exclamationmark
+            | Key::OpenCurlyBracket
+            | Key::CloseCurlyBracket
+    );
+    if shifted && modifiers.shift { physical.unwrap_or(key) } else { key }
+}
+
+/// What the recorder remembers from one frame to the next.
+#[derive(Debug, Clone, Copy, Default)]
+struct Recorder {
+    pass: u64,
+    /// The modifiers held since the last time none was, and whether a key was pressed with them.
+    held: Modifiers,
+    logo: bool,
+    used: bool,
+}
+
+fn recorder_id() -> egui::Id {
+    egui::Id::unique("lum-hotkey-recorder")
+}
+
+/// What a recording hotkey field reads from this frame's input: nothing yet, or the first key or extra mouse
+/// button pressed. Escape gives up and answers `Some(None)`. What was pressed is used up, so the Esc that ends a
+/// recording does not close the dialog or the overlay around it as well.
 pub fn recorded_key(ui: &Ui) -> Option<Option<String>> {
-    ui.input(|i| {
-        i.events.iter().find_map(|event| match event {
-            egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } => {
-                Some(combo_of(*modifiers, *key))
+    recorded(ui, false)
+}
+
+/// [`recorded_key`] for a hotkey that may be a modifier on its own (Screen Doodle's Alt): it counts once it is let
+/// go without another key.
+pub fn recorded_key_or_modifier(ui: &Ui) -> Option<Option<String>> {
+    recorded(ui, true)
+}
+
+fn recorded(ui: &Ui, bare_modifier: bool) -> Option<Option<String>> {
+    let pass = window::root_pass(ui.ctx());
+    let mut memory = ui.ctx().data(|d| d.get_temp::<Recorder>(recorder_id())).filter(|r| r.pass + 1 >= pass);
+    let buttons = window::take_raw_buttons();
+    // presses from before the recording started are not part of it
+    let button = memory.and_then(|_| buttons.iter().rev().find(|b| b.code >= 0x112).copied());
+    let logo = window::logo_held();
+    let memory = memory.get_or_insert_default();
+    memory.pass = pass;
+
+    let mut answer = None;
+    ui.input_mut(|i| {
+        let mut events = std::mem::take(&mut i.events);
+        for event in &events {
+            match event {
+                Event::Key { key: Key::Escape, pressed: true, repeat: false, .. } => answer = Some(None),
+                Event::Key { key, physical_key, pressed: true, repeat: false, modifiers } => {
+                    let key = without_shift(*key, *physical_key, *modifiers);
+                    let combo = combo_of(*modifiers, logo, key);
+                    memory.used |= combo.is_some();
+                    answer = combo.map(Some);
+                }
+                // the system hands these over as what they do, not as keys
+                Event::Copy => answer = Some(combo_of(i.modifiers | Modifiers::CTRL, logo, Key::C)),
+                Event::Cut => answer = Some(combo_of(i.modifiers | Modifiers::CTRL, logo, Key::X)),
+                Event::Paste(_) => answer = Some(combo_of(Modifiers::CTRL, logo, Key::V)),
+                Event::ModifiersChanged(now) => memory.held |= *now,
+                _ => {}
             }
-            _ => None,
-        })
-    })
+            if answer.is_some() {
+                break;
+            }
+        }
+        events.retain(|e| {
+            !matches!(e, Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_))
+        });
+        i.events = events;
+        memory.logo |= logo;
+        if answer.is_none()
+            && let Some(button) = button
+        {
+            let mut parts: Vec<String> =
+                modifier_names(i.modifiers, button.logo).into_iter().map(str::to_owned).collect();
+            parts.push(format!("mouse:{}", button.code));
+            answer = Some(Some(keys::normalize(&parts.join("+"))));
+        }
+        if answer.is_none() && !logo && !i.modifiers.any() {
+            let names = modifier_names(memory.held, memory.logo);
+            if bare_modifier && !memory.used && names.len() == 1 {
+                answer = Some(Some(names[0].to_owned()));
+            }
+            *memory = Recorder { pass, ..Recorder::default() };
+        }
+    });
+    let memory = *memory;
+    ui.ctx().data_mut(|d| {
+        if answer.is_some() {
+            d.remove::<Recorder>(recorder_id());
+        } else {
+            d.insert_temp(recorder_id(), memory);
+        }
+    });
+    answer
 }
 
 #[cfg(test)]
@@ -257,5 +377,70 @@ mod tests {
         assert_eq!(pretty_parts("super + m"), [win, "M"]);
         assert_eq!(pretty_parts("ctrl+page up"), ["Ctrl", "PgUp"]);
         assert!(pretty_parts("").is_empty());
+    }
+
+    fn press(key: Key, physical_key: Option<Key>, modifiers: Modifiers) -> Event {
+        Event::Key { key, physical_key, pressed: true, repeat: false, modifiers }
+    }
+
+    /// Records through `frames` of events, one after the other, until there is an answer.
+    fn record(frames: Vec<Vec<Event>>, bare: bool) -> Option<Option<String>> {
+        let ctx = egui::Context::default();
+        for events in std::iter::once(Vec::new()).chain(frames) {
+            let mut answer = None;
+            let input = egui::RawInput { events, ..Default::default() };
+            let _ = crate::headless_pass(&ctx, input, |ui| {
+                answer = recorded(ui, bare);
+                let left = ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Key { .. })));
+                assert!(!left, "the recorder uses the keys up");
+            });
+            if answer.is_some() {
+                return answer;
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_combo_waits_for_its_key() {
+        let ctrl = Modifiers::CTRL;
+        // in a window Ctrl arrives as a key of its own first
+        let first = press(Key::ControlLeft, Some(Key::ControlLeft), Modifiers::NONE);
+        assert_eq!(record(vec![vec![first.clone(), Event::ModifiersChanged(ctrl)]], false), None);
+        let frames = vec![vec![first, Event::ModifiersChanged(ctrl)], vec![press(Key::M, None, ctrl)]];
+        assert_eq!(record(frames, false), Some(Some("ctrl+m".into())));
+        assert_eq!(record(vec![vec![press(Key::Escape, None, Modifiers::NONE)]], false), Some(None));
+        assert_eq!(
+            record(vec![vec![Event::ModifiersChanged(ctrl), Event::Copy]], false).flatten().as_deref(),
+            Some("ctrl+c")
+        );
+    }
+
+    #[test]
+    fn super_is_part_of_the_combo() {
+        assert_eq!(combo_of(Modifiers::NONE, true, Key::K).as_deref(), Some("windows+k"));
+        assert_eq!(combo_of(Modifiers::ALT, true, Key::ArrowLeft).as_deref(), Some("windows+alt+left"));
+        let win = if cfg!(windows) { "Win" } else { "Super" };
+        assert_eq!(pretty_parts("windows+k"), [win, "K"]);
+    }
+
+    #[test]
+    fn every_symbol_egui_knows_is_a_key_that_can_be_bound() {
+        for key in [Key::Plus, Key::Colon, Key::Pipe, Key::Questionmark, Key::Exclamationmark] {
+            let combo = combo_of(Modifiers::CTRL, false, key).expect("a combo");
+            assert_eq!(keys::validate(&combo, hotkeys::Os::Linux), "", "{combo}");
+        }
+        let shift = Modifiers::SHIFT;
+        let frames = vec![vec![press(Key::Exclamationmark, Some(Key::Num1), shift)]];
+        assert_eq!(record(frames, false), Some(Some("shift+1".into())), "Shift+1, not Shift+!");
+    }
+
+    #[test]
+    fn a_modifier_alone_counts_only_where_it_may_and_once_let_go() {
+        let alt = vec![Event::ModifiersChanged(Modifiers::ALT)];
+        let up = vec![Event::ModifiersChanged(Modifiers::NONE)];
+        assert_eq!(record(vec![alt.clone()], true), None, "still held");
+        assert_eq!(record(vec![alt.clone(), up.clone()], true), Some(Some("alt".into())));
+        assert_eq!(record(vec![alt, up], false), None);
     }
 }

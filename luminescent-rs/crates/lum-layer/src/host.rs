@@ -800,11 +800,13 @@ impl Dispatch<WlKeyboard, ()> for State {
             wl_keyboard::Event::Leave { .. } => {
                 state.key_focus = None;
                 state.repeat.stop();
+                lum_ui::window::note_logo_on_layer(false);
             }
             wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
                 let Some(keys) = &mut state.keys else { return };
                 keys.update(mods_depressed, mods_latched, mods_locked, group);
                 let modifiers = keys.modifiers;
+                lum_ui::window::note_logo_on_layer(keys.logo);
                 // egui keeps the modifiers from this event; the surface with the keys and the one under the mouse
                 // both need them (Shift + click)
                 let over = state.pointer.as_ref().and_then(|p| p.over).map(|(id, _)| id);
@@ -818,7 +820,10 @@ impl Dispatch<WlKeyboard, ()> for State {
                 let (Some(keys), Some(id)) = (&state.keys, state.key_focus) else { return };
                 let Some(s) = state.surfaces.iter_mut().find(|s| s.id == id) else { return };
                 let pressed = key_state == WEnum::Value(wl_keyboard::KeyState::Pressed);
-                let (egui_key, text) = keys.press(key);
+                let (typed, text) = keys.press(key);
+                let plain = keys.plain(key);
+                // Shift+2 types a character egui has no key for: it is still the 2 key, as winit says it
+                let egui_key = typed.or(plain);
                 let modifiers = keys.modifiers;
                 if !pressed {
                     state.repeat.release(key);
@@ -847,7 +852,7 @@ impl Dispatch<WlKeyboard, ()> for State {
                 if let Some(k) = egui_key {
                     s.events.push(egui::Event::Key {
                         key: k,
-                        physical_key: None,
+                        physical_key: plain,
                         pressed,
                         repeat: false,
                         modifiers,

@@ -224,6 +224,8 @@ impl eframe::App for Shell {
         for (code, logo) in eframe::external::take_raw_buttons() {
             lum_ui::window::note_raw_button(code, logo);
         }
+        #[cfg(target_os = "linux")]
+        lum_ui::window::note_logo_on_window(eframe::external::logo_held());
         self.layers.sync(ctx, app.layer_surfaces);
         app.layers_up = lum_ui::window::layers_on(ctx);
         self.layers.begin_pass(ctx);

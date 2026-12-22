@@ -621,8 +621,9 @@ impl DashboardUi {
             acts.push(Act::SetLocked(!locked));
         }
         crate::widgets::vrule(ui, 18.0);
-        let search =
-            ui.add(TextInput::new(&mut self.search).hint("Find an item…").width(190.0).name("Find an item"));
+        let search = ui.add(
+            TextInput::new(&mut self.search).search().hint("Find an item…").width(190.0).name("Find an item"),
+        );
         if search.changed() {
             self.search = self.search.trim_start().to_owned();
         }

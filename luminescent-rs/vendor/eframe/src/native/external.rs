@@ -92,3 +92,8 @@ pub(crate) fn note_window_event(event: &winit::event::WindowEvent) {
 pub fn take_raw_buttons() -> Vec<(u32, bool)> {
     RAW_BUTTONS.with(|b| std::mem::take(&mut *b.borrow_mut()))
 }
+
+/// Luminescent: whether SUPER is held in one of eframe's windows.
+pub fn logo_held() -> bool {
+    LOGO.with(std::cell::Cell::get)
+}

@@ -134,7 +134,7 @@ impl Colours {
         ui.add_space(6.0);
         let n = self.edits.len();
         ui.horizontal(|ui| {
-            ui.add(TextInput::new(&mut self.search).hint("Find a colour…").width(220.0).name("Find a colour"));
+            ui.add(TextInput::new(&mut self.search).search().hint("Find a colour…").width(220.0).name("Find a colour"));
             let apply = ui.add_enabled(n > 0, Button::primary("Apply to Caelestia"));
             crate::widgets::tip(apply.clone(), "Write the changed colours into its scheme now");
             if apply.clicked() {

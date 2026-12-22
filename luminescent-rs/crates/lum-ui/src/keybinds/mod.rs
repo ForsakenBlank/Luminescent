@@ -1025,6 +1025,7 @@ impl KeybindsModule {
             let before = self.search.clone();
             ui.add(
                 TextInput::new(&mut self.search)
+                    .search()
                     .hint(SEARCH_HINT)
                     .width(width - filter_width - refresh_width - 16.0)
                     .id(search_id),

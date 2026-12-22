@@ -141,7 +141,12 @@ fn create_add_lock_and_unlock() {
     type_into(&mut h, "Search the vault", "zzz");
     wait_for(&mut h, "Nothing in the vault is called anything like \"NOTEzzz\".");
 
-    // Esc locks and closes
+    // Esc empties the search first, and the next one locks and closes
+    h.key_press(egui::Key::Escape);
+    h.step();
+    h.step();
+    assert!(h.state().module.is_open(), "still open");
+    wait_for(&mut h, "notes.txt");
     h.key_press(egui::Key::Escape);
     h.step();
     h.step();

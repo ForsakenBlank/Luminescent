@@ -20,7 +20,7 @@ pub use button::{Button, IconButton, Variant};
 pub use choice::{Checkbox, ColourButton, Combo, OpacitySlider, Slider, SpinBox, Switch};
 pub use dim::DimOverlay;
 pub use font_picker::FontPicker;
-pub use hotkey::{HotkeyField, HotkeyResponse, combo_of, key_cap, recorded_key};
+pub use hotkey::{HotkeyField, HotkeyResponse, combo_of, key_cap, recorded_key, recorded_key_or_modifier};
 pub use icons::IconShape;
 pub use input::{TextArea, TextInput};
 pub use layout::{Surface, card, rule, section_header, tip, vrule};

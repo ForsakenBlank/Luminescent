@@ -7,6 +7,7 @@
 use egui::{Key, Modifiers, Rect, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
+use lum_ui::dialog::{AskDialog, Outcome};
 use lum_ui::overlay::{ChromeData, Config, MainOverlay, Out, PageFrame, PageSlot, pages};
 use lum_ui::themes::demo::{Demo, Look};
 use lum_ui::window::Screen;
@@ -18,21 +19,30 @@ struct State {
     config: Config,
     demo: Demo,
     out: Vec<Out>,
+    /// What the Notes page has open: a question, a hotkey being recorded.
+    dialog: Option<AskDialog>,
+    recording: bool,
 }
 
 fn harness(dir: &tempfile::TempDir, look: Look, page: &str) -> Harness<'static, State> {
     let mut overlay = MainOverlay::default();
     let screen = Screen::new("screen", Rect::from_min_size(pos2(0.0, 0.0), vec2(SIZE[0], SIZE[1])));
     overlay.open(page, vec![screen], 0);
-    let state =
-        State { overlay, config: Config::default(), demo: Demo::new(dir.path(), look), out: Vec::new() };
+    let state = State {
+        overlay,
+        config: Config::default(),
+        demo: Demo::new(dir.path(), look),
+        out: Vec::new(),
+        dialog: None,
+        recording: false,
+    };
     let builder = Harness::builder().with_size(SIZE).with_pixels_per_point(1.0);
     let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
     builder.build_ui_state(
         |ui, state: &mut State| {
             let ctx = ui.ctx().clone();
             state.demo.ready(&ctx);
-            let State { overlay, config, demo, out } = state;
+            let State { overlay, config, demo, out, dialog, recording } = state;
             let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| {
                 if slot.key == "themes" {
                     demo.page(ui, slot.on_desktop);
@@ -44,7 +54,14 @@ fn harness(dir: &tempfile::TempDir, look: Look, page: &str) -> Harness<'static, 
                 } else if slot.extra_screen.is_none() {
                     pages::placeholder(ui, slot.key, None);
                 }
-                PageFrame::default()
+                // as the real pages do: the question is gone from the page before the overlay looks at the keys
+                if dialog.as_mut().is_some_and(|d| d.show(ui.ctx()) != Outcome::Open) {
+                    *dialog = None;
+                }
+                if *recording && lum_ui::widgets::recorded_key(ui).is_some() {
+                    *recording = false;
+                }
+                PageFrame { busy: dialog.is_some() || *recording }
             };
             let data = ChromeData {
                 time: "14:30".into(),
@@ -159,6 +176,49 @@ fn esc_closes_an_open_menu_before_the_overlay() {
     harness.key_press(Key::Escape);
     harness.run();
     assert!(!harness.state().overlay.is_visible());
+}
+
+#[test]
+fn esc_that_answers_a_page_does_not_close_the_overlay_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, "notes");
+    h.run();
+    let id = egui::Id::unique("question");
+    h.state_mut().dialog = Some(AskDialog::ask_text(id, "Rename", "Name:", "Tools"));
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().dialog.is_none(), "the question is answered");
+    assert!(h.state().overlay.is_open(), "and the overlay stays");
+
+    h.state_mut().recording = true;
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().recording);
+    assert!(h.state().overlay.is_open(), "Esc only gave up the recording");
+
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().overlay.is_visible(), "with nothing open it closes the overlay");
+}
+
+#[test]
+fn esc_in_the_text_question_of_edit_mode_keeps_edit_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, "dashboard");
+    h.run();
+    h.get_by_label_contains("Edit the layout").click();
+    h.run();
+    h.get_by_label("+ Add").click();
+    h.run();
+    h.get_by_label("Your own text").click();
+    h.run();
+    assert!(h.query_by_label("Cancel").is_some(), "it asks for the text");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Cancel").is_none());
+    assert!(h.state().overlay.chrome.editing, "still editing the layout");
 }
 
 #[test]

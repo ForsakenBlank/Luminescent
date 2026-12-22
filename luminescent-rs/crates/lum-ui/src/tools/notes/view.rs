@@ -243,6 +243,7 @@ fn search_row(ui: &mut Ui, state: &mut State, plus: bool, events: &mut Vec<Event
         let width = ui.available_width() - button_w;
         let response = ui.add(
             TextInput::new(&mut state.query)
+                .search()
                 .id(state.salt.with("search"))
                 .hint("Search notes (#tag for a tag)")
                 .width(width),

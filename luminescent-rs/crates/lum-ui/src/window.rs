@@ -421,6 +421,24 @@ pub fn take_raw_buttons() -> Vec<RawButton> {
     RAW_BUTTONS.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default()
 }
 
+/// SUPER is held, as the layer surfaces and as the windows heard it: only the one with the keyboard knows.
+static LOGO_LAYER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LOGO_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn note_logo_on_layer(held: bool) {
+    LOGO_LAYER.store(held, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn note_logo_on_window(held: bool) {
+    LOGO_WINDOW.store(held, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether SUPER is held. egui's modifiers have no place for it on Linux.
+pub fn logo_held() -> bool {
+    let on = std::sync::atomic::Ordering::Relaxed;
+    LOGO_LAYER.load(on) || LOGO_WINDOW.load(on)
+}
+
 /// `ui.panels_as_windows`: tool panels are normal windows even where there is a layer-shell host, so the
 /// desktop moves them (SUPER + drag works, and they cross to another monitor). A layer surface belongs to one
 /// output and has to be moved by the app a frame behind the mouse.

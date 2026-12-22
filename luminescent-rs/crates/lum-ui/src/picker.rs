@@ -335,17 +335,15 @@ impl ColourDialog {
                 },
                 |ui| {
                     let (accept, dismiss) = self.body(ui, &tokens);
-                    done = accept;
+                    // always asked, so the key is used up even when the hex box already took it as Done
+                    let entered = crate::dialog::enter_saves(ui.ctx());
+                    done = accept || (entered && !dismiss);
                     cancel = dismiss;
                 },
             );
             self.panel = panel;
             if let Some(i) = mode_change {
                 self.set_mode(i == 1);
-            }
-            // always asked, so the key is used up even when the hex box already took it as Done
-            if crate::dialog::enter_saves(ctx) && !cancel {
-                done = true;
             }
             if done {
                 self.finish(true);

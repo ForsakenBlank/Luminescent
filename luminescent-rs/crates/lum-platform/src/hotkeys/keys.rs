@@ -193,8 +193,8 @@ pub fn normalize(combo: &str) -> String {
         .map(|p| p.trim().to_lowercase())
         .filter(|p| !p.is_empty())
         .collect();
-    // "ctrl++" means Ctrl and the plus key
-    if combo.trim().ends_with("++") {
+    // "ctrl++" means Ctrl and the plus key, and "+" the plus key alone
+    if combo.trim().ends_with("++") || combo.trim() == "+" {
         parts.push("+".to_owned());
     }
     for p in &mut parts {
@@ -274,13 +274,23 @@ fn pretty_part(p: &str, os: Os) -> String {
     if p.chars().count() == 1 { p.to_uppercase() } else { title(p) }
 }
 
+/// The parts of a normalized combo. The plus key is written as itself, so `ctrl++` is Ctrl and plus.
+pub fn parts(normalized: &str) -> Vec<&str> {
+    match normalized.strip_suffix('+') {
+        _ if normalized.is_empty() => Vec::new(),
+        Some("") => vec!["+"],
+        Some(rest) => rest.trim_end_matches('+').split('+').chain(["+"]).collect(),
+        None => normalized.split('+').collect(),
+    }
+}
+
 /// The parts of a combo as menus and tooltips show them (`Ctrl`, `Shift`, `M`).
 pub fn pretty_parts(combo: &str, os: Os) -> Vec<String> {
     let n = normalize(combo);
     if n.is_empty() {
         return Vec::new();
     }
-    n.split('+').map(|p| pretty_part(p, os)).collect()
+    parts(&n).into_iter().map(|p| pretty_part(p, os)).collect()
 }
 
 /// `ctrl+shift+m` → `Ctrl+Shift+M`.
@@ -289,7 +299,7 @@ pub fn pretty(combo: &str, os: Os) -> String {
         return "(none)".to_owned();
     }
     let n = normalize(combo);
-    n.split('+').map(|p| pretty_part(p, os)).collect::<Vec<_>>().join("+")
+    parts(&n).into_iter().map(|p| pretty_part(p, os)).collect::<Vec<_>>().join("+")
 }
 
 pub fn is_modifier(key: &str) -> bool {
@@ -360,7 +370,7 @@ pub fn keysyms_of(key: &str, os: Os) -> Vec<String> {
 /// there is more than one.
 pub fn split(combo: &str) -> (Vec<String>, String) {
     let n = normalize(combo);
-    let parts: Vec<&str> = n.split('+').collect();
+    let parts = parts(&n);
     let mut mods: Vec<String> = parts.iter().filter(|p| is_mod(p)).map(|p| (*p).to_owned()).collect();
     let mut keys: Vec<String> = parts.iter().filter(|p| !is_mod(p)).map(|p| (*p).to_owned()).collect();
     if keys.is_empty()
@@ -398,7 +408,7 @@ pub fn validate(combo: &str, os: Os) -> String {
     if n.is_empty() {
         return String::new();
     }
-    let keys: Vec<&str> = n.split('+').filter(|p| !is_mod(p)).collect();
+    let keys: Vec<&str> = parts(&n).into_iter().filter(|p| !is_mod(p)).collect();
     if keys.len() > 1 {
         return "Use one key plus modifiers (e.g. ctrl+shift+m)".to_owned();
     }
@@ -412,6 +422,16 @@ pub fn validate(combo: &str, os: Os) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_plus_key_is_a_key() {
+        for combo in ["ctrl++", "Ctrl + +", "+", "windows+shift++"] {
+            assert_eq!(validate(combo, Os::Linux), "", "{combo}");
+        }
+        assert_eq!(to_hyprland("ctrl++"), ["CTRL + plus"]);
+        assert_eq!(pretty_parts("ctrl++", Os::Linux), ["Ctrl", "+"]);
+        assert_eq!(normalize("ctrl++"), normalize(&normalize("ctrl++")));
+    }
 
     #[test]
     fn mouse_buttons_have_plain_names() {
@@ -444,6 +464,10 @@ mod tests {
             assert_eq!(keysym(combo, Os::Linux), text("keysym"), "keysym {combo:?}");
             assert_eq!(keysym(combo, Os::Windows), text("keysym_windows"), "keysym on Windows {combo:?}");
             assert_eq!(keysyms_of(combo, Os::Linux), strings(&row["keysyms_of"]), "keysyms_of {combo:?}");
+            if normalize(combo).ends_with("++") {
+                // Python took the plus key for two empty ones and refused it; see `the_plus_key_is_a_key`
+                continue;
+            }
             assert_eq!(validate(combo, Os::Linux), text("validate"), "validate {combo:?}");
             if !combo.is_empty() {
                 assert_eq!(to_hyprland(combo), strings(&row["to_hyprland"]), "to_hyprland {combo:?}");

@@ -443,6 +443,7 @@ impl VaultWindow {
             let before = self.search.clone();
             ui.add(
                 TextInput::new(&mut self.search)
+                    .search()
                     .hint("Search the vault")
                     .width(220.0)
                     .id(ui.scope_id().with("vault-search")),

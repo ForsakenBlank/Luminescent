@@ -199,6 +199,7 @@ impl Files {
             ui.add_enabled_ui(form, |ui| {
                 ui.add(
                     TextInput::new(&mut self.search)
+                        .search()
                         .hint("Find a setting…")
                         .width(260.0)
                         .name("Find a setting"),

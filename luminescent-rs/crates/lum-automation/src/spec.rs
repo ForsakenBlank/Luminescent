@@ -37,6 +37,8 @@ pub struct FieldSpec {
     /// It can take its value from a wire (a ◆ on its left).
     pub pin: bool,
     pub hint: String,
+    /// A field Python's nodes do not have: what a node saved without it works as.
+    pub old: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +59,11 @@ pub struct NodeSpec {
 impl NodeSpec {
     pub fn field(&self, key: &str) -> Option<&FieldSpec> {
         self.fields.iter().find(|f| f.key == key)
+    }
+
+    /// What a node saved without the field `key` has there.
+    pub fn missing(&self, key: &str) -> Option<&Value> {
+        self.field(key).map(|f| f.old.as_ref().unwrap_or(&f.default))
     }
 
     pub fn is_trigger(&self) -> bool {
@@ -109,11 +116,28 @@ fn node(n: &Value) -> NodeSpec {
         ins: strings(&n["ins"]),
         outs: strings(&n["outs"]),
         values: strings(&n["values"]),
-        fields: list(&n["fields"]).iter().map(field).collect(),
+        fields: list(&n["fields"]).iter().map(field).chain(own_fields(&id)).collect(),
         help,
         width: n["width"].as_u64().unwrap_or(260) as u32,
         live: n["live"].as_bool().unwrap_or(false),
         id,
+    }
+}
+
+/// The fields only this app has. New nodes get the safe default, saved ones go on as they were.
+fn own_fields(id: &str) -> Vec<FieldSpec> {
+    match id {
+        "command" => vec![FieldSpec {
+            key: "quote".into(),
+            label: "Inserted text is only text, never a command".into(),
+            kind: "bool".into(),
+            default: Value::Bool(true),
+            choices: Choices::Fixed(Vec::new()),
+            pin: false,
+            hint: String::new(),
+            old: Some(Value::Bool(false)),
+        }],
+        _ => Vec::new(),
     }
 }
 
@@ -130,11 +154,32 @@ fn field(f: &Value) -> FieldSpec {
         choices,
         pin: f["pin"].as_bool().unwrap_or(false),
         hint: s(&f["hint"]),
+        old: None,
     }
+}
+
+/// Help texts that are not Python's any more, because the node does something else now.
+fn new_help(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "file_op" => {
+            "Done carries the new path. Deleted files go to the bin (Settings → Automation can switch that off). Your home folder and what it is in are never deleted, and neither is a path in which {input} or a variable was empty."
+        }
+        "command" => {
+            "Runs the commands one after another (in the background, or in a terminal you can watch). Done/failed carry the output; line fires for every line it prints. What {input}, {clipboard} and variables bring in stays plain text, unless you untick that."
+        }
+        #[cfg(not(windows))]
+        "idle" => {
+            "Fires when the PC has not been used for that long, and again when you are back. Keys and the mouse both count, and a playing video counts as being here (Settings → Automation). On desktops that do not say, only the mouse is seen."
+        }
+        _ => return None,
+    })
 }
 
 #[cfg(windows)]
 fn platform_help(id: &str, linux: String) -> String {
+    if let Some(help) = new_help(id) {
+        return help.to_owned();
+    }
     match id {
         "window" => linux.trim_end_matches(" Needs Hyprland.").to_owned(),
         "speak" => {
@@ -149,8 +194,8 @@ fn platform_help(id: &str, linux: String) -> String {
 }
 
 #[cfg(not(windows))]
-fn platform_help(_id: &str, linux: String) -> String {
-    linux
+fn platform_help(id: &str, linux: String) -> String {
+    new_help(id).map_or(linux, str::to_owned)
 }
 
 fn list(v: &Value) -> &[Value] {

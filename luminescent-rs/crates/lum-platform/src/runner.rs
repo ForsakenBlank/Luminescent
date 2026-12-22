@@ -62,6 +62,9 @@ pub struct Options {
     /// The working folder; empty for the item's own folder.
     pub cwd: String,
     pub admin: bool,
+    /// The target comes from somewhere else (a copied text): it may be a file, an address or a program's name, but
+    /// never a line for a shell.
+    pub no_shell: bool,
 }
 
 impl Default for Options {
@@ -74,6 +77,7 @@ impl Default for Options {
             preferred_terminal: String::new(),
             cwd: String::new(),
             admin: false,
+            no_shell: false,
         }
     }
 }
@@ -394,7 +398,16 @@ mod imp {
         }
         if !path.exists() {
             let cmd = format!("{target} {args}").trim().to_owned();
-            let sh = vec!["sh".to_owned(), "-c".to_owned(), cmd.clone()];
+            let sh = if opts.no_shell {
+                let words: Vec<String> = split_args(target).into_iter().chain(argv).collect();
+                let known = words.first().is_some_and(|program| terminal::which(program).is_some());
+                if !known {
+                    return Err(format!("There is no file, address or program called {target}"));
+                }
+                words
+            } else {
+                vec!["sh".to_owned(), "-c".to_owned(), cmd.clone()]
+            };
             let full = if opts.admin { elevated(sh) } else { sh };
             let dir = if work.is_empty() { super::home() } else { PathBuf::from(work) };
             let child = spawn(&full, Some(&dir)).map_err(err)?;

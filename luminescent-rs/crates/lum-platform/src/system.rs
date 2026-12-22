@@ -3,9 +3,11 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-/// Seconds since the user last did anything. Windows knows; Wayland tells no program about key presses
-/// elsewhere, so there the mouse standing still is the best guess (from Hyprland, which knows where it is).
+/// Seconds since the user last did anything. Windows knows, and so do most Wayland desktops (`idle.rs`). Where one does
+/// not say, the mouse standing still is the best guess (from Hyprland, which knows where it is).
 pub struct IdleClock {
+    /// A playing video counts as being here.
+    pub respect_inhibitors: bool,
     /// Where the pointer last was, and since when (Wayland's guess; Windows asks the system).
     #[cfg_attr(windows, allow(dead_code))]
     last: Option<((i32, i32), Instant)>,
@@ -19,7 +21,7 @@ impl Default for IdleClock {
 
 impl IdleClock {
     pub fn new() -> IdleClock {
-        IdleClock { last: None }
+        IdleClock { respect_inhibitors: true, last: None }
     }
 
     /// Asks the system (a socket call on Hyprland), so call it off the UI thread.
@@ -39,6 +41,10 @@ impl IdleClock {
         }
         #[cfg(not(windows))]
         {
+            #[cfg(target_os = "linux")]
+            if let Some(secs) = crate::idle::seconds(self.respect_inhibitors) {
+                return secs;
+            }
             let pos = cursor();
             let now = Instant::now();
             match (&self.last, pos) {

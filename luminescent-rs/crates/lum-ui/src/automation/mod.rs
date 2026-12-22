@@ -402,9 +402,16 @@ impl AutomationUi {
     /// Hands the workspace's nodes and wires to the engine.
     fn push(&mut self, how: Push) {
         let Some(handle) = &self.handle else { return };
-        let (wid, nodes, wires) = (self.wid.clone(), self.ws["nodes"].clone(), self.ws["wires"].clone());
+        let (wid, mut nodes, wires) = (self.wid.clone(), self.ws["nodes"].clone(), self.ws["wires"].clone());
         handle.with(|e| {
             if let Some(ws) = doc::workspace_mut(e.doc_mut(), &wid) {
+                // counters and "fired already" marks are the engine's: this copy has them as they were when the
+                // page was opened
+                for node in nodes.as_array_mut().into_iter().flatten() {
+                    if let Some(now) = doc::node_in(ws, doc::str_of(node, "id")) {
+                        node["state"] = now["state"].clone();
+                    }
+                }
                 ws["nodes"] = nodes;
                 ws["wires"] = wires;
             }

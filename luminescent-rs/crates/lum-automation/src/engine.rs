@@ -184,6 +184,8 @@ pub enum Out {
         target: String,
         args: String,
         name: String,
+        /// Its text comes from a wire, the clipboard or a variable: never a line for a shell.
+        outside: bool,
         reply: Reply,
     },
     /// An event for the bus (the clipboard changed).
@@ -262,6 +264,11 @@ pub trait Host: Send + Sync {
         Err("No terminal program found.".into())
     }
 
+    /// Moves a file or folder to the bin.
+    fn trash(&self, _path: &Path) -> Result<(), String> {
+        Err("there is no bin here".into())
+    }
+
     /// Closes every running copy of a program. `true` when one was running.
     fn close_program(&self, _name: &str, _force: bool) -> bool {
         false
@@ -309,11 +316,19 @@ pub struct Config {
     pub max_rate: u32,
     pub shell: String,
     pub command_timeout: u64,
+    /// Deleted files go to the bin.
+    pub delete_to_bin: bool,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { enabled: true, max_rate: 200, shell: "bash".into(), command_timeout: 0 }
+        Config {
+            enabled: true,
+            max_rate: 200,
+            shell: "bash".into(),
+            command_timeout: 0,
+            delete_to_bin: false,
+        }
     }
 }
 
@@ -1482,7 +1497,7 @@ fn to_micros(secs: f64) -> i64 {
 fn field_of<'v>(node: &'v Value, spec: &'static NodeSpec, key: &str) -> &'v Value {
     match node["fields"].get(key) {
         Some(v) => v,
-        None => spec.field(key).map_or(&NULL, |f| &f.default),
+        None => spec.missing(key).unwrap_or(&NULL),
     }
 }
 
@@ -1569,6 +1584,27 @@ impl Cx<'_> {
         let now = self.core.clock.local();
         let host = self.core.host.clone();
         text::expand(text, input, now, &self.core.vars, &mut || host.clipboard_text())
+    }
+
+    /// Whether the text of field `key` comes, wholly or in part, from a wire, the clipboard or another app.
+    pub fn is_outside(&self, key: &str) -> bool {
+        self.is_wired(key) || self.raw(key).as_str().is_some_and(text::has_outside_text)
+    }
+
+    pub fn is_wired(&self, key: &str) -> bool {
+        self.ws.inn.contains_key(&(self.nid.to_owned(), format!("field:{key}")))
+    }
+
+    /// [`Cx::expand`] with a say in what goes in for each token.
+    pub fn expand_with(
+        &mut self,
+        text: &str,
+        input: &str,
+        fill: &mut dyn FnMut(text::Token<'_>) -> String,
+    ) -> String {
+        let now = self.core.clock.local();
+        let host = self.core.host.clone();
+        text::expand_with(text, input, now, &self.core.vars, &mut || host.clipboard_text(), fill)
     }
 
     /// The value wired into field `key`, or `None` when nothing is wired there.

@@ -266,6 +266,11 @@ fn line_text(v: &Value) -> String {
 
 /// What a number box stores: a whole number, a decimal, or the text when it is not a number yet.
 fn number_value(text: &str) -> Value {
+    // half typed: as a number "1." is 1 and "0.0" is 0, and the box would lose what was just typed into it
+    let decimals = text.trim().split_once(['.', ',']).map(|(_, decimals)| decimals);
+    if decimals.is_some_and(|d| d.is_empty() || d.ends_with('0')) {
+        return Value::from(text);
+    }
     match text.trim().replace(',', ".").parse::<f64>() {
         Ok(v) if v.is_finite() && v.fract() == 0.0 && v.abs() < 1e15 => Value::from(v as i64),
         Ok(v) if v.is_finite() => Value::from(v),
@@ -303,7 +308,7 @@ pub fn fields(
     for row in &layout.fields {
         let f = row.field;
         let rect = row.editor.translate(origin.to_vec2());
-        let value = values.get(&f.key).unwrap_or(&f.default);
+        let value = values.get(&f.key).or(f.old.as_ref()).unwrap_or(&f.default);
         let id = egui::Id::unique(("automation-field", nid, &f.key));
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(id));
         if wired(&format!("field:{}", f.key)) {
@@ -430,6 +435,10 @@ mod tests {
         assert!(!compatible("in:run", "in:stop"));
         assert_eq!(number_value("5"), Value::from(5));
         assert_eq!(number_value("2,5"), Value::from(2.5));
+        assert_eq!(number_value("0.5"), Value::from(0.5));
+        for half in ["1.", "0,", "0.0", "2.50"] {
+            assert_eq!(number_value(half), Value::from(half), "what is typed stays in the box");
+        }
         assert_eq!(number_value("soon"), Value::from("soon"));
         assert_eq!(line_text(&serde_json::json!(60.0)), "60");
         assert_eq!(line_text(&serde_json::json!(0.5)), "0.5");

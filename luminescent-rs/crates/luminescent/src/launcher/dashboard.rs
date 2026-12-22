@@ -167,6 +167,7 @@ impl App {
             preferred_terminal: terminal_setting,
             cwd,
             admin,
+            no_shell: false,
         };
         match runner::launch(&path, &args, &name, &options, &self.paths.data_file("command_log.txt")) {
             Err(e) => self.notifier.notify(title, &e, 4000),

@@ -392,3 +392,23 @@ fn without_the_engine_the_page_offers_to_start_it() {
     h.run();
     assert!(h.ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("started"))).unwrap_or(false));
 }
+
+#[test]
+fn moving_a_node_does_not_wind_a_counter_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut saved = two_nodes();
+    saved["workspaces"][0]["nodes"].as_array_mut().unwrap().push(json!({
+        "id": "count", "type": "counter", "x": -300, "y": 150, "fields": {}, "state": {"count": 5}
+    }));
+    let mut h = harness(make(dir.path(), Some(saved), false), false);
+    h.run();
+    h.state().auto.with(|e| e.run_node("w", "count", ""));
+    let count = |s: &State| {
+        s.auto.read(|e| doc::node_in(&e.doc()["workspaces"][0], "count").unwrap()["state"]["count"].clone())
+    };
+    assert!(wait_for(&mut h, |s| count(s) == 6), "it counted");
+    drag(&mut h, at(100.0 + 120.0, -100.0 + 16.0), at(100.0 + 170.0, -100.0 + 46.0));
+    h.run();
+    assert_ne!(doc::node_in(&workspace(h.state()), "show").unwrap()["x"], 100, "the node moved");
+    assert_eq!(count(h.state()), 6);
+}

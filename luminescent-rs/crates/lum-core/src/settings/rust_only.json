@@ -747,6 +747,40 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "automation",
+      "before": "command_timeout",
+      "field": {
+        "key": "delete_to_bin",
+        "label": "Deleted files go to the bin",
+        "type": "bool",
+        "default": true,
+        "help": "What the Copy / move / delete node deletes goes to the bin, so a mistake can be undone. Off: it is gone at once.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "command_timeout",
+      "field": {
+        "key": "idle_respects_inhibit",
+        "label": "A playing video counts as being here",
+        "type": "bool",
+        "default": true,
+        "help": "For the Idle / back node. On: while a video or a call keeps the screen on, you are not idle. Off: only keys and the mouse count.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

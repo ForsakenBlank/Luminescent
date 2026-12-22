@@ -26,20 +26,97 @@ pub fn expand(
     vars: &Map<String, Value>,
     clipboard: &mut dyn FnMut() -> String,
 ) -> String {
+    expand_with(text, input, now, vars, clipboard, &mut |t| t.value)
+}
+
+/// One `{token}` that is being filled in.
+#[derive(Debug)]
+pub struct Token<'t> {
+    /// `input`, `clipboard`, `var:name`...
+    pub name: &'t str,
+    pub value: String,
+    /// The text in front of it.
+    pub before: &'t str,
+}
+
+impl Token<'_> {
+    /// Its text comes from somewhere else (another app, a web page), unlike the date or a line break.
+    pub fn is_outside(&self) -> bool {
+        self.name == "input" || self.name == "clipboard" || self.name.starts_with("var:")
+    }
+}
+
+/// [`expand`] with a say in what goes in for each token.
+pub fn expand_with(
+    text: &str,
+    input: &str,
+    now: DateTime,
+    vars: &Map<String, Value>,
+    clipboard: &mut dyn FnMut() -> String,
+    fill: &mut dyn FnMut(Token<'_>) -> String,
+) -> String {
     if !text.contains('{') {
         return text.to_owned();
     }
     token_re()
-        .replace_all(text, |caps: &regex::Captures<'_>| match &caps[1] {
-            "input" => input.to_owned(),
-            "newline" => "\n".to_owned(),
-            "date" => now.strftime("%Y-%m-%d").to_string(),
-            "time" => now.strftime("%H:%M").to_string(),
-            "now" => now.strftime("%Y-%m-%d %H:%M:%S").to_string(),
-            "clipboard" => clipboard(),
-            var => vars.get(var[4..].trim()).map(py_str).unwrap_or_default(),
+        .replace_all(text, |caps: &regex::Captures<'_>| {
+            let value = match &caps[1] {
+                "input" => input.to_owned(),
+                "newline" => "\n".to_owned(),
+                "date" => now.strftime("%Y-%m-%d").to_string(),
+                "time" => now.strftime("%H:%M").to_string(),
+                "now" => now.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+                "clipboard" => clipboard(),
+                var => vars.get(var[4..].trim()).map(py_str).unwrap_or_default(),
+            };
+            let start = caps.get(0).map_or(0, |m| m.start());
+            fill(Token { name: caps.get(1).map_or("", |m| m.as_str()), value, before: &text[..start] })
         })
         .into_owned()
+}
+
+/// Whether `text` has a token whose text comes from somewhere else.
+pub fn has_outside_text(text: &str) -> bool {
+    token_re().captures_iter(text).any(|c| {
+        let name = c.get(1).map_or("", |m| m.as_str());
+        Token { name, value: String::new(), before: "" }.is_outside()
+    })
+}
+
+/// How a shell reads the place right after `before`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quotes {
+    None,
+    Single,
+    Double,
+}
+
+fn quotes_after(before: &str) -> Quotes {
+    let mut now = Quotes::None;
+    let mut chars = before.chars();
+    while let Some(c) = chars.next() {
+        now = match (now, c) {
+            (Quotes::None | Quotes::Double, '\\') => {
+                chars.next();
+                now
+            }
+            (Quotes::None, '\'') => Quotes::Single,
+            (Quotes::None, '"') => Quotes::Double,
+            (Quotes::Single, '\'') | (Quotes::Double, '"') => Quotes::None,
+            _ => now,
+        };
+    }
+    now
+}
+
+/// What to write into a line for a shell so that it reads the environment variable `name` there as plain text,
+/// whatever quotes the place is in. Works the same in sh, bash, zsh and fish.
+pub fn shell_variable(name: &str, before: &str) -> String {
+    match quotes_after(before) {
+        Quotes::None => format!("\"${name}\""),
+        Quotes::Double => format!("\"\"${name}\"\""),
+        Quotes::Single => format!("'\"${name}\"'"),
+    }
 }
 
 /// The If node's test. Text is compared ignoring case and the spaces around it; the four number tests read both

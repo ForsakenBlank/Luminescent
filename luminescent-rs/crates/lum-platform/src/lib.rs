@@ -12,6 +12,8 @@ pub mod dialogs;
 pub mod fonts;
 pub mod frame;
 pub mod hotkeys;
+#[cfg(target_os = "linux")]
+mod idle;
 pub mod instance;
 pub mod ipc;
 pub mod keepawake;

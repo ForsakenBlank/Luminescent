@@ -32,6 +32,7 @@ pub(super) struct AppHost {
     perf: lum_perf::Perf,
     online: Mutex<(Option<bool>, Option<Instant>)>,
     keep_awake: Arc<AtomicBool>,
+    idle_respects_inhibit: Arc<AtomicBool>,
     /// Settings → Dashboard & Scripts → Terminal, for commands shown in a terminal.
     terminal: Arc<Mutex<String>>,
 }
@@ -61,6 +62,10 @@ impl Host for AppHost {
         control::script_in_terminal(cwd, lines, shell, stop_on_error, marker, "", &terminal)
     }
 
+    fn trash(&self, path: &Path) -> Result<(), String> {
+        lum_platform::trash::move_to_trash(path)
+    }
+
     fn close_program(&self, name: &str, force: bool) -> bool {
         control::close_program(name, force)
     }
@@ -70,7 +75,13 @@ impl Host for AppHost {
     }
 
     fn idle_seconds(&self) -> f64 {
-        self.idle.lock().map(|mut c| c.seconds()).unwrap_or(0.0)
+        self.idle
+            .lock()
+            .map(|mut c| {
+                c.respect_inhibitors = self.idle_respects_inhibit.load(Ordering::Relaxed);
+                c.seconds()
+            })
+            .unwrap_or(0.0)
     }
 
     fn focused_window(&self) -> (String, String) {
@@ -131,6 +142,7 @@ pub(super) fn config(settings: &lum_core::settings::Settings, safe_mode: bool) -
         enabled: settings.get_bool("automation.enabled", true) && !safe_mode,
         max_rate: settings.get_f64("automation.max_rate").unwrap_or(200.0).max(1.0) as u32,
         shell: settings.get_str("automation.shell").unwrap_or(control::default_shell()).to_owned(),
+        delete_to_bin: settings.get_bool("automation.delete_to_bin", true),
         command_timeout: settings.get_f64("automation.command_timeout").unwrap_or(0.0).max(0.0) as u64,
     }
 }
@@ -140,11 +152,13 @@ impl App {
     pub(super) fn start_automation(&mut self, mailbox: Mailbox) {
         let path = self.paths.data_file("automation.json");
         let saved = lum_core::store::load_json(&path);
+        self.follow_idle_setting();
         *self.auto_terminal.lock().unwrap_or_else(|e| e.into_inner()) =
             self.settings.get_str("dashboard.terminal").unwrap_or_default().to_owned();
         let host = Arc::new(AppHost {
             mailbox,
             idle: Mutex::new(lum_platform::system::IdleClock::new()),
+            idle_respects_inhibit: self.auto_idle_respects.clone(),
             perf: self.perf.clone(),
             online: Mutex::new((None, None)),
             keep_awake: self.auto_keep_awake.clone(),
@@ -274,6 +288,7 @@ impl App {
     pub(super) fn automation_settings(&mut self) {
         *self.auto_terminal.lock().unwrap_or_else(|e| e.into_inner()) =
             self.settings.get_str("dashboard.terminal").unwrap_or_default().to_owned();
+        self.follow_idle_setting();
         let config = config(&self.settings, self.safe_mode);
         if let Some(auto) = &self.automation {
             auto.with(|e| {
@@ -283,6 +298,11 @@ impl App {
             });
         }
         self.register_automation_hotkeys();
+    }
+
+    fn follow_idle_setting(&self) {
+        let on = self.settings.get_bool("automation.idle_respects_inhibit", true);
+        self.auto_idle_respects.store(on, Ordering::Relaxed);
     }
 
     /// Pause all automations / Resume automations (palette, tray, the pause hotkey).
@@ -459,8 +479,8 @@ impl App {
                     if shown { Answer::Done(id) } else { Answer::Failed("the Notes module is off".into()) };
                 self.answer_node(&reply, answer);
             }
-            Out::Open { target, args, name, reply } => {
-                let answer = match self.open_for_automation(&target, &args, &name) {
+            Out::Open { target, args, name, outside, reply } => {
+                let answer = match self.open_for_automation(&target, &args, &name, outside) {
                     Ok(()) => Answer::Done(target),
                     Err(e) => Answer::Failed(e),
                 };
@@ -527,7 +547,7 @@ impl App {
     }
 
     /// Open a program, file or URL: started as a dashboard item would be, with the Dashboard's settings.
-    fn open_for_automation(&self, target: &str, args: &str, name: &str) -> Result<(), String> {
+    fn open_for_automation(&self, target: &str, args: &str, name: &str, outside: bool) -> Result<(), String> {
         let options = runner::Options {
             use_terminal: self.settings.get_bool("dashboard.use_terminal", true),
             keep_open: self.settings.get_bool("dashboard.keep_open", true),
@@ -536,6 +556,7 @@ impl App {
             preferred_terminal: self.settings.get_str("dashboard.terminal").unwrap_or_default().to_owned(),
             cwd: String::new(),
             admin: false,
+            no_shell: outside,
         };
         runner::launch(target, args, name, &options, &self.paths.data_file("command_log.txt")).map(|_| ())
     }

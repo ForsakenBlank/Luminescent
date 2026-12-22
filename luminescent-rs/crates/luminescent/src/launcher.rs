@@ -437,6 +437,8 @@ pub struct App {
     pub perf: lum_perf::Perf,
     /// Whether keep awake is on, for the Keep awake node's value port.
     auto_keep_awake: Arc<std::sync::atomic::AtomicBool>,
+    /// `automation.idle_respects_inhibit`, for the engine's thread.
+    auto_idle_respects: Arc<std::sync::atomic::AtomicBool>,
     /// Settings → Dashboard & Scripts → Terminal, for commands an automation shows in a terminal.
     auto_terminal: Arc<Mutex<String>>,
     /// Boxes automations put up, waiting for an answer.
@@ -577,6 +579,7 @@ impl App {
             automation: None,
             perf,
             auto_keep_awake: Arc::default(),
+            auto_idle_respects: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             auto_terminal: Arc::default(),
             auto_dialogs: Vec::new(),
             auto_alerts: Vec::new(),

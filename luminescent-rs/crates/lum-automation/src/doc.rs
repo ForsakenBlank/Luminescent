@@ -109,6 +109,8 @@ fn repair_node(n: &mut Map<String, Value>) {
     let spec =
         n.get("type").and_then(Value::as_str).and_then(spec::spec).expect("unknown types were dropped");
     let mut fields = spec.default_fields();
+    // left out rather than filled in, so the file stays one that older versions wrote
+    fields.retain(|key, _| spec.field(key).is_none_or(|f| f.old.is_none()));
     if let Some(Value::Object(saved)) = n.get("fields") {
         for (k, v) in saved {
             fields.insert(k.clone(), v.clone());

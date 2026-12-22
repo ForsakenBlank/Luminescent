@@ -101,12 +101,11 @@ const POLL: u64 = 2;
 
 impl Command {
     fn run(&mut self, input: &str, cx: &mut Cx<'_>) {
-        let commands = cx.f("commands", input);
-        let lines: Vec<String> = text::split_lines(&commands)
-            .into_iter()
-            .filter(|l| !l.trim().is_empty())
-            .map(str::to_owned)
-            .collect();
+        let (mut lines, given) = if keeps_text_apart(cx) {
+            quoted_lines(input, cx)
+        } else {
+            (split_commands(&cx.f("commands", input)), Vec::new())
+        };
         if lines.is_empty() {
             cx.set_status("⚠ no commands", None);
             return;
@@ -119,11 +118,14 @@ impl Command {
         let stop_on_error = cx.flag("stop_on_error");
         let shell = cx.config().shell.clone();
         if cx.flag("terminal") {
+            // the terminal is another program, so the script sets them itself
+            lines.splice(0..0, given.iter().map(|(name, value)| set_variable(&shell, name, value)));
             self.in_terminal(&lines, &cwd, &shell, stop_on_error, cx);
             return;
         }
         let timeout = cx.config().command_timeout;
-        let job = cx.spawn(RUN, move |job| run_lines(job, &lines, &cwd, &shell, stop_on_error, timeout));
+        let job =
+            cx.spawn(RUN, move |job| run_lines(job, &lines, &given, &cwd, &shell, stop_on_error, timeout));
         self.running = Some(job);
     }
 
@@ -158,7 +160,65 @@ impl Command {
     }
 }
 
+/// How long a text may be to go into an environment variable: Linux takes 128 KiB, its name included.
+const LONGEST_GIVEN: usize = 120_000;
+
+fn split_commands(text: &str) -> Vec<String> {
+    let lines = text::split_lines(text).into_iter();
+    lines.filter(|l| !l.trim().is_empty()).map(str::to_owned).collect()
+}
+
+/// Whether what `{input}` and the like bring in is kept apart from the commands. Windows' shells have no safe place
+/// to put it.
+fn keeps_text_apart(cx: &Cx<'_>) -> bool {
+    let shell = cx.config().shell.as_str();
+    cx.flag("quote") && !cx.is_wired("commands") && !matches!(shell, "cmd" | "powershell")
+}
+
+/// The commands with their tokens replaced by environment variables, and those. The lines are split before anything
+/// is filled in, so a copied text of three lines does not become three commands.
+fn quoted_lines(input: &str, cx: &mut Cx<'_>) -> (Vec<String>, Vec<(String, String)>) {
+    let mut given: Vec<(String, String)> = Vec::new();
+    let mut lines = Vec::new();
+    for line in split_commands(&cx.raw_str("commands")) {
+        lines.push(cx.expand_with(&line, input, &mut |token| {
+            if !token.is_outside() {
+                return token.value;
+            }
+            let name = match token.name {
+                "input" => "LUM_INPUT".to_owned(),
+                "clipboard" => "LUM_CLIPBOARD".to_owned(),
+                _ => format!("LUM_TEXT_{}", given.len() + 1),
+            };
+            let inserted = text::shell_variable(&name, token.before);
+            if !given.iter().any(|(n, _)| *n == name) {
+                let mut end = token.value.len().min(LONGEST_GIVEN);
+                while !token.value.is_char_boundary(end) {
+                    end -= 1;
+                }
+                given.push((name, token.value[..end].replace('\0', "")));
+            }
+            inserted
+        }));
+    }
+    (lines, given)
+}
+
+fn set_variable(shell: &str, name: &str, value: &str) -> String {
+    if shell == "fish" {
+        format!("set -gx {name} '{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+    } else {
+        format!("export {name}='{}'", value.replace('\'', "'\\''"))
+    }
+}
+
 impl NodeRuntime for Command {
+    fn start(&mut self, cx: &mut Cx<'_>) {
+        if !cx.flag("quote") && cx.is_outside("commands") && !cx.is_wired("commands") {
+            cx.set_status("⚠ text put in here can run as a command: tick the box above", None);
+        }
+    }
+
     fn receive(&mut self, port: &str, input: &str, cx: &mut Cx<'_>) {
         if port == "stop" {
             self.queue.clear();
@@ -220,7 +280,15 @@ impl NodeRuntime for Command {
 }
 
 /// Runs the lines one after another on a worker thread and says how it went.
-fn run_lines(job: &Job, lines: &[String], cwd: &Path, shell: &str, stop_on_error: bool, timeout: u64) {
+fn run_lines(
+    job: &Job,
+    lines: &[String],
+    given: &[(String, String)],
+    cwd: &Path,
+    shell: &str,
+    stop_on_error: bool,
+    timeout: u64,
+) {
     let mut out = String::new();
     let (mut failed, mut code) = (false, 0);
     for line in lines {
@@ -228,7 +296,7 @@ fn run_lines(job: &Job, lines: &[String], cwd: &Path, shell: &str, stop_on_error
             break;
         }
         job.send(JobMsg::Status(format!("running: {}", clip_chars(line, 40))));
-        let ended = run_one(job, line, cwd, shell, timeout, &mut out);
+        let ended = run_one(job, line, given, cwd, shell, timeout, &mut out);
         if ended != 0 {
             (failed, code) = (true, ended);
             if stop_on_error {
@@ -241,9 +309,17 @@ fn run_lines(job: &Job, lines: &[String], cwd: &Path, shell: &str, stop_on_error
 }
 
 /// One line, with what it prints (both streams together) added to `out`. Gives back its exit code.
-fn run_one(job: &Job, line: &str, cwd: &Path, shell: &str, timeout: u64, out: &mut String) -> i32 {
+fn run_one(
+    job: &Job,
+    line: &str,
+    given: &[(String, String)],
+    cwd: &Path,
+    shell: &str,
+    timeout: u64,
+    out: &mut String,
+) -> i32 {
     let mut cmd = job.host().shell_command(shell, line);
-    cmd.current_dir(cwd).stdin(Stdio::null());
+    cmd.current_dir(cwd).stdin(Stdio::null()).envs(given.iter().map(|(name, value)| (name, value)));
     let pipe = std::io::pipe().and_then(|(r, w)| Ok((r, w.try_clone()?, w)));
     let (reader, stdout, stderr) = match pipe {
         Ok(ends) => ends,
@@ -326,7 +402,8 @@ impl NodeRuntime for Open {
             return;
         }
         let args = cx.f("args", input);
-        cx.send(Out::Open { target, args, name: cx.label(), reply: cx.reply(1) });
+        let outside = cx.is_outside("target") || cx.is_outside("args");
+        cx.send(Out::Open { target, args, name: cx.label(), outside, reply: cx.reply(1) });
     }
 
     fn answer(&mut self, _token: u64, answer: Answer, cx: &mut Cx<'_>) {
@@ -813,16 +890,42 @@ fn download(url: &str, folder: &Path, path: &Path) -> Result<(), String> {
     file.flush().map_err(|e| e.to_string())
 }
 
-/// Copy / move / delete: done carries the new path. Delete moves nothing to the bin.
+/// A path field with its tokens filled in, and whether a wire or a token had nothing to put there.
+fn path_field(key: &str, input: &str, cx: &mut Cx<'_>) -> (PathBuf, bool) {
+    if let Some(pulled) = cx.pull(key, input) {
+        return (expand_user(pulled.trim()), pulled.trim().is_empty());
+    }
+    let mut hole = false;
+    let typed = cx.expand_with(&cx.raw_str(key), input, &mut |token| {
+        hole |= token.value.trim().is_empty();
+        token.value
+    });
+    (expand_user(typed.trim()), hole)
+}
+
+/// Copy / move / delete: done carries the new path.
 pub struct FileOp;
 
 impl NodeRuntime for FileOp {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
         let op = cx.raw_str("op");
-        let src = expand_user(cx.f("src", input).trim());
-        let dst = expand_user(cx.f("dst", input).trim());
+        let (src, hole) = path_field("src", input, cx);
+        if hole && op == "delete" {
+            // "~/Downloads/{input}" with nothing in it is all of Downloads
+            let text = "nothing was deleted: a part of the path is empty";
+            cx.set_status(format!("⚠ {text}"), None);
+            cx.fire("failed", text);
+            return;
+        }
+        let (dst, _) = path_field("dst", input, cx);
+        let to_bin = cx.config().delete_to_bin;
         cx.spawn(1, move |job| {
-            let (ok, text) = match file_op(&op, &src, &dst) {
+            let done = if op == "delete" {
+                delete(&src, &expand_user("~"), to_bin.then(|| job.host()))
+            } else {
+                file_op(&op, &src, &dst)
+            };
+            let (ok, text) = match done {
                 Ok(done) => (true, done.to_string_lossy().into_owned()),
                 Err(e) => (false, e.to_string()),
             };
@@ -845,19 +948,12 @@ impl NodeRuntime for FileOp {
 fn file_op(op: &str, src: &Path, dst: &Path) -> std::io::Result<PathBuf> {
     match op {
         "mkdir" => std::fs::create_dir_all(src).map(|_| src.to_owned()),
-        "delete" => {
-            if src.is_dir() {
-                std::fs::remove_dir_all(src)?;
-            } else {
-                std::fs::remove_file(src)?;
-            }
-            Ok(src.to_owned())
-        }
         _ => {
             let target = match src.file_name() {
                 Some(name) if dst.is_dir() => dst.join(name),
                 _ => dst.to_owned(),
             };
+            refuse_onto_itself(src, &target)?;
             if op == "move" {
                 move_path(src, &target)?;
             } else if src.is_dir() {
@@ -867,6 +963,39 @@ fn file_op(op: &str, src: &Path, dst: &Path) -> std::io::Result<PathBuf> {
             }
             Ok(target)
         }
+    }
+}
+
+/// Deletes `src`, into the bin when there is one to use. Never `home`, nor a folder it is in.
+fn delete(src: &Path, home: &Path, bin: Option<&dyn crate::Host>) -> std::io::Result<PathBuf> {
+    use std::io::Error;
+    // a link is deleted itself, not what it points at
+    let is_link = src.symlink_metadata()?.file_type().is_symlink();
+    let real = if is_link { src.to_owned() } else { src.canonicalize()? };
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_owned());
+    if !is_link && home.starts_with(&real) {
+        return Err(Error::other("your home folder and what it is in are never deleted"));
+    }
+    match bin {
+        Some(host) => host.trash(src).map_err(Error::other)?,
+        None if !is_link && src.is_dir() => std::fs::remove_dir_all(src)?,
+        None => std::fs::remove_file(src)?,
+    }
+    Ok(src.to_owned())
+}
+
+/// Copying a file onto itself empties it, and a folder into itself has no end.
+fn refuse_onto_itself(src: &Path, target: &Path) -> std::io::Result<()> {
+    let from = src.canonicalize()?;
+    let folder = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let to =
+        target.canonicalize().ok().or_else(|| Some(folder.canonicalize().ok()?.join(target.file_name()?)));
+    match to {
+        Some(to) if to == from => Err(std::io::Error::other("it is there already: both paths are the same")),
+        Some(to) if from.is_dir() && to.starts_with(&from) => {
+            Err(std::io::Error::other("a folder can not go into itself"))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1101,5 +1230,36 @@ impl NodeRuntime for OpenNote {
             Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
             Answer::Cancelled => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With a folder of its own as the home folder: a mistake in the check must not cost anyone theirs.
+    #[test]
+    fn the_home_folder_and_what_it_is_in_are_never_deleted() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let home = dir.path().join("home/me");
+        std::fs::create_dir_all(home.join("Downloads")).expect("made");
+        for path in [home.clone(), home.join("Downloads/.."), dir.path().join("home")] {
+            assert!(delete(&path, &home, None).is_err_and(|e| e.to_string().contains("never deleted")));
+        }
+        assert!(home.join("Downloads").exists());
+        delete(&home.join("Downloads"), &home, None).expect("deleted");
+        assert!(home.exists() && !home.join("Downloads").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_link_leaves_what_it_points_at() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let (home, kept) = (dir.path().join("home"), dir.path().join("kept"));
+        std::fs::create_dir_all(&home).expect("made");
+        std::fs::create_dir_all(&kept).expect("made");
+        std::os::unix::fs::symlink(&kept, home.join("link")).expect("linked");
+        delete(&home.join("link"), &home, None).expect("deleted");
+        assert!(kept.exists() && home.join("link").symlink_metadata().is_err());
     }
 }

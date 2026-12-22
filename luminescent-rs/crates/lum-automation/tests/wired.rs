@@ -551,7 +551,7 @@ fn timers_notes_and_programs_answer_back() {
     r.pulse("open", "");
     let out = r.desk.take().remove(0);
     assert!(
-        matches!(&out, Out::Open { target, name, .. } if target == "~/notes.txt" && name == "Open a program, file or URL")
+        matches!(&out, Out::Open { target, name, outside: false, .. } if target == "~/notes.txt" && name == "Open a program, file or URL")
     );
     r.answer(&reply_of(&out), Answer::Failed("No such file".into()));
     assert_eq!(r.status("open"), "⚠ No such file");
@@ -913,4 +913,66 @@ fn set_wallpaper_goes_through_a_folder_and_reports_back() {
     let mut r = rig(nodes, Vec::new());
     r.pulse("wp", "");
     assert_eq!(r.status("wp"), "⚠ no pictures in that folder");
+}
+
+#[cfg(unix)]
+#[test]
+fn text_from_elsewhere_never_runs_as_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (trap, printed) = (dir.path().join("trap"), dir.path().join("printed"));
+    let text = format!("a'b\"c\n$(touch {0})\n; touch {0} #", trap.display());
+    for command in
+        ["printf %s {input}", "printf %s \"{input}\"", "printf %s '{input}'", "printf '<%s>' x{input}y"]
+    {
+        let fields = json!({
+            "commands": format!("{command} > printed"), "quote": true, "folder": dir.path().to_string_lossy()
+        });
+        let mut r = rig(vec![node("cmd", "command", fields)], Vec::new());
+        r.pulse("cmd", &text);
+        assert_eq!(r.status("cmd"), "done", "{command}");
+        let want = if command.contains('<') { format!("<x{text}y>") } else { text.clone() };
+        assert_eq!(std::fs::read_to_string(&printed).unwrap(), want, "{command}");
+        assert!(!trap.exists(), "{command} ran the text");
+    }
+    // a node saved before there was the box works as it did, and says so
+    let r = rig(vec![node("old", "command", json!({"commands": "echo {input}"}))], Vec::new());
+    assert!(r.status("old").starts_with("⚠ text put in here can run as a command"), "{}", r.status("old"));
+    let fresh = lum_automation::doc::node("command", 0.0, 0.0);
+    assert_eq!(fresh["fields"]["quote"], true);
+}
+
+#[test]
+fn delete_keeps_away_from_a_path_with_a_hole_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Downloads");
+    std::fs::create_dir_all(folder.join("inside")).unwrap();
+    let src = format!("{}/{{input}}", folder.display());
+    let (nodes, wires) = shown("del", "file_op", json!({"op": "delete", "src": src}), &["done", "failed"]);
+    let mut r = rig(nodes, wires);
+    r.pulse("del", "");
+    assert_eq!(r.status("show:failed"), "nothing was deleted: a part of the path is empty");
+    assert!(folder.join("inside").exists());
+    r.pulse("del", "inside");
+    assert!(folder.exists() && !folder.join("inside").exists());
+}
+
+#[test]
+fn copying_onto_or_into_itself_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "keep me").unwrap();
+    std::fs::create_dir_all(dir.path().join("tree/sub")).unwrap();
+    let cases =
+        [(file.clone(), dir.path().to_owned()), (dir.path().join("tree"), dir.path().join("tree/sub"))];
+    for op in ["copy", "move"] {
+        for (src, dst) in &cases {
+            let fields = json!({"op": op, "src": src.to_string_lossy(), "dst": dst.to_string_lossy()});
+            let (nodes, wires) = shown("op", "file_op", fields, &["done", "failed"]);
+            let mut r = rig(nodes, wires);
+            r.pulse("op", "");
+            assert_ne!(r.status("show:failed"), "", "{op} {}", src.display());
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+    assert_eq!(std::fs::read_dir(dir.path().join("tree/sub")).unwrap().count(), 0);
 }

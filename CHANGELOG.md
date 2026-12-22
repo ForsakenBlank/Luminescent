@@ -52,6 +52,16 @@
   `mouse_down` wrote broken keys into the config. A mistyped combo is refused with a reason.
 * **Your own keybinds that were refused stay in the list**, in red with the reason, so they can be changed or
   removed. Keys your Hyprland config uses are refused before they are saved.
+* **Automation: copied text can no longer run as commands.** What {input}, {clipboard} and variables bring into Run
+  command stays plain text on new nodes. Nodes you already have work as before and show a warning with the box to
+  tick. Open never hands such text to a shell.
+* **Automation: delete is careful.** Deleted files go to the bin (**Settings → Automation**), your home folder is
+  never deleted, and a path with an empty {input} in it is refused: `~/Downloads/{input}` was all of Downloads.
+  Copying a file onto itself no longer empties it.
+* **Automation: Idle / back sees the keyboard.** Five minutes of typing counted as being away, and could lock or
+  suspend the computer. A playing video counts as being here, which can be switched off.
+* **Automation**: editing the canvas no longer winds counters back or fires a date twice, and decimals such as 0.5 can
+  be typed into number fields.
 
 ## 2.0.5
 

@@ -62,6 +62,17 @@
   suspend the computer. A playing video counts as being here, which can be switched off.
 * **Automation**: editing the canvas no longer winds counters back or fires a date twice, and decimals such as 0.5 can
   be typed into number fields.
+* **Screen Doodle keeps your drawing.** Closing the overlay while the other monitor had the focus, or changing the
+  pen's colour in Settings, wiped it. A shape counts when the draw key is let go before the mouse button, and undo
+  takes back the mark drawn last.
+* **Hearing Guard gives every app its volume back** when the output changes, a headset disconnects or the sound server
+  restarts. The next track of an app that was turned down no longer stays quiet.
+* **Stripping a video keeps every sound and subtitle track.** A recording with the game and the microphone apart lost
+  one of them.
+* **Deleting from Prompt Log leaves every other line exactly as it was**, also with accents and other letters, and
+  keeps the commands you ran since the list was opened.
+* **Shared themes bring everything along**: terminal, glass, window borders, cursor, cava, cmatrix, GIF speed and the
+  pictures for the terminal and the lock screen were left out.
 
 ## 2.0.5
 

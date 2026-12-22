@@ -452,3 +452,86 @@ fn copy_screen_with_the_drawing() {
         "{said:?}"
     );
 }
+
+fn screens(h: &Harness<'_, State>, list: &[(&str, f32)]) {
+    let one = |(name, x): &(&str, f32)| {
+        let screen = Screen::new(*name, Rect::from_min_size(pos2(*x, 0.0), vec2(W, H)));
+        if *name == "DP-2" { screen.with_scale(2.0) } else { screen }
+    };
+    window::install_screens(&h.ctx, list.iter().map(one).collect());
+}
+
+#[test]
+fn a_drawing_stays_when_the_focused_screen_is_another_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[]), false);
+    hold(&mut h);
+    left(&mut h, &[pos2(60.0, 300.0), pos2(120.0, 250.0)]);
+    let_go(&mut h);
+    // the list begins with the focused screen, and another monitor was plugged in
+    screens(&h, &[("DP-2", W), ("DP-1", 0.0), ("DP-3", 2.0 * W)]);
+    hold(&mut h);
+    assert_eq!(h.state().module.marks(), [0, 1, 0]);
+    let_go(&mut h);
+    h.state_mut().module.bind_pressed("undo");
+    h.run();
+    assert_eq!(h.state().module.marks(), [0, 0, 0], "and undo still finds it");
+}
+
+#[test]
+fn a_shape_counts_when_the_key_is_let_go_before_the_button() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[("doodle.start_tool", serde_json::json!("rect"))]), false);
+    hold(&mut h);
+    left(&mut h, &[pos2(W + 60.0, 100.0), pos2(W + 160.0, 200.0)]);
+    h.hover_at(pos2(60.0, 100.0));
+    h.run();
+    button(&mut h, pos2(60.0, 100.0), egui::PointerButton::Primary, true);
+    h.hover_at(pos2(200.0, 220.0));
+    h.run();
+    let_go(&mut h);
+    button(&mut h, pos2(200.0, 220.0), egui::PointerButton::Primary, false);
+    assert_eq!(h.state().module.marks(), [1, 1]);
+    assert_eq!(h.state().module.undo_steps(), 2);
+    h.state_mut().module.bind_pressed("undo");
+    h.run();
+    assert_eq!(h.state().module.marks(), [0, 1], "the one drawn last goes first");
+}
+
+#[test]
+fn undo_while_a_shape_is_drawn_only_drops_that_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[("doodle.start_tool", serde_json::json!("rect"))]), false);
+    hold(&mut h);
+    left(&mut h, &[pos2(60.0, 100.0), pos2(160.0, 200.0)]);
+    button(&mut h, pos2(160.0, 200.0), egui::PointerButton::Primary, true);
+    h.hover_at(pos2(300.0, 300.0));
+    h.run();
+    h.state_mut().module.bind_pressed("undo");
+    h.run();
+    button(&mut h, pos2(300.0, 300.0), egui::PointerButton::Primary, false);
+    assert_eq!((h.state().module.marks(), h.state().module.undo_steps()), (vec![1, 0], 1));
+}
+
+#[test]
+fn another_colour_in_settings_leaves_the_drawing_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[]), false);
+    hold(&mut h);
+    left(&mut h, &[pos2(60.0, 300.0), pos2(120.0, 250.0)]);
+    let_go(&mut h);
+    let state = h.state_mut();
+    state.settings.set("doodle.colour", serde_json::json!("#00FF00"));
+    let events = EventBus::new();
+    let mut cx =
+        ModuleCx { settings: &mut state.settings, events: &events, notifier: &LogNotifier, safe_mode: false };
+    lum_core::module::Module::apply_settings(&mut state.module, &mut cx).unwrap();
+    h.run();
+    assert_eq!(h.state().module.marks(), [1, 0]);
+    hold(&mut h);
+    left(&mut h, &[pos2(200.0, 300.0), pos2(260.0, 250.0)]);
+    let green = lum_theme::Rgb::new(0, 255, 0);
+    assert!(
+        matches!(h.state().module.marks_on(0).last(), Some(Mark::Pen { colour, .. }) if *colour == green)
+    );
+}

@@ -36,16 +36,18 @@ fn every_history_reads_and_deletes_like_python() {
         assert_eq!(entries.len(), want.len(), "{file}");
         for (got, want) in entries.iter().zip(want) {
             assert_eq!(got.command, want["command"], "{file}");
-            assert_eq!(got.raw, want["raw"], "{file}");
-            let time = history::entry_time(kind, &got.raw, &TimeZone::UTC).map(|t| t.to_string());
+            assert_eq!(got.raw_text(), want["raw"], "{file}");
+            let time = history::entry_time(kind, &got.raw_text(), &TimeZone::UTC).map(|t| t.to_string());
             let want_time = want["time"].as_str().map(str::to_owned);
-            assert_eq!(time, want_time, "{file}: {}", got.raw);
+            assert_eq!(time, want_time, "{file}: {}", got.raw_text());
         }
 
-        let keep: Vec<String> = entries.iter().step_by(2).map(|e| e.raw.clone()).collect();
+        let keep: Vec<String> = entries.iter().step_by(2).map(|e| e.raw_text()).collect();
         let kept: Vec<&Value> = case["delete_odd_rows"]["kept_raw"].as_array().unwrap().iter().collect();
         assert_eq!(keep, kept.iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), "{file}");
-        history::write_entries(&path, &keep).unwrap();
+        let drop: Vec<_> =
+            entries.iter().enumerate().skip(1).step_by(2).map(|(i, e)| (i, e.raw.clone())).collect();
+        history::delete_entries(&path, kind, &drop).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), case["delete_odd_rows"]["file_after"], "{file}");
         history::write_entries(&path, &[]).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), case["delete_all"], "{file}");
@@ -93,4 +95,31 @@ fn sources_list_what_exists_then_the_log() {
     history::save_pins(&pins, &["ls -la".to_owned()]).unwrap();
     assert_eq!(std::fs::read_to_string(&pins).unwrap(), "{\n  \"pins\": [\n    \"ls -la\"\n  ]\n}");
     assert_eq!(history::load_pins(&pins), ["ls -la"]);
+}
+
+#[test]
+fn deleting_one_entry_leaves_every_other_byte_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history");
+    // zsh's way to write the Polish l with a stroke (C5 82), then a Latin-1 e acute and a form feed
+    let zsh: &[u8] = b": 1:0;echo \xc5\x83\xa2\n: 2:0;drop me\n: 3:0;echo caf\xe9 \x0c x\n";
+    let bash: &[u8] = b"#1700000000\necho caf\xe9\ndrop me\nprintf '\xc2\x85\x0c'\n";
+    for (kind, bytes) in [(Kind::Zsh, zsh), (Kind::Bash, bash)] {
+        std::fs::write(&path, bytes).unwrap();
+        let entries = history::read_entries(&path, kind);
+        assert_eq!(entries.len(), 3, "{kind:?}");
+        if kind == Kind::Zsh {
+            assert_eq!(entries[0].command, "echo \u{142}", "readable, and found by a search");
+        }
+        // a shell adds a command between reading and deleting
+        let mut now = bytes.to_vec();
+        now.extend_from_slice(if kind == Kind::Zsh { b": 4:0;later\n" } else { b"later\n" });
+        std::fs::write(&path, &now).unwrap();
+        history::delete_entries(&path, kind, &[(1, entries[1].raw.clone())]).unwrap();
+        let mut line = entries[1].raw.clone();
+        line.push(b'\n');
+        let at = now.windows(line.len()).position(|w| w == line).unwrap();
+        now.drain(at..at + line.len());
+        assert_eq!(std::fs::read(&path).unwrap(), now, "{kind:?}");
+    }
 }

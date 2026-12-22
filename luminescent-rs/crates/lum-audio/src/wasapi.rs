@@ -297,7 +297,7 @@ impl Endpoint {
             .filter_map(|s| {
                 // SAFETY: reading a live session's volume.
                 let v = unsafe { s.volume.GetMasterVolume() }.ok()?;
-                Some(StreamVolume { key: s.key.clone(), values: vec![f64::from(v)] })
+                Some(StreamVolume { key: s.key.clone(), values: vec![f64::from(v)], app: String::new() })
             })
             .collect();
         for change in self.dipper.apply(dip, now, &current) {

@@ -74,7 +74,53 @@ pub fn kind_of(path: &Path, command_log: &Path) -> Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub command: String,
-    pub raw: String,
+    /// Bytes, not text: zsh writes many letters in a way of its own, and an old history can hold anything.
+    pub raw: Vec<u8>,
+}
+
+impl Entry {
+    /// [`Entry::raw`] to look at (never to write back).
+    pub fn raw_text(&self) -> String {
+        String::from_utf8_lossy(&self.raw).into_owned()
+    }
+}
+
+/// The bytes of a file as characters of the same number, and back. The parsers only look at ASCII, so everything
+/// else passes through them untouched.
+fn as_chars(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| char::from(b)).collect()
+}
+
+fn as_bytes(text: &str) -> Vec<u8> {
+    text.chars().map(|c| c as u8).collect()
+}
+
+/// A command as it is shown, searched and copied. zsh stores many bytes above 127 as 0x83 and the byte with one bit
+/// turned over.
+fn readable(text: &str, kind: Kind) -> String {
+    let mut bytes = as_bytes(text);
+    if kind == Kind::Zsh {
+        let mut plain = Vec::with_capacity(bytes.len());
+        let mut rest = bytes.into_iter();
+        while let Some(b) = rest.next() {
+            match b {
+                0x83 => plain.extend(rest.next().map(|b| b ^ 0x20)),
+                b => plain.push(b),
+            }
+        }
+        bytes = plain;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Lines end with a line feed and nothing else: Python's `splitlines` also broke commands at form feeds and at bytes
+/// that are half of a letter.
+fn lines_of(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    lines
 }
 
 /// Python's `str.splitlines()`: every kind of line break, no empty last line.
@@ -126,18 +172,22 @@ fn fish_unescape(text: &str) -> String {
     out
 }
 
-fn entry(command: impl Into<String>, raw: impl Into<String>) -> Entry {
-    Entry { command: command.into(), raw: raw.into() }
+fn entry(command: impl Into<String>, raw: impl Into<String>, kind: Kind) -> Entry {
+    let command: String = command.into();
+    // PowerShell ends its lines the Windows way
+    let command = command.replace("\r\n", "\n");
+    Entry { command: readable(command.trim_end_matches('\r'), kind), raw: as_bytes(&raw.into()) }
 }
 
 /// Every entry in file order (oldest first). A missing or unreadable file has none.
 pub fn read_entries(path: &Path, kind: Kind) -> Vec<Entry> {
     let Ok(bytes) = fs::read(path) else { return Vec::new() };
-    parse(&String::from_utf8_lossy(&bytes), kind)
+    parse(&bytes, kind)
 }
 
-pub fn parse(text: &str, kind: Kind) -> Vec<Entry> {
-    let lines = splitlines(text);
+pub fn parse(bytes: &[u8], kind: Kind) -> Vec<Entry> {
+    let text = as_chars(bytes);
+    let lines = lines_of(&text);
     let mut out = Vec::new();
     match kind {
         Kind::Fish => {
@@ -145,7 +195,7 @@ pub fn parse(text: &str, kind: Kind) -> Vec<Entry> {
             for line in lines.iter().copied().chain(["- cmd: "]) {
                 if line.starts_with("- cmd: ") {
                     if let Some(first) = block.first() {
-                        out.push(entry(fish_unescape(&first["- cmd: ".len()..]), block.join("\n")));
+                        out.push(entry(fish_unescape(&first["- cmd: ".len()..]), block.join("\n"), kind));
                     }
                     block = vec![line];
                 } else if !block.is_empty() {
@@ -166,7 +216,7 @@ pub fn parse(text: &str, kind: Kind) -> Vec<Entry> {
                     Some((_, command)) => command.to_owned(),
                     None => text.clone(),
                 };
-                out.push(entry(command.replace("\\\n", "\n"), text));
+                out.push(entry(command.replace("\\\n", "\n"), text, kind));
                 buf.clear();
             }
             out.retain(|e| !e.command.trim().is_empty());
@@ -174,22 +224,26 @@ pub fn parse(text: &str, kind: Kind) -> Vec<Entry> {
         Kind::Log => {
             for line in lines.into_iter().filter(|l| !l.trim().is_empty()) {
                 let command = line.split_once('\t').map_or(line, |(_, c)| c);
-                out.push(entry(command, line));
+                out.push(entry(command, line, kind));
             }
         }
         Kind::PowerShell => {
             let mut buf: Vec<&str> = Vec::new();
             for line in lines {
                 buf.push(line);
-                if line.ends_with('`') {
+                if line.trim_end_matches('\r').ends_with('`') {
                     continue;
                 }
-                let command: Vec<&str> = buf.iter().map(|b| b.strip_suffix('`').unwrap_or(b)).collect();
-                out.push(entry(command.join("\n"), buf.join("\n")));
+                let command: Vec<&str> = buf
+                    .iter()
+                    .map(|b| b.trim_end_matches('\r'))
+                    .map(|b| b.strip_suffix('`').unwrap_or(b))
+                    .collect();
+                out.push(entry(command.join("\n"), buf.join("\n"), kind));
                 buf.clear();
             }
             if !buf.is_empty() {
-                out.push(entry(buf.join("\n"), buf.join("\n")));
+                out.push(entry(buf.join("\n"), buf.join("\n"), kind));
             }
             out.retain(|e| !e.command.trim().is_empty());
         }
@@ -204,7 +258,7 @@ pub fn parse(text: &str, kind: Kind) -> Vec<Entry> {
                     continue;
                 }
                 if !line.trim().is_empty() {
-                    out.push(entry(line, format!("{stamp}{line}")));
+                    out.push(entry(line, format!("{stamp}{line}"), kind));
                 }
                 stamp.clear();
             }
@@ -226,7 +280,7 @@ pub fn entry_time(kind: Kind, raw: &str, tz: &TimeZone) -> Option<DateTime> {
             let stamp = raw.split_once('\t').map_or(raw, |(t, _)| t);
             return stamp.parse::<DateTime>().ok();
         }
-        Kind::Fish => splitlines(raw).into_iter().find_map(|line| {
+        Kind::Fish => raw.split('\n').find_map(|line| {
             let rest = line.trim_start();
             // `^\s+when: `: the indent is needed, so the command line itself never counts
             if rest.len() == line.len() {
@@ -259,20 +313,42 @@ pub fn when_text(at: Option<DateTime>, now: DateTime) -> String {
     }
 }
 
-/// Writes the entries kept, one raw text per line, through a temporary file so a crash never leaves half a
-/// history; the file keeps its permissions (histories are often private to their owner).
-pub fn write_entries(path: &Path, raw: &[String]) -> io::Result<()> {
-    let mut text = raw.join("\n");
+/// Takes entries out of a history file: each by its bytes and the place it had when it was read. The file is read
+/// again first, since every shell that is open goes on writing into it.
+pub fn delete_entries(path: &Path, kind: Kind, drop: &[(usize, Vec<u8>)]) -> io::Result<()> {
+    let entries = parse(&fs::read(path)?, kind);
+    let mut gone = vec![false; entries.len()];
+    for (index, raw) in drop {
+        // the same command can be in there many times: the one nearest to where it was
+        let same = entries.iter().enumerate().filter(|(i, e)| !gone[*i] && e.raw == *raw);
+        if let Some((i, _)) = same.min_by_key(|(i, _)| i.abs_diff(*index)) {
+            gone[i] = true;
+        }
+    }
+    let keep: Vec<Vec<u8>> =
+        entries.into_iter().zip(gone).filter(|(_, gone)| !gone).map(|(e, _)| e.raw).collect();
+    write_entries(path, &keep)
+}
+
+/// Writes the entries kept, one after the other, through a temporary file that is on the disk before it takes the
+/// old one's place, so neither a crash nor a power cut leaves half a history. The file keeps its permissions
+/// (histories are often private to their owner).
+pub fn write_entries(path: &Path, raw: &[Vec<u8>]) -> io::Result<()> {
+    use std::io::Write;
+    let mut text = raw.join(&b'\n');
     if !raw.is_empty() {
-        text.push('\n');
+        text.push(b'\n');
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    fs::write(&tmp, text.as_bytes())?;
+    let mut file = fs::File::create(&tmp)?;
     if let Ok(meta) = fs::metadata(path) {
+        // before anything is in it
         let _ = fs::set_permissions(&tmp, meta.permissions());
     }
+    file.write_all(&text)?;
+    file.sync_all()?;
     fs::rename(&tmp, path)
 }
 

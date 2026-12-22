@@ -153,8 +153,10 @@ fn load(places: &Places, pins_path: &Path, wanted: Option<PathBuf>, serial: u64)
     let entries = history::read_entries(&path, kind);
     let tz = TimeZone::system();
     let now = ZonedDateTime::now().datetime();
-    let whens =
-        entries.iter().map(|e| history::when_text(history::entry_time(kind, &e.raw, &tz), now)).collect();
+    let whens = entries
+        .iter()
+        .map(|e| history::when_text(history::entry_time(kind, &e.raw_text(), &tz), now))
+        .collect();
     Loaded { serial, sources, path, entries, whens, pins: history::load_pins(pins_path) }
 }
 
@@ -435,14 +437,19 @@ impl PromptLogModule {
         self.ask = Some(Ask::Clear(dialog));
     }
 
-    /// Writes the file back with only the entries kept, then reads it again.
-    fn write(&mut self, keep: Vec<String>) {
+    /// Takes these entries out of the file (`None`: all of them), then reads it again.
+    fn write(&mut self, drop: Option<Vec<(usize, Vec<u8>)>>) {
         self.serial += 1;
         self.busy = true;
         let (places, pins_path, serial, path) =
             (self.places.clone(), self.pins_path.clone(), self.serial, self.path.clone());
         self.on_thread("promptlog-write", move |inbox| {
-            if let Err(e) = history::write_entries(&path, &keep) {
+            let kind = history::kind_of(&path, &places.command_log);
+            let written = match &drop {
+                Some(drop) => history::delete_entries(&path, kind, drop),
+                None => history::write_entries(&path, &[]),
+            };
+            if let Err(e) = written {
                 inbox.push(Cmd::WriteFailed(e.to_string()));
             }
             inbox.push(Cmd::Loaded(Box::new(load(&places, &pins_path, Some(path), serial))));
@@ -515,14 +522,8 @@ impl PromptLogModule {
             Ask::Delete(mut dialog, drop) => match dialog.show(ctx) {
                 Outcome::Open => Some(Ask::Delete(dialog, drop)),
                 Outcome::Accepted(_) => {
-                    let keep = self
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| !drop.contains(i))
-                        .map(|(_, e)| e.raw.clone())
-                        .collect();
-                    self.write(keep);
+                    let drop = drop.iter().filter_map(|&i| Some((i, self.entries.get(i)?.raw.clone())));
+                    self.write(Some(drop.collect()));
                     None
                 }
                 Outcome::Cancelled => None,
@@ -530,7 +531,7 @@ impl PromptLogModule {
             Ask::Clear(mut dialog) => match dialog.show(ctx) {
                 Outcome::Open => Some(Ask::Clear(dialog)),
                 Outcome::Accepted(_) => {
-                    self.write(Vec::new());
+                    self.write(None);
                     None
                 }
                 Outcome::Cancelled => None,
@@ -752,11 +753,7 @@ const TO_DASHBOARD_TITLE: &str = "Save to Dashboard";
 /// The first line of a command, at most 40 characters: the name it gets on the Dashboard unless one is typed.
 fn first_line(command: &str) -> String {
     let trimmed = command.trim();
-    let first = if trimmed.is_empty() {
-        command
-    } else {
-        history::splitlines(trimmed).first().copied().unwrap_or("")
-    };
+    let first = if trimmed.is_empty() { command } else { trimmed.lines().next().unwrap_or("") };
     first.chars().take(40).collect()
 }
 

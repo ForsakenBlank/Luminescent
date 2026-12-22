@@ -260,6 +260,15 @@ impl History {
         Some(step)
     }
 
+    /// The screens have other numbers now: `to` has the new one of each, `None` for one that is gone.
+    pub fn renumber(&mut self, to: &[Option<usize>]) {
+        let moved = |step: &Vec<usize>| -> Vec<usize> {
+            step.iter().filter_map(|&i| to.get(i).copied().flatten()).collect()
+        };
+        self.steps = self.steps.iter().map(moved).filter(|s| !s.is_empty()).collect();
+        self.undone = self.undone.iter().map(moved).filter(|s| !s.is_empty()).collect();
+    }
+
     pub fn len(&self) -> usize {
         self.steps.len()
     }

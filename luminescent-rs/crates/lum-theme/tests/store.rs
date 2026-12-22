@@ -284,6 +284,9 @@ fn a_theme_exported_by_python_imports_like_it_does_there() {
         .replace(&id, "<ID>")
         .replace("images\\\\<ID>", "images/<ID>");
     got = serde_json::from_str(&text).unwrap();
+    // Python lost the terminal's colours here
+    let terminal = got.as_object_mut().unwrap().shift_remove("terminal").expect("kept");
+    assert_eq!(terminal["colours"]["term1"], "#FF0000");
     let want_id = case["imported_id"].as_str().unwrap();
     let want: Value = serde_json::from_str(&case["imported"].to_string().replace(want_id, "<ID>")).unwrap();
     assert_eq!(got, want);
@@ -335,4 +338,51 @@ fn copying_a_fixture_folder_works_for_the_app_too() {
     copy_dir("sample_home", dir.path());
     let store = open(&dir.path().join("data"), &none());
     assert!(store.themes().len() >= 2);
+}
+
+#[test]
+fn every_part_of_a_theme_survives_being_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let logo = dir.path().join("logo.png");
+    fs::write(&logo, b"a picture").unwrap();
+    let mut store = ThemeStore::open(
+        dir.path().join("themes.json"),
+        dir.path().join("theme-images"),
+        &serde_json::Map::new(),
+        Box::new({
+            let mut n = 0;
+            move || {
+                n += 1;
+                format!("id{n}")
+            }
+        }),
+    );
+    let mut t = store.new_theme("Dusk", None, "");
+    let parts = json!({
+        "terminal": {"colours": {"background": "#101010"}, "logo": logo.to_string_lossy()},
+        "glass": {"panels": 0.8}, "borders": {"active": ["#FF0000"]}, "cursor": {"name": "Bibata"},
+        "cava": {"on": true}, "cmatrix": "green", "gif_speed": 1.5,
+        "caelestia": {"extras": {"lock_image": logo.to_string_lossy(), "lock_blur": 0.5}}
+    });
+    for (key, value) in parts.as_object().unwrap() {
+        t.set(key, value.clone());
+    }
+    let id = t.id().to_owned();
+    store.update_theme(t);
+    let file = dir.path().join("dusk.lumtheme");
+    store.export(&id, &file).unwrap();
+    fs::remove_file(&logo).unwrap();
+    let back = Value::Object(store.import_file(&file).unwrap().0);
+    for (key, value) in parts.as_object().unwrap() {
+        if !matches!(key.as_str(), "terminal" | "caelestia") {
+            assert_eq!(&back[key], value, "{key}");
+        }
+    }
+    assert_eq!(back["terminal"]["colours"], parts["terminal"]["colours"]);
+    assert_eq!(back["caelestia"]["extras"]["lock_blur"], 0.5);
+    let pictures = [&back["terminal"]["logo"], &back["caelestia"]["extras"]["lock_image"]];
+    assert_ne!(pictures[0], pictures[1]);
+    for picture in pictures {
+        assert_eq!(fs::read(picture.as_str().unwrap()).unwrap(), b"a picture");
+    }
 }

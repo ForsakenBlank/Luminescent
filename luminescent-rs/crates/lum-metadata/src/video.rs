@@ -105,6 +105,17 @@ pub fn probe_rows(data: &Value, meta: &mut Table) {
     }
 }
 
+/// How many sound and subtitle tracks a video has, `None` when ffprobe can not say.
+fn tracks(path: &Path) -> Option<(usize, usize)> {
+    let mut command = lum_platform::frame::tool_command("ffprobe")?;
+    command.args(["-v", "quiet", "-print_format", "json", "-show_streams"]).arg(path);
+    let out = run(command, Duration::from_secs(15)).ok().filter(|o| o.status.success())?;
+    let data: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let streams = data.get("streams")?.as_array()?;
+    let count = |kind: &str| streams.iter().filter(|s| s["codec_type"] == kind).count();
+    Some((count("audio"), count("subtitle")))
+}
+
 /// A copy without the container's metadata and chapters; the streams are copied, not re-encoded.
 pub fn strip_video(src: &Path, dst: &Path) -> Result<(), Error> {
     let Some(mut command) = lum_platform::frame::tool_command("ffmpeg") else {
@@ -113,11 +124,21 @@ pub fn strip_video(src: &Path, dst: &Path) -> Result<(), Error> {
     command
         .args(["-y", "-i"])
         .arg(src)
+        // every track: on its own ffmpeg keeps one of each kind, and a recording with the game and the microphone
+        // apart lost one of them. `V` leaves out cover pictures, which are metadata too
+        .args(["-map", "0:V", "-map", "0:a?", "-map", "0:s?"])
         .args(["-map_metadata", "-1", "-map_chapters", "-1", "-c", "copy"])
         .arg(dst);
     let out = run(command, Duration::from_secs(300))?;
     if out.status.success() {
-        return Ok(());
+        // the original may be replaced by this copy
+        return match (tracks(src), tracks(dst)) {
+            (Some(before), Some(after)) if before != after => {
+                let _ = std::fs::remove_file(dst);
+                Err(Error::Tool("a sound or subtitle track would be lost, so it was left alone".into()))
+            }
+            _ => Ok(()),
+        };
     }
     let text = String::from_utf8_lossy(&out.stderr);
     let chars: Vec<char> = text.chars().collect();
@@ -145,6 +166,32 @@ mod tests {
         assert_eq!(meta["Stream0:disposition"], "{'default': 1}");
         assert_eq!(meta["Stream0:tag:language"], "und");
         assert!(!meta.contains_key("Stream0:tags"));
+    }
+
+    /// Needs ffmpeg, as the tool itself does.
+    #[test]
+    fn every_sound_track_stays() {
+        let Some(mut make) = lum_platform::frame::tool_command("ffmpeg") else { return };
+        let dir = tempfile::tempdir().expect("a folder");
+        let (src, dst) = (dir.path().join("in.mkv"), dir.path().join("out.mkv"));
+        make.args(["-v", "error", "-f", "lavfi", "-i", "color=size=64x64:duration=0.2"])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=440:duration=0.2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=880:duration=0.2",
+            ])
+            .args(["-map", "0", "-map", "1", "-map", "2", "-c:v", "mpeg4", "-c:a", "pcm_s16le"])
+            .args(["-metadata", "title=secret"])
+            .arg(&src);
+        assert!(run(make, Duration::from_secs(30)).expect("ffmpeg runs").status.success());
+        strip_video(&src, &dst).expect("stripped");
+        assert_eq!(tracks(&dst), Some((2, 0)));
+        assert!(!video_table(&dst).values().any(|v| v == "secret"));
     }
 
     #[test]

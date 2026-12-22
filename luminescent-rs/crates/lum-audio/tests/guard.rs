@@ -22,7 +22,16 @@ impl Server for Fake {
     }
 
     fn streams(&mut self, _sink: u32) -> Result<Vec<StreamVolume>, String> {
-        Ok(self.streams.iter().map(|(k, v)| StreamVolume { key: k.clone(), values: v.clone() }).collect())
+        self.all_streams()
+    }
+
+    fn all_streams(&mut self) -> Result<Vec<StreamVolume>, String> {
+        let one = |(k, v): &(String, Vec<f64>)| StreamVolume {
+            key: k.clone(),
+            values: v.clone(),
+            app: String::new(),
+        };
+        Ok(self.streams.iter().map(one).collect())
     }
 
     fn set_stream(&mut self, key: &str, values: &[f64]) -> Result<(), String> {

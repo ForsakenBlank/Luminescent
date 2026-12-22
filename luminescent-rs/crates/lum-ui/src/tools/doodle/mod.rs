@@ -176,8 +176,8 @@ impl DoodleModule {
         self.services.send(Request::Notify { title: TITLE.into(), text: text.into(), ms });
     }
 
-    /// One overlay per screen, made again (a monitor may have come or gone since). Drawings are kept only while
-    /// the screens are the same.
+    /// One overlay per screen (a monitor may have come or gone since). A screen that is still there keeps its drawing:
+    /// the list starts with the focused one, so its order says nothing.
     fn ensure_overlays(&mut self, ctx: &Context) {
         let screens = window::screens_in(ctx);
         let same = screens.len() == self.overlays.len()
@@ -188,11 +188,29 @@ impl DoodleModule {
         if same {
             return;
         }
-        if !self.overlays.is_empty() {
-            tracing::info!("the screens changed: new doodle overlays");
+        let mut old: Vec<Option<Overlay>> =
+            std::mem::take(&mut self.overlays).into_iter().map(Some).collect();
+        let mut new_numbers = vec![None; old.len()];
+        for (i, screen) in screens.into_iter().enumerate() {
+            let kept = old.iter().position(|o| {
+                o.as_ref().is_some_and(|o| {
+                    o.screen.name == screen.name
+                        && o.screen.rect.size() == screen.rect.size()
+                        && o.screen.scale == screen.scale
+                })
+            });
+            let overlay = match kept.and_then(|at| Some((at, old[at].take()?))) {
+                Some((at, mut overlay)) => {
+                    new_numbers[at] = Some(i);
+                    overlay.screen = screen;
+                    overlay.primary = i == 0;
+                    overlay
+                }
+                None => Overlay::new(screen, i == 0),
+            };
+            self.overlays.push(overlay);
         }
-        self.overlays = screens.into_iter().enumerate().map(|(i, s)| Overlay::new(s, i == 0)).collect();
-        self.history.clear();
+        self.history.renumber(&new_numbers);
     }
 
     fn look(&self, now: f64, performance: bool) -> Look<'_> {
@@ -233,9 +251,7 @@ impl DoodleModule {
         if let Some(tool) = self.settings.start_tool {
             self.tool = tool;
         }
-        if !self.overlays.iter().any(|o| o.canvas.has_content()) {
-            self.ensure_overlays(ctx);
-        }
+        self.ensure_overlays(ctx);
         if crate::overlay::covering() {
             // both are on the overlay layer, where the newest is on top
             for o in &mut self.overlays {
@@ -255,8 +271,11 @@ impl DoodleModule {
     fn deactivated(&mut self) {
         self.masked = false;
         self.spotlight = false;
-        for o in &mut self.overlays {
-            o.stop();
+        // the key was let go before the mouse button: a shape or highlight that was being drawn counts as it is
+        for i in 0..self.overlays.len() {
+            if let Some(mark) = self.overlays[i].stop(&self.settings, self.fill) {
+                self.add_mark(i, mark);
+            }
         }
         if let Some(prev) = self.prev_focus.take() {
             let spawned = std::thread::Builder::new()
@@ -280,6 +299,14 @@ impl DoodleModule {
         }
     }
 
+    /// Adds a finished mark as one step of the shared undo history.
+    fn add_mark(&mut self, screen: usize, mark: Mark) {
+        self.record(vec![screen]);
+        if let Some(o) = self.overlays.get_mut(screen) {
+            o.canvas.add(mark);
+        }
+    }
+
     fn clear(&mut self) {
         self.record((0..self.overlays.len()).collect());
         for o in &mut self.overlays {
@@ -288,6 +315,10 @@ impl DoodleModule {
     }
 
     fn undo(&mut self) {
+        // a shape that is being drawn is not in the history yet: undo means that one
+        if self.overlays.iter_mut().any(Overlay::give_up_shape) {
+            return;
+        }
         if let Some(screens) = self.history.undo() {
             for i in screens {
                 if let Some(o) = self.overlays.get_mut(i) {
@@ -512,11 +543,7 @@ impl DoodleModule {
     fn act(&mut self, ctx: &Context, i: usize, act: Act) {
         match act {
             Act::Record => self.record(vec![i]),
-            Act::Add(mark) => {
-                if let Some(o) = self.overlays.get_mut(i) {
-                    o.canvas.add(mark);
-                }
-            }
+            Act::Add(mark) => self.add_mark(i, mark),
             Act::Tool(tool) => {
                 self.tool = tool;
                 self.remember_tool();
@@ -542,10 +569,7 @@ impl DoodleModule {
             }
             Act::TextClosed(mark) => {
                 if let Some(mark) = mark {
-                    self.record(vec![i]);
-                    if let Some(o) = self.overlays.get_mut(i) {
-                        o.canvas.add(mark);
-                    }
+                    self.add_mark(i, mark);
                 }
                 let effects = self.hold.text_closed();
                 self.apply(ctx, effects);
@@ -646,6 +670,20 @@ fn show_overlay(
     }
 }
 
+impl DoodleModule {
+    /// The settings, and a draw key that starts from "not held".
+    fn read_settings(&mut self, cx: &ModuleCx<'_>) {
+        let section =
+            cx.settings.section("doodle").cloned().map(serde_json::Value::Object).unwrap_or_default();
+        self.settings = Settings::from_section(&section);
+        let own = self.settings.own_keys(hotkeys::normalize);
+        let s = &self.settings;
+        self.hold = Hold::new(s.hold_mode, s.solo_only, s.solo_delay_ms, s.clear_on_release, own);
+        self.hold_refused = false;
+        self.held = false;
+    }
+}
+
 impl Module for DoodleModule {
     fn key(&self) -> &'static str {
         "doodle"
@@ -656,19 +694,22 @@ impl Module for DoodleModule {
     }
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
-        let section =
-            cx.settings.section("doodle").cloned().map(serde_json::Value::Object).unwrap_or_default();
-        self.settings = Settings::from_section(&section);
+        self.read_settings(cx);
         if self.settings.remember_tool {
             self.tool = self.settings.last_tool.unwrap_or(self.tool);
             self.fill = self.settings.last_fill;
         }
-        let own = self.settings.own_keys(hotkeys::normalize);
-        let s = &self.settings;
-        self.hold = Hold::new(s.hold_mode, s.solo_only, s.solo_delay_ms, s.clear_on_release, own);
-        self.hold_refused = false;
-        self.held = false;
         self.running = true;
+        Ok(())
+    }
+
+    /// The pen's colour can only be changed in Settings, so what is on the screen has to outlive that.
+    fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
+        if self.hold.is_active() {
+            self.deactivated();
+        }
+        self.solo_at = None;
+        self.read_settings(cx);
         Ok(())
     }
 

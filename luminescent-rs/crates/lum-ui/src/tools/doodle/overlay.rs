@@ -37,6 +37,33 @@ struct Underway {
     curve: bool,
 }
 
+impl Underway {
+    /// The mark a shape or highlight makes when it ends at `end`. The pen is on the canvas already.
+    fn finished(self, end: P, s: &Settings, fill: bool) -> Option<Mark> {
+        match self.live {
+            Live::Pen => None,
+            Live::Highlight(points) => Some(Mark::Highlight {
+                points,
+                width: mark::highlight_width(s.effective_size()),
+                colour: s.colour,
+                opacity: s.highlighter_opacity,
+                smooth: !s.pixel_brush,
+                curve: self.curve,
+            }),
+            Live::Shape(kind) => Some(Mark::Shape {
+                kind,
+                a: self.start,
+                b: end,
+                width: s.effective_size() as f32 * if self.erase { 3.0 } else { 1.0 },
+                colour: s.colour,
+                erase: self.erase,
+                fill: fill && matches!(kind, ShapeKind::Rect | ShapeKind::Ellipse),
+                smooth: !s.pixel_brush,
+            }),
+        }
+    }
+}
+
 /// How far behind the mouse the stabiliser lets the pen trail at full smoothing, as the share of the way it
 /// does not go per sample. More would feel like drawing through syrup.
 const MOST_STABILISING: f32 = 0.8;
@@ -134,13 +161,25 @@ impl Overlay {
         self.stroke.is_some()
     }
 
-    /// Drawing stopped: nothing half done stays behind.
-    pub fn stop(&mut self) {
-        if self.stroke.take().is_some() {
-            self.canvas.end();
-        }
+    /// Drawing stopped. A shape or highlight that was being drawn comes back as it is, to be added.
+    pub fn stop(&mut self, settings: &Settings, fill: bool) -> Option<Mark> {
         self.hover = None;
         self.label = None;
+        let stroke = self.stroke.take()?;
+        if matches!(stroke.live, Live::Pen) {
+            self.canvas.end();
+        }
+        let end = stroke.last;
+        stroke.finished(end, settings, fill)
+    }
+
+    /// Drops the shape or highlight being drawn; `false` when there is none.
+    pub fn give_up_shape(&mut self) -> bool {
+        let shape = self.stroke.as_ref().is_some_and(|s| !matches!(s.live, Live::Pen));
+        if shape {
+            self.stroke = None;
+        }
+        shape
     }
 
     /// Uploads what changed on the canvas since the last frame.
@@ -260,7 +299,8 @@ impl Overlay {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
         }
-        if let (Some(p), true) = (hover, left || right) {
+        // the other button while one is down would begin a second stroke in the middle of this one
+        if let (Some(p), true) = (hover, (left || right) && self.stroke.is_none()) {
             match on_strip {
                 Some(Some(Part::Close)) => acts.push(Act::Close),
                 Some(Some(Part::Fill)) => acts.push(Act::ToggleFill),
@@ -287,8 +327,6 @@ impl Overlay {
         }
         if released && let Some(mut stroke) = self.stroke.take() {
             let end = hover.map_or(stroke.last, local);
-            let s = look.settings;
-            let width = s.effective_size() as f32 * if stroke.erase { 3.0 } else { 1.0 };
             // the stabiliser trails the mouse: the stroke still ends where the button came up
             if stroke.follow < 1.0 && end != stroke.last {
                 match &mut stroke.live {
@@ -297,28 +335,10 @@ impl Overlay {
                     Live::Shape(_) => {}
                 }
             }
-            let curve = stroke.curve;
-            match stroke.live {
-                Live::Pen => self.canvas.end(),
-                Live::Highlight(points) => acts.push(Act::Add(Mark::Highlight {
-                    points,
-                    width: mark::highlight_width(s.effective_size()),
-                    colour: s.colour,
-                    opacity: s.highlighter_opacity,
-                    smooth: !s.pixel_brush,
-                    curve,
-                })),
-                Live::Shape(kind) => acts.push(Act::Add(Mark::Shape {
-                    kind,
-                    a: stroke.start,
-                    b: end,
-                    width,
-                    colour: s.colour,
-                    erase: stroke.erase,
-                    fill: look.fill && matches!(kind, ShapeKind::Rect | ShapeKind::Ellipse),
-                    smooth: !s.pixel_brush,
-                })),
+            if matches!(stroke.live, Live::Pen) {
+                self.canvas.end();
             }
+            acts.extend(stroke.finished(end, look.settings, look.fill).map(Act::Add));
         }
         if wheel != 0
             && look.settings.wheel_size
@@ -342,7 +362,6 @@ impl Overlay {
             return;
         }
         acts.push(Act::MaskMenuKey);
-        acts.push(Act::Record);
         let erase = !left;
         let mut tool = look.tool;
         if erase && matches!(tool, Tool::Highlighter | Tool::Text) {
@@ -363,6 +382,8 @@ impl Overlay {
         let smoothing = if s.pixel_brush || matches!(live, Live::Shape(_)) { 0.0 } else { look.smoothing };
         let curve = smoothing > 0.0;
         if live == Live::Pen {
+            // the pen paints as it goes; anything else is a step once it is finished
+            acts.push(Act::Record);
             let size = s.effective_size() as f32;
             let width = if erase { size * 3.0 } else { size };
             let cell = s.pixel_brush.then_some(s.pixel_size.max(1));

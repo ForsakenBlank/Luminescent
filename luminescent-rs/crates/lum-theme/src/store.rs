@@ -124,6 +124,25 @@ fn random_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..10].to_owned()
 }
 
+/// The pictures of a theme that travel with it, by where they are in it.
+const PICTURES_INSIDE: [&str; 5] = [
+    "background_image",
+    "icon",
+    "terminal.logo",
+    "caelestia.extras.lock_image",
+    "caelestia.extras.lyrics_image",
+];
+
+/// The place of a picture's path in a theme, when the theme has that part.
+fn picture_mut<'t>(theme: &'t mut Map<String, Value>, key: &str) -> Option<&'t mut Value> {
+    let mut parts = key.split('.');
+    let mut at = theme.get_mut(parts.next()?)?;
+    for part in parts {
+        at = at.as_object_mut()?.get_mut(part)?;
+    }
+    Some(at)
+}
+
 impl ThemeStore {
     /// Reads `themes.json` (making it on a first start from the old Settings → Appearance in `raw_settings`),
     /// fills what is missing and adds the theme pack once.
@@ -767,7 +786,7 @@ impl ThemeStore {
 
     // ── sharing ────────────────────────────────────────────────────────────
 
-    /// Writes one theme to a `.lumtheme` file (JSON). Its background image and card icon go inside it.
+    /// Writes one theme to a `.lumtheme` file (JSON). Its pictures go inside it.
     pub fn export(&self, id: &str, path: &Path) -> Result<(), ThemeError> {
         let t = self.get(id).ok_or(ThemeError::NoSuchTheme)?;
         let mut out: Map<String, Value> =
@@ -777,19 +796,27 @@ impl ThemeStore {
                 .collect();
         let mut files = Map::new();
         for key in ["background_image", "icon"] {
-            let picture = Path::new(t.str(key));
-            if !t.str(key).is_empty()
-                && let Ok(meta) = fs::metadata(picture)
+            out.entry(key).or_insert_with(|| json!(""));
+        }
+        for key in PICTURES_INSIDE {
+            let Some(typed) = picture_mut(&mut out, key) else { continue };
+            // a path on this PC means nothing on another one
+            let typed = std::mem::replace(typed, json!(""));
+            let typed = typed.as_str().unwrap_or("");
+            let picture = match typed.strip_prefix("~/") {
+                Some(rest) => lum_core::paths::user_home().join(rest),
+                None => PathBuf::from(typed),
+            };
+            if !typed.is_empty()
+                && let Ok(meta) = fs::metadata(&picture)
                 && meta.is_file()
                 && meta.len() < MAX_PICTURE
-                && let Ok(bytes) = fs::read(picture)
+                && let Ok(bytes) = fs::read(&picture)
             {
                 let name = picture.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 files.insert(key.into(), json!({"name": name, "data": BASE64.encode(bytes)}));
             }
-            out.insert(key.into(), json!(""));
         }
-        // a path on this PC means nothing on another one
         out.insert("wallpaper".into(), json!(""));
         let doc = json!({"luminescent_theme": 1, "theme": out, "files": files});
         lum_core::store::save_json(path, &doc, Style::indented(1)).map_err(|e| ThemeError::Io(e.to_string()))
@@ -818,6 +845,15 @@ impl ThemeStore {
             "modules",
             "toasts",
             "caelestia",
+            "terminal",
+            "glass",
+            "borders",
+            "cursor",
+            "cava",
+            "cmatrix",
+            "gif_speed",
+            "nav",
+            "style",
         ] {
             if let Some(v) = src.get(key) {
                 t.set(key, v.clone());
@@ -833,11 +869,16 @@ impl ThemeStore {
         t.set("colours", Value::Object(colours));
         if let Some(files) = d.get("files").and_then(Value::as_object) {
             for (key, f) in files {
-                if !matches!(key.as_str(), "background_image" | "icon") {
+                if !PICTURES_INSIDE.contains(&key.as_str()) {
                     continue;
                 }
                 let Some(f) = f.as_object() else { continue };
                 match self.unpack_picture(t.id(), key, f) {
+                    Ok(dst) if key.contains('.') => {
+                        if let Some(slot) = picture_mut(&mut t.0, key) {
+                            *slot = json!(dst.to_string_lossy());
+                        }
+                    }
                     Ok(dst) => t.set(key, json!(dst.to_string_lossy())),
                     Err(e) => tracing::warn!("could not unpack {key} from {}: {e}", path.display()),
                 }
@@ -861,7 +902,9 @@ impl ThemeStore {
         let data = BASE64
             .decode(file.get("data").and_then(Value::as_str).unwrap_or(""))
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        let dst = self.images_dir.join(format!("{theme_id}-{name}"));
+        // two pictures of one theme can have the same file name
+        let part = key.rsplit_once('.').map(|(_, last)| format!("{last}-")).unwrap_or_default();
+        let dst = self.images_dir.join(format!("{theme_id}-{part}{name}"));
         fs::write(&dst, data)?;
         Ok(dst)
     }

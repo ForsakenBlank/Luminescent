@@ -347,6 +347,11 @@ impl Module for TextGrabModule {
         Ok(())
     }
 
+    /// An open review box keeps its text.
+    fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
+        self.start(cx)
+    }
+
     fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
         self.selecting = None;
         self.open_review = None;

@@ -101,7 +101,8 @@ impl App {
 
     /// Every hotkey registered, with who owns it, for the Keybinds panel.
     fn hotkey_rows(&self) -> Vec<lum_ui::HotkeyRow> {
-        self.hotkeys
+        let mut rows: Vec<lum_ui::HotkeyRow> = self
+            .hotkeys
             .listing()
             .into_iter()
             .map(|l| {
@@ -113,9 +114,36 @@ impl App {
                     lum_ui::MY_KEYS => "My keybinds".to_owned(),
                     other => self.host.title(other).unwrap_or(other).to_owned(),
                 };
-                lum_ui::HotkeyRow { combo: l.combo, owner: l.owner, label: l.label, owner_title }
+                lum_ui::HotkeyRow {
+                    combo: l.combo,
+                    owner: l.owner,
+                    label: l.label,
+                    owner_title,
+                    refused: String::new(),
+                }
             })
-            .collect()
+            .collect();
+        // your own ones that were refused: without them in the list there was no way to change or remove them
+        let refused = self.refused_keys.borrow();
+        for bind in self.host.running_refs().flat_map(|m| m.custom_binds()) {
+            let combo = hotkeys::normalize(&bind.combo);
+            let listed =
+                rows.iter().any(|r| r.owner == lum_ui::MY_KEYS && hotkeys::normalize(&r.combo) == combo);
+            if listed || combo.is_empty() {
+                continue;
+            }
+            let names =
+                [format!("your keybind {}", bind.name), hotkeys::pretty(&combo, hotkeys::Os::current())];
+            let why = refused.iter().rev().find(|(what, _)| names.contains(what)).map(|(_, why)| why.clone());
+            rows.push(lum_ui::HotkeyRow {
+                combo,
+                owner: lum_ui::MY_KEYS.to_owned(),
+                label: bind.name,
+                owner_title: "My keybinds".to_owned(),
+                refused: why.unwrap_or_else(|| "something else has these keys".to_owned()),
+            });
+        }
+        rows
     }
 
     /// Every running module's actions, as ("notes:new", "Notes: New note").

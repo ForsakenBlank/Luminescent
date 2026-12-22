@@ -117,7 +117,11 @@ fn answer(state: &mut State) {
                     row("super+c", "notes", "Clashes with Close window", "Notes"),
                 ];
                 for bind in state.module.custom_binds() {
-                    rows.push(row(&bind.combo, MY_KEYS, &bind.name, "My keybinds"));
+                    let mut mine = row(&bind.combo, MY_KEYS, &bind.name, "My keybinds");
+                    if bind.name == "Refused" {
+                        mine.refused = "Hyprland uses it".into();
+                    }
+                    rows.push(mine);
                 }
                 reply.send(rows);
             }
@@ -139,7 +143,13 @@ fn answer(state: &mut State) {
 }
 
 fn row(combo: &str, owner: &str, label: &str, title: &str) -> HotkeyRow {
-    HotkeyRow { combo: combo.into(), owner: owner.into(), label: label.into(), owner_title: title.into() }
+    HotkeyRow {
+        combo: combo.into(),
+        owner: owner.into(),
+        label: label.into(),
+        owner_title: title.into(),
+        refused: String::new(),
+    }
 }
 
 fn harness(state: State) -> Harness<'static, State> {
@@ -439,4 +449,34 @@ fn the_smoke_stand_in_reads_no_real_config() {
     let module = KeybindsModule::new(&services, false);
     let inside = dir.path().join("smoke-home").join(".config").join("hypr");
     assert!(format!("{module:?}").contains(&format!("{inside:?}")), "{module:?}");
+}
+
+#[test]
+fn a_refused_keybind_stays_in_the_list_and_can_be_removed() {
+    let sample = Sample::new();
+    let mut state = sample.state();
+    state.settings.set(
+        "keybinds.custom",
+        json!([{"id": "a1", "keys": "ctrl+f9", "does": "tool", "value": "notes:new", "name": "Refused"}]),
+    );
+    let mut cx = ModuleCx {
+        settings: &mut state.settings,
+        events: &state.events,
+        notifier: &LogNotifier,
+        safe_mode: false,
+    };
+    state.module.apply_settings(&mut cx).unwrap();
+    let mut h = harness(state);
+    h.state_mut().module.bind_pressed("open");
+    settle(&mut h);
+    let rows = h.state().module.rows();
+    assert!(rows.iter().any(|r| r.contains("Refused | Not active: Hyprland uses it")), "{rows:#?}");
+    h.get_by_role(egui::Role::TextInput).type_text("Refused");
+    steps(&mut h, 2);
+    pick(&mut h, "CTRL + F9  Refused");
+    h.get_by_label(REMOVE).click();
+    steps(&mut h, 4);
+    yes(&mut h, "Remove");
+    settle(&mut h);
+    assert_eq!(saved(&h, "keybinds.custom"), Some(json!([])));
 }

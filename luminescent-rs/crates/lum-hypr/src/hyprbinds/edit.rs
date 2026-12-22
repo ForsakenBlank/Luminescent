@@ -81,13 +81,14 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Gives an `hl.bind(...)` other keys ("SUPER + SHIFT + G") and, with `command`, makes it run that command.
+/// Gives an `hl.bind(...)` other keys ("SUPER + SHIFT + G"; `None` leaves them as they are written) and, with
+/// `command`, makes it run that command.
 /// Both go into the file in one write, so one reload checks them together.
 pub fn edit(
     hypr: &dyn Hyprland,
     places: &Places,
     bind: &Bind,
-    new_keys: &str,
+    new_keys: Option<&str>,
     command: Option<&str>,
 ) -> Result<(), String> {
     let call = editable(bind)?;
@@ -97,14 +98,16 @@ pub fn edit(
     {
         src = format!("{}hl.dsp.exec_cmd({}){}", &src[..start], quoted(command), &src[end..]);
     }
-    let (start, end) = call.arg_span(0).ok_or(NOT_FOUND)?;
-    let new_expr = keys_expr(call, &call.src[start..end], new_keys);
-    let text = format!("{}{new_expr}{}", &src[..start], &src[end..]);
-    write_and_reload(hypr, places, &call.file, &text)
+    if let Some(new_keys) = new_keys {
+        let (start, end) = call.arg_span(0).ok_or(NOT_FOUND)?;
+        let new_expr = keys_expr(call, &call.src[start..end], new_keys);
+        src = format!("{}{new_expr}{}", &src[..start], &src[end..]);
+    }
+    write_and_reload(hypr, places, &call.file, &src)
 }
 
 pub fn change_keys(hypr: &dyn Hyprland, places: &Places, bind: &Bind, new_keys: &str) -> Result<(), String> {
-    edit(hypr, places, bind, new_keys, None)
+    edit(hypr, places, bind, Some(new_keys), None)
 }
 
 static VAR_FORM: [LazyLock<Regex>; 2] = [

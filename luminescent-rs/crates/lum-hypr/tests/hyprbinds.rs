@@ -220,7 +220,7 @@ fn edits_write_what_python_wrote() {
                 &hypr,
                 places,
                 by(&rows, "SUPER + Q"),
-                "SUPER + RETURN",
+                Some("SUPER + RETURN"),
                 Some("foot \"-e\" htop"),
             ),
             "delete comments the call out" => {
@@ -266,4 +266,17 @@ fn edits_write_what_python_wrote() {
 fn the_added_mark_matches() {
     assert_eq!(cases()["added_mark"], hyprbinds::ADDED_MARK);
     assert!(Path::new(&lum_fixtures::path("hyprbinds_cases/binds.lua")).is_file());
+}
+
+#[test]
+fn a_new_command_leaves_the_keys_as_they_are_written() {
+    let sample = Sample::new();
+    let binds = sample.file("binds.lua");
+    let before = fs::read_to_string(&binds).unwrap();
+    let rows = sample.rows();
+    let bind = by(&rows, "SUPER + Q");
+    hyprbinds::edit(&FakeHypr::default(), &sample.places, bind, None, Some("new")).unwrap();
+    let after = fs::read_to_string(&binds).unwrap();
+    assert_ne!(before, after);
+    assert!(after.contains("hl.bind(mainMod .. \" + Q\", hl.dsp.exec_cmd(\"new\"))"), "{after}");
 }

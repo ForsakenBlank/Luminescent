@@ -471,16 +471,21 @@ pub fn caelestia_shell() -> std::path::PathBuf {
     config.join("caelestia").join("shell.json")
 }
 
+/// What is said when Caelestia's own settings file can not be understood, so nothing is written into it.
+pub const NOT_JSON: &str = "Caelestia's shell.json is not valid JSON, so it was left alone";
+
 /// Tells Caelestia's bar how many workspaces make a set. Without Caelestia there is nothing to tell.
 pub fn set_caelestia_shown(n: usize) -> Result<(), String> {
-    let path = caelestia_shell();
+    set_shown_in(&caelestia_shell(), n)
+}
+
+fn set_shown_in(path: &std::path::Path, n: usize) -> Result<(), String> {
     if !path.is_file() {
         return Ok(());
     }
-    let shell: Value = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(Value::Null);
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("Could not read Caelestia's shell.json: {e}"))?;
+    let shell: Value = serde_json::from_str(&text).map_err(|e| format!("{NOT_JSON} (line {})", e.line()))?;
     let Some(next) = caelestia_shown(&shell, n) else { return Ok(()) };
     let mut text = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
@@ -489,8 +494,12 @@ pub fn set_caelestia_shown(n: usize) -> Result<(), String> {
     text.push(b'\n');
     let tmp = path.with_extension("json.lum-tmp");
     let fail = |e: std::io::Error| format!("Could not write Caelestia's shell.json: {e}");
+    let before = path.with_extension("json.before-luminescent");
+    if !before.exists() {
+        std::fs::copy(path, &before).map_err(fail)?;
+    }
     std::fs::write(&tmp, &text).map_err(fail)?;
-    std::fs::rename(&tmp, &path).map_err(fail)
+    std::fs::rename(&tmp, path).map_err(fail)
 }
 
 // Hyprland picks the direction of a workspace slide from the workspace numbers alone (a higher number comes in
@@ -652,3 +661,26 @@ function W.key(keys, others, fn)
   W.slots[keys] = hl.bind(keys, function() local f = W.fns[keys] if f then f() end end, { description = __DESC__ })
 end
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_json_with_a_mistake_in_it_is_left_alone() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("shell.json");
+        let broken = "{\n  \"bar\": {\"persistent\": true},\n}";
+        std::fs::write(&path, broken).expect("written");
+        assert!(set_shown_in(&path, 4).is_err_and(|e| e.contains("left alone")));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), broken);
+        std::fs::write(&path, "{\"bar\": {\"persistent\": true}}").expect("written");
+        assert_eq!(set_shown_in(&path, 4), Ok(()));
+        let now: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("still JSON");
+        assert_eq!(now["bar"]["persistent"], true);
+        assert_eq!(now["bar"]["workspaces"]["shown"], 4);
+        let before = std::fs::read_to_string(dir.path().join("shell.json.before-luminescent"));
+        assert!(before.expect("a copy").contains("persistent"));
+    }
+}

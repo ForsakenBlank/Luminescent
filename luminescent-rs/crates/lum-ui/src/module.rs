@@ -176,6 +176,8 @@ pub struct HotkeyRow {
     pub owner: String,
     pub label: String,
     pub owner_title: String,
+    /// Why it does not work, for one of your own keybinds that could not be registered.
+    pub refused: String,
 }
 
 /// The owner Luminescent registers your own keybinds under (Keybinds → My keybinds).

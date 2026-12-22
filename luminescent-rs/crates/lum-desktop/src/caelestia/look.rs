@@ -351,16 +351,34 @@ impl Look {
         }
     }
 
+    /// shell.json to change it. One that can not be read is an error: taken for an empty one, it was written over with
+    /// nothing but our own keys.
+    fn shell_to_change(&self) -> Result<Map<String, Value>, String> {
+        let path = shell_json(&self.places);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err("Caelestia's shell.json was not found.".to_owned());
+            }
+            Err(e) => return Err(format!("Could not read Caelestia's shell.json: {e}")),
+        };
+        if text.trim().is_empty() {
+            return Ok(Map::new());
+        }
+        match serde_json::from_str(&text) {
+            Ok(Value::Object(d)) => Ok(d),
+            Ok(_) => Err(lum_hypr::workspaces::NOT_JSON.to_owned()),
+            Err(e) => Err(format!("{} (line {})", lum_hypr::workspaces::NOT_JSON, e.line())),
+        }
+    }
+
     /// Puts `changes` (dotted key to value, `null` takes the key out) into shell.json.
     pub fn write_shell(&self, changes: &Map<String, Value>) -> Result<(), String> {
         if changes.is_empty() {
             return Ok(());
         }
         let path = shell_json(&self.places);
-        let mut d = self.read_shell();
-        if d.is_empty() && !path.is_file() {
-            return Err("Caelestia's shell.json was not found.".to_owned());
-        }
+        let mut d = self.shell_to_change()?;
         for (k, v) in changes {
             if v.is_null() { drop_key(&mut d, k) } else { set(&mut d, k, v.clone()) }
         }

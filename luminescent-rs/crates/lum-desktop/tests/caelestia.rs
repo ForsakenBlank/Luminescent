@@ -257,3 +257,17 @@ fn kept_colours_come_back_when_caelestia_changes_scheme() {
     }
     assert!(first(&r).eq_ignore_ascii_case("#00ff00"));
 }
+
+#[test]
+fn a_shell_json_with_a_mistake_in_it_is_left_alone() {
+    let r = rig();
+    let file = r.places.config.join("caelestia/shell.json");
+    let broken = "{\n  \"border\": {\"thickness\": 10},\n}";
+    fs::create_dir_all(file.parent().expect("a folder")).expect("made");
+    fs::write(&file, broken).expect("written");
+    let look = Look::new(r.places.clone(), Tools::in_dirs(Vec::new()));
+    let changes = json!({"border.thickness": 20});
+    let said = look.write_shell(changes.as_object().expect("changes"));
+    assert!(said.is_err_and(|e| e.contains("left alone")));
+    assert_eq!(fs::read_to_string(&file).expect("read"), broken);
+}

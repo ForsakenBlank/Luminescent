@@ -46,6 +46,12 @@
 * **A theme that switches the settings profile brings that profile's hotkeys and module settings** with it, and
   unsaved edits no longer drag the old profile's values into the new one.
 * **Every dashboard has its own Tools box.** On a copied dashboard it showed and moved the first one's.
+* **A mistake in Caelestia's shell.json no longer costs you the file.** With a comma too many in it, a theme or the
+  workspace sets replaced it with only Luminescent's own keys. Now it is left alone, and you are told.
+* **Editing a Hyprland keybind keeps its keys.** Changing only the command of a bind on `period`, `Minus` or
+  `mouse_down` wrote broken keys into the config. A mistyped combo is refused with a reason.
+* **Your own keybinds that were refused stay in the list**, in red with the reason, so they can be changed or
+  removed. Keys your Hyprland config uses are refused before they are saved.
 
 ## 2.0.5
 

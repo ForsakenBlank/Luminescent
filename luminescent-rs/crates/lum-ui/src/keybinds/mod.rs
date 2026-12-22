@@ -148,7 +148,8 @@ enum Then {
     },
     EditHyprland {
         bind: Box<HyprBind>,
-        keys: String,
+        /// `None`: as they are.
+        keys: Option<String>,
         command: Option<String>,
         ok: String,
     },
@@ -235,9 +236,48 @@ pub fn config_dir() -> PathBuf {
     base.join("hypr")
 }
 
-/// "SUPER + SHIFT + G" for `super+shift+g` (one key plus modifiers).
-fn hypr_keys(combo: &str) -> String {
-    keys::to_hyprland(combo).into_iter().next().unwrap_or_default()
+/// "SUPER + SHIFT + G" for `super+shift+g` (one key plus modifiers), or what is wrong with the combo. Hyprland knows
+/// many more keys than Luminescent has names for (`period`, `mouse_down`, `XF86Tools`), so a key we do not know goes
+/// through as it was typed.
+fn hypr_keys(combo: &str) -> Result<String, String> {
+    let combo = normalize(combo);
+    if combo.is_empty() {
+        return Err("Press Record or type the keys.".into());
+    }
+    let parts = keys::parts(&combo);
+    let single: Vec<&str> = parts.iter().copied().filter(|p| !keys::is_modifier(p)).collect();
+    match single[..] {
+        [] => {}
+        [key] if !keys::keysym(key, Os::Linux).is_empty() => {}
+        [key] if key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':')) => {
+            let mods = parts.iter().filter_map(|p| keys::hypr_modifier(p));
+            return Ok(mods.chain([key]).collect::<Vec<_>>().join(" + "));
+        }
+        [key] => return Err(format!("Hyprland has no key called {key}.")),
+        _ => return Err("Use one key plus modifiers (super+shift+g).".into()),
+    }
+    keys::to_hyprland(&combo).into_iter().next().ok_or_else(|| "Press Record or type the keys.".into())
+}
+
+/// The keys of a Hyprland bind as the dialog shows them.
+fn dialog_keys(bind: &HyprBind) -> String {
+    let mods = bind.mods.iter().map(|m| if m == "SUPER" { "windows".to_owned() } else { m.to_lowercase() });
+    mods.chain([bind.key.to_lowercase()]).collect::<Vec<_>>().join("+")
+}
+
+/// "SUPER + G" as [`HyprBind::combo_id`] writes it, for a press.
+fn combo_of_keys(keys: &str) -> Option<(Vec<String>, String, bool)> {
+    let parts: Vec<&str> = keys.split('+').map(str::trim).collect();
+    let (last, mods) = parts.split_last()?;
+    let mut mods: Vec<String> = mods
+        .iter()
+        .map(|p| {
+            let upper = p.to_uppercase();
+            hyprbinds::list::mod_name(&upper).map_or(upper.clone(), str::to_owned)
+        })
+        .collect();
+    mods.sort();
+    Some((mods, last.to_lowercase(), false))
 }
 
 fn text_of(entry: &Map<String, Value>, key: &str) -> String {
@@ -467,6 +507,13 @@ impl KeybindsModule {
             })
             .collect();
         self.rows = rows;
+        for h in self.hotkeys.iter().filter(|h| !h.refused.is_empty()) {
+            let mine = |r: &&mut HyprBind| r.owner == h.owner && normalize(&r.combo) == normalize(&h.combo);
+            for row in self.rows.iter_mut().filter(mine) {
+                row.detail = format!("Not active: {}", h.refused);
+                row.conflict = true;
+            }
+        }
         self.selected = None;
         self.fill();
     }
@@ -602,17 +649,8 @@ impl KeybindsModule {
 
     /// "SUPER + G is already used by: Open BROWSER zen-browser", or nothing.
     fn clash(&self, keys: &str, release: bool, ignore: Option<&HyprBind>) -> String {
-        let parts: Vec<&str> = keys.split('+').map(str::trim).collect();
-        let Some((last, mods)) = parts.split_last() else { return String::new() };
-        let mut mods: Vec<String> = mods
-            .iter()
-            .map(|p| {
-                let upper = p.to_uppercase();
-                hyprbinds::list::mod_name(&upper).map_or(upper.clone(), str::to_owned)
-            })
-            .collect();
-        mods.sort();
-        let wanted = (mods, last.to_lowercase(), release);
+        let Some((mods, key, _)) = combo_of_keys(keys) else { return String::new() };
+        let wanted = (mods, key, release);
         let ignored = ignore.map(HyprBind::combo_id);
         let other = self.rows.iter().find(|r| Some(r.combo_id()) != ignored && r.combo_id() == wanted);
         match other {
@@ -732,12 +770,6 @@ impl KeybindsModule {
             self.ask = Some(Ask::Confirm(dialog, Then::Open(Box::new(bind))));
             return;
         }
-        let mut parts: Vec<String> = bind
-            .mods
-            .iter()
-            .map(|m| if m == "SUPER" { "windows".to_owned() } else { m.to_lowercase() })
-            .collect();
-        parts.push(bind.key.to_lowercase());
         let command = hyprbinds::runs_command(&bind).unwrap_or_default();
         let hint = if command.is_empty() {
             format!(
@@ -748,7 +780,7 @@ impl KeybindsModule {
             String::new()
         };
         let title = format!("Edit: {} {}", bind.action, bind.detail).trim().to_owned();
-        let dialog = KeysDialog::new(&title, &parts.join("+")).with_command(&command, &hint);
+        let dialog = KeysDialog::new(&title, &dialog_keys(&bind)).with_command(&command, &hint);
         self.open_dialog(dialog, KeysJob::EditHyprland { bind: Box::new(bind), command });
     }
 
@@ -824,8 +856,23 @@ impl KeybindsModule {
                     self.owner_title(&owner)
                 )
             }
-            _ => String::new(),
+            _ if same => String::new(),
+            // Hyprland's own binds win: this one would be refused
+            _ => match hypr_keys(&combo).ok().and_then(|keys| self.hyprland_user(&keys)) {
+                Some(user) => format!(
+                    "Your Hyprland config uses {} for: {user}. Choose other keys, or remove that keybind first.",
+                    pretty(&combo, Os::current())
+                ),
+                None => String::new(),
+            },
         }
+    }
+
+    /// What your Hyprland config does with these keys.
+    fn hyprland_user(&self, keys: &str) -> Option<String> {
+        let wanted = combo_of_keys(keys)?;
+        let user = self.rows.iter().find(|r| r.origin == "hyprland" && r.combo_id() == wanted)?;
+        Some(format!("{} {}", user.action, user.detail).trim().to_owned())
     }
 
     /// Adds (`id` None), replaces or removes (`entry` None) one of your keybinds; the app saves the setting and
@@ -860,15 +907,24 @@ impl KeybindsModule {
             .send(Request::SaveSetting { key: path.to_owned(), value: Value::String(combo.to_owned()) });
     }
 
+    /// Says what is wrong with what the keys dialog holds; the dialog comes back after it.
+    fn dialog_error(&mut self, text: &str, dialog: Box<KeysDialog>, job: KeysJob) {
+        let error = AskDialog::error(Id::unique("keybinds-mine-error"), TITLE, text);
+        self.ask = Some(Ask::KeysError(error, dialog, job));
+    }
+
     /// The keys dialog was saved.
     fn keys_saved(&mut self, dialog: Box<KeysDialog>, job: KeysJob) {
         match job {
             KeysJob::AddHyprland => {
-                let (keys, command) = (hypr_keys(&dialog.combo()), dialog.command());
-                if keys.is_empty() || command.is_empty() {
-                    self.error("Give it keys and a command.");
-                    return;
-                }
+                let command = dialog.command();
+                let keys = match hypr_keys(&dialog.combo()) {
+                    Ok(keys) if !command.is_empty() => keys,
+                    Ok(_) => {
+                        return self.dialog_error("Give it a command to run.", dialog, KeysJob::AddHyprland);
+                    }
+                    Err(e) => return self.dialog_error(&e, dialog, KeysJob::AddHyprland),
+                };
                 let clash = self.clash(&keys, false, None);
                 if clash.is_empty() {
                     self.add_hyprland(keys, command);
@@ -882,9 +938,7 @@ impl KeybindsModule {
                 let old = if let KeysJob::EditMine(old) = &job { Some(old.clone()) } else { None };
                 let err = self.check_mine(&entry, old.as_ref());
                 if !err.is_empty() {
-                    let error = AskDialog::error(Id::unique("keybinds-mine-error"), TITLE, &err);
-                    self.ask = Some(Ask::KeysError(error, dialog, job));
-                    return;
+                    return self.dialog_error(&err, dialog, job);
                 }
                 let (keys, name) = (pretty(&text_of(&entry, "keys"), Os::current()), text_of(&entry, "name"));
                 match old {
@@ -900,6 +954,10 @@ impl KeybindsModule {
             }
             KeysJob::EditOwn { path, bind } => {
                 let new = dialog.combo();
+                let invalid = keys::validate(&new, Os::current());
+                if !invalid.is_empty() {
+                    return self.dialog_error(&invalid, dialog, KeysJob::EditOwn { path, bind });
+                }
                 let owner = if new.is_empty() { None } else { self.owner_of(&new) };
                 if let Some(owner) = owner
                     && normalize(&new) != normalize(&bind.combo)
@@ -921,30 +979,36 @@ impl KeybindsModule {
                 self.done(Ok(()), &ok);
             }
             KeysJob::EditHyprland { bind, command } => {
-                let keys = hypr_keys(&dialog.combo());
-                if keys.is_empty() {
-                    return;
-                }
-                let new_command = dialog.command();
-                let clash = if keys == bind.keys {
-                    String::new()
+                // keys that were not touched stay as the config writes them, whatever we make of them
+                let new_keys = if normalize(&dialog.combo()) == normalize(&dialog_keys(&bind)) {
+                    None
                 } else {
-                    self.clash(&keys, bind.release, Some(&bind))
+                    match hypr_keys(&dialog.combo()) {
+                        Ok(keys) => Some(keys),
+                        Err(e) => {
+                            return self.dialog_error(&e, dialog, KeysJob::EditHyprland { bind, command });
+                        }
+                    }
                 };
+                let new_command = dialog.command();
+                let clash = new_keys
+                    .as_ref()
+                    .map_or_else(String::new, |keys| self.clash(keys, bind.release, Some(&bind)));
+                let keys = new_keys.clone().unwrap_or_else(|| bind.keys.clone());
                 let changed = (!new_command.is_empty() && new_command != command).then_some(new_command);
                 let ok = match &changed {
                     Some(c) => format!("{keys} now runs {c}"),
                     None => format!("{} is now on {keys}", bind.action),
                 };
                 if clash.is_empty() {
-                    self.edit_hyprland(bind, keys, changed, ok);
+                    self.edit_hyprland(bind, new_keys, changed, ok);
                 } else {
                     let text = format!("{clash}\n\nUse these keys anyway?");
                     self.confirm(
                         TITLE,
                         &text,
                         "Yes",
-                        Then::EditHyprland { bind, keys, command: changed, ok },
+                        Then::EditHyprland { bind, keys: new_keys, command: changed, ok },
                     );
                 }
             }
@@ -956,9 +1020,15 @@ impl KeybindsModule {
         self.edit_config(ok, move |hypr, places| hyprbinds::add(hypr, places, &keys, &command));
     }
 
-    fn edit_hyprland(&mut self, bind: Box<HyprBind>, keys: String, command: Option<String>, ok: String) {
+    fn edit_hyprland(
+        &mut self,
+        bind: Box<HyprBind>,
+        keys: Option<String>,
+        command: Option<String>,
+        ok: String,
+    ) {
         self.edit_config(ok, move |hypr, places| {
-            hyprbinds::edit(hypr, places, &bind, &keys, command.as_deref())
+            hyprbinds::edit(hypr, places, &bind, keys.as_deref(), command.as_deref())
         });
     }
 
@@ -1325,8 +1395,14 @@ mod tests {
 
     #[test]
     fn hyprland_keys_and_sections() {
-        assert_eq!(hypr_keys("windows+shift+g"), "SUPER + SHIFT + g");
-        assert_eq!(hypr_keys(""), "");
+        assert_eq!(hypr_keys("windows+shift+g").as_deref(), Ok("SUPER + SHIFT + g"));
+        // Hyprland's own names, which Luminescent has none for
+        assert_eq!(hypr_keys("super+period").as_deref(), Ok("SUPER + period"));
+        assert_eq!(hypr_keys("super+mouse_down").as_deref(), Ok("SUPER + mouse_down"));
+        assert_eq!(hypr_keys("ctrl++").as_deref(), Ok("CTRL + plus"));
+        for wrong in ["", "super+a+b", "super+(oops)"] {
+            assert!(hypr_keys(wrong).is_err(), "{wrong:?}");
+        }
         assert_eq!(owner_section("launcher"), "general");
         assert_eq!(owner_section("notes"), "notes");
     }

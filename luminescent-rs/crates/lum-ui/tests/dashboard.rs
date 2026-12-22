@@ -272,6 +272,42 @@ fn the_grabbed_box_follows_the_mouse_exactly_from_the_first_frame() {
     assert_eq!(tab_xy(&h, "games"), (492, 232));
 }
 
+/// Every frame of a drag and of the drop, as drawn: the owner saw a dropped box flick back to where it came from.
+#[test]
+fn a_dropped_box_is_never_drawn_anywhere_but_under_the_mouse() {
+    for guides in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(&dir, Look::Dark, &layout());
+        h.state_mut().snap = 0;
+        h.state_mut().guides = guides;
+        h.run();
+        h.run();
+        let from = pos2(500.0, 249.0);
+        let start = h.state().ui.drawn_at("games").unwrap().1.min;
+        press(&mut h, from, Modifiers::NONE);
+        h.step();
+        let near = if guides { 6.5 } else { 0.5 };
+        let mut last = start;
+        for step in 1..=12 {
+            let by = vec2(11.0 * step as f32, 23.0 * step as f32);
+            h.hover_at(from + by);
+            h.step();
+            last = h.state().ui.drawn_at("games").unwrap().1.min;
+            if step > 1 {
+                assert!((last - (start + by)).length() <= near * 1.5, "frame {step}: drawn at {last}");
+            }
+        }
+        release(&mut h, from + vec2(132.0, 276.0), Modifiers::NONE);
+        for frame in 0..4 {
+            h.step();
+            let at = h.state().ui.drawn_at("games").unwrap().1.min;
+            assert_eq!(at, last, "guides {guides}: frame {frame} after letting go");
+        }
+        let (x, y) = tab_xy(&h, "games");
+        assert_eq!(pos2(x as f32, y as f32), last, "saved where it was drawn");
+    }
+}
+
 #[test]
 fn with_the_grid_off_a_box_lines_up_with_its_neighbour_unless_alt_is_held() {
     let dir = tempfile::tempdir().unwrap();
@@ -593,6 +629,9 @@ mod two_screens {
             h.hover_at(from + (to - from) * (step as f32 / 8.0));
             h.step();
         }
+        h.step();
+        let (screen, rect) = h.state().ui.drawn_at("a").unwrap();
+        assert_eq!((screen, rect.min), ("DP-2", pos2(944.0, 336.0)), "it is carried along, not left behind");
         h.event(egui::Event::PointerButton {
             pos: to,
             button: egui::PointerButton::Primary,

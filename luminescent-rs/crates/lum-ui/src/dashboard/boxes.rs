@@ -21,6 +21,7 @@ use crate::paint;
 use crate::text::caps;
 use crate::theme::{Tokens, Tone, alpha, mix};
 use crate::widgets::{IconButton, tip};
+use crate::window::Screen;
 
 const RUNNING: Color32 = Color32::from_rgb(0x3F, 0xBF, 0x74);
 /// Rows sit this far inside a box, away from its rounded corners.
@@ -169,7 +170,7 @@ impl DashboardUi {
         let body: f32 = if tab.item_count() == 0 {
             ROW_H as f32 + 26.0
         } else {
-            tab.items().map(|i| row_height(&i)).sum::<f32>() + 8.0
+            tab.items().map(|i| row_height(&i)).sum::<f32>() + 2.0 * PAD + 1.0
         };
         let closed = HEADER_H as f32 + 2.0;
         let room = (self.bottom_limit(cx, rel.x, w, rel.y) - rel.y).max((HEADER_H + ROW_H + 12) as f32);
@@ -192,7 +193,7 @@ impl DashboardUi {
         head.resp.context_menu(|ui| self.tab_menu(ui, store, cx, &tab));
         if fold > 0.02 {
             let body_rect =
-                Rect::from_min_max(pos2(rect.min.x, rect.min.y + HEADER_H as f32), rect.max - vec2(0.0, 1.0));
+                Rect::from_min_max(pos2(rect.min.x, header.max.y + 1.0), rect.max - vec2(1.0, 1.0));
             self.rows(ui, store, cx, &tab, body_rect);
         }
         self.grips(ui, cx, &tab, rect, &[Edge::Right]);
@@ -240,6 +241,9 @@ impl DashboardUi {
         );
         ui.painter().add(strip);
         let painter = ui.painter();
+        if !folded {
+            painter.hline(rect.x_range().shrink(1.0), rect.max.y + 0.5, Stroke::new(1.0, tokens.p.border));
+        }
         painter.rect_filled(
             Rect::from_center_size(pos2(rect.min.x + 12.5, rect.center().y), vec2(3.0, 12.0)),
             1.5,
@@ -370,14 +374,44 @@ impl DashboardUi {
         });
     }
 
-    /// Moves what is being dragged with the mouse, on the snap grid; hands the boxes over when the mouse is on
-    /// another screen, and lets go when the button is up.
-    pub(super) fn drag_boxes(&mut self, ui: &mut Ui, store: &DashboardStore, cx: &Cx<'_>) {
+    /// Moves what is being dragged with the mouse, on the snap grid, onto whichever screen the mouse is over,
+    /// and lets go when the button is up. What it saves is exactly what the last frame drew.
+    pub(super) fn drag_boxes(&mut self, ui: &mut Ui, cx: &Cx<'_>) {
         let Some(drag) = self.drag.clone() else { return };
         if drag.screen != cx.slot.screen {
             return;
         }
         let Some(pointer) = self.pointer else { return };
+        let released = !ui.input(|i| i.pointer.any_down());
+        self.guide_lines.clear();
+        let target = self.screen_at(cx.slot, pointer).filter(|s| s.name != drag.screen).cloned();
+        let moved = (pointer - drag.start).length() >= 4.0 || target.is_some();
+        if let Some(d) = &mut self.drag {
+            d.moved |= moved;
+        }
+        self.drag_on = target.as_ref().map(|s| s.name.clone());
+        match &target {
+            Some(screen) => self.carry_to(screen, &drag, pointer, cx),
+            None => self.move_here(ui, &drag, pointer, released, cx),
+        }
+        if !released {
+            return;
+        }
+        if let Some(screen) = target {
+            let boxes = self.drag_pos.iter().map(|(id, (x, y))| (id.clone(), *x, *y)).collect();
+            self.acts.push(Act::PlaceBoxes { boxes, screen: screen.name });
+        } else if drag.moved || moved {
+            for (id, (x, y)) in &self.drag_pos {
+                self.acts.push(Act::Geometry(id.clone(), vec![("x", json!(x)), ("y", json!(y))]));
+            }
+        }
+        self.guide_lines.clear();
+        self.drag = None;
+    }
+
+    /// The boxes on the screen the drag began on.
+    fn move_here(&mut self, ui: &Ui, drag: &BoxDrag, pointer: Pos2, released: bool, cx: &Cx<'_>) {
+        let Some(lead) = drag.boxes.first() else { return };
         let mods = ui.input(|i| i.modifiers);
         let mut total = pointer - drag.start;
         if cx.env.guides && mods.shift {
@@ -388,89 +422,71 @@ impl DashboardUi {
                 total.x = 0.0;
             }
         }
-        self.guide_lines.clear();
-        let target = self.screen_at(cx.slot, pointer).map(|s| s.name.clone());
-        let carried = target.as_ref().is_some_and(|t| *t != drag.screen);
-        let released = !ui.input(|i| i.pointer.any_down());
-        if carried {
-            self.drag_pos.clear();
-        } else {
-            let (dx, dy) = (total.x as f64, total.y as f64);
-            let canvas = cx.slot.canvas;
-            let g = cx.env.snap;
-            if let Some(lead) = drag.boxes.first() {
-                let (mut lx, mut ly) = Self::clamp(
-                    canvas,
-                    snap_to(lead.x as f64 + dx, g),
-                    snap_to(lead.y as f64 + dy, g),
-                    lead.w,
-                );
-                // with the grid off, soft guides line the box up with the others; Alt places it freely
-                if cx.env.guides && g <= 1 && !mods.alt {
-                    let moving: Vec<&str> = drag.boxes.iter().map(|b| b.id.as_str()).collect();
-                    let h = self.sizes.get(&lead.id).map_or(HEADER_H as f32, |s| s.1);
-                    let at =
-                        Rect::from_min_size(canvas.min + vec2(lx as f32, ly as f32), vec2(lead.w as f32, h));
-                    let others: Vec<Rect> = self
-                        .drawn
-                        .iter()
-                        .filter(|d| d.screen == cx.slot.screen && !moving.contains(&d.id.as_str()))
-                        .map(|d| d.rect)
-                        .collect();
-                    let (pull, lines) = align(at, &others, GUIDE_PULL);
-                    (lx, ly) = Self::clamp(canvas, lx + pull.x as i64, ly + pull.y as i64, lead.w);
-                    self.guide_lines = lines;
-                }
-                for b in &drag.boxes {
-                    let (x, y) = if b.id == lead.id {
-                        (lx, ly)
-                    } else {
-                        Self::clamp(canvas, b.x + (lx - lead.x), b.y + (ly - lead.y), b.w)
-                    };
-                    self.drag_pos.insert(b.id.clone(), (x, y));
+        let canvas = cx.slot.canvas;
+        let g = cx.env.snap;
+        let (mut lx, mut ly) = Self::clamp(
+            canvas,
+            snap_to(lead.x as f64 + f64::from(total.x), g),
+            snap_to(lead.y as f64 + f64::from(total.y), g),
+            lead.w,
+        );
+        // with the grid off, soft guides line the box up with the others; Alt places it freely
+        if cx.env.guides && g <= 1 {
+            let mut pull = Vec2::ZERO;
+            if !mods.alt {
+                let h = self.sizes.get(&lead.id).map_or(HEADER_H as f32, |s| s.1);
+                let at = Rect::from_min_size(canvas.min + vec2(lx as f32, ly as f32), vec2(lead.w as f32, h));
+                let others: Vec<Rect> = self
+                    .drawn
+                    .iter()
+                    .filter(|d| d.screen == cx.slot.screen && !drag.boxes.iter().any(|b| b.id == d.id))
+                    .map(|d| d.rect)
+                    .collect();
+                // a box on its way past others must not catch on every edge it crosses
+                let speed = ui.input(|i| i.pointer.velocity().length());
+                if speed <= GUIDE_SPEED {
+                    (pull, self.guide_lines) = align(at, &others, GUIDE_PULL);
                 }
             }
+            self.guide_pull = if released {
+                // it stays where it was drawn: no last tug as the button comes up
+                self.guide_pull
+            } else {
+                let dt = ui.input(|i| i.stable_dt).min(0.1);
+                let next = self.guide_pull + (pull - self.guide_pull) * (1.0 - (-dt / GUIDE_EASE).exp());
+                if (pull - next).length() < 0.5 { pull } else { next }
+            };
+            let by = self.guide_pull.round();
+            (lx, ly) = Self::clamp(canvas, lx + by.x as i64, ly + by.y as i64, lead.w);
         }
-        let moved = total.length() >= 4.0 || carried;
-        if let Some(d) = &mut self.drag {
-            d.moved |= moved;
-        }
-        if !released {
-            return;
-        }
-        if carried && let Some(screen) = target {
-            let to = pointer - drag.grab;
-            let to_screen = cx
-                .slot
-                .screens
-                .iter()
-                .find(|s| s.name == screen)
-                .map_or(Vec2::ZERO, |s| s.rect.min.to_vec2());
-            let lead = drag.boxes.first().cloned();
-            let lead_at = to - to_screen;
-            let boxes = drag
-                .boxes
-                .iter()
-                .map(|b| {
-                    let (ox, oy) = lead.as_ref().map_or((0, 0), |l| (b.x - l.x, b.y - l.y));
-                    (b.id.clone(), lead_at.x as i64 + ox, lead_at.y as i64 + oy)
-                })
-                .collect();
-            self.acts.push(Act::PlaceBoxes { boxes, screen });
-        } else if drag.moved {
-            let changes = self
-                .drag_pos
-                .iter()
-                .map(|(id, (x, y))| (id.clone(), vec![("x", json!(x)), ("y", json!(y))]))
-                .collect::<Vec<_>>();
-            for (id, ch) in changes {
-                self.acts.push(Act::Geometry(id, ch));
-            }
-        }
-        let _ = store;
-        self.drag_pos.clear();
-        self.guide_lines.clear();
-        self.drag = None;
+        self.drag_pos = drag
+            .boxes
+            .iter()
+            .map(|b| {
+                let at = if b.id == lead.id {
+                    (lx, ly)
+                } else {
+                    Self::clamp(canvas, b.x + (lx - lead.x), b.y + (ly - lead.y), b.w)
+                };
+                (b.id.clone(), at)
+            })
+            .collect();
+    }
+
+    /// The boxes on another screen, held by the same point.
+    fn carry_to(&mut self, screen: &Screen, drag: &BoxDrag, pointer: Pos2, cx: &Cx<'_>) {
+        let Some(lead) = drag.boxes.first() else { return };
+        self.guide_pull = Vec2::ZERO;
+        // the part of that screen its page is laid out in, on the desktop: a side bar is not part of it
+        let canvas = crate::overlay::layout_rect(screen.rect, screen);
+        let at = pointer - drag.grab - canvas.min;
+        let g = cx.env.snap;
+        let (x, y) = (snap_to(f64::from(at.x), g), snap_to(f64::from(at.y), g));
+        self.drag_pos = drag
+            .boxes
+            .iter()
+            .map(|b| (b.id.clone(), Self::clamp(canvas, x + b.x - lead.x, y + b.y - lead.y, b.w)))
+            .collect();
     }
 
     /// The guides the dragged box lines up with, over the boxes.
@@ -510,7 +526,7 @@ impl DashboardUi {
         egui::ScrollArea::vertical().id_salt(("dash-body", &tab_id)).auto_shrink([false, false]).show(
             &mut child,
             |ui| {
-                ui.add_space(PAD);
+                ui.add_space(PAD + 1.0);
                 if tab.item_count() == 0 {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(body.width(), ROW_H as f32 + 18.0), Sense::hover());
@@ -532,7 +548,8 @@ impl DashboardUi {
                 }
                 for item in tab.items() {
                     let h = row_height(&item);
-                    let (rect, _) = ui.allocate_exact_size(vec2(body.width() - 2.0 * PAD, h), Sense::hover());
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width() - 2.0 * PAD, h), Sense::hover());
                     let rect = rect.translate(vec2(PAD, 0.0));
                     mids.push(rect.center().y);
                     self.row(ui, store, cx, tab, &item, rect);
@@ -602,12 +619,18 @@ impl DashboardUi {
                 badge_for(kind, item.action(), target_kind(runner::kind_of(item.path())), item.path());
             let b = Rect::from_center_size(column.center(), vec2(30.0, 17.0));
             painter.rect_stroke(b, 4.0, Stroke::new(1.0, alpha(tokens.p.border, fade)), StrokeKind::Inside);
-            let galley = painter.layout_no_wrap(
-                badge.into(),
-                tokens.font(8.5, Weight::Medium, true),
-                alpha(tokens.p.text_muted, fade),
+            let galley = painter.layout_job(
+                crate::text::Text::new(badge)
+                    .px(8.5)
+                    .medium()
+                    .mono()
+                    .spacing(0.06)
+                    .colour(alpha(tokens.p.text_muted, fade))
+                    .job(&tokens),
             );
-            painter.galley(b.center() - galley.size() / 2.0, galley, tokens.p.text_muted);
+            // the mono face sits high in its line
+            let at = b.center() - galley.size() / 2.0 + vec2(0.0, 1.0);
+            painter.galley(at, galley, tokens.p.text_muted);
         }
         // the right end: hotkey, running dot, ROOT
         let mut right = rect.max.x - 8.0;
@@ -937,7 +960,7 @@ impl DashboardUi {
         head.resp.context_menu(|ui| self.tab_menu(ui, store, cx, &tab));
         if fold > 0.02 {
             let body =
-                Rect::from_min_max(pos2(rect.min.x, rect.min.y + HEADER_H as f32), rect.max - vec2(0.0, 1.0));
+                Rect::from_min_max(pos2(rect.min.x, rect.min.y + HEADER_H as f32), rect.max - vec2(1.0, 1.0));
             let mut child =
                 ui.new_child(UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)));
             child.set_clip_rect(body.intersect(ui.clip_rect()));
@@ -1093,6 +1116,10 @@ impl ScreenRect for crate::overlay::PageSlot<'_> {
 
 /// How close an edge or centre has to come before a guide pulls it in.
 const GUIDE_PULL: f32 = 6.0;
+/// The guides only pull a box moved slower than this (points a second): one being lined up, not carried past.
+const GUIDE_SPEED: f32 = 160.0;
+/// How long a guide's pull takes to build up or let go (the time constant, in seconds).
+const GUIDE_EASE: f32 = 0.04;
 
 /// How far `at` should move so one of its edges or its centre meets another box's, on each axis, within `pull`;
 /// and the lines to show for what it met.

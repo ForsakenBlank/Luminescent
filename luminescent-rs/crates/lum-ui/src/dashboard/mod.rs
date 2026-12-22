@@ -168,6 +168,10 @@ pub struct DashboardUi {
     row_drag: Option<RowDrag>,
     /// Where each box being dragged is now, and where it glides from after a tidy up.
     drag_pos: HashMap<String, (i64, i64)>,
+    /// The other screen a drag has carried the boxes to: they are drawn there, not where they came from.
+    drag_on: Option<String>,
+    /// How far the alignment guides have pulled the dragged box, eased so it never jumps.
+    guide_pull: Vec2,
     /// The alignment guides of this frame's drag, in the `Ui`'s coordinates.
     guide_lines: Vec<[Pos2; 2]>,
     band: Option<(String, Pos2, Vec<String>)>,
@@ -224,7 +228,7 @@ impl DashboardUi {
         self.drag = None;
         self.row_drag = None;
         self.band = None;
-        self.drag_pos.clear();
+        self.forget_drag_place();
     }
 
     /// Forgets everything (the overlay was rebuilt after a failure).
@@ -256,10 +260,10 @@ impl DashboardUi {
             .filter_map(|s| store.screen_board(&s.name).map(|b| (s.name.clone(), b.id().to_owned())))
             .collect();
         self.track_pointer(ui, slot);
-        let ids = self.tabs_here(store, slot);
         let bg = ui.interact(slot.canvas, base_id().with(("canvas", slot.screen)), Sense::click_and_drag());
         self.select_band(ui, &bg, slot);
-        self.drag_boxes(ui, store, &cx);
+        self.drag_boxes(ui, &cx);
+        let ids = self.tabs_here(store, slot);
         for id in &ids {
             self.draw_box(ui, store, &mut cx, sub, id);
         }
@@ -283,6 +287,11 @@ impl DashboardUi {
         self.keys(ui, store, env.guides && !cx.locked, env.snap);
         self.dialogs(ui.ctx(), slot, store, env);
         self.apply(ui.ctx(), store, env, slot);
+        if self.drag.is_none() {
+            // Only now that the store has the new place. Letting go used to forget it before the boxes were
+            // drawn, so for one frame a dropped box was back where it came from.
+            self.forget_drag_place();
+        }
         PageFrame { busy: self.busy() || self.page_busy }
     }
 
@@ -313,6 +322,18 @@ impl DashboardUi {
         self.drag_pos.get(id).copied()
     }
 
+    /// Where the box `id` was last drawn, on the desktop, and on which screen.
+    pub fn drawn_at(&self, id: &str) -> Option<(&str, Rect)> {
+        let last = self.drawn_now.iter().rev().chain(self.drawn.iter().rev()).find(|d| d.id == id)?;
+        Some((&last.screen, last.desktop))
+    }
+
+    fn forget_drag_place(&mut self) {
+        self.drag_pos.clear();
+        self.drag_on = None;
+        self.guide_pull = Vec2::ZERO;
+    }
+
     /// The mouse on the desktop while something is being dragged. It comes from egui alone, the same source the
     /// drag's start came from: asking Hyprland as well cost a socket round trip per frame, and on any frame the
     /// answer was late the two disagreed and the box jumped for a frame. The screen a drag began on keeps getting
@@ -339,8 +360,21 @@ impl DashboardUi {
 
     /// The boxes this screen shows. The switcher's screen always shows the active board, with the boxes put on
     /// other screens left out; another screen shows the board pinned to it, else the active board's boxes that
-    /// are on it.
+    /// are on it. Boxes a drag has carried to another screen are shown there.
     fn tabs_here(&self, store: &DashboardStore, slot: &PageSlot<'_>) -> Vec<String> {
+        let mut ids = self.saved_here(store, slot);
+        if let Some(on) = &self.drag_on {
+            ids.retain(|id| !self.drag_pos.contains_key(id));
+            if on == slot.screen {
+                let mut carried: Vec<String> = self.drag_pos.keys().cloned().collect();
+                carried.sort();
+                ids.extend(carried);
+            }
+        }
+        ids
+    }
+
+    fn saved_here(&self, store: &DashboardStore, slot: &PageSlot<'_>) -> Vec<String> {
         let host = slot.extra_screen.is_none();
         let all = |board: lum_core::dashboard::BoardView<'_>| {
             board.tabs().map(|t| t.id().to_owned()).collect::<Vec<_>>()

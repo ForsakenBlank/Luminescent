@@ -12,7 +12,7 @@ Run these from `luminescent-rs/`. The toolchain is pinned in `rust-toolchain.tom
 ```
 cargo fmt
 cargo clippy --workspace --all-targets -- -D warnings
-./test.sh                                                             # every test, side by side, in seconds; ./test.sh lum-ui for one crate
+./test.sh                                                             # every test, side by side, about 16 s; ./test.sh lum-ui for one crate
 ./try.sh                                                              # build and start it on a copy of your data
 ./try.sh ctl ping                                                     # talk to that copy; also log, stop, fresh
 LUMINESCENT_HOME=$(mktemp -d) cargo run -p luminescent -- --smoke    # starts headless, checks every part, exits 0

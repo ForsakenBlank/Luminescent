@@ -40,8 +40,10 @@ one() {
     (cd "$dir" && CARGO_MANIFEST_DIR="$dir" "$exe" --color never) >"$2/$name.log" 2>&1 || echo "$name" >>"$2/failed"
 }
 export -f one
-# half the cores: each program runs its own tests on several threads already
-tr '\n' '\0' <"$out/list" | xargs -0 -P "$(($(nproc) / 2 + 1))" -I{} bash -c 'one "$1" "$2"' _ {} "$out"
+# A few threads for each: some tests wait a second for a background thread, and with every core taken twice over
+# it did not get its turn in time.
+export RUST_TEST_THREADS=${RUST_TEST_THREADS:-4}
+tr '\n' '\0' <"$out/list" | xargs -0 -P "$(($(nproc) / 4 + 1))" -I{} bash -c 'one "$1" "$2"' _ {} "$out"
 
 passed=$(cat "$out"/*.log | grep -cE '^test .* \.\.\. ok$')
 if [ -s "$out/failed" ]; then

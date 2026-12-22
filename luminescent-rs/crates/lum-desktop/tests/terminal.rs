@@ -44,9 +44,9 @@ fn every_theme_matches_python() {
             "{name}: kitty theme"
         );
         assert_eq!(logo_value(&theme, home).as_deref(), case["logo_value"].as_str(), "{name}: logo");
-        let conf = home.join(".config/fastfetch/luminescent.jsonc");
+        let conf = Path::new("<HOME>/.config/fastfetch/luminescent.jsonc");
         assert_eq!(
-            greeting_script(&theme, &conf),
+            greeting_script(&theme, conf),
             case["greeting_script"].as_str().expect("text"),
             "{name}: greeting script"
         );

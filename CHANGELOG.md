@@ -1,6 +1,8 @@
 # Changelog
 
-## 2.0.3
+## 2.0.4
+
+(2.0.3 was only a test build and never published; everything in it is here.)
 
 * **The overlay can cover Caelestia's border and bar.** It used to be above them after a fresh open and below
   them after Caelestia restarted or reloaded. **Settings → Overlay & Interface → Overlay covers Caelestia's border

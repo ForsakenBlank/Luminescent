@@ -245,7 +245,7 @@ fn undo_puts_back_what_was_saved_and_reset_page_goes_to_the_defaults() {
     assert!(h.state().settings.get_bool("general.tray_messages", false));
 
     h.state_mut().settings.set("general.tray_messages", serde_json::json!(false));
-    h.state_mut().ui.mark_stale();
+    h.state_mut().settings.save_quiet().unwrap();
     h.run();
     h.get_by_label("Reset page").click();
     h.run();
@@ -734,4 +734,56 @@ fn merging_keeps_every_request() {
     assert_eq!(merged.export_to.as_deref(), Some(Path::new("a.zip")));
     assert_eq!(merged.skip_version.as_deref(), Some("v2.0.1"));
     assert_eq!(merged.run, vec!["notes:toggle".to_owned()]);
+}
+
+#[test]
+fn saving_keeps_what_was_stored_elsewhere_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    settle(&mut h);
+    check(&h, "Show notifications").click();
+    h.run();
+    // a module switched off from the tray and a reminder made in the palette, with an edit still on the page
+    let settings = &mut h.state_mut().settings;
+    settings.set("notes.enabled", serde_json::json!(false));
+    settings.set("reminders.items", serde_json::json!([{"id": "a", "title": "Tea"}]));
+    settings.save_quiet().unwrap();
+    h.run();
+    assert!(
+        h.query_by_label("1 UNSAVED CHANGE").is_some(),
+        "the edit is still there, and nothing else counts"
+    );
+    h.get_by_label("Save & Apply").click();
+    h.run();
+    assert_eq!(saved(&h), Some(vec!["general".to_owned()]));
+    let settings = &h.state().settings;
+    assert!(!settings.get_bool("general.tray_messages", true));
+    assert!(!settings.get_bool("notes.enabled", true), "it stays off");
+    assert_eq!(settings.get("reminders.items").unwrap()[0]["title"], "Tea");
+}
+
+#[test]
+fn an_edit_goes_into_the_profile_a_theme_switched_to_without_the_old_ones_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    let settings = &mut h.state_mut().settings;
+    let work = settings.create_profile("Work").unwrap();
+    settings.switch_profile(&work, false).unwrap();
+    settings.set("notes.font_size", serde_json::json!(20));
+    settings.save_quiet().unwrap();
+    settings.switch_profile("default", false).unwrap();
+    settings.set("notes.font_size", serde_json::json!(12));
+    settings.save_quiet().unwrap();
+    settle(&mut h);
+    open(&mut h, "calculator");
+    check(&h, "Enable Calculator").click();
+    h.run();
+    h.state_mut().settings.switch_profile(&work, false).unwrap();
+    h.run();
+    h.get_by_label("Save & Apply").click();
+    h.run();
+    let settings = &h.state().settings;
+    assert_eq!(settings.active_profile(), work);
+    assert_eq!(settings.get_i64("notes.font_size"), Some(20), "the new profile keeps its own");
+    assert!(!settings.get_bool("calculator.enabled", true), "and has the edit");
 }

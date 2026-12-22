@@ -223,3 +223,30 @@ fn a_picture_box_keeps_its_own_gif_speed_and_the_python_keys() {
     assert_eq!(tab["from_a_newer_app"], json!([1, 2]), "keys it does not know stay");
     assert_eq!(tab["path"], "/x/cat.gif");
 }
+
+#[test]
+fn every_dashboard_has_its_own_tools_box() {
+    let json = r#"{"layout": 2, "active": "a", "boards": [
+        {"id": "a", "name": "One", "tabs": [{"id": "tools", "title": "Tools", "x": 16, "y": 16, "items": []}]},
+        {"id": "b", "name": "Two", "tabs": [{"id": "tools", "title": "Tools", "x": 500, "y": 16, "items": []}]}]}"#;
+    // a file from before: both boxes have the same id
+    let (_dir, mut store) = store_with(json);
+    let boxes = |store: &DashboardStore, board: &str| -> Vec<String> {
+        store.board(board).unwrap().tabs().map(|t| t.id().to_owned()).collect()
+    };
+    let (one, two) = (boxes(&store, "a"), boxes(&store, "b"));
+    assert_eq!(one, ["tools"]);
+    assert_ne!(one, two);
+    assert!(store.board("b").unwrap().has_tools(), "it is still the Tools box");
+    store.rename_tab(&two[0], "Second");
+    assert_eq!(store.tab("tools").unwrap().title(), "Tools", "the first one is left alone");
+
+    let copy = store.add_board("Copy", "a", false, &[]);
+    assert_ne!(boxes(&store, &copy), one);
+    assert!(store.board(&copy).unwrap().has_tools());
+    let empty = store.add_board("Empty", "", true, &[]);
+    store.restore_tools(&[], 0, 0, &empty, "");
+    assert_ne!(boxes(&store, &empty), one);
+    store.restore_tools(&[], 0, 0, &empty, "");
+    assert_eq!(boxes(&store, &empty).len(), 1, "only one each");
+}

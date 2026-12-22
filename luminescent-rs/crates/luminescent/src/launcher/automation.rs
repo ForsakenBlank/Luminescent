@@ -292,7 +292,6 @@ impl App {
         if let Err(e) = self.settings.save_quiet() {
             tracing::warn!("could not store the automation pause: {e}");
         }
-        self.settings_ui.mark_stale();
         self.automation_settings();
         let text = if paused { "Automations running again." } else { "Automations paused." };
         self.notifier.notify("Automation", text, 2000);

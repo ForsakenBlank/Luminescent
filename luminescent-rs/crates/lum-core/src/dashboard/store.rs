@@ -200,6 +200,7 @@ fn migrate(mut d: Map<String, Value>, ids: &mut IdMaker) -> Map<String, Value> {
         }
         board.insert("tabs".into(), Value::Array(tabs));
     }
+    repair_ids(&mut boards, ids);
     let board_ids: Vec<String> = boards.iter().filter_map(|b| b["id"].as_str().map(str::to_owned)).collect();
     let active_ok = d.get("active").and_then(Value::as_str).is_some_and(|a| board_ids.iter().any(|b| b == a));
     if !active_ok {
@@ -214,6 +215,24 @@ fn migrate(mut d: Map<String, Value>, ids: &mut IdMaker) -> Map<String, Value> {
         .collect();
     d.insert("screens".into(), Value::Object(kept));
     d
+}
+
+/// Box ids have to be different on every dashboard: a box is found by its id alone. Copies used to keep the id of
+/// the Tools box, and then showed and moved the first dashboard's.
+fn repair_ids(boards: &mut [Value], ids: &mut IdMaker) {
+    let mut seen = std::collections::HashSet::new();
+    let tabs = boards.iter_mut().filter_map(|b| b.get_mut("tabs")?.as_array_mut()).flatten();
+    for tab in tabs.filter_map(Value::as_object_mut) {
+        let id = str_of(tab, "id").to_owned();
+        if !seen.insert(id.clone()) {
+            if id == TOOLS_TAB {
+                tab.insert("tools".into(), json!(true));
+            }
+            let fresh = ids();
+            seen.insert(fresh.clone());
+            tab.insert("id".into(), json!(fresh));
+        }
+    }
 }
 
 fn fill_tab(tab: &mut Map<String, Value>, ids: &mut IdMaker) {
@@ -372,9 +391,10 @@ impl DashboardStore {
             if let Some(src) = self.board(copy_from) {
                 tabs = src.0.get("tabs").and_then(Value::as_array).cloned().unwrap_or_default();
                 for tab in tabs.iter_mut().filter_map(Value::as_object_mut) {
-                    if str_of(tab, "id") != TOOLS_TAB {
-                        tab.insert("id".into(), json!(self.make_id()));
+                    if TabView(tab).is_tools() {
+                        tab.insert("tools".into(), json!(true));
                     }
+                    tab.insert("id".into(), json!(self.make_id()));
                     for item in tab.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
                         if let Some(item) = item.as_object_mut() {
                             // a hotkey can only run one item
@@ -389,6 +409,7 @@ impl DashboardStore {
             let mut tab = tools_tab(tools, ORIGIN.0, ORIGIN.1, &mut ids);
             self.next_id = ids;
             tab.insert("id".into(), json!(self.make_id()));
+            tab.insert("tools".into(), json!(true));
             tabs.push(Value::Object(tab));
         }
         self.boards_mut().push(json!({"id": id, "name": name, "tabs": tabs}));
@@ -624,7 +645,7 @@ impl DashboardStore {
     pub fn restore_tools(&mut self, tools: &[ToolSource], x: i64, y: i64, board: &str, screen: &str) {
         let has_tools = {
             let bid = if board.is_empty() { self.active_id() } else { board };
-            self.board(bid).is_some_and(|b| b.tabs().any(|t| t.id() == TOOLS_TAB))
+            self.board(bid).is_some_and(|b| b.has_tools())
         };
         if has_tools {
             return;
@@ -633,6 +654,11 @@ impl DashboardStore {
         let mut tab = tools_tab(tools, x, y, &mut ids);
         self.next_id = ids;
         tab.insert("screen".into(), json!(screen));
+        if self.tab(TOOLS_TAB).is_some() {
+            // another dashboard has the box with that id
+            tab.insert("id".into(), json!(self.make_id()));
+            tab.insert("tools".into(), json!(true));
+        }
         self.push_tab(board, Value::Object(tab));
     }
 

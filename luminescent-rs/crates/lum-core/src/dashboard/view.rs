@@ -109,6 +109,11 @@ impl<'a> ItemView<'a> {
 pub struct TabView<'a>(pub &'a Map<String, Value>);
 
 impl<'a> TabView<'a> {
+    /// The box with the modules' tools: the first one has an id of its own, copies are marked.
+    pub fn is_tools(&self) -> bool {
+        self.id() == super::TOOLS_TAB || self.0.get("tools").and_then(Value::as_bool).unwrap_or(false)
+    }
+
     pub fn id(&self) -> &'a str {
         str_of(self.0, "id")
     }
@@ -236,5 +241,10 @@ impl<'a> BoardView<'a> {
             .into_iter()
             .flatten()
             .filter_map(|v| v.as_object().map(TabView))
+    }
+
+    /// It has the box with the modules' tools.
+    pub fn has_tools(&self) -> bool {
+        self.tabs().any(|t| t.is_tools())
     }
 }

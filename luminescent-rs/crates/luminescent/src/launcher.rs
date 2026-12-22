@@ -763,7 +763,6 @@ impl App {
         self.desktop.set_layer_blur(self.layer_surfaces && self.overlay_config.blur);
         configure_reads(&self.settings);
         crate::watchdog::set_on(self.settings.get_bool("general.restart_when_stuck", true));
-        self.settings_ui.mark_stale();
     }
 
     /// The overlay, the blackboard and the cheat sheet go over full-screen apps, unless that is switched off.
@@ -883,7 +882,14 @@ impl App {
         if self.settings.active_profile() != want {
             match self.settings.switch_profile(want, true) {
                 Ok(_) => {
-                    self.settings_changed();
+                    // a profile has its own hotkeys and module settings, as when it is picked in Settings
+                    if self.notifier.running {
+                        let all: Vec<String> =
+                            self.settings.schema().sections.iter().map(|s| s.key.clone()).collect();
+                        self.settings_saved(&all);
+                    } else {
+                        self.settings_changed();
+                    }
                     let shown = self.settings.profile_name(&self.settings.active_profile());
                     self.notifier.notify(APP_NAME, &format!("Settings profile: {shown}"), 2500);
                 }

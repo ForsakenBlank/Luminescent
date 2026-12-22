@@ -72,6 +72,7 @@ pub struct Settings {
     damaged: bool,
     listeners: Vec<Sender<SettingsChange>>,
     new_id: Box<dyn FnMut() -> String + Send>,
+    revision: u64,
 }
 
 impl Settings {
@@ -90,6 +91,7 @@ impl Settings {
             damaged: false,
             listeners: Vec::new(),
             new_id: Box::new(|| uuid::Uuid::new_v4().simple().to_string()[..10].to_owned()),
+            revision: 0,
         };
         settings.reload();
         settings
@@ -108,8 +110,15 @@ impl Settings {
         self.schema.defaults(&self.places)
     }
 
+    /// Goes up each time the settings are stored or read, whoever did it, so a page that shows them can tell that
+    /// it has to look again.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Reads settings.json again.
     pub fn reload(&mut self) {
+        self.revision += 1;
         let defaults = self.defaults();
         self.damaged = false;
         self.raw_saved = Map::new();
@@ -177,6 +186,7 @@ impl Settings {
     }
 
     fn write(&mut self) -> Result<(), StoreError> {
+        self.revision += 1;
         if self.damaged {
             store::keep_as_bad(&self.files.settings);
             self.damaged = false;

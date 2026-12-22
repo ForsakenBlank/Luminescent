@@ -204,7 +204,8 @@ pub struct SettingsUi {
     picker: ColourDialog,
     near: Rect,
     /// What the settings were changed to elsewhere (a profile a theme picked) while the page was open.
-    stale: bool,
+    /// The settings as the page took them over last: their revision and the profile.
+    seen: (u64, String),
     note: String,
     out: Out,
     /// The fields drawn since the page last started, with what each was drawn as (for the tests).
@@ -247,7 +248,7 @@ impl SettingsUi {
             dialog: None,
             picker: ColourDialog::new(picker_file, eyedropper_file),
             near: Rect::NOTHING,
-            stale: false,
+            seen: (0, String::new()),
             note: String::new(),
             out: Out::default(),
             drawn: Vec::new(),
@@ -259,12 +260,6 @@ impl SettingsUi {
     /// A dialog of the page or a key recording has the keyboard (Esc must not close the overlay).
     pub fn busy(&self) -> bool {
         self.dialog.is_some() || self.recording.is_some() || self.picker.is_open()
-    }
-
-    /// The settings changed behind the page's back (a profile a theme picked): it takes them over as soon as
-    /// nothing on it is being edited.
-    pub fn mark_stale(&mut self) {
-        self.stale = true;
     }
 
     /// A page that failed while drawing starts again.
@@ -444,14 +439,14 @@ impl SettingsUi {
     /// Loads the values the first time and after a change from outside, builds one more section each frame
     /// until all are built (they are built in the background, as in Python), and keeps the warnings current.
     fn prepare(&mut self, ctx: &egui::Context, settings: &Settings) {
-        let clean = self.draft.as_ref().is_none_or(|d| !d.is_dirty());
         self.updates.skipped = settings.get_str("general.skip_version").unwrap_or_default().to_owned();
         if self.draft.is_none() {
             self.draft = Some(Draft::new(self.schema, settings.all()));
             self.select(self.current);
             self.load_nav();
-        } else if self.stale && clean {
-            self.reload(settings);
+            self.seen = (settings.revision(), settings.active_profile());
+        } else if self.seen.0 != settings.revision() {
+            self.follow(settings);
         }
         if let Some(draft) = &mut self.draft
             && let Some(next) = draft.next_unbuilt()
@@ -463,11 +458,25 @@ impl SettingsUi {
         }
     }
 
+    /// Something was stored since the page last looked: it shows that, and keeps what is being edited.
+    fn follow(&mut self, settings: &Settings) {
+        let Some(draft) = &mut self.draft else { return };
+        draft.rebase(settings.all());
+        let profile = settings.active_profile();
+        if self.seen.1 != profile && draft.is_dirty() {
+            let name = settings.profile_name(&profile).to_uppercase();
+            self.note = format!("NOW IN THE PROFILE {name}. YOUR CHANGES ARE NOT SAVED YET");
+        }
+        self.seen = (settings.revision(), profile);
+        self.revision += 1;
+        self.load_nav();
+    }
+
     fn reload(&mut self, settings: &Settings) {
         if let Some(draft) = &mut self.draft {
             draft.reload(settings.all());
         }
-        self.stale = false;
+        self.seen = (settings.revision(), settings.active_profile());
         self.revision += 1;
         self.load_nav();
     }
@@ -634,7 +643,9 @@ impl SettingsUi {
             self.message("Settings", &format!("Could not save the settings:\n{e}"));
             return;
         }
-        draft.mark_saved();
+        draft.reload(settings.all());
+        self.seen = (settings.revision(), settings.active_profile());
+        self.revision += 1;
         self.note = "SAVED AND APPLIED".to_owned();
         self.out.saved = Some(Saved { changed });
         if restart {

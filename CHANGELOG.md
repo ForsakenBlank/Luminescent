@@ -40,6 +40,12 @@
   good, and 30 minutes or an hour went off again at once. After a night asleep, "every 30 minutes" is one reminder
   and not a burst of them.
 * **Calculator**: `max(100,200)` is 200 and no longer 100,200.
+* **Save & Apply saves only what you changed.** It wrote every setting on the page, so a module switched off from the
+  tray came back on and a reminder made in the palette was lost. The page now also follows changes made elsewhere
+  while it is open.
+* **A theme that switches the settings profile brings that profile's hotkeys and module settings** with it, and
+  unsaved edits no longer drag the old profile's values into the new one.
+* **Every dashboard has its own Tools box.** On a copied dashboard it showed and moved the first one's.
 
 ## 2.0.5
 

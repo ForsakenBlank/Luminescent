@@ -136,6 +136,23 @@ impl Draft {
         }
     }
 
+    /// The saved values changed behind the page (a module stored something, a theme picked another profile): what the
+    /// person has not touched follows, and only their own edits stay.
+    pub fn rebase(&mut self, saved: &Map<String, Value>) {
+        let mut edits = Vec::new();
+        for (section, _) in self.schema.sections.iter().zip(&self.built).filter(|(_, b)| **b) {
+            for field in section.fields.iter().filter(|f| is_edited(section, f) && self.differs(section, f)) {
+                if let Some(value) = self.value(&section.key, &field.key) {
+                    edits.push((&section.key, &field.key, value.clone()));
+                }
+            }
+        }
+        self.reload(saved);
+        for (section, key, value) in edits {
+            put(&mut self.data, section, key, value);
+        }
+    }
+
     pub fn is_built(&self, section: usize) -> bool {
         self.built.get(section).copied().unwrap_or(true)
     }
@@ -198,11 +215,6 @@ impl Draft {
         self.changed_count() > 0
     }
 
-    /// What was just saved is what the page starts from now.
-    pub fn mark_saved(&mut self) {
-        self.loaded = self.data.clone();
-    }
-
     /// Puts a section's fields back to their defaults (Reset page). Lists with their own editor stay as they
     /// are, as in Python.
     pub fn reset_section(&mut self, index: usize, defaults: &Map<String, Value>) {
@@ -229,13 +241,18 @@ impl Draft {
         fields.any(|(s, f)| f.restart && is_edited(s, f) && self.differs(s, f))
     }
 
-    /// What would be stored: the saved settings with this page's values over them. Settings the page does not
-    /// show (the pinned sections, the layout of the overlay's bar) keep what the app stored meanwhile.
+    /// What would be stored: the saved settings with the person's edits over them. Everything else keeps what the app
+    /// stored meanwhile: writing the whole page put back a module switched off from the tray, and lost a reminder
+    /// made in the palette.
     pub fn collect(&self, saved: &Map<String, Value>) -> Map<String, Value> {
         let mut out = saved.clone();
         for section in self.schema.sections.iter().zip(&self.built).filter(|(_, b)| **b).map(|(s, _)| s) {
             for field in section.fields.iter().filter(|f| is_edited(section, f)) {
-                if let Some(value) = self.value(&section.key, &field.key) {
+                let Some(value) = self.value(&section.key, &field.key) else { continue };
+                let stored = out.get(&section.key).and_then(|s| s.get(&field.key));
+                // the same value written another way ("super+m" for "windows+m") becomes the usual way
+                let same = stored.is_none_or(|v| normalise(section, field, v) == *value);
+                if same || self.differs(section, field) {
                     put(&mut out, &section.key, &field.key, value.clone());
                 }
             }
@@ -605,7 +622,8 @@ mod tests {
         draft.set("notes", "enabled", json!(false));
         assert_eq!(draft.changed_count(), 1, "notes was never shown, so it has no widgets to change");
         assert_eq!(draft.edited_sections(), ["general"]);
-        draft.mark_saved();
+        let stored = draft.collect(&saved);
+        draft.reload(&stored);
         assert!(!draft.is_dirty());
     }
 

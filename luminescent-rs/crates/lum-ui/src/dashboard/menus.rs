@@ -1,7 +1,7 @@
 //! The page's menus: the toolbar's, and the right-click menus of the open space, a box and a row.
 
 use egui::{Pos2, Ui, vec2};
-use lum_core::dashboard::{DashboardStore, FULL_PAGES, ItemView, TOOLS_TAB, TabView};
+use lum_core::dashboard::{DashboardStore, FULL_PAGES, ItemView, TabView};
 use serde_json::json;
 
 use super::dialogs::{Ask, Focus};
@@ -291,7 +291,7 @@ impl DashboardUi {
         });
         let board = store.screen_board(slot.screen).or_else(|| Some(store.active_board())).filter(|_| true);
         if let Some(board) = board
-            && !board.tabs().any(|t| t.id() == TOOLS_TAB)
+            && !board.has_tools()
             && menu::item(ui, "Bring back the Tools tab").clicked()
         {
             let on_main = slot.extra_screen.is_none();

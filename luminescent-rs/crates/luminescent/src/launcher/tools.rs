@@ -209,7 +209,7 @@ impl App {
                         .dashboard
                         .tabs()
                         .iter()
-                        .filter(|t| t.id() != "tools" && t.kind() == "items")
+                        .filter(|t| !t.is_tools() && t.kind() == "items")
                         .map(|t| (t.id().to_owned(), t.title().to_owned()))
                         .collect();
                     reply.send(boxes);

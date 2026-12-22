@@ -27,7 +27,8 @@ pub const LAYER: Layer = Layer::Top;
 /// What a pop-up asks of the layer-shell host: its card, the mouse on all of it, and never the keyboard (it has
 /// no text box, and it must not take the keys from what you are typing in).
 pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
-    LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::None).input(Input::Whole)
+    let layer = crate::overlay::above_it(LAYER);
+    LayerSpec::at(screen, rect, layer).keyboard(Keyboard::None).input(Input::Whole)
 }
 const RISE: f32 = 16.0;
 

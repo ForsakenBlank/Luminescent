@@ -587,6 +587,7 @@ mod two_screens {
                         extra_screen: (i > 0).then_some(screen.name.as_str()),
                         screen: &screen.name,
                         canvas,
+                        area: canvas,
                         to_desktop: vec2(0.0, 0.0),
                         screens: &state.screens,
                         chrome_bottom: 0.0,

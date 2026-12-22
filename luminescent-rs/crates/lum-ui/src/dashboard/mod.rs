@@ -434,7 +434,7 @@ impl DashboardUi {
             tokens.p.text_muted,
         );
         let at = pos2(
-            slot.canvas.center().x - galley.size().x / 2.0,
+            slot.area.center().x - galley.size().x / 2.0,
             slot.canvas.min.y + slot.canvas.height() / 3.0,
         );
         ui.painter().galley(at, galley, tokens.p.text_muted);
@@ -559,7 +559,7 @@ impl DashboardUi {
     fn dock(&mut self, ui: &mut Ui, store: &DashboardStore, cx: &Cx<'_>) {
         let tokens = cx.tokens.clone();
         let canvas = cx.slot.canvas;
-        let at = pos2(canvas.center().x, canvas.max.y - 28.0);
+        let at = pos2(cx.slot.area.center().x, canvas.max.y - 28.0);
         let mut acts: Vec<Act> = Vec::new();
         let frame = egui::Frame::new()
             .fill(alpha(tokens.p.bg_card, 0.96))

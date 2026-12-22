@@ -15,22 +15,19 @@ use std::sync::Arc;
 use crate::paint;
 use crate::text::Text;
 use crate::theme::{Role, Tokens, Tone, alpha};
-use crate::window::{Input, Keyboard, Layer, LayerSpec, Screen};
+use crate::window::{Edge, Input, Keyboard, LayerSpec, Screen};
 
 pub const COVER_PREFIX: &str = "Luminescent hotkeys";
-
-/// The cheat sheet's layer and exclusive zone where it is a layer of the desktop (D83): as the overlay's backdrop,
-/// over the windows and leaving the bars their room.
-pub const LAYER: Layer = Layer::Top;
-pub const ZONE: i32 = 0;
 
 /// What the cheat sheet asks of the layer-shell host on a screen: all of it, the mouse everywhere (a click closes
 /// it in toggle mode), and the keys only on the first screen in toggle mode, where Esc closes it. It holds them
 /// for as long as it is open, as the overlay does: Sway takes the keyboard away from a surface that only had it
 /// for a moment. In hold mode it never takes the keyboard from the app you are in.
+///
+/// It leaves the bars their room as the overlay's backdrop does, and goes above the overlay when that covers them.
 pub fn layer_spec(screen: &Screen, keys: bool) -> LayerSpec {
     let keyboard = if keys { Keyboard::Exclusive } else { Keyboard::None };
-    LayerSpec::cover(screen, LAYER, ZONE).keyboard(keyboard).input(Input::Whole).over_fullscreen()
+    LayerSpec::spread(screen, crate::overlay::covering()).keyboard(keyboard).input(Input::Whole)
 }
 
 /// One card: the module's name, whether it is on, and its hotkeys as (label, keys as they are written).
@@ -97,7 +94,7 @@ impl CheatSheet {
                     let rect = Rect::from_min_size(ui.cursor().min, rect.size());
                     ui.allocate_rect(rect, Sense::hover());
                     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-                    close |= self.draw(&mut child, true);
+                    close |= self.draw(&mut child, &Edge::whole(rect), true);
                 },
             );
         } else {
@@ -125,9 +122,13 @@ impl CheatSheet {
                 let layered =
                     crate::window::layer(ctx, viewport, layer_spec(&screen, self.toggle_mode && primary));
                 ctx.show_viewport_immediate(viewport, builder, |ui, _| {
-                    let rect = ui.max_rect();
-                    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-                    close |= self.draw(&mut child, primary);
+                    let edge = if layered {
+                        Edge::of(&screen, crate::overlay::covering())
+                    } else {
+                        Edge::whole(ui.max_rect())
+                    };
+                    let mut child = ui.new_child(UiBuilder::new().max_rect(edge.free));
+                    close |= self.draw(&mut child, &edge, primary);
                 });
                 if layered {
                     continue;
@@ -145,12 +146,12 @@ impl CheatSheet {
         close
     }
 
-    fn draw(&self, ui: &mut Ui, with_cards: bool) -> bool {
+    fn draw(&self, ui: &mut Ui, edge: &Edge, with_cards: bool) -> bool {
         let tokens = Tokens::of(ui.ctx());
         let rect = ui.max_rect();
         let painter = ui.painter();
-        painter.rect_filled(rect, 0.0, alpha(tokens.scrim(), 0.64));
-        paint::fill(painter, rect, 0.0, &tokens, Role::BgBase, 0.55);
+        edge.fill(painter, alpha(tokens.scrim(), 0.64));
+        edge.fill(painter, alpha(tokens.p.bg_base, 0.55));
         let closing = self.toggle_mode && {
             let click = ui.interact(rect, base_id().with("dim"), Sense::click()).clicked();
             click || ui.input(|i| i.key_pressed(Key::Escape))
@@ -278,7 +279,10 @@ mod tests {
     fn the_cheat_sheet_as_a_layer_only_takes_the_keys_in_toggle_mode() {
         let screen = Screen::new("DP-1", Rect::from_min_size(pos2(0.0, 0.0), vec2(2560.0, 1440.0)));
         let spec = layer_spec(&screen, true);
-        assert_eq!((spec.layer, spec.zone, spec.place), (Layer::Top, 0, crate::window::Place::Cover));
+        assert_eq!(
+            (spec.layer, spec.zone, spec.place),
+            (crate::window::Layer::Top, -1, crate::window::Place::Cover)
+        );
         assert_eq!((spec.keyboard, spec.input), (Keyboard::Exclusive, Input::Whole));
         assert_eq!(layer_spec(&screen, false).keyboard, Keyboard::None, "hold mode, and the other screens");
     }

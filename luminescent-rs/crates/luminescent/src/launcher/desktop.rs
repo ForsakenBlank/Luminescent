@@ -64,8 +64,8 @@ impl App {
     pub(super) fn refresh_edge(&self, live: bool) {
         let places = places(&self.paths, live);
         let spawned = std::thread::Builder::new().name("lum-edge".into()).spawn(move || {
-            let round = lum_desktop::caelestia::look::border_of(&places).map_or(0.0, |(_, round)| round);
-            lum_ui::overlay::set_edge_rounding(round);
+            let round = lum_desktop::caelestia::look::border_of(&places).map(|(_, round)| round);
+            lum_ui::window::set_border_round(round);
         });
         if let Err(e) = spawned {
             tracing::warn!("could not read Caelestia's border: {e}");

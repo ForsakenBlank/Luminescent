@@ -12,6 +12,7 @@ use crate::paint;
 use crate::theme::{Role, Tokens};
 use crate::themes::pictures::Pictures;
 use crate::widgets::dim;
+use crate::window::Edge;
 
 /// Big enough for a 4K screen; anything larger is shrunk on its decoding thread.
 const LARGEST_PICTURE: u32 = 3840;
@@ -30,47 +31,17 @@ impl Default for Backdrop {
     }
 }
 
-/// The edge of the free part of the screen, where the desktop's bars and border begin.
-#[derive(Debug, Clone, Copy)]
-pub struct Edge {
-    /// The part of the screen the bars leave free, in the painter's coordinates.
-    pub free: Rect,
-    /// How round the border's inner corners are (Caelestia's `border.rounding`), 0 for square.
-    pub round: f32,
-}
-
 impl Backdrop {
-    /// Paints one screen's backdrop over `rect`. `halo`: this is the screen with the switcher.
-    pub fn paint(
-        &mut self,
-        painter: &Painter,
-        rect: Rect,
-        edge: &Edge,
-        tokens: &Tokens,
-        dim_amount: f32,
-        halo: bool,
-    ) {
-        let amount = dim_amount.clamp(0.02, 1.0);
-        if edge.round > 0.5 {
-            // inside the border's rounded corners only, so its corners and the dim meet without a gap or overlap
-            let free = edge.free.expand(1.0);
-            dim::scrim_rounded(painter, free, edge.round + 1.0, tokens, amount);
-            if !tokens.performance {
-                self.picture(painter, rect, Some((free, edge.round + 1.0)), tokens);
-            }
-            paint::dot_grid_within(painter, rect, Some((free, edge.round + 1.0)), tokens);
-        } else {
-            // 2 px past the edges: egui feathers a fill's outermost pixel, which left a half-dimmed line of
-            // wallpaper next to the bars
-            dim::scrim(painter, rect.union(edge.free.expand(2.0)), tokens, amount);
-            if !tokens.performance {
-                self.picture(painter, rect, None, tokens);
-            }
-            paint::dot_grid(painter, rect, tokens);
+    /// Paints one screen's backdrop: `rect` is the whole monitor, and nothing is painted past `edge`.
+    pub fn paint(&mut self, painter: &Painter, rect: Rect, edge: &Edge, tokens: &Tokens, dim_amount: f32) {
+        let painter = &painter.with_clip_rect(painter.clip_rect().intersect(edge.reach()));
+        dim::scrim_to_edge(painter, edge, tokens, dim_amount.clamp(0.02, 1.0));
+        // inside the border's rounded corners only, so its corners and the dim meet without a gap or overlap
+        let within = edge.rounded();
+        if !tokens.performance {
+            self.picture(painter, rect, within, tokens);
         }
-        if halo {
-            paint::top_halo(painter, rect, tokens);
-        }
+        paint::dot_grid_within(painter, rect, within, tokens);
     }
 
     /// Starts decoding the theme's picture ahead of the first open (prewarm), so it is there on the first frame.
@@ -129,16 +100,15 @@ pub fn panel(painter: &Painter, rect: Rect, tokens: &Tokens) {
     painter.rect_stroke(rect, tokens.r(), Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
 }
 
-/// Where the panel goes on a screen of `size` whose bars take `top` and `bottom`: at most 1180 x 780, centred,
-/// below the switcher.
-pub fn panel_rect(size: egui::Vec2, top: f32, bottom: f32) -> Rect {
+/// Where the panel goes in `area`, the part of the screen the overlay lays itself out in: at most 1180 x 780,
+/// centred, below the switcher.
+pub fn panel_rect(area: Rect) -> Rect {
     const PANEL_TOP: f32 = 96.0;
-    let free = size.y - top - bottom;
-    let w = 1180.0_f32.min((size.x * 0.84).floor());
-    let h = 780.0_f32.min(free - PANEL_TOP - 56.0).max(200.0);
-    let x = ((size.x - w) / 2.0).floor();
-    let y = top + PANEL_TOP.max(((free - h) / 2.0).floor() + 20.0);
-    Rect::from_min_size(pos2(x, y), vec2(w, h))
+    let w = 1180.0_f32.min((area.width() * 0.84).floor());
+    let h = 780.0_f32.min(area.height() - PANEL_TOP - 56.0).max(200.0);
+    let x = ((area.width() - w) / 2.0).floor();
+    let y = PANEL_TOP.max(((area.height() - h) / 2.0).floor() + 20.0);
+    Rect::from_min_size(area.min + vec2(x, y), vec2(w, h))
 }
 
 #[cfg(test)]
@@ -147,11 +117,11 @@ mod tests {
 
     #[test]
     fn the_panel_sits_below_the_switcher_and_keeps_its_size_limits() {
-        let r = panel_rect(vec2(2560.0, 1440.0), 0.0, 0.0);
+        let r = panel_rect(Rect::from_min_size(Pos2::ZERO, vec2(2560.0, 1440.0)));
         assert_eq!(r.size(), vec2(1180.0, 780.0));
         assert_eq!(r.min.x, 690.0);
         assert_eq!(r.min.y, 350.0);
-        let small = panel_rect(vec2(1280.0, 720.0), 40.0, 0.0);
+        let small = panel_rect(Rect::from_min_max(pos2(0.0, 40.0), pos2(1280.0, 720.0)));
         assert_eq!(small.width(), 1075.0);
         assert_eq!(small.min.y, 40.0 + 96.0);
         assert!(small.max.y <= 720.0 - 56.0 + 0.5);

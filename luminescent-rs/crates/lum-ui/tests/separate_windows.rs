@@ -4,8 +4,10 @@
 
 mod windows;
 
-use egui::Key;
+use egui::{Key, Rect, pos2, vec2};
+use lum_ui::overlay::{ChromeData, Config, MainOverlay, PageFrame, PageSlot, covering};
 use lum_ui::themes::demo::{Demo, Look};
+use lum_ui::window::Screen;
 use windows::{Windows, key};
 
 const EDITOR: &str = "Theme settings";
@@ -76,4 +78,33 @@ fn enter_saves_in_the_window_it_is_pressed_in() {
     frame(&mut w, &mut demo, EDITOR, key(Key::Enter));
     frame(&mut w, &mut demo, EDITOR, Vec::new());
     assert!(w.open().is_empty(), "saved and closed, but these are open: {:?}", w.open());
+}
+
+// here and not with the other overlay tests: those run side by side and share what this one reads
+#[test]
+fn cards_know_when_the_overlay_covers_everything_and_when_it_is_gone() {
+    let ctx = egui::Context::default();
+    lum_ui::setup(&ctx, lum_ui::Tokens::dark());
+    lum_ui::Motion::off().install(&ctx);
+    lum_ui::window::install_layers(&ctx, true);
+    let config = Config { over_bars: true, ..Config::default() };
+    let mut overlay = MainOverlay::default();
+    overlay.open(
+        "settings",
+        vec![Screen::new("DP-1", Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 1000.0)))],
+        0,
+    );
+    let frame = |overlay: &mut MainOverlay| {
+        let mut closed = false;
+        let _ = lum_ui::headless_pass(&ctx, egui::RawInput::default(), |ui| {
+            let mut page = |_: &mut egui::Ui, _: &PageSlot<'_>| PageFrame::default();
+            closed = overlay.show(ui.ctx(), &config, &ChromeData::default(), &mut page).closed;
+        });
+        closed
+    };
+    frame(&mut overlay);
+    assert!(covering());
+    overlay.hide();
+    assert!((0..5).any(|_| frame(&mut overlay)), "it closes");
+    assert!(!covering(), "nobody asks the overlay again until it opens");
 }

@@ -12,7 +12,7 @@ use lum_screen::{IRect, Point};
 
 use crate::fonts::Weight;
 use crate::theme::{Tokens, alpha, colour};
-use crate::window::Screen;
+use crate::window::{Edge, Screen};
 
 /// What a stroke under way is.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,8 +87,8 @@ pub struct Look<'a> {
 pub struct Overlay {
     pub screen: Screen,
     pub primary: bool,
-    /// What a bar keeps at the top of this screen; the strip goes below it.
-    top: f32,
+    /// What a bar keeps at the top of this screen (nothing while it is covered); the strip goes below it.
+    pub top: f32,
     pub canvas: Canvas,
     texture: Option<TextureHandle>,
     stroke: Option<Underway>,
@@ -96,6 +96,8 @@ pub struct Overlay {
     /// "8 px" next to the mouse after a wheel turn, until this time.
     label: Option<(Pos2, f64)>,
     hover: Option<Part>,
+    /// Counts the times its surface was made anew to be above the overlay.
+    pub raised: u32,
 }
 
 impl std::fmt::Debug for Overlay {
@@ -106,7 +108,6 @@ impl std::fmt::Debug for Overlay {
 
 impl Overlay {
     pub fn new(screen: Screen, primary: bool) -> Overlay {
-        let (top, _) = screen.insets();
         let size = screen.rect.size();
         // Windows lists screens in real pixels already; elsewhere the canvas is the layout size times the scale
         let (w, h, scale) = if cfg!(windows) {
@@ -118,13 +119,14 @@ impl Overlay {
         Overlay {
             screen,
             primary,
-            top,
+            top: 0.0,
             canvas,
             texture: None,
             stroke: None,
             text: None,
             label: None,
             hover: None,
+            raised: 0,
         }
     }
 
@@ -178,7 +180,8 @@ impl Overlay {
     }
 
     /// Draws the overlay into `area` and handles the mouse; what the module must do is added to `acts`.
-    pub fn frame(&mut self, ui: &mut Ui, area: Rect, look: &Look<'_>, acts: &mut Vec<Act>) {
+    /// `edge`: where the bars begin, for what fills the screen.
+    pub fn frame(&mut self, ui: &mut Ui, area: Rect, edge: &Edge, look: &Look<'_>, acts: &mut Vec<Act>) {
         let parts = if self.strip_visible(look) { self.strip_parts(ui, area, look) } else { Vec::new() };
         if look.active {
             self.input(ui, area, look, &parts, acts);
@@ -186,15 +189,14 @@ impl Overlay {
         let texture = self.sync_texture(ui.ctx());
         let painter = ui.painter().clone();
         if look.show_bg {
-            painter.rect_filled(
-                area,
-                0.0,
+            edge.fill(
+                &painter,
                 Color32::from_black_alpha((look.settings.bg_opacity.clamp(0.0, 1.0) * 255.0) as u8),
             );
         } else if look.active {
             // a faint tint so you can see that the screen is taking the mouse
             let a = ((look.settings.passive_opacity * 255.0) as u8).max(1);
-            painter.rect_filled(area, 0.0, Color32::from_black_alpha(a));
+            edge.fill(&painter, Color32::from_black_alpha(a));
         }
         if look.active && look.spotlight {
             paint_spotlight(ui, area, look.settings.spotlight_size as f32);

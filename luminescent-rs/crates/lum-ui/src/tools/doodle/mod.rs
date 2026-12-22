@@ -33,26 +33,15 @@ pub const COVER_PREFIX: &str = "Luminescent doodle";
 
 const TITLE: &str = "Screen Doodle";
 
-/// The canvas's layer and exclusive zone where it is a layer of the desktop (D83): above windows, below the bars
-/// as its window is.
-pub const LAYER: window::Layer = window::Layer::Top;
-pub const ZONE: i32 = 0;
-
-/// The same while it covers everything (`ui.overlay_over_bars`, or the blackboard key held): the whole monitor
-/// on the overlay layer, which is above Caelestia's border and bar and above full-screen apps. The top layer is
-/// under a full-screen window, so a blackboard there could not be seen at all over a game.
-pub const LAYER_COVER: window::Layer = window::Layer::Overlay;
-pub const ZONE_COVER: i32 = -1;
-
 /// How long the blackboard key has to stay down to count as held rather than tapped.
 const HOLD_SECS: f64 = 0.35;
 
 /// What one screen's canvas asks of the layer-shell host: the mouse and the keys (for the text tool) while you
-/// draw or type, and nothing at all otherwise, so a doodle left on screen never blocks a click. `cover`: over
-/// the bars and full-screen apps too.
+/// draw or type, and nothing at all otherwise, so a doodle left on screen never blocks a click. It leaves the bars
+/// their room; `cover` (`ui.overlay_over_bars`, or the blackboard key held) goes over them and over full-screen
+/// apps, which the top layer is under: a blackboard there could not be seen at all over a game.
 pub fn layer_spec(screen: &Screen, taking: bool, cover: bool) -> LayerSpec {
-    let (layer, zone) = if cover { (LAYER_COVER, ZONE_COVER) } else { (LAYER, ZONE) };
-    let spec = LayerSpec::cover(screen, layer, zone).over_fullscreen();
+    let spec = LayerSpec::spread(screen, cover);
     if taking { spec.keyboard(Keyboard::OnDemand).input(window::Input::Whole) } else { spec }
 }
 
@@ -246,6 +235,12 @@ impl DoodleModule {
         }
         if !self.overlays.iter().any(|o| o.canvas.has_content()) {
             self.ensure_overlays(ctx);
+        }
+        if crate::overlay::covering() {
+            // both are on the overlay layer, where the newest is on top
+            for o in &mut self.overlays {
+                o.raised += 1;
+            }
         }
         // drawing clicks give the overlay the keyboard; remember who had it to hand it back afterwards
         let inbox = self.inbox.clone();
@@ -604,13 +599,15 @@ fn show_overlay(
     acts: &mut Vec<Act>,
 ) {
     let rect = o.screen.rect;
+    let edge = window::Edge::of(&o.screen, cover);
+    o.top = edge.free.min.y;
     let id = egui::Id::unique(("lum-doodle", &o.screen.name));
     if embedded {
         egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(rect.min).constrain(false).show(
             ctx,
             |ui| {
                 ui.set_clip_rect(rect);
-                o.frame(ui, rect, look, acts);
+                o.frame(ui, rect, &edge.translate(rect.min.to_vec2()), look, acts);
             },
         );
         return;
@@ -619,10 +616,8 @@ fn show_overlay(
     // Clicks must reach the desktop the moment drawing ends, or the canvas blocks them until the last doodle goes
     let through =
         window::click_through(ctx, ("lum-doodle", &o.screen.name), !(look.active || o.text.is_some()));
-    let id = ViewportId::from_hash_of(("lum-doodle", &o.screen.name));
+    let id = ViewportId::from_hash_of(("lum-doodle", &o.screen.name, o.raised));
     let spec = layer_spec(&o.screen, !through, cover);
-    // a layer that leaves the bars their room starts below them: the canvas is drawn from above it
-    let origin = spec.origin(&o.screen);
     let layered = window::layer(ctx, id, spec);
     let builder = ViewportBuilder::default()
         .with_title(title.clone())
@@ -637,12 +632,11 @@ fn show_overlay(
         .with_position(rect.min)
         .with_inner_size(rect.size());
     ctx.show_viewport_immediate(id, builder, |ui, _| {
-        let area = if layered {
-            egui::Rect::from_min_size(origin, rect.size())
-        } else {
-            egui::Rect::from_min_size(egui::Pos2::ZERO, ui.ctx().content_rect().size())
-        };
-        o.frame(ui, area, look, acts);
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, ui.ctx().viewport_rect().size());
+        // a window is under the bars, a layer has to stop where they begin
+        let edge = if layered { edge } else { window::Edge::whole(area) };
+        ui.shrink_clip_rect(edge.reach());
+        o.frame(ui, area, &edge, look, acts);
     });
     if !layered {
         window::shown(ctx, &title, None, false);
@@ -822,11 +816,15 @@ mod tests {
         let mut screen = Screen::new("DP-2", Rect::from_min_size(pos2(1920.0, 0.0), vec2(2560.0, 1440.0)));
         screen.work.min.y = 36.0;
         let drawing = layer_spec(&screen, true, false);
-        assert_eq!((drawing.layer, drawing.zone), (window::Layer::Top, 0));
-        assert_eq!((drawing.keyboard, &drawing.input), (Keyboard::OnDemand, &window::Input::Whole));
+        assert_eq!((drawing.layer, drawing.zone), (window::Layer::Top, -1));
+        let free = Rect::from_min_max(pos2(0.0, 36.0), pos2(2560.0, 1440.0));
+        assert_eq!(
+            (drawing.keyboard, &drawing.input),
+            (Keyboard::OnDemand, &window::Input::Rects(vec![free])),
+            "the bar keeps its clicks"
+        );
         let idle = layer_spec(&screen, false, false);
         assert_eq!((idle.keyboard, &idle.input), (Keyboard::None, &window::Input::Through));
-        assert_eq!(idle.origin(&screen), pos2(0.0, -36.0), "marks keep their place on the screen");
     }
 
     #[test]
@@ -836,7 +834,6 @@ mod tests {
         screen.work = Rect::from_min_max(pos2(1980.0, 10.0), pos2(3830.0, 1070.0));
         let cover = layer_spec(&screen, false, true);
         assert_eq!((cover.layer, cover.zone), (window::Layer::Overlay, -1));
-        assert_eq!(cover.origin(&screen), pos2(0.0, 0.0), "marks keep their place on the screen");
         assert_eq!(
             layer_spec(&screen, true, true).input,
             window::Input::Whole,

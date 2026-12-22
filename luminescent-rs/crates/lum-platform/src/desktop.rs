@@ -123,6 +123,8 @@ pub enum DesktopEvent {
     Reloaded,
     /// A monitor was plugged in or pulled out.
     MonitorsChanged,
+    /// Another program's layer (a bar, say) came or went: what the bars leave free may be different now.
+    BarsChanged,
     /// These monitors show a full-screen window now (the bars are gone there).
     Fullscreen(Vec<String>),
     /// Another program opened a window.
@@ -362,6 +364,10 @@ mod hyprland {
                     Event::MonitorsChanged => {
                         install_extras(&again, &covers, &layer_blur);
                         to_app(DesktopEvent::MonitorsChanged);
+                    }
+                    // not our own surfaces, which come and go all the time
+                    Event::LayersChanged { namespace } if !namespace.starts_with("luminescent") => {
+                        to_app(DesktopEvent::BarsChanged);
                     }
                     Event::ConfigReloaded => {
                         install_extras(&again, &covers, &layer_blur);

@@ -21,6 +21,10 @@ pub enum Event {
     },
     /// A monitor was plugged in or pulled out.
     MonitorsChanged,
+    /// A layer of the desktop (a bar, a launcher) came or went. Its namespace says whose it is.
+    LayersChanged {
+        namespace: String,
+    },
     /// The config was reloaded. By the time this arrives our Lua is installed again; binds must follow.
     ConfigReloaded,
     ActiveWindow {
@@ -51,6 +55,7 @@ impl Event {
             }
             "closewindow" => Event::CloseWindow { addr: format!("0x{}", data.trim()) },
             "monitoraddedv2" | "monitorremovedv2" => Event::MonitorsChanged,
+            "openlayer" | "closelayer" => Event::LayersChanged { namespace: data.trim().to_owned() },
             "configreloaded" => Event::ConfigReloaded,
             "activewindow" => {
                 let (class, title) = data.split_once(',').unwrap_or((data, ""));
@@ -108,6 +113,10 @@ mod tests {
             }
         );
         assert_eq!(Event::parse("closewindow>>55d1\n"), Event::CloseWindow { addr: "0x55d1".into() });
+        assert_eq!(
+            Event::parse("openlayer>>caelestia-drawers"),
+            Event::LayersChanged { namespace: "caelestia-drawers".into() }
+        );
         assert_eq!(Event::parse("monitorremovedv2>>1,DP-2,Dell"), Event::MonitorsChanged);
         assert_eq!(Event::parse("configreloaded>>"), Event::ConfigReloaded);
         assert_eq!(

@@ -577,6 +577,23 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "ui",
+      "before": "overlay_over_bars",
+      "field": {
+        "key": "edge_overlap",
+        "label": "How far the dim reaches under the border",
+        "type": "int",
+        "default": 2,
+        "help": "In pixels. Caelestia's border ends in a soft pixel that shows what is behind it, which was a thin bright line around the dim. More hides more of it, 0 stops the dim exactly at the border. Only with the option above on.",
+        "choices": [],
+        "min": 0,
+        "max": 6,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

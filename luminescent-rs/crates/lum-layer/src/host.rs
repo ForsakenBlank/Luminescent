@@ -327,8 +327,17 @@ impl ExternalViewports for Host {
                 focused: Some(focused),
                 occluded: Some(false),
             };
+            // menus and questions keep clear of the bars a surface is spread under
+            let room = s.spec.room.unwrap_or(rect).intersect(rect);
+            let bars = egui::epaint::MarginF32 {
+                left: room.min.x - rect.min.x,
+                right: rect.max.x - room.max.x,
+                top: room.min.y - rect.min.y,
+                bottom: rect.max.y - room.max.y,
+            };
             egui::RawInput {
                 viewport_id: id,
+                safe_area_insets: Some(egui::SafeAreaInsets(bars)),
                 viewports: std::iter::once((id, info)).collect(),
                 screen_rect: Some(rect),
                 max_texture_side: Some(max_texture_side),

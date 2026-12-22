@@ -30,6 +30,7 @@ use lum_platform::hotkeys::{self, Os};
 
 use crate::anim::{self, Ease, Kind};
 use crate::fonts::Weight;
+use crate::paint;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::widgets::IconButton;
@@ -42,18 +43,6 @@ pub use chrome::{ChromeData, ChromeLayer};
 /// screen.
 pub const COVER_PREFIX: &str = "Luminescent overlay";
 
-/// The backdrop's layer and exclusive zone where it is a layer of the desktop (D83): above windows, and leaving
-/// the bars their room so they stay visible, as the Python overlay leaves them.
-pub const LAYER: Layer = Layer::Top;
-pub const ZONE: i32 = 0;
-
-/// The same with `ui.overlay_over_bars` on: the whole monitor, bars included. Caelestia draws its border and bar
-/// on the top layer too, and Hyprland stacks layers of one level in the order they were made, so on the top
-/// layer the overlay was above them after a fresh open and below them after Caelestia restarted or reloaded. The
-/// overlay layer is always above the top one.
-pub const LAYER_OVER_BARS: Layer = Layer::Overlay;
-pub const ZONE_OVER_BARS: i32 = -1;
-
 /// The backdrop is up as the overlay layer right now. Cards (toasts) on the top layer would be under it, so they
 /// go up to the overlay layer too while this is set.
 static COVERING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -62,41 +51,30 @@ pub fn covering() -> bool {
     COVERING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn layer_and_zone(over_bars: bool) -> (Layer, i32) {
-    if over_bars { (LAYER_OVER_BARS, ZONE_OVER_BARS) } else { (LAYER, ZONE) }
+/// The layer for something small that has to stay in sight while the overlay is open: `layer`, or above the
+/// overlay while that covers the bars.
+pub fn above_it(layer: Layer) -> Layer {
+    if covering() { Layer::Overlay } else { layer }
 }
 
 /// What one screen's backdrop asks of the layer-shell host. The screen it opens on takes every key while it is
 /// open, as its window does; the others never do (their windows do not activate). Closing, the keys go back at
 /// once while it fades. With "Frosted (blurred) background" on, what is behind it is blurred, as its window's
 /// title marker asks.
+///
+/// It leaves the bars their room, as the Python overlay did, unless `over_bars` (`ui.overlay_over_bars`).
+/// Caelestia draws its border and bar on the top layer too, and Hyprland stacks layers of one level in the order
+/// they were made, so on the top layer the overlay was above them after a fresh open and below them after Caelestia
+/// restarted or reloaded. The overlay layer, where it covers them, is always above the top one.
 pub fn layer_spec(screen: &Screen, host: bool, closing: bool, blur: bool, over_bars: bool) -> LayerSpec {
     let keyboard = if host && !closing { Keyboard::Exclusive } else { Keyboard::None };
-    let (layer, zone) = layer_and_zone(over_bars);
-    LayerSpec::cover(screen, layer, zone)
-        .keyboard(keyboard)
-        .input(window::Input::Whole)
-        .blur(blur)
-        .over_fullscreen()
+    LayerSpec::spread(screen, over_bars).keyboard(keyboard).input(window::Input::Whole).blur(blur)
 }
 
-/// The rounding of Caelestia's screen border (f32 bits), read from its shell.json off the UI thread. 0 when
-/// Caelestia is not set up.
-static EDGE_ROUNDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// Tells the overlay how round the inner corners of the desktop's screen border are.
-pub fn set_edge_rounding(radius: f32) {
-    EDGE_ROUNDING.store(radius.max(0.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
-}
-
-pub fn edge_rounding() -> f32 {
-    f32::from_bits(EDGE_ROUNDING.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// The part of the monitor `whole` (the monitor in window coordinates) that the overlay lays itself out in: the
-/// full height, since the top and bottom bars are taken off by each part that needs it, but only the width the
-/// side bars leave free. Caelestia keeps 60 px on the left; anything placed from the monitor's left edge would be
-/// under its bar.
+/// The part of the monitor `whole` (the monitor in window coordinates) that the Dashboard's boxes and the clock,
+/// logo and chips are placed in: the full height, but only the width the side bars leave free. Caelestia keeps
+/// 60 px on the left; anything placed from the monitor's left edge would be under its bar. It is the same while
+/// the overlay covers the bars, or every box would move 60 px when that is switched.
 ///
 /// `ui.clear_of_side_bars` off gives the whole width, as the Python app did.
 pub fn layout_rect(whole: Rect, screen: &Screen) -> Rect {
@@ -133,8 +111,6 @@ pub struct Config {
     pub show_status: bool,
     /// The dashboard's snap grid, which chrome elements snap to as well.
     pub snap: f32,
-    /// `ui.fit_caelestia_edge` while Caelestia is on: the dim's corners follow its screen border.
-    pub fit_edge: bool,
     /// `ui.overlay_over_bars`: the backdrop covers the bars and is drawn above them.
     pub over_bars: bool,
 }
@@ -158,7 +134,6 @@ impl Default for Config {
             show_clock: true,
             show_status: true,
             snap: 8.0,
-            fit_edge: true,
             over_bars: false,
         }
     }
@@ -214,8 +189,6 @@ impl Config {
             show_clock: settings.get_bool("ui.show_clock", true),
             show_status: settings.get_bool("ui.show_status", true),
             snap: settings.get_f64("dashboard.snap").unwrap_or(8.0).max(1.0) as f32,
-            fit_edge: settings.get_bool("ui.fit_caelestia_edge", true)
-                && settings.get_bool("caelestia.enabled", true),
             over_bars: settings.get_bool("ui.overlay_over_bars", false),
         }
     }
@@ -239,8 +212,10 @@ pub struct PageSlot<'a> {
     pub extra_screen: Option<&'a str>,
     /// The name of the screen this is drawn on.
     pub screen: &'a str,
-    /// The whole window of this screen in the `Ui`'s own coordinates: the Dashboard's boxes are placed in it.
+    /// The part of this screen the Dashboard's boxes are placed in, in the `Ui`'s own coordinates.
     pub canvas: Rect,
+    /// What is centred on the screen is centred in this: the switcher and a page's own bars share one middle.
+    pub area: Rect,
     /// Add this to a point of the window to get its place on the desktop.
     pub to_desktop: egui::Vec2,
     /// Every screen of the overlay, in desktop coordinates.
@@ -293,8 +268,6 @@ pub struct MainOverlay {
     menu_open: bool,
     /// The same, being found out this frame: each screen knows only its own menus.
     menu_now: bool,
-    /// What the bars leave free on each screen, for when a full-screen window there goes away again.
-    free: Vec<Rect>,
     /// The screen with the switcher and the panel.
     host: usize,
     /// Counts opens, so each one fades in afresh.
@@ -315,7 +288,6 @@ impl Default for MainOverlay {
             state: State::Closed,
             current: "dashboard".to_owned(),
             screens: Vec::new(),
-            free: Vec::new(),
             menu_open: false,
             menu_now: false,
             host: 0,
@@ -372,7 +344,6 @@ impl MainOverlay {
             self.show_page(page);
             return;
         }
-        self.free = screens.iter().map(|s| s.work).collect();
         self.screens = screens;
         self.host = host.min(self.screens.len().saturating_sub(1));
         self.state = State::Open;
@@ -414,10 +385,12 @@ impl MainOverlay {
         let host = MainOverlay::host_for(screens, config.on_cursor_screen);
         for (i, screen) in screens.iter().enumerate() {
             let rect = Rect::from_min_size(pos2(0.0, 0.0), screen.rect.size());
-            let edge = backdrop::Edge { free: rect, round: 0.0 };
-            self.backdrop.paint(&painter, rect, &edge, &tokens, config.dim, i == host);
-            let (top, bottom) = screen.insets();
-            backdrop::panel(&painter, backdrop::panel_rect(rect.size(), top, bottom), &tokens);
+            let edge = window::Edge::of(screen, config.over_bars);
+            self.backdrop.paint(&painter, rect, &edge, &tokens, config.dim);
+            if i == host {
+                paint::top_halo(&painter, rect, &tokens);
+            }
+            backdrop::panel(&painter, backdrop::panel_rect(edge.free), &tokens);
         }
         for (_, name, _) in &config.nav {
             drop(painter.layout_no_wrap(
@@ -442,8 +415,11 @@ impl MainOverlay {
     pub fn show(&mut self, ctx: &Context, config: &Config, data: &ChromeData, page: &mut PageFn<'_>) -> Out {
         let mut out = Out::default();
         let layers = window::layers_on(ctx);
-        self.follow_fullscreen(layers);
-        let covers = config.over_bars || self.screens.iter().any(|s| window::fullscreen_on(&s.name));
+        // Luminescent often starts before the bar, and a bar can be shown or hidden while this is open
+        for screen in &mut self.screens {
+            screen.work = window::work_now(screen).unwrap_or(screen.work);
+        }
+        let covers = self.screens.iter().any(|s| covers(s, config));
         let covering = self.state != State::Closed && covers && layers;
         window::set_overlay_up(self.state == State::Open && layers && !lum_platform::dialogs::any_open());
         COVERING.store(covering, std::sync::atomic::Ordering::Relaxed);
@@ -475,6 +451,9 @@ impl MainOverlay {
         };
         if self.state == State::Closing && reveal <= 0.0 {
             self.state = State::Closed;
+            // nobody calls this again until it opens, and cards went over games and videos until then
+            COVERING.store(false, std::sync::atomic::Ordering::Relaxed);
+            window::set_overlay_up(false);
             anim::forget(ctx, base_id().with(("show", self.serial)));
             anim::forget(ctx, base_id().with(("hide", self.serial)));
             out.closed = true;
@@ -483,10 +462,10 @@ impl MainOverlay {
         }
         if self.first_frame_pending {
             switcher::snap(ctx, base_id().with("switcher"));
-            let (layer, zone) = layer_and_zone(config.over_bars);
-            tracing::info!("opening as the {layer:?} layer, exclusive zone {zone}");
+            tracing::info!("opening {} the bars", if config.over_bars { "over" } else { "clear of" });
         }
-        let top = self.screens.get(self.host).map_or(0.0, |s| s.insets().0);
+        let top =
+            self.screens.get(self.host).map_or(0.0, |s| window::Edge::of(s, config.over_bars).free.min.y);
         self.chrome.load(&config.chrome_items, top);
         let pass = Pass { reveal, config, data };
 
@@ -526,12 +505,13 @@ impl MainOverlay {
                     // a tool panel is open above it: whichever of the two is clicked gets the keys
                     spec.keyboard = Keyboard::OnDemand;
                 }
-                // a layer that leaves the bars their room starts below them: the screen is drawn from above it
-                let origin = spec.origin(&screen);
                 let layered = window::layer(ctx, id, spec);
                 ctx.show_viewport_immediate(id, builder, |ui, _| {
-                    let rect =
-                        if layered { Rect::from_min_size(origin, screen.rect.size()) } else { ui.max_rect() };
+                    let rect = if layered {
+                        Rect::from_min_size(pos2(0.0, 0.0), screen.rect.size())
+                    } else {
+                        ui.max_rect()
+                    };
                     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
                     self.draw_screen(&mut child, i, &pass, page, &mut out);
                 });
@@ -551,14 +531,6 @@ impl MainOverlay {
         out
     }
 
-    /// A screen with a full-screen window has no bars to keep clear of: the overlay takes all of it for as long
-    /// as that lasts.
-    fn follow_fullscreen(&mut self, layers: bool) {
-        for (screen, free) in self.screens.iter_mut().zip(&self.free) {
-            screen.work = if layers && window::fullscreen_on(&screen.name) { screen.rect } else { *free };
-        }
-    }
-
     fn draw_screen(
         &mut self,
         ui: &mut Ui,
@@ -570,36 +542,43 @@ impl MainOverlay {
         let (config, data) = (pass.config, pass.data);
         let tokens = Tokens::of(ui.ctx());
         let screen = self.screens[index].clone();
-        // `max_rect` is the whole monitor in the surface's coordinates (a layer that leaves the bars their room
-        // starts inside them, so this begins left of and above the surface)
+        // `max_rect` is the whole monitor in the window's coordinates
         let to_desktop = screen.rect.min - ui.max_rect().min;
         let whole = ui.max_rect();
         let rect = layout_rect(whole, &screen);
-        // everything below (the chrome reads `max_rect`) lays itself out in the part the side bars leave free
+        let edge = window::Edge::of(&screen, config.over_bars).translate(whole.min.to_vec2());
+        // the switcher, the panel and the ✕: the whole monitor when the overlay covers the bars, else what they
+        // leave free (beside a bar on the side only as `ui.clear_of_side_bars` says)
+        let area = if covers(&screen, config) {
+            whole
+        } else {
+            Rect::from_x_y_ranges(rect.x_range(), edge.free.y_range())
+        };
+        // the chrome reads `max_rect` and lays itself out in the part the side bars leave free
         let mut laid = ui.new_child(UiBuilder::new().max_rect(rect));
         let ui = &mut laid;
         let host = index == self.host;
-        let (top, bottom) = screen.insets();
         ui.multiply_opacity(pass.reveal);
-        let surface = Rect::from_min_max(rect.min + vec2(0.0, top), rect.max - vec2(0.0, bottom));
-        if config.over_bars {
-            // the dim goes over the bars too; the pages still keep out from under them
-            let edge = backdrop::Edge { free: whole, round: 0.0 };
-            self.backdrop.paint(ui.painter(), whole, &edge, &tokens, config.dim, host);
-        } else {
-            // no border to follow where a full-screen window is
-            let round = config.fit_edge && !window::fullscreen_on(&screen.name);
-            let edge = backdrop::Edge { free: surface, round: if round { edge_rounding() } else { 0.0 } };
-            self.backdrop.paint(ui.painter(), rect, &edge, &tokens, config.dim, host);
+        ui.set_clip_rect(ui.clip_rect().intersect(edge.reach()));
+        self.backdrop.paint(ui.painter(), whole, &edge, &tokens, config.dim);
+        if host {
+            // from the monitor's edge, also where a bar covers its first pixels
+            paint::top_halo(ui.painter(), Rect::from_x_y_ranges(area.x_range(), whole.y_range()), &tokens);
         }
         // the dimmed screen goes first, so everything drawn on it takes clicks before it does
-        let background = ui.interact(rect, base_id().with(("backdrop", index)), Sense::click());
+        let background = ui.interact(edge.free, base_id().with(("backdrop", index)), Sense::click());
         let full = pages::is_full(&self.current);
+        // the Dashboard stays where its boxes are saved
+        let surface = if self.current == "dashboard" {
+            Rect::from_x_y_ranges(rect.x_range(), area.y_range())
+        } else {
+            area
+        };
         let mut frame = PageFrame::default();
 
         let names: Vec<String> = self.screens.iter().map(|s| s.name.clone()).collect();
         let host_name = self.screens[self.host].name.clone();
-        let host_top = self.screens[self.host].insets().0;
+        let host_top = window::Edge::of(&self.screens[self.host], config.over_bars).free.min.y;
         let current = self.current.clone();
         let screens = self.screens.clone();
         let place = chrome::Place {
@@ -625,13 +604,14 @@ impl MainOverlay {
                     extra_screen: None,
                     screen: &screen.name,
                     canvas: rect,
+                    area,
                     to_desktop,
                     screens: &screens,
                     chrome_bottom,
                 };
                 frame = self.draw_page(ui, surface, &slot, false, page, out);
             } else {
-                let panel = backdrop::panel_rect(rect.size(), top, bottom).translate(rect.min.to_vec2());
+                let panel = backdrop::panel_rect(area);
                 let fade = self.page_fade(ui.ctx(), self.from_full);
                 ui.scope(|ui| {
                     ui.multiply_opacity(fade);
@@ -645,6 +625,7 @@ impl MainOverlay {
                     extra_screen: None,
                     screen: &screen.name,
                     canvas: rect,
+                    area,
                     to_desktop,
                     screens: &screens,
                     chrome_bottom: 0.0,
@@ -652,18 +633,12 @@ impl MainOverlay {
                 frame = self.draw_page(ui, inner, &slot, true, page, out);
             }
             self.chrome.show(ui, &place, data);
-            let (clicked, _) = switcher::show(
-                ui,
-                base_id().with("switcher"),
-                rect,
-                rect.min.y + top,
-                &config.nav,
-                &self.current,
-            );
+            let (clicked, _) =
+                switcher::show(ui, base_id().with("switcher"), area, area.min.y, &config.nav, &self.current);
             if let Some(key) = clicked {
                 self.switch_to(&key, out);
             }
-            match self.top_right(ui, rect, top, config) {
+            match self.top_right(ui, area, config) {
                 Some(TopRight::Close) => self.hide(),
                 Some(TopRight::Edit) => {
                     let on = !self.chrome.editing;
@@ -678,6 +653,7 @@ impl MainOverlay {
                 extra_screen: Some(&screen.name),
                 screen: &screen.name,
                 canvas: rect,
+                area,
                 to_desktop,
                 screens: &screens,
                 chrome_bottom: 0.0,
@@ -740,8 +716,8 @@ impl MainOverlay {
     }
 
     /// The overlay hotkey, SAFE MODE when it applies, ✎ and the round ✕.
-    fn top_right(&self, ui: &mut Ui, screen: Rect, top: f32, config: &Config) -> Option<TopRight> {
-        let right = pos2(screen.max.x - 28.0, screen.min.y + top + 26.0);
+    fn top_right(&self, ui: &mut Ui, area: Rect, config: &Config) -> Option<TopRight> {
+        let right = pos2(area.max.x - 28.0, area.min.y + 26.0);
         let area = Rect::from_min_max(pos2(right.x - 600.0, right.y), pos2(right.x, right.y + 36.0));
         let mut clicked = None;
         let mut row =
@@ -828,6 +804,11 @@ impl MainOverlay {
     }
 }
 
+/// The overlay takes all of this screen, bars included.
+fn covers(screen: &Screen, config: &Config) -> bool {
+    config.over_bars || window::fullscreen_on(&screen.name)
+}
+
 /// What every screen of one frame shares.
 struct Pass<'a> {
     /// How far it has faded in (or out), 0 to 1.
@@ -863,17 +844,18 @@ mod tests {
         let mut screen = Screen::new("DP-1", Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0)));
         screen.work.min.y = 40.0;
         let host = layer_spec(&screen, true, false, false, false);
-        assert_eq!((host.layer, host.zone, host.keyboard), (Layer::Top, 0, Keyboard::Exclusive));
+        assert_eq!((host.layer, host.zone, host.keyboard), (Layer::Top, -1, Keyboard::Exclusive));
         assert!(!host.blur && layer_spec(&screen, true, false, true, false).blur, "blur as the setting says");
-        assert_eq!((&host.input, host.place), (&window::Input::Whole, window::Place::Cover));
-        assert_eq!(host.origin(&screen), pos2(0.0, -40.0), "drawn from above the bar's room");
+        let below_bar = Rect::from_min_max(pos2(0.0, 40.0), pos2(1920.0, 1080.0));
+        assert_eq!(host.place, window::Place::Cover);
+        assert_eq!(host.input, window::Input::Rects(vec![below_bar]), "the bar keeps its clicks");
         assert_eq!(
             layer_spec(&screen, false, false, false, false).keyboard,
             Keyboard::None,
             "the other screens"
         );
         let closing = layer_spec(&screen, true, true, false, false);
-        assert_eq!((closing.keyboard, &closing.input), (Keyboard::None, &window::Input::Whole));
+        assert_eq!((closing.keyboard, &closing.input), (Keyboard::None, &host.input));
     }
 
     #[test]
@@ -883,9 +865,11 @@ mod tests {
         screen.work = Rect::from_min_max(pos2(1980.0, 10.0), pos2(3830.0, 1070.0));
         let over = layer_spec(&screen, true, false, false, true);
         assert_eq!((over.layer, over.zone, over.keyboard), (Layer::Overlay, -1, Keyboard::Exclusive));
-        assert_eq!(over.origin(&screen), pos2(0.0, 0.0), "the surface starts at the monitor's corner");
-        let under = layer_spec(&screen, true, false, false, false);
-        assert_eq!(under.origin(&screen), pos2(-60.0, -10.0), "inside Caelestia's room");
+        assert_eq!((over.room, over.input), (None, window::Input::Whole));
+        assert!(
+            layer_spec(&screen, true, false, false, false).room.is_some(),
+            "Caelestia's room is left alone"
+        );
         let dir = tempfile::tempdir().expect("temp");
         let paths = lum_core::Paths::custom(dir.path().to_path_buf());
         paths.create_dirs().expect("dirs");

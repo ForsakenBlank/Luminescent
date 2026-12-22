@@ -736,6 +736,10 @@ impl App {
         self.layer_surfaces = self.settings.get_bool("ui.layer_surfaces", true);
         lum_ui::window::set_panels_as_windows(self.settings.get_bool("ui.panels_as_windows", true));
         lum_ui::window::set_clear_of_side_bars(self.settings.get_bool("ui.clear_of_side_bars", true));
+        let fit = self.settings.get_bool("ui.fit_caelestia_edge", true)
+            && self.settings.get_bool("caelestia.enabled", true);
+        let overlap = self.settings.get_f64("ui.edge_overlap").unwrap_or(2.0) as f32;
+        lum_ui::window::set_border_fit(fit.then_some(overlap));
         let rules = lum_ui::panel_places::Rules {
             on_open: lum_ui::panel_places::OnOpen::from_key(
                 self.settings.get_str("ui.panel_place").unwrap_or("centre"),
@@ -1026,6 +1030,9 @@ impl App {
         } else {
             self.open_asked = Some(Instant::now());
             let screens = lum_ui::window::screens();
+            // a bar can take or give back its room without any event: if it did, the overlay follows at once
+            let waker = self.waker.clone();
+            lum_ui::window::refresh_screens_after(Duration::ZERO, move || waker.wake());
             let host = MainOverlay::host_for(&screens, self.overlay_config.on_cursor_screen);
             self.overlay.open(page, screens, host);
             let current = self.overlay.current().to_owned();
@@ -1527,6 +1534,10 @@ impl App {
                 tracing::debug!("desktop: {event:?}");
                 if matches!(event, DesktopEvent::MonitorsChanged | DesktopEvent::Reloaded) {
                     lum_ui::window::refresh_screens_soon();
+                }
+                if matches!(event, DesktopEvent::BarsChanged) {
+                    let waker = self.waker.clone();
+                    lum_ui::window::refresh_screens_after(Duration::from_millis(200), move || waker.wake());
                 }
                 if let DesktopEvent::Fullscreen(screens) = &event {
                     self.fullscreen.clone_from(screens);

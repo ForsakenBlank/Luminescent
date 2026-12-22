@@ -2,6 +2,16 @@
 
 ## 2.0.6
 
+* **The page switcher is at the very top** when the overlay covers Caelestia's border and bar, and it, the page and
+  the ✕ are centred on the whole screen. They still kept 10 px free for the border underneath. The dashboard's
+  boxes stay where they are.
+* **No more thin line between Caelestia's border and the overlay.** The border ends in a pixel you can half see
+  through, which the overlay could not reach. **Settings → Overlay & Interface → How far the dim reaches under the
+  border** sets how much it goes under.
+* **The cheat sheet, reminders and Screen Doodle show above the overlay** when it covers the bars. Notifications no
+  longer stay above games and videos after that overlay was closed.
+* **The overlay follows the bar.** Opened before Caelestia had started, or after its bar was shown or hidden, it was
+  up to 60 px off until the next open.
 * **Esc closes one thing at a time.** In a question, a text box or while a hotkey was being recorded, the same Esc
   also closed the overlay, a panel or edit mode behind it, and locked the vault. A search box with text in it is
   emptied first.

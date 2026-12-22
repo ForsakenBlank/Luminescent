@@ -296,7 +296,6 @@ mod tests {
         let spec = layer_spec(&screen, true);
         assert_eq!((spec.layer, spec.zone, spec.place), (Layer::Overlay, -1, window::Place::Cover));
         assert_eq!((spec.keyboard, &spec.input), (Keyboard::Exclusive, &Input::Whole));
-        assert_eq!(spec.origin(&screen), Pos2::ZERO, "the picture starts at the screen's corner");
         assert_eq!(layer_spec(&screen, false).keyboard, Keyboard::None, "the screens without the mouse");
     }
 }

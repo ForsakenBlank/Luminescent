@@ -55,6 +55,8 @@ pub struct Env<'a> {
     /// `dashboard.align_guides`: with the grid off, moved boxes line up with the others (Alt to skip), Shift
     /// keeps them on one axis and the arrow keys nudge the selected ones.
     pub guides: bool,
+    /// Caelestia can lock the screen, and `dashboard.lock_screen_button` wants a button for it on the toolbar.
+    pub lock_screen: bool,
 }
 
 /// What the app has to do after a frame of the page.
@@ -73,6 +75,8 @@ pub struct Out {
     /// Settings the page changed (the snap grid, how to tidy up).
     pub settings: Vec<(String, Value)>,
     pub hide_overlay: bool,
+    /// Lock the screen once the overlay is gone.
+    pub lock_screen: bool,
     pub open_page: Option<String>,
     /// Hotkeys must not fire while a key is being recorded.
     pub suspend_keys: Option<bool>,
@@ -177,6 +181,8 @@ pub struct DashboardUi {
     band: Option<(String, Pos2, Vec<String>)>,
     undo: Option<Undo>,
     search: String,
+    /// Which of the items the search found Enter runs (the arrow keys pick it).
+    match_at: usize,
     pointer: Option<Pos2>,
     frame: u64,
     drawn: Vec<Drawn>,
@@ -222,13 +228,16 @@ impl DashboardUi {
         self.ask.is_some() || self.item_dialog.is_some()
     }
 
-    /// The overlay hid: the search clears, the selection and any half-made drag go.
-    pub fn hidden(&mut self) {
+    /// The overlay hid: the search clears, the selection and any half-made drag go. Gives back whether keys were
+    /// suspended for a recording, which ends here.
+    pub fn hidden(&mut self) -> bool {
         self.search.clear();
         self.drag = None;
         self.row_drag = None;
         self.band = None;
         self.forget_drag_place();
+        self.icons.forget_facts();
+        self.item_dialog.as_mut().is_some_and(|d| std::mem::take(&mut d.recording))
     }
 
     /// Forgets everything (the overlay was rebuilt after a failure).
@@ -250,8 +259,24 @@ impl DashboardUi {
         let host = slot.extra_screen.is_none();
         self.begin_pass(&ctx, slot, host);
         let tokens = Tokens::of(&ctx);
-        let mut cx =
-            Cx { env, slot, tokens, host, q: self.search.trim().to_lowercase(), locked: store.locked() };
+        let mut cx = Cx {
+            env,
+            slot,
+            tokens,
+            host,
+            q: self.search.trim().to_lowercase(),
+            locked: store.locked(),
+            pick: None,
+        };
+        if !cx.q.is_empty() {
+            let found = self.matches(store, &cx.q);
+            self.match_at = self.match_at.min(found.len().saturating_sub(1));
+            cx.pick = found.into_iter().nth(self.match_at);
+        }
+        // dialogs open where the last click was
+        if ui.input(|i| i.pointer.any_pressed()) {
+            self.ctx_screen = slot.screen.to_owned();
+        }
 
         self.pins = slot
             .screens
@@ -284,7 +309,7 @@ impl DashboardUi {
         if host {
             self.dock(ui, store, &cx);
         }
-        self.keys(ui, store, env.guides && !cx.locked, env.snap);
+        self.keys(ui, store, env.guides && !cx.locked, env.snap, slot);
         self.dialogs(ui.ctx(), slot, store, env);
         self.apply(ui.ctx(), store, env, slot);
         if self.drag.is_none() {
@@ -490,7 +515,7 @@ impl DashboardUi {
         self.selected = picked;
     }
 
-    fn keys(&mut self, ui: &mut Ui, store: &DashboardStore, nudge_on: bool, grid: i64) {
+    fn keys(&mut self, ui: &mut Ui, store: &DashboardStore, nudge_on: bool, grid: i64, slot: &PageSlot<'_>) {
         if self.busy() || ui.ctx().memory(|m| m.focused().is_some()) {
             return;
         }
@@ -503,7 +528,7 @@ impl DashboardUi {
             )
         });
         if nudge_on && !self.selected.is_empty() && self.drag.is_none() {
-            self.nudge(ui, store, grid);
+            self.nudge(ui, store, grid, slot);
         }
         if delete && !self.selected.is_empty() {
             self.acts.push(Act::Remove(self.selected.clone()));
@@ -517,11 +542,10 @@ impl DashboardUi {
         if escape {
             self.selected.clear();
         }
-        let _ = store;
     }
 
     /// The arrow keys move the selected boxes by a pixel, or by the grid with Shift.
-    fn nudge(&mut self, ui: &mut Ui, store: &DashboardStore, grid: i64) {
+    fn nudge(&mut self, ui: &mut Ui, store: &DashboardStore, grid: i64, slot: &PageSlot<'_>) {
         let step = |shift: bool| if shift { grid.max(1) } else { 1 };
         let (dx, dy) = ui.input_mut(|i| {
             let mut d = (0, 0);
@@ -548,7 +572,18 @@ impl DashboardUi {
         }
         for id in self.selected.clone() {
             let Some(tab) = store.tab(&id) else { continue };
-            let (x, y) = ((tab.x() + dx).max(0), (tab.y() + dy).max(0));
+            // from where it is drawn, and no further than it can be drawn: past the edge the arrow the other way
+            // did nothing for as many presses
+            let own = self.drawn.iter().find(|d| d.id == id);
+            let canvas = own
+                .filter(|d| d.screen != slot.screen)
+                .and_then(|d| slot.screens.iter().find(|s| s.name == d.screen))
+                .map_or(slot.canvas, |s| {
+                    crate::overlay::layout_rect(Rect::from_min_size(Pos2::ZERO, s.rect.size()), s)
+                });
+            let w = own.map_or(tab.w(), |d| d.rect.width() as i64);
+            let (x, y) = Self::clamp(canvas, tab.x(), tab.y(), w);
+            let (x, y) = Self::clamp(canvas, x + dx, y + dy, w);
             self.acts.push(Act::Geometry(id, vec![("x", json!(x)), ("y", json!(y))]));
         }
     }
@@ -583,13 +618,12 @@ impl DashboardUi {
     }
 
     fn dock_items(&mut self, ui: &mut Ui, store: &DashboardStore, cx: &Cx<'_>, acts: &mut Vec<Act>) {
-        use crate::widgets::{Button, TextInput, menu, tip};
-        let tokens = cx.tokens.clone();
+        use crate::widgets::{Button, TextInput, tip};
         let locked = cx.locked;
         self.boards_bar(ui, store, cx, acts);
         let add = ui.add(Button::new("+ Add"));
         tip(add.clone(), "A new tab of items, or a page (Themes, Settings, Clipboard…) as a box");
-        egui::Popup::menu(&add).show(|ui| self.add_menu(ui, cx, None, acts));
+        egui::Popup::menu(&add).show(|ui| self.add_menu(ui, store, cx, None, acts));
         let tidy = ui.add(Button::ghost("Tidy up"));
         tip(
             tidy.clone(),
@@ -608,7 +642,8 @@ impl DashboardUi {
                 acts.push(Act::UndoTidy);
             }
         }
-        let lock = ui.add(Button::ghost(if locked { "🔒 Locked" } else { "🔓 Lock" }).checked(locked));
+        let lock =
+            ui.add(Button::ghost(if locked { "🔒 Layout locked" } else { "🔓 Lock layout" }).checked(locked));
         tip(
             lock.clone(),
             if locked {
@@ -626,48 +661,71 @@ impl DashboardUi {
         );
         if search.changed() {
             self.search = self.search.trim_start().to_owned();
+            self.match_at = 0;
+        }
+        if search.has_focus() {
+            let step = ui.input_mut(|i| {
+                i64::from(i.consume_key(Modifiers::NONE, Key::ArrowDown))
+                    - i64::from(i.consume_key(Modifiers::NONE, Key::ArrowUp))
+            });
+            self.match_at = self.match_at.saturating_add_signed(step as isize);
         }
         if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            self.run_first_match(store, acts);
+            self.run_match(store, acts);
         }
         let q = self.search.trim().to_lowercase();
         let hint = if !q.is_empty() {
-            let n = self.count_matches(store, &q);
-            format!("{n} match{} · Enter runs the first", if n == 1 { "" } else { "es" })
+            let n = self.matches(store, &q).len();
+            let how = if n > 1 { " · ↑↓ pick · Enter runs it" } else { " · Enter runs it" };
+            format!("{n} match{}{}", if n == 1 { "" } else { "es" }, if n == 0 { "" } else { how })
         } else if locked {
             "Layout locked".to_owned()
+        } else if crate::window::layers_on(ui.ctx()) {
+            // a layer of the desktop is given no files, and it covers the file manager
+            "Drag headers and items · right-click for more".to_owned()
         } else {
             "Drag headers and items · drop files on a box".to_owned()
         };
         ui.add(crate::text::Text::new(hint).px(12.0).tone(Tone::Muted));
-        let _ = (menu::item, tokens);
+        if cx.env.lock_screen {
+            crate::widgets::vrule(ui, 18.0);
+            let button = ui.add(Button::ghost("Lock screen"));
+            tip(button.clone(), "Caelestia's lock screen");
+            if button.clicked() {
+                self.out.hide_overlay = true;
+                self.out.lock_screen = true;
+            }
+        }
     }
 
-    fn count_matches(&self, store: &DashboardStore, q: &str) -> usize {
-        self.shown_tabs(store)
-            .iter()
-            .filter_map(|t| store.tab(t))
-            .map(|t| t.items().filter(|i| i.runnable() && i.search_text().contains(q)).count())
-            .sum()
+    /// The items the search finds, in the order the boxes stand on the screens.
+    fn matches(&self, store: &DashboardStore, q: &str) -> Vec<String> {
+        let mut boxes: Vec<&Drawn> = self.drawn.iter().collect();
+        boxes.sort_by_key(|d| (d.desktop.min.y as i64 / 40, d.desktop.min.x as i64));
+        boxes
+            .into_iter()
+            .filter_map(|d| store.tab(&d.id))
+            .flat_map(|t| {
+                t.items()
+                    .filter(|i| i.runnable() && i.search_text().contains(q))
+                    .map(|i| i.id().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
-    /// Every box on screen now (what the last frame drew).
-    fn shown_tabs(&self, _store: &DashboardStore) -> Vec<String> {
-        self.drawn.iter().map(|d| d.id.clone()).collect()
-    }
-
-    fn run_first_match(&mut self, store: &DashboardStore, acts: &mut Vec<Act>) {
+    /// Enter in the search box: the overlay goes, as it does for Run in an item's menu.
+    fn run_match(&mut self, store: &DashboardStore, acts: &mut Vec<Act>) {
         let q = self.search.trim().to_lowercase();
         if q.is_empty() {
             return;
         }
-        for id in self.shown_tabs(store) {
-            if let Some(tab) = store.tab(&id)
-                && let Some(item) = tab.items().find(|i| i.runnable() && i.search_text().contains(&q))
-            {
-                acts.push(Act::Run(item.id().to_owned(), None));
-                return;
-            }
+        let found = self.matches(store, &q);
+        if let Some(id) = found.get(self.match_at.min(found.len().saturating_sub(1))) {
+            acts.push(Act::Run(id.clone(), None));
+            self.out.hide_overlay = true;
+            self.search.clear();
+            self.match_at = 0;
         }
     }
 
@@ -686,6 +744,27 @@ impl DashboardUi {
             .max(1)) as usize;
         let n = self.drawn.iter().filter(|d| d.screen == slot.screen).count();
         let (x0, y0) = tidy::start_of(slot.screen == self.host, self.chrome_bottom);
+        // the highest place in one of the columns where a box of a few items touches no other
+        let size = vec2(lum_core::dashboard::BOX_W as f32, 180.0);
+        let taken: Vec<Rect> = self
+            .drawn
+            .iter()
+            .filter(|d| d.screen == slot.screen)
+            .map(|d| d.rect.translate(-slot.canvas.min.to_vec2()).expand(GAP as f32 - 1.0))
+            .collect();
+        let lowest = slot.canvas.height() - 90.0 - size.y;
+        let mut y = y0 as f32;
+        while y <= lowest {
+            for col in 0..cols {
+                let at = pos2((x0 + col as i64 * (lum_core::dashboard::BOX_W + GAP)) as f32, y);
+                let there = Rect::from_min_size(at, size);
+                if there.max.x <= slot.canvas.width() && !taken.iter().any(|t| t.intersects(there)) {
+                    return at;
+                }
+            }
+            y += lum_core::dashboard::GRID as f32;
+        }
+        // no room anywhere: on top of the others, each a little further
         pos2(
             (x0 + (n % cols) as i64 * (lum_core::dashboard::BOX_W + GAP)) as f32,
             (y0 + (n / cols) as i64 * 56) as f32,
@@ -713,4 +792,6 @@ struct Cx<'a> {
     /// What the search box holds, lower case.
     q: String,
     locked: bool,
+    /// The item Enter in the search box would run.
+    pick: Option<String>,
 }

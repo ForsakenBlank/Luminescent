@@ -95,6 +95,8 @@ mod imp {
     use super::*;
 
     const I2C_SLAVE: libc::c_ulong = 0x0703;
+    /// Where a monitor keeps the description of itself.
+    const EDID_ADDR: u16 = 0x50;
     const BACKLIGHT: &str = "/sys/class/backlight";
     const DRM: &str = "/sys/class/drm";
 
@@ -138,8 +140,8 @@ mod imp {
             if std::fs::read_to_string(dir.join("status")).map(|s| s.trim() != "connected").unwrap_or(true) {
                 continue;
             }
-            let Some(bus) = i2c_bus(&dir) else { continue };
             let edid = std::fs::read(dir.join("edid")).unwrap_or_default();
+            let Some(bus) = i2c_bus(&dir).or_else(|| bus_of_edid(&edid)) else { continue };
             out.push((connector.to_owned(), bus, edid));
         }
         out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -160,14 +162,43 @@ mod imp {
         dev.exists().then_some(dev)
     }
 
+    /// NVIDIA's own driver links no bus to a connector: the one whose monitor describes itself with the same words.
+    fn bus_of_edid(edid: &[u8]) -> Option<PathBuf> {
+        let edid = edid.get(..128)?;
+        let mut buses: Vec<PathBuf> = std::fs::read_dir("/sys/bus/i2c/devices")
+            .ok()?
+            .flatten()
+            .filter(|e| {
+                // other buses have memory, sensors and lights on them, which are none of our business
+                std::fs::read_to_string(e.path().join("name"))
+                    .is_ok_and(|n| n.starts_with("NVIDIA i2c adapter"))
+            })
+            .map(|e| Path::new("/dev").join(e.file_name()))
+            .collect();
+        buses.sort();
+        buses.into_iter().find(|bus| read_edid(bus).is_some_and(|e| e == edid))
+    }
+
+    fn read_edid(dev: &Path) -> Option<[u8; 128]> {
+        let mut bus = open_at(dev, EDID_ADDR).ok()?;
+        bus.write_all(&[0]).ok()?;
+        let mut edid = [0u8; 128];
+        bus.read_exact(&mut edid).ok()?;
+        Some(edid)
+    }
+
     fn open_bus(dev: &Path) -> Result<File, String> {
+        open_at(dev, DDC_ADDR)
+    }
+
+    fn open_at(dev: &Path, address: u16) -> Result<File, String> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .open(dev)
             .map_err(|e| format!("{}: {e}", dev.display()))?;
         // SAFETY: I2C_SLAVE takes the address as a plain integer argument.
-        let r = unsafe { libc::ioctl(file.as_raw_fd(), I2C_SLAVE, libc::c_ulong::from(DDC_ADDR)) };
+        let r = unsafe { libc::ioctl(file.as_raw_fd(), I2C_SLAVE, libc::c_ulong::from(address)) };
         if r < 0 {
             return Err(format!("{}: {}", dev.display(), std::io::Error::last_os_error()));
         }
@@ -428,5 +459,14 @@ mod tests {
         edid[77..90].copy_from_slice(b"DELL U2720Q\n ");
         assert_eq!(edid_name(&edid), "DELL U2720Q");
         assert_eq!(edid_name(&[0u8; 10]), "");
+    }
+
+    /// Reads the monitors of this desk: `cargo test -p lum-perf -- --ignored --nocapture the_monitors`.
+    #[test]
+    #[ignore = "asks real monitors"]
+    fn the_monitors_of_this_desk() {
+        for s in list() {
+            println!("{} {} {} {:?}", s.monitor, s.label, s.id, s.value);
+        }
     }
 }

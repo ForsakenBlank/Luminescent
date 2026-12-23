@@ -1,7 +1,6 @@
 //! The calculator itself, drawn into whatever room it is given: the floating panel, the overlay's Calculator
 //! page or a dashboard box. It holds what is typed; the history and pins live in the `Book`.
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use egui::{Align, Key, Layout, Modifiers, Rect, Sense, Stroke, TextEdit, Ui, UiBuilder, pos2, vec2};
@@ -38,7 +37,7 @@ pub const PIN_COLOURS: [(&str, &str); 6] = [
 
 /// What the calculator needs to know about the world to work a sum out.
 pub struct Env<'a> {
-    pub rates: &'a HashMap<String, f64>,
+    pub rates: &'a lum_calc::Rates,
     pub today: Date,
     pub now: DateTime,
 }
@@ -64,6 +63,10 @@ pub struct View {
     pub input: String,
     pub preview: String,
     recall: Option<usize>,
+    /// What was being typed when ↑ was pressed.
+    draft: String,
+    /// A currency was converted since the module last looked.
+    converted: bool,
     pub keypad: bool,
     /// The page makes everything bigger and always has its keypad.
     pub embedded: bool,
@@ -79,6 +82,8 @@ impl View {
             input: String::new(),
             preview: String::new(),
             recall: None,
+            draft: String::new(),
+            converted: false,
             keypad: embedded,
             embedded,
             focus: true,
@@ -115,8 +120,25 @@ impl View {
         self.focus = true;
     }
 
-    fn backspace(&mut self) {
-        self.input.pop();
+    /// Takes away what is selected, or the character before the cursor, as the key on the keyboard does.
+    fn backspace(&mut self, ctx: &egui::Context) {
+        let id = self.input_id();
+        let count = self.input.chars().count();
+        let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
+        let (from, to) = state.cursor.char_range().map_or((count, count), |r| {
+            let ends = [r.primary.index, r.secondary.index].map(|i| usize::from(i).min(count));
+            (ends[0].min(ends[1]), ends[0].max(ends[1]))
+        });
+        let from = if from == to { from.saturating_sub(1) } else { from };
+        self.input = self.input.chars().take(from).chain(self.input.chars().skip(to)).collect();
+        let end = egui::text::CCursor::new(from);
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ctx, id);
+    }
+
+    /// Whether a currency was converted since the last call.
+    pub fn take_converted(&mut self) -> bool {
+        std::mem::take(&mut self.converted)
     }
 
     fn live(&mut self, book: &Book, env: &Env<'_>) {
@@ -125,11 +147,13 @@ impl View {
         }
         self.seen.clone_from(&self.input);
         let t = self.input.trim();
-        self.preview = if t.is_empty() {
-            String::new()
-        } else {
-            book.compute(t, env.rates, env.today).map(|c| format!("= {}", c.result)).unwrap_or_default()
-        };
+        let done = if t.is_empty() { None } else { book.compute(t, env.rates.map(), env.today).ok() };
+        let money = done.as_ref().is_some_and(|c| env.rates.is_money(&c.result));
+        self.converted |= money;
+        self.preview = done.map(|c| format!("= {}", c.result)).unwrap_or_default();
+        if money && !env.rates.date().is_empty() {
+            self.preview += &format!("  ·  rates of {}", env.rates.date());
+        }
     }
 
     /// Works the sum out, adds it to the history and clears the box. `false` when it is not a sum (the preview
@@ -139,7 +163,7 @@ impl View {
         if t.is_empty() {
             return false;
         }
-        match book.compute(&t, env.rates, env.today) {
+        match book.compute(&t, env.rates.map(), env.today) {
             Ok(done) => {
                 book.add_history(&done.expr, done.value.as_ref(), &done.result, env.now);
                 self.input.clear();
@@ -159,7 +183,7 @@ impl View {
     fn copy_result(&mut self, book: &Book, env: &Env<'_>) -> bool {
         let t = self.input.trim();
         let text = if !t.is_empty() {
-            match book.compute(t, env.rates, env.today) {
+            match book.compute(t, env.rates.map(), env.today) {
                 Ok(done) => match done.value {
                     Some(value) => book.plain(&entry_of(&done.result, Some(&value))),
                     None => done.result,
@@ -185,7 +209,7 @@ impl View {
                 self.calculate(book, env);
             }
             "C" => self.input.clear(),
-            "⌫" => self.backspace(),
+            "⌫" => self.backspace(ctx),
             "√" => self.insert(ctx, "sqrt("),
             "π" => self.insert(ctx, "pi"),
             "−" => self.insert(ctx, "-"),
@@ -220,11 +244,22 @@ impl View {
         if up || down {
             let count = book.history().len();
             if count > 0 {
-                let at = self.recall.unwrap_or(count);
+                // typing in between starts the walk again from the newest
+                let walking = self.recall.filter(|at| {
+                    *at < count && book.history().get(*at).is_some_and(|h| h.expr() == self.input)
+                });
+                if walking.is_none() && up {
+                    self.draft.clone_from(&self.input);
+                }
+                let at = walking.unwrap_or(count);
                 let at = if up { at.saturating_sub(1) } else { (at + 1).min(count) };
-                self.recall = Some(at);
-                self.input = book.history().get(at).map_or(String::new(), |h| h.expr().to_owned());
-                self.seen.clear();
+                if up || walking.is_some() {
+                    self.recall = Some(at);
+                    // past the newest is what was being typed
+                    let draft = || std::mem::take(&mut self.draft);
+                    self.input = book.history().get(at).map_or_else(draft, |h| h.expr().to_owned());
+                    self.seen.clear();
+                }
             }
         }
         if copy && let Some(last) = book.history().last() {
@@ -308,7 +343,12 @@ impl View {
                         let (rect, response) =
                             ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                         paint_row(ui, rect, &response, tokens, pin.var(), pin.result(), true, pin.colour());
-                        let tip = format!("{}\n{}\nClick to use it in a sum", pin.name(), pin.expr());
+                        let tip = format!(
+                            "{}\n{}\n= {}\nClick to use it in a sum",
+                            pin.name(),
+                            pin.expr(),
+                            pin.result()
+                        );
                         let response = response.on_hover_text(tip);
                         if response.clicked() {
                             *act = Some(Act::Insert(pin.var().to_owned()));
@@ -336,9 +376,10 @@ impl View {
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
                     paint_row(ui, rect, &response, tokens, h.expr(), h.result(), false, "");
-                    let response = response.on_hover_text(
-                        "Click: insert the result · double-click: edit the sum · right-click: pin, copy…",
-                    );
+                    let response = response.on_hover_text(format!(
+                        "= {}\nClick: insert the result · double-click: edit the sum · right-click: pin, copy…",
+                        h.result()
+                    ));
                     if response.double_clicked() {
                         *act = Some(Act::Load(h.expr().to_owned()));
                     } else if response.clicked() {
@@ -379,7 +420,8 @@ impl View {
                 self.copy_result(book, env);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(Text::new(self.preview.clone()).px(12.0).mono().tone(Tone::Muted));
+                let job = Text::new(self.preview.clone()).px(12.0).mono().tone(Tone::Muted).job(tokens);
+                ui.add(egui::Label::new(job).truncate());
             });
         });
         let font = tokens.font(input_px, Weight::Medium, true);
@@ -508,7 +550,16 @@ fn paint_row(
         painter.rect_filled(rect, 0.0, tokens.p.bg_card_hover);
     }
     let font = tokens.font(12.0, Weight::Regular, true);
-    let right = painter.layout_no_wrap(result.to_owned(), font.clone(), tokens.p.text_primary);
+    // a hundred digits would run over the sum and off the panel: the tip has all of them
+    let mut long =
+        egui::text::LayoutJob::simple_singleline(result.to_owned(), font.clone(), tokens.p.text_primary);
+    long.wrap = egui::text::TextWrapping {
+        max_width: (rect.width() * 0.65).max(10.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let right = painter.layout_job(long);
     let right_pos = pos2(rect.max.x - right.size().x - 2.0, rect.center().y - right.size().y / 2.0);
     let avail = (rect.width() - 16.0 - right.size().x - 12.0).max(10.0);
     painter.galley(right_pos, right.clone(), tokens.p.text_primary);

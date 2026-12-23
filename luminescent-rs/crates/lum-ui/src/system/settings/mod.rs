@@ -101,7 +101,15 @@ enum Cmd {
         available: bool,
         order: Vec<String>,
     },
-    NightFailed(String),
+    /// What Caelestia's bar had before the workspace sets changed it.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    BarBefore(Value),
+    /// What came of asking for this warmth, and whether to say so.
+    Night {
+        kelvin: u32,
+        result: Result<(), String>,
+        tell: bool,
+    },
     OpenMouse,
     Mice(sys::mouse::Found),
     /// A mouse was written to: what was asked (`None` after Restore), how it went and what it is now.
@@ -146,6 +154,13 @@ struct Saved {
     mouse_card: bool,
     mouse_keep: bool,
     mice: serde_json::Map<String, Value>,
+    /// `syscontrol.refresh_on_open`
+    refresh_on_open: bool,
+}
+
+/// The outputs and inputs there are, each with the default one.
+fn sound_devices() -> Devices {
+    (lum_platform::sound::devices(Flow::Output), lum_platform::sound::devices(Flow::Input))
 }
 
 pub struct SystemModule {
@@ -185,6 +200,8 @@ pub struct SystemModule {
     ws_asked: bool,
     ws_due: Option<Instant>,
     mouse: mouse::Card,
+    /// The page shown in the window and in the overlay last, and in which pass.
+    shown: [(String, u64); 2],
 }
 
 impl std::fmt::Debug for SystemModule {
@@ -239,6 +256,7 @@ impl SystemModule {
             ws_asked: false,
             ws_due: None,
             mouse: mouse::Card::default(),
+            shown: Default::default(),
         }
     }
 
@@ -335,6 +353,7 @@ impl SystemModule {
             mouse_card: settings.get_bool("syscontrol.mouse_card", true),
             mouse_keep: settings.get_bool("syscontrol.mouse_keep", true),
             mice: settings.get("syscontrol.mouse").and_then(Value::as_object).cloned().unwrap_or_default(),
+            refresh_on_open: settings.get_bool("syscontrol.refresh_on_open", true),
         };
         self.panel.opacity = settings.get_f64("syscontrol.bg_opacity").unwrap_or(0.96) as f32;
     }
@@ -398,7 +417,13 @@ impl SystemModule {
                 Cmd::About(info) => self.about = Some(info),
                 Cmd::Profiles(list) => self.profiles = list,
                 Cmd::Workspaces { available, order } => self.ws_state = Some((available, order)),
-                Cmd::NightFailed(e) => self.notify("Night light", e),
+                Cmd::BarBefore(value) => {
+                    if self.saved.workspaces.is_object() {
+                        self.saved.workspaces[lum_hypr::workspaces::BAR_BEFORE] = value;
+                        self.set_setting("workspaces", self.saved.workspaces.clone());
+                    }
+                }
+                Cmd::Night { kelvin, result, tell } => self.night_done(kelvin, result, tell),
                 Cmd::Notify(title, text) => self.notify(title, text),
             }
         }
@@ -424,10 +449,46 @@ impl SystemModule {
         });
     }
 
+    /// The page has to read again when it is shown next: others change these things too (the media keys, a headset
+    /// that is plugged in, a config reload). What it shows stays until the new values are here.
+    fn read_again(&mut self, page: &str) {
+        match page {
+            "displays" => {
+                // not under your hands: edits that are not applied yet stay
+                if !self.edit.dirty && self.keep.is_none() {
+                    self.monitors_asked = false;
+                }
+            }
+            "screen" => {
+                self.screens_asked = false;
+                // it may have been installed since
+                self.night_tool = sys::night::tool();
+            }
+            "sound" => self.sound_asked = false,
+            "about" => self.about_asked = false,
+            "workspaces" => self.ws_asked = false,
+            _ => self.options_asked = false,
+        }
+    }
+
+    /// Reads a page again when it was just opened (`syscontrol.refresh_on_open`).
+    fn page_opened(&mut self, page: &str, embedded: bool, pass: u64) {
+        let shown = &mut self.shown[usize::from(embedded)];
+        let before = std::mem::replace(shown, (page.to_owned(), pass));
+        let first = before.0.is_empty();
+        if self.saved.refresh_on_open && !first && (before.0 != page || before.1 + 2 < pass) {
+            self.read_again(page);
+        }
+    }
+
     /// Reads what the page needs the first time it is shown.
     fn load_page(&mut self, page: &str) {
         match page {
-            "displays" if !self.monitors_asked => self.load_monitors(Duration::ZERO),
+            "displays" if !self.monitors_asked => {
+                // a screen that was just plugged in takes a moment to be there
+                let again = self.edit.mons.is_some();
+                self.load_monitors(Duration::from_millis(if again { 300 } else { 0 }));
+            }
             "screen" if !self.screens_asked => {
                 self.screens_asked = true;
                 self.work("brightness", || Some(Cmd::Screens(sys::brightness::list())));
@@ -437,11 +498,7 @@ impl SystemModule {
                 let inbox = self.inbox.clone();
                 self.work("sound", move || {
                     inbox.push(Cmd::Volume(lum_platform::control::volume()));
-                    let devices = (
-                        lum_platform::sound::devices(Flow::Output),
-                        lum_platform::sound::devices(Flow::Input),
-                    );
-                    Some(Cmd::Sound(Box::new(devices)))
+                    Some(Cmd::Sound(Box::new(sound_devices())))
                 });
             }
             "mouse" if !self.mouse.asked && self.saved.mouse_card && self.desk.system => self.look_for_mice(),
@@ -548,8 +605,10 @@ impl SystemModule {
         }
         self.work("workspaces", move || {
             std::thread::sleep(delay);
-            let e = lum_hypr::workspaces::apply(&hypr, &cfg).err()?;
-            Some(Cmd::Notify("Workspaces", e))
+            match lum_hypr::workspaces::apply(&hypr, &cfg) {
+                Ok(before) => before.map(Cmd::BarBefore),
+                Err(e) => Some(Cmd::Notify("Workspaces", e)),
+            }
         });
     }
 
@@ -560,7 +619,8 @@ impl SystemModule {
         if puts.is_empty() {
             return;
         }
-        let was_on = self.saved.workspaces["on"].as_bool().unwrap_or(false);
+        let was = self.saved.workspaces.clone();
+        let was_on = was["on"].as_bool().unwrap_or(false);
         if !self.saved.workspaces.is_object() {
             self.saved.workspaces = json!({});
         }
@@ -568,6 +628,22 @@ impl SystemModule {
             self.saved.workspaces[key] = value;
             if key == "first" {
                 self.ws_asked = false;
+            }
+        }
+        let cfg = lum_hypr::workspaces::config(&self.saved.workspaces);
+        if was_on && !(cfg.on && cfg.bar) {
+            if was.get(lum_hypr::workspaces::BAR_BEFORE).is_some()
+                && let Some(d) = self.saved.workspaces.as_object_mut()
+            {
+                d.shift_remove(lum_hypr::workspaces::BAR_BEFORE);
+            }
+            #[cfg(unix)]
+            if self.desk.hypr.is_some() {
+                let was = was.clone();
+                self.work("workspaces-bar", move || {
+                    let e = lum_hypr::workspaces::restore_caelestia_shown(&was).err()?;
+                    Some(Cmd::Notify("Workspaces", e))
+                });
             }
         }
         self.set_setting("workspaces", self.saved.workspaces.clone());
@@ -582,6 +658,16 @@ impl SystemModule {
                 });
             }
             return;
+        }
+        #[cfg(unix)]
+        if lum_hypr::workspaces::frees_keys(&was, &self.saved.workspaces)
+            && let Some(hypr) = self.desk.hypr.clone()
+        {
+            // your own binds for those keys come back with the config; the app then puts the sets on again
+            self.work("workspaces-reload", move || {
+                let _ = hypr.request("reload");
+                None
+            });
         }
         self.ws_due = Some(now + Duration::from_millis(450));
     }
@@ -771,22 +857,27 @@ impl SystemModule {
             if let Some(s) = self.screens.iter_mut().flatten().find(|s| s.id == id) {
                 s.value = Some(value as u8);
             }
+            let inbox = self.inbox.clone();
             self.work("brightness-set", move || {
                 let e = sys::brightness::set(&id, value as u8).err()?;
+                // the slider goes back to what it really is
+                inbox.push(Cmd::Screens(sys::brightness::list()));
                 Some(Cmd::Notify("Brightness", e))
             });
         }
         for (_, value) in self.night_moving.settled(now) {
             if self.saved.night_on {
-                self.set_night(value as u32);
+                self.set_night(value as u32, false);
             }
         }
         for (_, value) in self.volume_moving.settled(now) {
             if let Some(v) = &mut self.volume {
                 v.0 = value;
             }
+            let inbox = self.inbox.clone();
             self.work("volume", move || {
                 let e = lum_platform::control::set_volume("set", value).err()?;
+                inbox.push(Cmd::Volume(lum_platform::control::volume()));
                 Some(Cmd::Notify("Sound", e))
             });
         }
@@ -809,30 +900,37 @@ impl SystemModule {
 
     // ── night light, sound ─────────────────────────────────────────────────
 
-    fn set_night(&mut self, kelvin: u32) {
-        let on = kelvin < 6500;
+    /// `tell`: say On or Off once it is (from the palette or a hotkey, where nothing else shows it).
+    fn set_night(&mut self, kelvin: u32, tell: bool) {
+        let night = self.night.clone();
+        self.work("night", move || {
+            let result = night.lock().map_err(|e| e.to_string()).and_then(|mut n| n.set(kelvin));
+            Some(Cmd::Night { kelvin, result, tell })
+        });
+    }
+
+    /// Kept only once it worked: it said On, and stayed ticked, with none of the tools it needs installed.
+    fn night_done(&mut self, kelvin: u32, result: Result<(), String>, tell: bool) {
+        let on = kelvin < 6500 && result.is_ok();
         if on {
             self.saved.night_kelvin = kelvin;
             self.set_setting("night_kelvin", json!(kelvin));
         }
-        self.saved.night_on = on;
-        self.set_setting("night_on", json!(on));
-        let night = self.night.clone();
-        self.work("night", move || {
-            let e = night.lock().ok()?.set(kelvin).err()?;
-            Some(Cmd::NightFailed(e))
-        });
+        if on != self.saved.night_on {
+            self.saved.night_on = on;
+            self.set_setting("night_on", json!(on));
+        }
+        match result {
+            Err(e) => self.notify("Night light", e),
+            Ok(()) if tell => self.notify("Night light", if on { "On" } else { "Off" }),
+            Ok(()) => {}
+        }
     }
 
     fn toggle_night(&mut self) {
         let on = self.saved.night_on;
         let k = if self.saved.night_kelvin >= 6500 { 4000 } else { self.saved.night_kelvin };
-        self.set_night(if on { 6500 } else { k });
-        self.services.send(Request::Notify {
-            title: "Night light".into(),
-            text: if on { "Off" } else { "On" }.into(),
-            ms: 1500,
-        });
+        self.set_night(if on { 6500 } else { k }, true);
     }
 
     fn handle_page(&mut self, act: pages::Act) {
@@ -852,10 +950,10 @@ impl SystemModule {
                 self.load_options(Duration::from_millis(800));
             }
             pages::Act::Brightness(id, v) => self.brightness.moved(&id, f64::from(v), now),
-            pages::Act::Night(k) => self.set_night(k.unwrap_or(6500)),
+            pages::Act::Night(k) => self.set_night(k.unwrap_or(6500), false),
             pages::Act::NightPreset(k) => {
                 self.night_slider = k;
-                self.set_night(k);
+                self.set_night(k, false);
             }
             pages::Act::NightSlider(k) => {
                 self.night_slider = k;
@@ -866,8 +964,10 @@ impl SystemModule {
                     if output { d.0.1 = id.clone() } else { d.1.1 = id.clone() }
                 }
                 let flow = if output { Flow::Output } else { Flow::Input };
+                let inbox = self.inbox.clone();
                 self.work("sound-device", move || {
                     let e = lum_platform::sound::set_default(flow, &id).err()?;
+                    inbox.push(Cmd::Sound(Box::new(sound_devices())));
                     Some(Cmd::Notify("Sound", e))
                 });
             }
@@ -876,9 +976,11 @@ impl SystemModule {
                 if let Some(v) = &mut self.volume {
                     v.1 = on;
                 }
+                let inbox = self.inbox.clone();
                 self.work("mute", move || {
                     let e =
                         lum_platform::control::set_volume(if on { "mute" } else { "unmute" }, 0.0).err()?;
+                    inbox.push(Cmd::Volume(lum_platform::control::volume()));
                     Some(Cmd::Notify("Sound", e))
                 });
             }
@@ -1037,6 +1139,7 @@ impl SystemModule {
             }
         }
         let page = if embedded { self.page_view.page.clone() } else { self.panel_view.page.clone() };
+        self.page_opened(&page, embedded, crate::window::root_pass(ui.ctx()));
         self.load_page(&page);
         self.draw_page(ui, content, &page, embedded, tokens);
     }
@@ -1180,7 +1283,8 @@ impl Module for SystemModule {
             self.work("night-start", move || {
                 std::thread::sleep(Duration::from_secs(2));
                 let e = night.lock().ok()?.set(k).err()?;
-                Some(Cmd::NightFailed(e))
+                // still wanted: it is only that the tool did not start this time
+                Some(Cmd::Notify("Night light", e))
             });
         }
         if cfg!(not(windows)) {
@@ -1269,9 +1373,17 @@ impl UiModule for SystemModule {
             DesktopEvent::Reloaded => {
                 self.restore(Duration::from_millis(400));
                 self.apply_workspaces(Duration::from_millis(600));
+                if self.options.is_some() {
+                    self.load_options(Duration::from_millis(900));
+                }
             }
             // a monitor plugged in or pulled out: the blocks of workspaces are worked out again
-            DesktopEvent::MonitorsChanged => self.apply_workspaces(Duration::from_millis(1200)),
+            DesktopEvent::MonitorsChanged => {
+                self.apply_workspaces(Duration::from_millis(1200));
+                for page in ["displays", "workspaces", "screen"] {
+                    self.read_again(page);
+                }
+            }
             _ => {}
         }
     }

@@ -26,6 +26,27 @@ pub fn state_dir(places: &Places) -> PathBuf {
     places.state.join("caelestia")
 }
 
+/// Calls `changed` when something in one of these folders was written, for as long as it is kept. The folders are
+/// watched, not the files: a file replaced in one step drops out of a watch of its own.
+pub struct Watch {
+    _watcher: notify::RecommendedWatcher,
+}
+
+impl Watch {
+    pub fn new(dirs: &[PathBuf], changed: impl Fn() + Send + 'static) -> Option<Watch> {
+        use notify::Watcher;
+        let mut watcher = notify::recommended_watcher(move |got: notify::Result<notify::Event>| {
+            if got.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
+                changed();
+            }
+        })
+        .ok()?;
+        let watched = dirs.iter().filter(|d| d.is_dir());
+        let count = watched.filter(|d| watcher.watch(d, notify::RecursiveMode::NonRecursive).is_ok()).count();
+        (count > 0).then_some(Watch { _watcher: watcher })
+    }
+}
+
 /// Copies `path` to `data/caelestia-backups/<time>-<name>`, then drops all but the newest copies of that name.
 pub fn backup(places: &Places, path: &Path) -> io::Result<PathBuf> {
     backup_into(&places.caelestia_backups(), path)
@@ -55,7 +76,9 @@ pub fn backup_into(dir: &Path, path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Written beside the target and moved over it in one step, so the shell never reads half a file.
-pub(crate) fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+pub fn replace_file(path: &Path, text: &str) -> io::Result<()> {
+    // a config kept in a dotfiles folder is a link: the file it points at is written, and the link stays
+    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".lum-tmp");
     let tmp = PathBuf::from(tmp);

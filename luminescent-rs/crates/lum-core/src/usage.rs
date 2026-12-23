@@ -28,6 +28,20 @@ pub const FLUSH_AFTER_MS: u64 = 4000;
 const TRIM_FROM_BYTES: u64 = 2_000_000;
 const BUCKETS: [&str; 4] = ["items", "hotkeys", "tools", "days"];
 
+/// Keeps about KEEP_DAYS of activity once the file grows past 2 MB.
+fn trim_activity(path: &std::path::Path, cutoff: &str) {
+    let big = fs::metadata(path).is_ok_and(|m| m.len() >= TRIM_FROM_BYTES);
+    if !big {
+        return;
+    }
+    let Ok(bytes) = fs::read(path) else { return };
+    let text = String::from_utf8_lossy(&bytes);
+    // the date sits at a fixed place: {"t": "2026-11-23T...
+    let keep: String =
+        text.split_inclusive('\n').filter(|line| line.get(7..17).is_some_and(|day| day >= cutoff)).collect();
+    let _ = store::write_atomically(path, keep.as_bytes());
+}
+
 pub struct Usage {
     usage_path: PathBuf,
     activity_path: PathBuf,
@@ -35,6 +49,7 @@ pub struct Usage {
     data: Option<Map<String, Value>>,
     pending: Vec<String>,
     dirty: bool,
+    writer: Option<store::Writer>,
 }
 
 impl Usage {
@@ -46,6 +61,19 @@ impl Usage {
             data: None,
             pending: Vec::new(),
             dirty: false,
+            writer: None,
+        }
+    }
+
+    /// From here on [`Usage::flush`] leaves the writing to a thread.
+    pub fn write_on_a_thread(&mut self) {
+        self.writer.get_or_insert_with(|| store::Writer::new("usage-save"));
+    }
+
+    /// Waits until what was flushed is on the disk.
+    pub fn written(&self) {
+        if let Some(writer) = &self.writer {
+            writer.flush();
         }
     }
 
@@ -112,47 +140,42 @@ impl Usage {
         let cutoff = self.cutoff();
         if let Some(data) = self.data.as_mut() {
             object_at(data, "days").retain(|day, _| day.as_str() >= cutoff.as_str());
-            if let Err(e) =
-                store::save_json(&self.usage_path, &Value::Object(data.clone()), Style::indented(1))
-            {
-                tracing::error!("could not save usage.json: {e}");
+            let text = pyjson::to_string(&Value::Object(data.clone()), Style::indented(1));
+            match &self.writer {
+                Some(writer) => writer.save(&self.usage_path, text),
+                None => {
+                    if let Err(e) = store::save_text(&self.usage_path, &text) {
+                        tracing::error!("could not save usage.json: {e}");
+                    }
+                }
             }
         }
         if !self.pending.is_empty() {
             let mut text = self.pending.join("\n");
             text.push('\n');
             self.pending.clear();
-            let appended = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.activity_path)
-                .and_then(|mut f| f.write_all(text.as_bytes()));
-            if let Err(e) = appended {
-                tracing::error!("could not write activity.jsonl: {e}");
+            let path = self.activity_path.clone();
+            let append = move || {
+                let appended = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .and_then(|mut f| f.write_all(text.as_bytes()));
+                if let Err(e) = appended {
+                    tracing::error!("could not write activity.jsonl: {e}");
+                }
+                trim_activity(&path, &cutoff);
+            };
+            match &self.writer {
+                Some(writer) => writer.run(append),
+                None => append(),
             }
-            self.trim_activity(&cutoff);
         }
     }
 
     fn cutoff(&self) -> String {
         let today = self.clock.now().date();
         today.checked_sub(KEEP_DAYS.days()).unwrap_or(today).to_string()
-    }
-
-    /// Keeps about KEEP_DAYS of activity once the file grows past 2 MB.
-    fn trim_activity(&self, cutoff: &str) {
-        let big = fs::metadata(&self.activity_path).is_ok_and(|m| m.len() >= TRIM_FROM_BYTES);
-        if !big {
-            return;
-        }
-        let Ok(bytes) = fs::read(&self.activity_path) else { return };
-        let text = String::from_utf8_lossy(&bytes);
-        // the date sits at a fixed place: {"t": "2026-11-23T...
-        let keep: String = text
-            .split_inclusive('\n')
-            .filter(|line| line.get(7..17).is_some_and(|day| day >= cutoff))
-            .collect();
-        let _ = store::write_atomically(&self.activity_path, keep.as_bytes());
     }
 
     pub fn stats(&mut self) -> &Map<String, Value> {
@@ -165,21 +188,27 @@ impl Usage {
         self.flush();
     }
 
+    /// [`Usage::day_activity`] for a page: it is read where the file is written, after what is still on its way
+    /// there, and `done` hears it. The log can be two megabytes.
+    pub fn read_day(&mut self, day: Date, done: impl FnOnce(Vec<Value>) + Send + 'static) {
+        self.flush();
+        let path = self.activity_path.clone();
+        let read = move || {
+            let mut out = entries_of(&path, &day.to_string());
+            out.sort_by(|a, b| time_of(a).cmp(time_of(b)));
+            done(out);
+        };
+        match &self.writer {
+            Some(writer) => writer.run(read),
+            None => read(),
+        }
+    }
+
     /// Every activity entry of one day (today by default), oldest first, including unsaved ones.
     pub fn day_activity(&self, day: Option<Date>) -> Vec<Value> {
         let day = day.unwrap_or_else(|| self.clock.now().date()).to_string();
-        let mut out = Vec::new();
-        if let Ok(bytes) = fs::read(&self.activity_path) {
-            let text = String::from_utf8_lossy(&bytes);
-            for line in text.lines() {
-                let head = line.char_indices().nth(20).map_or(line, |(i, _)| &line[..i]);
-                if head.contains(&day)
-                    && let Ok(entry) = serde_json::from_str::<Value>(line)
-                {
-                    out.push(entry);
-                }
-            }
-        }
+        self.written();
+        let mut out = entries_of(&self.activity_path, &day);
         for line in &self.pending {
             if let Ok(entry) = serde_json::from_str::<Value>(line)
                 && entry.get("t").and_then(Value::as_str).is_some_and(|t| t.starts_with(&day))
@@ -190,6 +219,17 @@ impl Usage {
         out.sort_by(|a, b| time_of(a).cmp(time_of(b)));
         out
     }
+}
+
+/// The entries the log on the disk has of `day` ("2026-11-23").
+fn entries_of(path: &std::path::Path, day: &str) -> Vec<Value> {
+    let Ok(bytes) = fs::read(path) else { return Vec::new() };
+    let text = String::from_utf8_lossy(&bytes);
+    let of_the_day = |line: &&str| {
+        let head = line.char_indices().nth(20).map_or(*line, |(i, _)| &line[..i]);
+        head.contains(day)
+    };
+    text.lines().filter(of_the_day).filter_map(|line| serde_json::from_str(line).ok()).collect()
 }
 
 fn time_of(entry: &Value) -> &str {

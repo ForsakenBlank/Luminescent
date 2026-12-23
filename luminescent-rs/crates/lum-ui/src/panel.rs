@@ -565,7 +565,7 @@ impl FloatingPanel {
     /// Whether a viewport is a window or a layer is settled when it opens, so each is a viewport of its own.
     fn viewport(&self) -> ViewportId {
         if self.above {
-            ViewportId::from_hash_of((self.id, "above the overlay"))
+            ViewportId::from_hash_of((self.id, "above the overlay", crate::window::overlay_remade()))
         } else {
             ViewportId::from_hash_of(self.id)
         }
@@ -809,7 +809,6 @@ impl FloatingPanel {
             0.0,
             tick,
         );
-        painter.rect_stroke(panel, radius, Stroke::new(border_width, border), StrokeKind::Inside);
 
         let moved = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
         let mut drawn = Drawn {
@@ -886,6 +885,8 @@ impl FloatingPanel {
             ui.new_child(UiBuilder::new().max_rect(body_rect).layout(Layout::top_down(Align::Min)));
         body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
         body(&mut body_ui);
+        // after the body: a footer or a bar as wide as the window covered it
+        painter.rect_stroke(panel, radius, Stroke::new(border_width, border), StrokeKind::Inside);
 
         if self.can_resize() {
             for dir in EDGES {

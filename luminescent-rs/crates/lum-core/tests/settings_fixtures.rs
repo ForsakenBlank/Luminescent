@@ -203,6 +203,8 @@ fn profile_steps_leave_the_same_files() {
     check_step(&steps[6], &s, home);
 
     fs::write(&profiles_file, r#"{"active": "gone", "profiles": [{"id": "x", "name": "X"}]}"#).unwrap();
+    // changed behind its back: it looks again when it is told to
+    s.reload();
     check_step(&steps[7], &s, home);
     assert_eq!(steps.len(), 8, "a new step was added to the fixture");
 }

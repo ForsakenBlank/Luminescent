@@ -208,10 +208,22 @@ pub enum Out {
         path: String,
         reply: Reply,
     },
-    /// Type into the window that has the keyboard.
-    TypeText(String),
+    /// Type into the window that has the keyboard: `Done` once all of it is typed.
+    TypeText {
+        text: String,
+        reply: Reply,
+    },
     PressKeys(String),
-    SetClipboard(String),
+    /// `Done` once the clipboard holds it.
+    SetClipboard {
+        text: String,
+        reply: Reply,
+    },
+    /// The node went away: its boxes and warnings go too.
+    Dismiss {
+        workspace: String,
+        node: String,
+    },
     /// Keep awake on, off, or the other way (`None`): `Done` with the status line.
     KeepAwake {
         on: Option<bool>,
@@ -233,6 +245,22 @@ pub enum Out {
     HotkeysChanged,
     /// Workspaces came, went, were renamed or switched on or off (the tray lists them).
     WorkspacesChanged,
+}
+
+impl Out {
+    /// The events Luminescent sends because of this, for the event triggers. `*` when it can be any of them.
+    fn causes(&self) -> &'static [&'static str] {
+        match self {
+            Out::Theme(_) => &["theme.changed"],
+            Out::SwitchBoard(_) => &["dashboard.switched"],
+            Out::RunItem(_) => &["dashboard.item_run"],
+            Out::Overlay { .. } => &["overlay.opened", "overlay.closed"],
+            Out::KeepAwake { .. } => &["keepawake.changed"],
+            Out::SetClipboard { .. } => &["clipboard.changed"],
+            Out::RunAction(_) => &["*"],
+            _ => &[],
+        }
+    }
 }
 
 /// The engine's way out to the app and the desktop. `send` is called from the engine's thread with the engine
@@ -465,6 +493,12 @@ const MAX_DEPTH: u32 = 40;
 
 /// How often the shared polls run while a node wants them.
 const WATCH_EVERY: f64 = 2.0;
+/// A trigger whose field is being typed in starts again this long after the last key.
+const RESTART_AFTER: f64 = 0.8;
+/// An event this soon after a node caused it is that node's doing. The clipboard is only looked at every two seconds.
+const CAUSED_FOR: f64 = 3.0;
+/// More pulses than this waiting: what a job prints stays where it is until they are through.
+const FULL: usize = 1000;
 
 struct LiveNode {
     spec: &'static NodeSpec,
@@ -504,6 +538,12 @@ enum Queued {
     Switch {
         ws: String,
         on: Option<bool>,
+    },
+    /// ▶ or its hotkey. It can take a while (a file, the clipboard), so it never runs on the UI's thread.
+    Run {
+        ws: String,
+        node: String,
+        text: String,
     },
 }
 
@@ -551,6 +591,10 @@ struct Core {
     reading: bool,
     clip_last: Option<String>,
     hotkeys: Vec<HotkeyNode>,
+    /// Triggers stopped by an edit, and the timer that starts them again.
+    restarts: HashMap<(String, String), u64>,
+    /// (workspace, event) to when a node there last caused it, and which.
+    caused: HashMap<(String, String), (f64, String)>,
 }
 
 pub struct Engine {
@@ -613,6 +657,8 @@ impl Engine {
                 reading: false,
                 clip_last: None,
                 hotkeys: Vec::new(),
+                restarts: HashMap::new(),
+                caused: HashMap::new(),
             },
         }
     }
@@ -781,9 +827,14 @@ impl Engine {
         self.apply_effects();
     }
 
-    /// The Variables panel's Save: these and no others.
-    pub fn replace_vars(&mut self, vars: Map<String, Value>) {
-        self.core.vars = vars;
+    /// The Variables panel's Save: only what was changed in it, so a counter that went on meanwhile keeps its value.
+    pub fn change_vars(&mut self, set: &[(String, String)], gone: &[String]) {
+        for name in gone {
+            self.core.vars.shift_remove(name);
+        }
+        for (name, value) in set {
+            self.core.set_var(name, value);
+        }
         self.core.dirty = true;
         self.core.updates.vars = true;
         self.core.effects.push(Effect::VarsChanged);
@@ -855,7 +906,8 @@ impl Engine {
     }
 
     /// The editor changed a workspace. A field change restarts only that node, and only if it is a trigger (an
-    /// interval with a new time); other nodes read their fields when they run.
+    /// interval with a new time); other nodes read their fields when they run. A trigger waits until the typing
+    /// stops: it fired for every letter, and for the third of December on the way to the thirtieth.
     pub fn edited(&mut self, wid: &str, structural: bool, nid: &str) {
         self.core.dirty = true;
         if structural {
@@ -864,13 +916,40 @@ impl Engine {
         }
         let is_trigger =
             self.live.get(wid).and_then(|l| l.nodes.get(nid)).is_some_and(|n| n.spec.is_trigger());
-        if is_trigger {
+        let key = (wid.to_owned(), nid.to_owned());
+        let waiting = self.core.restarts.remove(&key);
+        if let Some(timer) = waiting {
+            self.core.cancel_timer(timer);
+        }
+        if is_trigger || waiting.is_some() {
             self.stop_node(wid, nid);
-            self.build(wid, false);
+            let timer = self.core.add_timer(wid, "", RESTART_AFTER, 0);
+            self.core.restarts.insert(key, timer);
         }
     }
 
-    /// The editor put back a whole earlier version (undo, redo): every node starts again.
+    /// The editor put back an earlier version (undo, redo). Only the nodes that differ start again, and what a node
+    /// counted since stays.
+    pub fn put_back(&mut self, wid: &str, mut nodes: Value, wires: Value) {
+        let Some(ws) = doc::workspace_mut(&mut self.doc, wid) else { return };
+        let mut changed = Vec::new();
+        for n in nodes.as_array_mut().into_iter().flatten() {
+            let Some(now) = doc::node_in(ws, str_of(n, "id")) else { continue };
+            n["state"] = now["state"].clone();
+            if n["type"] != now["type"] || n["fields"] != now["fields"] || n["off"] != now["off"] {
+                changed.push(str_of(n, "id").to_owned());
+            }
+        }
+        ws["nodes"] = nodes;
+        ws["wires"] = wires;
+        self.core.dirty = true;
+        for nid in changed {
+            self.stop_node(wid, &nid);
+        }
+        self.build(wid, false);
+    }
+
+    /// Starts every node of a workspace again.
     pub fn replaced(&mut self, wid: &str) {
         self.core.dirty = true;
         self.build(wid, true);
@@ -962,6 +1041,27 @@ impl Engine {
         out
     }
 
+    /// Every Hotkey trigger's keys and name, and whether they work now (its workspace runs and nothing is paused).
+    pub fn hotkeys_and_off(&self) -> Vec<(String, String, bool)> {
+        let on = self.hotkey_nodes();
+        let mut out = Vec::new();
+        for ws in doc::workspaces(&self.doc) {
+            let wid = str_of(ws, "id");
+            for n in ws["nodes"].as_array().into_iter().flatten().filter(|n| str_of(n, "type") == "hotkey") {
+                let combo = raw_text(&n["fields"]["combo"]);
+                if combo.is_empty() {
+                    continue;
+                }
+                let title = str_of(n, "title");
+                let name = if title.is_empty() { str_of(ws, "name") } else { title };
+                let works =
+                    !self.paused() && on.iter().any(|o| o.workspace == wid && o.node == str_of(n, "id"));
+                out.push((name.to_owned(), combo, works));
+            }
+        }
+        out
+    }
+
     /// A Hotkey trigger's key was pressed.
     pub fn hotkey_pressed(&mut self, wid: &str, nid: &str) {
         let combo = self
@@ -969,8 +1069,7 @@ impl Engine {
             .and_then(|ws| doc::node_in(ws, nid))
             .map(|n| raw_text(&n["fields"]["combo"]))
             .unwrap_or_default();
-        self.with_node(wid, nid, |rt, cx| rt.run_now(&combo, cx));
-        self.apply_effects();
+        self.queue.push_back(Queued::Run { ws: wid.to_owned(), node: nid.to_owned(), text: combo });
     }
 
     /// Every Button trigger that is not switched off, running or not.
@@ -1046,8 +1145,11 @@ impl Engine {
             });
             return;
         }
-        self.with_node(wid, nid, |rt, cx| rt.run_now(input, cx));
-        self.apply_effects();
+        self.queue.push_back(Queued::Run {
+            ws: wid.to_owned(),
+            node: nid.to_owned(),
+            text: input.to_owned(),
+        });
     }
 
     /// When [`Engine::step`] has something to do next, on the clock's `mono` scale. `None`: nothing until
@@ -1068,12 +1170,16 @@ impl Engine {
             if due {
                 let (key, target) = self.core.timers.pop_first().expect("checked above");
                 self.core.timer_keys.remove(&key.1);
-                if target.node.is_empty() {
+                if !target.ws.is_empty() && target.node.is_empty() {
+                    self.build(&target.ws, false);
+                } else if target.node.is_empty() {
                     self.watch_tick();
                 } else {
                     self.with_node(&target.ws, &target.node, |rt, cx| rt.timer(target.token, cx));
                 }
-            } else if let Some(note) = self.next_job_note() {
+            } else if self.queue.len() < FULL
+                && let Some(note) = self.next_job_note()
+            {
                 self.job_note(note);
             } else if let Some(next) = self.queue.pop_front() {
                 match next {
@@ -1085,6 +1191,9 @@ impl Engine {
                             continue;
                         };
                         self.set_enabled(&ws, on.unwrap_or(!was));
+                    }
+                    Queued::Run { ws, node, text } => {
+                        self.with_node(&ws, &node, |rt, cx| rt.run_now(&text, cx));
                     }
                 }
             } else {
@@ -1218,6 +1327,7 @@ impl Engine {
     /// Brings the running nodes in line with the workspace: starts new ones, stops removed ones, indexes the
     /// wires again. Nodes that stay keep running (an interval is not restarted by adding a wire).
     fn build(&mut self, wid: &str, restart_all: bool) {
+        self.core.forget_restarts(wid);
         let Some(ws) = self.workspace(wid) else {
             self.stop_workspace(wid);
             return;
@@ -1289,13 +1399,14 @@ impl Engine {
     }
 
     fn stop_workspace(&mut self, wid: &str) {
+        self.core.forget_restarts(wid);
         let Some(live) = self.live.get(wid) else { return };
         let ids: Vec<String> = live.nodes.keys().cloned().collect();
         for nid in ids {
             self.stop_node(wid, &nid);
         }
         self.live.remove(wid);
-        self.queue.retain(|q| !matches!(q, Queued::Pulse { ws, .. } if ws == wid));
+        self.queue.retain(|q| !matches!(q, Queued::Pulse { ws, .. } | Queued::Run { ws, .. } if ws == wid));
         self.check_hotkeys();
     }
 
@@ -1306,6 +1417,9 @@ impl Engine {
         if let Some(node) = self.live.get_mut(wid).and_then(|live| live.nodes.remove(nid)) {
             for stop in node.jobs.borrow().iter() {
                 stop.store(true, Ordering::Relaxed);
+            }
+            if matches!(node.spec.id.as_str(), "message" | "ask" | "alert" | "power") {
+                self.core.host.send(Out::Dismiss { workspace: wid.to_owned(), node: nid.to_owned() });
             }
         }
         // Whatever the node was still going to send is dropped, as Python's `alive = False` does.
@@ -1382,8 +1496,10 @@ impl Engine {
         self.core.last.insert((wid.to_owned(), nid.to_owned()), text.clone());
         let key = (nid.to_owned(), format!("out:{port}"));
         let Some(wires) = live.out.get(&key) else { return };
+        // what a command prints is no loop, however long the list is
+        let printed = port == "line" && live.nodes.get(nid).is_some_and(|n| n.spec.id == "command");
         for w in wires {
-            if !self.core.rate_ok(wid, &self.doc) {
+            if !printed && !self.core.rate_ok(wid, nid, &self.doc) {
                 return;
             }
             if self.core.watch_pulses && self.core.updates.pulses.len() < MAX_PULSES {
@@ -1406,7 +1522,7 @@ impl Engine {
 }
 
 impl Core {
-    fn rate_ok(&mut self, wid: &str, doc: &Value) -> bool {
+    fn rate_ok(&mut self, wid: &str, nid: &str, doc: &Value) -> bool {
         let now = self.clock.mono();
         let r = self.rate.entry(wid.to_owned()).or_insert((now, 0));
         if now - r.0 > 1.0 {
@@ -1419,13 +1535,19 @@ impl Core {
         }
         // Only the first pulse over the limit says so; the workspace is switched off right after this pass.
         if r.1 == limit + 1 {
-            let name = doc::workspace(doc, wid).map(|w| str_of(w, "name")).unwrap_or_default().to_owned();
+            let ws = doc::workspace(doc, wid).unwrap_or(&NULL);
+            let name = str_of(ws, "name").to_owned();
+            let node = doc::node_in(ws, nid).unwrap_or(&NULL);
+            let node = match (str_of(node, "title"), spec::spec(str_of(node, "type"))) {
+                ("", Some(spec)) => spec.title.as_str(),
+                (title, _) => title,
+            };
             tracing::warn!("workspace {name} fired more than {limit} times a second: switched off");
             self.effects.push(Effect::SetEnabled { ws: wid.to_owned(), on: Some(false) });
             self.host.send(Out::Notify {
                 title: "Automation".into(),
                 text: format!(
-                    "“{name}” fired more than {limit} times in a second, so it was switched off. Look for a wire loop."
+                    "“{name}” fired more than {limit} times in a second, so it was switched off. Look for a wire loop near “{node}”."
                 ),
                 ms: 8000,
             });
@@ -1472,10 +1594,22 @@ impl Core {
         for subs in self.watchers.values_mut() {
             subs.remove(&key);
         }
+        if self.watchers.get(&Watch::Clipboard).is_none_or(BTreeSet::is_empty) {
+            // what is copied while nobody looks is not news once somebody does
+            self.clip_last = None;
+        }
         if self.watchers.values().all(BTreeSet::is_empty)
             && let Some(id) = self.watch_timer.take()
         {
             self.cancel_timer(id);
+        }
+    }
+
+    fn forget_restarts(&mut self, wid: &str) {
+        let gone: Vec<u64> = self.restarts.iter().filter(|((ws, _), _)| ws == wid).map(|(_, t)| *t).collect();
+        self.restarts.retain(|(ws, _), _| ws != wid);
+        for timer in gone {
+            self.cancel_timer(timer);
         }
     }
 
@@ -1760,7 +1894,37 @@ impl Cx<'_> {
         self.core.host.clipboard_text()
     }
 
-    pub fn send(&self, out: Out) {
+    pub fn send(&mut self, out: Out) {
+        for event in out.causes() {
+            let at = (self.core.clock.mono(), self.nid.to_owned());
+            self.core.caused.insert((self.wid.to_owned(), (*event).to_owned()), at);
+        }
         self.core.host.send(out);
+    }
+
+    /// Whether this event is the doing of a node this one's pulses lead to: firing again would go on for ever.
+    pub fn would_loop(&self, event: &str) -> bool {
+        [event, "*"].iter().any(|name| {
+            let caused = self.core.caused.get(&(self.wid.to_owned(), (*name).to_owned()));
+            caused.is_some_and(|(at, by)| self.mono() - at < CAUSED_FOR && self.leads_to(by))
+        })
+    }
+
+    fn leads_to(&self, node: &str) -> bool {
+        let mut seen = BTreeSet::from([self.nid]);
+        let mut open = vec![self.nid];
+        while let Some(from) = open.pop() {
+            for ((_, _), wires) in self.ws.out.iter().filter(|((src, _), _)| src == from) {
+                for w in wires.iter().filter(|w| !w.port.is_empty()) {
+                    if w.dst == node {
+                        return true;
+                    }
+                    if seen.insert(&w.dst) {
+                        open.push(&w.dst);
+                    }
+                }
+            }
+        }
+        false
     }
 }

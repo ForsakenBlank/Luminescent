@@ -12,6 +12,7 @@ use egui::{Ui, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_desktop::Places;
+use lum_desktop::caelestia::{self, Watch};
 
 use crate::module::{CaelestiaAsk, ThemeNotes};
 use crate::panel::{FloatingPanel, Geometry, centred_on};
@@ -38,6 +39,11 @@ enum Cmd {
     Picked(Option<String>),
     /// The classes of the windows that are open.
     Classes(Vec<String>),
+    /// What the Shell files tab's threads read or wrote.
+    Files(files::Done),
+    Scheme(colours::Read),
+    /// Something in Caelestia's folders was written.
+    Disk,
 }
 
 pub struct CaelestiaModule {
@@ -54,6 +60,8 @@ pub struct CaelestiaModule {
     colours: colours::Colours,
     notes: ThemeNotes,
     notes_rx: Option<Receiver<ThemeNotes>>,
+    /// Caelestia's folders, while the panel is open.
+    watch: Option<Watch>,
 }
 
 impl std::fmt::Debug for CaelestiaModule {
@@ -80,6 +88,7 @@ impl CaelestiaModule {
             colours: colours::Colours::default(),
             notes: ThemeNotes::default(),
             notes_rx: None,
+            watch: None,
         }
     }
 
@@ -98,18 +107,21 @@ impl CaelestiaModule {
         self.panel.open();
         self.show_tab(Tab::Files);
         self.ask_notes();
+        let inbox = self.inbox.clone();
+        let dirs = [caelestia::config_dir(&self.places), caelestia::state_dir(&self.places)];
+        self.watch = Watch::new(&dirs, move || inbox.push(Cmd::Disk));
     }
 
     fn show_tab(&mut self, tab: Tab) {
         self.tab = tab;
         match tab {
-            Tab::Files => self.files.reload(&self.places),
+            Tab::Files => self.files.reload(&self.places, &self.inbox),
             Tab::Glass => {
                 self.glass.reload_needed();
                 self.ask_notes();
                 self.fetch_classes();
             }
-            Tab::Colours => self.colours.reload(&self.places),
+            Tab::Colours => self.colours.reload(&self.places, &self.inbox),
         }
     }
 
@@ -139,6 +151,14 @@ impl CaelestiaModule {
             Cmd::Lock => self.lock(),
             Cmd::Picked(class) => self.glass.picked(class, &self.services),
             Cmd::Classes(list) => self.glass.classes = list,
+            Cmd::Files(done) => self.files.done(done, &self.services, &self.inbox),
+            Cmd::Scheme(read) => self.colours.arrived(read),
+            Cmd::Disk if self.panel.is_open() => match self.tab {
+                Tab::Files => self.files.disk_changed(&self.places, &self.inbox),
+                Tab::Colours => self.colours.disk_changed(&self.places, &self.inbox),
+                Tab::Glass => {}
+            },
+            Cmd::Disk => {}
         }
     }
 
@@ -154,7 +174,7 @@ impl CaelestiaModule {
         });
         ui.add_space(8.0);
         match self.tab {
-            Tab::Files => self.files.show(ui, &self.places, &self.services, tokens),
+            Tab::Files => self.files.show(ui, &self.places, &self.inbox, tokens),
             Tab::Glass => {
                 let live = self.live;
                 self.glass.show(ui, cx_settings, &self.services, &self.notes, live, &self.inbox, tokens);
@@ -222,7 +242,12 @@ impl UiModule for CaelestiaModule {
     }
 
     fn show(&mut self, cx: &mut UiCx<'_>) {
+        let mut disk = false;
         for cmd in self.inbox.take() {
+            // one save is several events; one look is enough
+            if matches!(cmd, Cmd::Disk) && std::mem::replace(&mut disk, true) {
+                continue;
+            }
             self.handle(cmd);
         }
         if let Some(notes) = self.notes_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -230,6 +255,7 @@ impl UiModule for CaelestiaModule {
             self.notes_rx = None;
         }
         if !self.running || !self.panel.is_open() {
+            self.watch = None;
             return;
         }
         let tokens = cx.tokens.clone();

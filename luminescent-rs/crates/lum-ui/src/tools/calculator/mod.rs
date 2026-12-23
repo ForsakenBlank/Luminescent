@@ -24,6 +24,8 @@ use view::{Env, Event, View, base_button};
 
 pub use view::PIN_COLOURS;
 
+/// How often a conversion may look whether the rates are a day old.
+const LOOK_AGAIN: Duration = Duration::from_secs(600);
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 const DEFAULT_SIZE: (f32, f32) = (296.0, 440.0);
 
@@ -31,6 +33,8 @@ const DEFAULT_SIZE: (f32, f32) = (296.0, 440.0);
 enum Cmd {
     Toggle,
     Rates(Rates),
+    /// "Update currency rates" was clicked: the day they are from now, or none when it did not work.
+    Updated(Option<String>),
 }
 
 #[derive(Debug)]
@@ -52,6 +56,8 @@ pub struct CalculatorModule {
     page_view: View,
     dialog: Option<(DialogWindow, Ask)>,
     save_due: Option<Instant>,
+    /// When the rates were last looked at, so an app that runs for a week does not convert with week-old ones.
+    rates_looked: Option<Instant>,
     /// The pass the page was last drawn in, to notice it coming back and put the cursor in the box.
     page_pass: u64,
 }
@@ -91,6 +97,7 @@ impl CalculatorModule {
             page_view: View::new("page", true),
             dialog: None,
             save_due: None,
+            rates_looked: None,
             page_pass: 0,
         }
     }
@@ -142,6 +149,13 @@ impl CalculatorModule {
             match cmd {
                 Cmd::Toggle => self.toggle(),
                 Cmd::Rates(rates) => self.rates = rates,
+                Cmd::Updated(day) => {
+                    let text = match day {
+                        Some(day) => format!("Currency rates updated (from {day})."),
+                        None => "Could not update the currency rates. Is the internet there?".to_owned(),
+                    };
+                    self.services.send(Request::Toast { title: "Calculator".into(), text, ms: 4000 });
+                }
             }
         }
     }
@@ -151,11 +165,16 @@ impl CalculatorModule {
         let path = self.services.data_file("currency.json");
         let spawned = std::thread::Builder::new().name("currency".into()).spawn(move || {
             std::thread::sleep(wait);
-            match lum_calc::refresh_rates(&path, force) {
+            let (rates, fresh) = lum_calc::refresh_rates(&path, force);
+            let day = rates.as_ref().filter(|_| fresh).map(|r| r.date().to_owned());
+            match rates {
                 Some(rates) if force => inbox.push(Cmd::Rates(rates)),
                 // the update after a start: nobody asked, so it does not wake the windows for it
                 Some(rates) => inbox.push_quietly(Cmd::Rates(rates)),
                 None => {}
+            }
+            if force {
+                inbox.push(Cmd::Updated(day));
             }
         });
         if let Err(e) = spawned {
@@ -246,7 +265,17 @@ impl CalculatorModule {
         }
     }
 
+    /// Fetches the rates when a currency was converted and the ones here are over a day old.
+    fn keep_rates(&mut self) {
+        let converted = self.panel_view.take_converted() | self.page_view.take_converted();
+        if converted && self.rates_looked.is_none_or(|at| at.elapsed() >= LOOK_AGAIN) {
+            self.rates_looked = Some(Instant::now());
+            self.fetch_rates(false, Duration::ZERO);
+        }
+    }
+
     fn after(&mut self, ctx: &egui::Context) {
+        self.keep_rates();
         let Some(book) = self.book.as_mut() else { return };
         if book.is_dirty() && self.save_due.is_none() {
             self.save_due = Some(Instant::now() + SAVE_AFTER);
@@ -440,7 +469,7 @@ impl UiModule for CalculatorModule {
             egui::StrokeKind::Inside,
         );
         let (today, now) = Self::env_today();
-        let env = Env { rates: self.rates.map(), today, now };
+        let env = Env { rates: &self.rates, today, now };
         let events = self.page_view.show(ui, card, book, &env);
         for event in events {
             self.handle(event, true);
@@ -507,7 +536,7 @@ impl CalculatorModule {
     fn draw_panel(&mut self, ctx: &egui::Context) {
         let Some(book) = self.book.as_mut() else { return };
         let (today, now) = Self::env_today();
-        let env = Env { rates: self.rates.map(), today, now };
+        let env = Env { rates: &self.rates, today, now };
         let (base, currency, rates_date) = (book.base(), book.options.currency, self.rates.date().to_owned());
         let mut head = HeaderAct::default();
         let mut events = Vec::new();

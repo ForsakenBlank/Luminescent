@@ -166,6 +166,24 @@ fn a_reminder_that_was_due_a_few_minutes_ago_goes_off() {
 #[test]
 fn snooze_remembers_when_to_come_back() {
     let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, vec![once_due(3)]), false);
+    h.step();
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    h.run();
+    h.get_by_label("Snooze 10 min").click();
+    h.run();
+    assert!(h.query_by_label("Done").is_none());
+    finish(h);
+    let saved = state_file(dir.path());
+    let until = saved["r1"]["snoozed_until"].as_str().unwrap();
+    let then: jiff::civil::DateTime = until.parse().unwrap();
+    let wait = (then - ZonedDateTime::now().datetime()).total(jiff::Unit::Minute).unwrap();
+    assert!((9.0..=10.1).contains(&wait), "snoozed for {wait} minutes");
+}
+
+#[test]
+fn snooze_on_a_test_only_closes_it() {
+    let dir = tempfile::tempdir().unwrap();
     let mut state = make(dir.path(), false, vec![weekly_rem()]);
     state.module.preview_reminder(&weekly_rem());
     let mut h = harness(state, false);
@@ -174,11 +192,7 @@ fn snooze_remembers_when_to_come_back() {
     h.run();
     assert!(h.query_by_label("Done").is_none());
     finish(h);
-    let saved = state_file(dir.path());
-    let until = saved["r2"]["snoozed_until"].as_str().unwrap();
-    let then: jiff::civil::DateTime = until.parse().unwrap();
-    let wait = (then - ZonedDateTime::now().datetime()).total(jiff::Unit::Minute).unwrap();
-    assert!((9.0..=10.1).contains(&wait), "snoozed for {wait} minutes");
+    assert!(state_file(dir.path())["r2"].get("snoozed_until").is_none());
 }
 
 #[test]

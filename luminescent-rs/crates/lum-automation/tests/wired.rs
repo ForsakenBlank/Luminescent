@@ -172,7 +172,11 @@ impl Rig {
     }
 
     fn shown(&self, port: &str) -> String {
-        self.status(&format!("show:{port}"))
+        self.shown_by(&format!("show:{port}"))
+    }
+
+    fn shown_by(&self, nid: &str) -> String {
+        self.status(nid)
     }
 
     fn pulse(&mut self, nid: &str, input: &str) {
@@ -210,6 +214,8 @@ fn reply_of(out: &Out) -> Reply {
         | Out::Wallpaper { reply, .. }
         | Out::KeepAwake { reply, .. }
         | Out::Volume { reply, .. }
+        | Out::TypeText { reply, .. }
+        | Out::SetClipboard { reply, .. }
         | Out::Power { reply, .. } => reply.clone(),
         Out::Alert { reply: Some(reply), .. } => reply.clone(),
         other => panic!("{other:?} has no reply"),
@@ -469,7 +475,7 @@ fn simple_actions_ask_the_app_and_pass_the_pulse_on() {
     assert!(matches!(&outs[7], Out::Alert { level, reply: None, .. } if level == "info"));
     assert!(matches!(&outs[8], Out::Sound { kind, .. } if kind == "alarm"));
     assert_eq!(outs[9], Out::PressKeys("ctrl+s".into()));
-    assert_eq!(outs[10], Out::SetClipboard("<x>".into()));
+    assert!(matches!(&outs[10], Out::SetClipboard { text, .. } if text == "<x>"));
 }
 
 #[test]
@@ -600,7 +606,10 @@ fn speech_volume_keep_awake_and_typing() {
     r.run_for(0.4);
     assert!(r.desk.take().is_empty());
     r.run_for(0.1);
-    assert_eq!(r.desk.take(), vec![Out::TypeText("hello".into())]);
+    let out = r.desk.take().remove(0);
+    assert!(matches!(&out, Out::TypeText { text, .. } if text == "hello"));
+    assert_eq!(r.status("show:type"), "", "not before the last letter is typed");
+    r.answer(&reply_of(&out), Answer::Done(String::new()));
     assert_eq!(r.status("show:type"), "t");
 }
 
@@ -975,4 +984,216 @@ fn copying_onto_or_into_itself_is_refused() {
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
     assert_eq!(std::fs::read_dir(dir.path().join("tree/sub")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_choice_left_open_says_so() {
+    let mut r = rig(vec![node("item", "dash_item", json!({"item": ""}))], vec![]);
+    r.desk.take();
+    r.pulse("item", "");
+    assert_eq!(r.status("item"), "⚠ Choose one");
+    assert!(r.desk.take().is_empty());
+}
+
+#[test]
+fn a_lone_clipboard_event_fires_and_old_copies_do_not() {
+    let (nodes, wires) = shown("ev", "event", json!({"event": "clipboard.changed"}), &["fire"]);
+    let mut r = rig(nodes, wires);
+    *r.desk.clipboard.lock().unwrap() = "one".into();
+    r.run_for(2.0);
+    // the app puts it on the bus, which brings it back
+    assert!(r.desk.take().contains(&Out::Emit { name: "clipboard.changed".into(), text: "one".into() }));
+    r.engine.event("clipboard.changed", "one");
+    r.settle();
+    assert_eq!(r.shown("fire"), "one");
+    r.engine.set_enabled("w", false);
+    *r.desk.clipboard.lock().unwrap() = "while it was off".into();
+    r.desk.take();
+    r.engine.set_enabled("w", true);
+    r.run_for(4.0);
+    assert!(!r.desk.take().iter().any(|o| matches!(o, Out::Emit { .. })));
+}
+
+#[test]
+fn an_event_this_workspace_caused_does_not_fire_it_again() {
+    let nodes = vec![
+        node("ev", "event", json!({"event": "theme.changed"})),
+        node("next", "theme", json!({"theme": "next"})),
+        node("btn", "manual", json!({})),
+        node("other", "theme", json!({"theme": "previous"})),
+    ];
+    let wires = vec![wire("ev", "out:fire", "next", "in:run"), wire("btn", "out:fire", "other", "in:run")];
+    let mut r = rig(nodes, wires);
+    r.desk.take();
+    r.engine.event("theme.changed", "Dark");
+    r.settle();
+    assert_eq!(r.desk.take(), [Out::Theme("next".into())]);
+    r.engine.event("theme.changed", "Light");
+    r.settle();
+    assert!(r.desk.take().is_empty(), "its own doing");
+    assert!(r.status("ev").starts_with("⚠ Would loop"));
+    r.run_for(5.0);
+    r.engine.event("theme.changed", "Dark");
+    r.settle();
+    assert_eq!(r.desk.take(), [Out::Theme("next".into())], "someone else changed it");
+    r.run_for(5.0);
+    // a theme switched elsewhere in the workspace is no loop
+    r.pulse("btn", "");
+    r.desk.take();
+    r.engine.event("theme.changed", "Light");
+    r.settle();
+    assert_eq!(r.desk.take(), [Out::Theme("next".into())]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_may_print_as_much_as_it_likes() {
+    let (nodes, wires) =
+        shown("cmd", "command", json!({"commands": "seq 3000"}), &["line", "done", "failed"]);
+    let mut r = rig(nodes, wires);
+    r.pulse("cmd", "");
+    assert!(r.engine.is_running("w"));
+    assert_eq!(r.shown("line"), "3000");
+    assert_eq!(r.status("cmd"), "done");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_takes_too_long_or_crashes_has_failed() {
+    let fields = json!({"commands": "sleep 30\necho never", "stop_on_error": true});
+    let (nodes, wires) = shown("cmd", "command", fields, &["done", "failed"]);
+    let mut r = rig(nodes, wires);
+    r.engine.set_config(Config { command_timeout: 1, ..Config::default() });
+    r.pulse("cmd", "");
+    assert_eq!(r.status("cmd"), "failed (exit code 124)");
+    assert_eq!((r.shown("failed"), r.shown("done")), ("[stopped: took too long]".into(), String::new()));
+
+    let fields = json!({"commands": "kill -SEGV $$\necho never", "stop_on_error": true});
+    let (nodes, wires) = shown("cmd", "command", fields, &["done", "failed"]);
+    let mut r = rig(nodes, wires);
+    r.pulse("cmd", "");
+    assert_eq!(r.status("cmd"), "failed (exit code 139)");
+}
+
+#[test]
+fn stop_gives_up_on_a_terminal() {
+    let fields = json!({"commands": "sleep 100", "terminal": true});
+    let nodes = vec![node("cmd", "command", fields), node("stopper", "manual", json!({}))];
+    let mut r = rig(nodes, vec![wire("stopper", "out:fire", "cmd", "in:stop")]);
+    r.pulse("cmd", "");
+    let (marker, _) = r.desk.terminal.lock().unwrap().clone().unwrap();
+    r.pulse("stopper", "");
+    assert_eq!(r.status("cmd"), "stopped");
+    assert!(!marker.with_extension("sh").exists());
+    assert_eq!(r.engine.next_deadline(), None, "nothing looks for the marker any more");
+    r.pulse("cmd", "");
+    assert_eq!(r.status("cmd"), "running in a terminal");
+}
+
+#[test]
+fn boxes_go_with_their_node_and_a_quick_flow_has_one_question() {
+    let (nodes, wires) = shown("msg", "message", json!({"text": "{input}"}), &["ok"]);
+    let mut r = rig(nodes, wires);
+    r.desk.take();
+    r.pulse("msg", "one");
+    r.pulse("msg", "two");
+    let outs = r.desk.take();
+    r.answer(&reply_of(&outs[0]), Answer::Done(String::new()));
+    assert_eq!(r.shown("ok"), "", "that box was replaced");
+    r.answer(&reply_of(&outs[1]), Answer::Done(String::new()));
+    assert_eq!(r.shown("ok"), "two");
+    r.engine.set_enabled("w", false);
+    assert!(r.desk.take().contains(&Out::Dismiss { workspace: "w".into(), node: "msg".into() }));
+}
+
+#[test]
+fn undo_leaves_what_did_not_change_running() {
+    let mut nodes = vec![node("wait", "delay", json!({"seconds": 30})), node("count", "counter", json!({}))];
+    nodes.push(node("show", "show", json!({})));
+    nodes.push(node("tick", "interval", json!({"seconds": 3600})));
+    let mut r = rig(nodes, vec![wire("wait", "out:out", "show", "in:in")]);
+    r.pulse("wait", "still here");
+    let before = r.engine.workspace("w").unwrap().clone();
+    r.pulse("count", "");
+    let (mut nodes, wires) = (before["nodes"].clone(), before["wires"].clone());
+    nodes[0]["x"] = json!(500);
+    nodes[3]["fields"]["seconds"] = json!(10);
+    r.engine.put_back("w", nodes, wires);
+    r.run_for(10.0);
+    assert_eq!(r.status("tick"), "next in 10 s", "this one was changed, so it started again");
+    r.run_for(20.0);
+    assert_eq!(r.shown_by("show"), "still here");
+    assert_eq!(r.status("count"), "1");
+    assert_eq!(
+        r.engine.workspace("w").unwrap()["nodes"][1]["state"]["count"],
+        1,
+        "a count is not wound back"
+    );
+}
+
+#[test]
+fn a_trigger_waits_until_the_typing_stops() {
+    let fields = json!({"date": "2026-12-30", "time": "09:00", "catch_up": true});
+    let (nodes, wires) = shown("d", "on_date", fields, &["fire"]);
+    let mut r = rig(nodes, wires);
+    for typed in ["2026-1", "2026-11", "2026-11-", "2026-11-1", "2026-11-15"] {
+        lum_automation::doc::workspace_mut(r.engine.doc_mut(), "w").unwrap()["nodes"][0]["fields"]["date"] =
+            json!(typed);
+        r.engine.edited("w", false, "d");
+        r.run_for(0.3);
+        assert_eq!(r.shown("fire"), "", "{typed}");
+    }
+    r.run_for(1.0);
+    assert_eq!(r.shown("fire"), "2026-11-15 09:00");
+    lum_automation::doc::workspace_mut(r.engine.doc_mut(), "w").unwrap()["nodes"][0]["fields"]["date"] =
+        json!("2026-11-1");
+    r.engine.edited("w", false, "d");
+    r.run_for(2.0);
+    assert_eq!(r.status("d"), "⚠ write the date like 2026-12-30");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_is_not_read_as_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let mut r = rig(
+        vec![
+            node("file", "read_file", json!({"path": pipe.to_string_lossy()})),
+            node("show", "var_set", json!({"name": "v"})),
+        ],
+        vec![wire("file", "val:text", "show", "field:value")],
+    );
+    r.pulse("show", "");
+    assert_eq!(r.status("file"), "⚠ that is not a file with text in it");
+}
+
+#[test]
+fn slow_servers_get_one_request_at_a_time() {
+    // it takes the connections and never answers
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let mut r = rig(vec![node("http", "http", json!({"method": "GET", "url": url}))], vec![]);
+    for _ in 0..50 {
+        r.engine.run_node("w", "http", "");
+    }
+    while r.engine.step() {}
+    assert_eq!(r.engine.jobs_running(), 1);
+}
+
+#[test]
+fn a_download_that_breaks_off_leaves_the_older_file() {
+    let half = "HTTP/1.1 200 OK\r\nContent-Length: 400\r\nConnection: close\r\n\r\nhalf";
+    let (url, _) = serve(vec![half]);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.bin"), "the older one").unwrap();
+    let fields = json!({"url": format!("{url}/a.bin"), "folder": dir.path().to_string_lossy()});
+    let (nodes, wires) = shown("dl", "download", fields, &["done", "failed"]);
+    let mut r = rig(nodes, wires);
+    r.pulse("dl", "");
+    assert_ne!(r.shown("failed"), "");
+    assert_eq!(r.shown("done"), "");
+    assert_eq!(std::fs::read_to_string(dir.path().join("a.bin")).unwrap(), "the older one");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no half file is left");
 }

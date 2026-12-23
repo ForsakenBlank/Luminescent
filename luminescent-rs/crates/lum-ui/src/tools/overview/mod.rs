@@ -27,6 +27,8 @@ pub struct Env<'a> {
     pub atlas_on: bool,
     /// `atlas_sync.json`.
     pub atlas_file: std::path::PathBuf,
+    /// The Calendar opens again on the day it showed last, not on today.
+    pub remember_day: bool,
 }
 
 /// What a page asks the app for.

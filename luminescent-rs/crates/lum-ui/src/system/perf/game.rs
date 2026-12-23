@@ -223,6 +223,10 @@ fn name_list(
                     if add.clicked() {
                         acts.push(Act::NeedApps);
                     }
+                    egui::Popup::menu(&add).show(|ui| {
+                        ui.set_min_width(220.0);
+                        hint(ui, "Reading the running apps…");
+                    });
                 }
             }
             if ui.add(Button::new("Type a name…")).clicked() {

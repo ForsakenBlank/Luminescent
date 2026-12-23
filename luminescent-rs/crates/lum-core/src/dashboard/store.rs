@@ -1,6 +1,6 @@
 //! `DashboardStore`: loading and migrating `dashboard.json`, and every edit to boards, boxes and items.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -265,6 +265,12 @@ fn fill_tab(tab: &mut Map<String, Value>, ids: &mut IdMaker) {
     tab.insert("items".into(), Value::Array(items));
 }
 
+/// The lists of item ids of the groups in a box.
+fn groups_of(tab: &mut Value) -> Vec<&mut Vec<Value>> {
+    let items = tab.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten();
+    items.filter_map(|i| i.get_mut("group")?.as_array_mut()).collect()
+}
+
 impl DashboardStore {
     /// Reads `path` (a file that is missing or not a dashboard starts the dashboard afresh and writes it) and
     /// migrates it.
@@ -390,6 +396,7 @@ impl DashboardStore {
         } else if !copy_from.is_empty() {
             if let Some(src) = self.board(copy_from) {
                 tabs = src.0.get("tabs").and_then(Value::as_array).cloned().unwrap_or_default();
+                let mut renamed: HashMap<String, String> = HashMap::new();
                 for tab in tabs.iter_mut().filter_map(Value::as_object_mut) {
                     if TabView(tab).is_tools() {
                         tab.insert("tools".into(), json!(true));
@@ -398,9 +405,18 @@ impl DashboardStore {
                     for item in tab.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
                         if let Some(item) = item.as_object_mut() {
                             // a hotkey can only run one item
-                            item.insert("id".into(), json!((self.next_id)()));
+                            let id = (self.next_id)();
+                            if let Some(old) = item.insert("id".into(), json!(id)) {
+                                renamed.insert(old.as_str().unwrap_or_default().to_owned(), id);
+                            }
                             item.insert("hotkey".into(), json!(""));
                         }
+                    }
+                }
+                // a group runs the copies of its items, not the ones on the board it was copied from
+                for id in tabs.iter_mut().flat_map(groups_of).flatten() {
+                    if let Some(new) = id.as_str().and_then(|old| renamed.get(old)) {
+                        *id = json!(new);
                     }
                 }
             }
@@ -455,7 +471,22 @@ impl DashboardStore {
             let first = self.boards().next().map(|b| b.id().to_owned()).unwrap_or_default();
             self.data.insert("active".into(), json!(first));
         }
+        self.prune_groups();
         self.structural();
+    }
+
+    /// Takes items that are gone out of every group.
+    fn prune_groups(&mut self) {
+        let there: HashSet<String> = self
+            .all_tabs()
+            .flat_map(|(_, t)| t.items().map(|i| i.id().to_owned()).collect::<Vec<_>>())
+            .collect();
+        for board in self.boards_mut().iter_mut() {
+            let tabs = board.get_mut("tabs").and_then(Value::as_array_mut).into_iter().flatten();
+            for group in tabs.flat_map(groups_of) {
+                group.retain(|id| id.as_str().is_some_and(|id| there.contains(id)));
+            }
+        }
     }
 
     // ── screens ──────────────────────────────────────────────────────────
@@ -638,6 +669,7 @@ impl DashboardStore {
                 tabs.retain(|t| !tids.iter().any(|id| t["id"].as_str() == Some(id)));
             }
         }
+        self.prune_groups();
         self.structural();
     }
 
@@ -804,7 +836,11 @@ impl DashboardStore {
 
     pub fn sort_tab(&mut self, tid: &str) {
         let Some(items) = self.tab_mut(tid).and_then(|t| t.get_mut("items")?.as_array_mut()) else { return };
-        items.sort_by_key(|i| i["name"].as_str().unwrap_or("").to_lowercase());
+        // headings and separators stay where they are: each run of items between them is sorted by itself
+        let fixed = |i: &Value| matches!(i["kind"].as_str(), Some("heading" | "separator"));
+        for run in items.split_mut(fixed) {
+            run.sort_by_key(|i| i["name"].as_str().unwrap_or("").to_lowercase());
+        }
         self.structural();
     }
 

@@ -73,6 +73,8 @@ pub struct MediaModule {
     chosen: String,
     cover: Option<(String, TextureHandle)>,
     page_pass: u64,
+    /// The overlay's "Now playing" was drawn in this pass.
+    line_pass: std::cell::Cell<u64>,
     watching: bool,
 }
 
@@ -99,6 +101,7 @@ impl MediaModule {
             chosen: String::new(),
             cover: None,
             page_pass: 0,
+            line_pass: std::cell::Cell::new(0),
             watching: false,
         }
     }
@@ -146,9 +149,15 @@ impl MediaModule {
         }
     }
 
-    fn refresh_wants(&mut self, pass: u64) {
-        let page_shown = self.page_pass > 0 && self.page_pass + 2 >= pass;
-        let want = self.media.is_some() && (self.panel.is_open() || page_shown);
+    fn refresh_wants(&mut self, ctx: &egui::Context) {
+        let pass = crate::window::root_pass(ctx);
+        let recent = |at: u64| at > 0 && at + 2 >= pass;
+        let line_shown = recent(self.line_pass.get());
+        let want = self.media.is_some() && (self.panel.is_open() || recent(self.page_pass) || line_shown);
+        if line_shown && self.line_pass.get() + 1 < pass {
+            // the overlay is gone: one more look, so that its players are left alone again
+            ctx.request_repaint();
+        }
         if want != self.watching {
             self.watching = want;
             if let Some(media) = &self.media {
@@ -378,10 +387,10 @@ impl UiModule for MediaModule {
         vec![("toggle".into(), "Media controls".into())]
     }
 
-    fn overlay_lines(&self, kind: &str) -> Vec<(String, String)> {
+    fn overlay_lines(&self, ctx: &egui::Context, kind: &str) -> Vec<(String, String)> {
         let Some(media) = self.media.as_ref().filter(|_| kind == "media") else { return Vec::new() };
-        // asks in the background: the answer shows when it comes
-        media.refresh();
+        // the players are watched for as long as this is drawn, so a new track shows by itself
+        self.line_pass.set(crate::window::root_pass(ctx));
         let players = media.players();
         now_playing(media::current(&players.list, &self.chosen))
     }
@@ -396,7 +405,7 @@ impl UiModule for MediaModule {
         if self.media.is_none() {
             return;
         }
-        self.refresh_wants(crate::window::root_pass(cx.ctx));
+        self.refresh_wants(cx.ctx);
         if self.panel.is_open() {
             let tokens = cx.tokens.clone();
             let mut panel = self.panel.clone();
@@ -429,7 +438,7 @@ impl UiModule for MediaModule {
             return PageFrame::default();
         }
         self.page_pass = crate::window::root_pass(cx.ctx);
-        self.refresh_wants(self.page_pass);
+        self.refresh_wants(cx.ctx);
         let tokens = cx.tokens.clone();
         let card = Rect::from_min_size(
             rect.min + vec2(24.0, 16.0),

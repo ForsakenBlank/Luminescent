@@ -46,6 +46,8 @@ pub struct UpdatesView {
     more: bool,
     /// "Getting v2.0.0…" after a button was pressed.
     getting: Option<String>,
+    /// Why the last install did not work.
+    failed: String,
     /// When the list was asked for, so a lost answer does not leave the page waiting for ever.
     asked_at: Option<Instant>,
     /// When the list last came back.
@@ -113,6 +115,7 @@ impl SettingsUi {
         });
         let status = match (&self.updates.getting, &self.updates.releases) {
             (Some(tag), _) => format!("Getting {tag}… Luminescent restarts by itself when it is ready."),
+            (None, _) if !self.updates.failed.is_empty() => self.updates.failed.clone(),
             (None, Releases::Asking) => "Asking GitHub…".to_owned(),
             (None, Releases::Failed(e)) if e.starts_with("GitHub did not answer") => e.clone(),
             (None, Releases::Failed(e)) => format!("Could not reach GitHub: {e}"),
@@ -232,7 +235,7 @@ impl SettingsUi {
         let long = notes.chars().count() > NOTES_FOLD;
         let shown = if long && !full { fold_notes(notes) } else { notes.to_owned() };
         ui.scope(|ui| {
-            if let Some(url) = markdown::show(ui, &shown, 12.0) {
+            if let Some(url) = markdown::show(ui, &shown, 12.0, false).link {
                 open_link(&url);
             }
         });
@@ -260,12 +263,19 @@ impl SettingsUi {
 
     pub(super) fn install(&mut self, release: Release) {
         self.updates.getting = Some(release.tag.clone());
+        self.updates.failed.clear();
         self.out.install = Some(InstallAsk { release });
     }
 
     /// An install did not happen after all (it failed, or this copy can not update itself).
     pub fn install_ended(&mut self) {
         self.updates.getting = None;
+    }
+
+    /// The same with the reason, which stays on the page.
+    pub fn install_failed(&mut self, why: &str) {
+        self.updates.getting = None;
+        self.updates.failed = format!("The update failed: {why}");
     }
 }
 

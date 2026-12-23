@@ -122,8 +122,23 @@ fn definitions_geist() -> FontDefinitions {
     fonts
 }
 
+fn generation_id() -> egui::Id {
+    egui::Id::unique("lum-fonts-set")
+}
+
+/// Every font egui has is replaced by these, the ones added later too (the font picker's rows).
+fn set_all(ctx: &egui::Context, fonts: FontDefinitions) {
+    ctx.set_fonts(fonts);
+    ctx.data_mut(|d| *d.get_temp_mut_or_default::<u64>(generation_id()) += 1);
+}
+
+/// Changes whenever all of egui's fonts were replaced: what was added before is gone.
+pub fn generation(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| d.get_temp(generation_id())).unwrap_or(0)
+}
+
 pub fn install(ctx: &egui::Context) {
-    ctx.set_fonts(definitions());
+    set_all(ctx, definitions());
 }
 
 fn theme_font_id() -> egui::Id {
@@ -147,7 +162,7 @@ pub fn follow_theme(ctx: &egui::Context, name: &str) {
         state.wanted = name.to_owned();
         state.loaded = Arc::default();
         if name.is_empty() || name == GEIST[0].0 {
-            ctx.set_fonts(definitions());
+            set_all(ctx, definitions());
         } else {
             let slot = state.loaded.clone();
             let (wanted, ctx2) = (name.to_owned(), ctx.clone());
@@ -169,7 +184,7 @@ pub fn follow_theme(ctx: &egui::Context, name: &str) {
     }
     let ready = state.loaded.lock().ok().and_then(|mut l| l.take());
     if let Some(font) = ready {
-        ctx.set_fonts(definitions_with(font.as_ref()));
+        set_all(ctx, definitions_with(font.as_ref()));
     }
 }
 

@@ -50,6 +50,8 @@ pub struct Popup {
     pub screen: Rect,
     /// "14:30": when it went off.
     pub time: String,
+    /// "Test this reminder": Snooze closes it and nothing comes back later.
+    pub preview: bool,
     started: Instant,
     /// Its height on the last frame, for stacking the others and sizing its own window.
     pub height: f32,
@@ -73,6 +75,7 @@ impl Popup {
             anchor: anchor.to_owned(),
             screen,
             time: time.to_owned(),
+            preview: false,
             started: Instant::now(),
             height: 150.0,
         }
@@ -241,16 +244,18 @@ fn content(
     ui.horizontal(|ui| {
         ui.add_space(indent);
         ui.spacing_mut().item_spacing.x = 8.0;
-        let room = ui.available_width() - 34.0 - 8.0 * 2.0 - 4.0;
-        let wide = (room / 2.0).floor();
-        let snooze = ui.add_sized(
-            vec2(wide, 32.0),
-            Button::new(format!("Snooze {} min", popup.snooze_minutes)).variant(Variant::Outline),
-        );
+        // Snooze and its arrow belong together; Done ends where the card's inside does
+        let (arrow, joined) = (34.0, 2.0);
+        let wide = ((ui.available_width() - arrow - joined - 8.0) / 2.0).floor();
+        ui.spacing_mut().item_spacing.x = joined;
+        let label = format!("Snooze {} min", popup.snooze_minutes);
+        let snooze = ui.add(Button::new(label).variant(Variant::Outline).min_width(wide));
         if snooze.clicked() {
             *answer = Some(Answer::Snooze(popup.snooze_minutes));
         }
-        let more = ui.add_sized(vec2(34.0, 32.0), Button::new("\u{25be}").variant(Variant::Outline));
+        let more = ui.add(Button::new("\u{25be}").variant(Variant::Outline).min_width(arrow));
+        more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Snooze for…"));
+        ui.spacing_mut().item_spacing.x = 8.0;
         egui::Popup::menu(&more).show(|ui| {
             for n in SNOOZE_CHOICES {
                 let label = if n < 60 { format!("{n} minutes") } else { "1 hour".to_owned() };
@@ -259,7 +264,8 @@ fn content(
                 }
             }
         });
-        if ui.add_sized(vec2(wide, 32.0), Button::primary("Done")).clicked() {
+        ui.add_space(8.0 - joined);
+        if ui.add(Button::primary("Done").min_width(ui.available_width())).clicked() {
             *answer = Some(Answer::Done);
         }
     });

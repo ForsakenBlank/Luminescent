@@ -63,6 +63,17 @@ enum Then {
     Key(Box<RecoveryKeyDialog>),
 }
 
+/// Vaults of a module that was switched off, still finishing an operation or wiping their copies.
+static CLOSING: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
+
+/// Waits until every vault is locked and its copies are gone (the app is quitting).
+pub fn wait_for_closing() {
+    let all = CLOSING.lock().map(|mut all| std::mem::take(&mut *all)).unwrap_or_default();
+    for closing in all {
+        let _ = closing.join();
+    }
+}
+
 pub struct VaultModule {
     services: Services,
     inbox: Inbox<Cmd>,
@@ -226,6 +237,15 @@ impl VaultModule {
         }
         let mut store = VaultStore::new(&self.folder, &self.out, self.passes).with_journal(self.journal());
         store.save_edits = self.options.save_edits;
+        if CLOSING.lock().is_ok_and(|mut all| {
+            all.retain(|t| !t.is_finished());
+            !all.is_empty()
+        }) {
+            let text = "The vault is still finishing what it was doing. Try again in a moment.";
+            self.stage =
+                Stage::Message(message("Ghost Vault", text, Icon::None, self.screen.clone()), Then::Close);
+            return;
+        }
         // the last vault may still be wiping its copies, and both would write the same list
         for closing in self.closing.drain(..) {
             let _ = closing.join();
@@ -649,15 +669,11 @@ impl Module for VaultModule {
 
     fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
         // the launcher quitting: let a running operation finish, then lock
-        self.stage = Stage::Closed;
-        self.window = None;
-        self.watching = None;
-        if let Some(vault) = self.vault.take() {
-            vault.finish();
-        }
-        // locked just before quitting: the copies have to be gone before the app is
-        for closing in self.closing.drain(..) {
-            let _ = closing.join();
+        // (switched off in Settings it is the same, and the window thread must not wait for a big file: the app does
+        // that when it quits)
+        self.close();
+        if let Ok(mut all) = CLOSING.lock() {
+            all.append(&mut self.closing);
         }
     }
 

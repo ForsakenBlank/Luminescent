@@ -14,6 +14,7 @@ mod pulses;
 mod vars;
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
 
 use egui::{Key, Modifiers, PointerButton, Pos2, Rect, Sense, Ui, pos2, vec2};
 use lum_automation::{Handle, Status, doc};
@@ -158,7 +159,8 @@ pub struct AutomationUi {
     flash: HashMap<String, f64>,
     heat: HashMap<String, f64>,
     statuses: HashMap<String, Status>,
-    live: bool,
+    /// When to look again although nothing was sent: a bar that fills up, or a countdown in words.
+    next_look: Option<Duration>,
     /// A node type picked from the right-click menu, added once the menu is gone.
     pending_add: Option<(String, Pos2)>,
     pulses: pulses::Pulses,
@@ -178,6 +180,18 @@ pub struct AutomationUi {
 impl Default for AutomationUi {
     fn default() -> AutomationUi {
         AutomationUi::new()
+    }
+}
+
+/// How soon a live node's status line reads differently: a filling bar all the time, "in 5m" now and then, "stopped"
+/// never. A page with an idle Wait on it painted ten times a second.
+fn moves(status: &Status) -> Option<Duration> {
+    match (&status.progress, status.text.as_str()) {
+        (Some(_), _) => Some(Duration::from_millis(100)),
+        (None, "" | "stopped") => None,
+        (None, text) if text.starts_with('⚠') || text.starts_with("done") => None,
+        (None, text) if text.ends_with("to go") => Some(Duration::from_millis(250)),
+        (None, _) => Some(Duration::from_secs(1)),
     }
 }
 
@@ -210,7 +224,7 @@ impl AutomationUi {
             flash: HashMap::new(),
             heat: HashMap::new(),
             statuses: HashMap::new(),
-            live: false,
+            next_look: None,
             pending_add: None,
             pulses: pulses::Pulses::default(),
             undo: HashMap::new(),
@@ -257,9 +271,9 @@ impl AutomationUi {
         if let Some(h) = &self.handle
             && self.watching
         {
-            h.with(|e| e.watch_pulses(false));
+            // tried again on the next frame when the engine is busy
+            self.watching = h.try_look(|e| e.watch_pulses(false)).is_none();
         }
-        self.watching = false;
         self.save_view();
         self.picker = None;
         self.menu = None;
@@ -327,10 +341,41 @@ impl AutomationUi {
     // Keeping in step with the engine
 
     fn sync(&mut self, handle: &Handle, now: f64, animate: bool) {
-        let updates = handle.take_updates();
-        if updates.workspaces {
-            self.stale = true;
-        }
+        let looked = handle.try_look(|e| {
+            let updates = e.take_updates();
+            let stale = self.stale || updates.workspaces;
+            let wid = if e.workspace(&self.wid).is_some() { self.wid.clone() } else { e.active() };
+            let fresh = (stale || wid != self.wid).then(|| e.workspace(&wid).cloned().unwrap_or(Value::Null));
+            self.tabs = doc::workspaces(e.doc())
+                .iter()
+                .map(|w| {
+                    (doc::str_of(w, "id").to_owned(), doc::str_of(w, "name").to_owned(), w["enabled"] == true)
+                })
+                .collect();
+            self.paused = e.paused();
+            self.running = e.is_running(&wid);
+            self.statuses.clear();
+            self.next_look = None;
+            let ws = fresh.as_ref().unwrap_or(&self.ws);
+            for n in ws["nodes"].as_array().into_iter().flatten() {
+                let nid = doc::str_of(n, "id");
+                if let Some(status) = e.info(&wid, nid) {
+                    if e.is_live(&wid, nid)
+                        && let Some(soon) = moves(&status)
+                    {
+                        self.next_look = Some(self.next_look.map_or(soon, |s| s.min(soon)));
+                    }
+                    self.statuses.insert(nid.to_owned(), status);
+                }
+            }
+            (updates, wid, fresh)
+        });
+        let Some((updates, wid, fresh)) = looked else {
+            // a node holds the engine (a slow disk): what the page shows stays, and it looks again soon
+            self.next_look = Some(Duration::from_millis(50));
+            return;
+        };
+        self.stale = false;
         if updates.vars
             && let Some(panel) = &mut self.vars
         {
@@ -351,30 +396,6 @@ impl AutomationUi {
                 self.flash.insert(nid, now + FLASH);
             }
         }
-        let stale = std::mem::take(&mut self.stale);
-        let (wid, fresh) = handle.read(|e| {
-            let wid = if e.workspace(&self.wid).is_some() { self.wid.clone() } else { e.active() };
-            let fresh = (stale || wid != self.wid).then(|| e.workspace(&wid).cloned().unwrap_or(Value::Null));
-            self.tabs = doc::workspaces(e.doc())
-                .iter()
-                .map(|w| {
-                    (doc::str_of(w, "id").to_owned(), doc::str_of(w, "name").to_owned(), w["enabled"] == true)
-                })
-                .collect();
-            self.paused = e.paused();
-            self.running = e.is_running(&wid);
-            self.statuses.clear();
-            self.live = false;
-            let ws = fresh.as_ref().unwrap_or(&self.ws);
-            for n in ws["nodes"].as_array().into_iter().flatten() {
-                let nid = doc::str_of(n, "id");
-                if let Some(status) = e.info(&wid, nid) {
-                    self.live |= e.is_live(&wid, nid);
-                    self.statuses.insert(nid.to_owned(), status);
-                }
-            }
-            (wid, fresh)
-        });
         if let Some(ws) = fresh {
             let switched = wid != self.wid;
             self.wid = wid;
@@ -452,7 +473,7 @@ impl AutomationUi {
         stacks.get(&self.wid).is_some_and(|s| !s.is_empty())
     }
 
-    /// Ctrl+Z (or Ctrl+Y): the workspace as it was, every node started again.
+    /// Ctrl+Z (or Ctrl+Y): the workspace as it was. Nodes the step did not change keep running.
     pub fn undo(&mut self, redo: bool) {
         let from = if redo { &mut self.redo } else { &mut self.undo };
         let Some(snap) = from.get_mut(&self.wid).and_then(Vec::pop) else { return };
@@ -467,32 +488,48 @@ impl AutomationUi {
         self.wires_selected.clear();
         let Some(handle) = &self.handle else { return };
         let (wid, nodes, wires) = (self.wid.clone(), snap["nodes"].clone(), snap["wires"].clone());
-        handle.with(|e| {
-            if let Some(ws) = doc::workspace_mut(e.doc_mut(), &wid) {
-                ws["nodes"] = nodes;
-                ws["wires"] = wires;
-            }
-            e.replaced(&wid);
-        });
+        handle.with(|e| e.put_back(&wid, nodes, wires));
     }
 
     /// Ctrl+C: the selected nodes and the wires between them.
     pub fn copy(&mut self) -> bool {
+        let copied = self.picked();
+        let any = copied.is_some();
+        if any {
+            self.clipboard = copied;
+        }
+        any
+    }
+
+    /// Ctrl+X.
+    pub fn cut(&mut self) {
+        if self.copy() {
+            let ids = self.selected.clone();
+            self.delete_nodes(&ids);
+        }
+    }
+
+    /// The selected nodes and the wires between them.
+    fn picked(&self) -> Option<Value> {
         if self.selected.is_empty() {
-            return false;
+            return None;
         }
         let nodes: Vec<Value> =
             self.nodes().iter().filter(|n| self.selected.contains(doc::str_of(n, "id"))).cloned().collect();
         let inside = |w: &Value, end: &str| w[end][0].as_str().is_some_and(|id| self.selected.contains(id));
         let wires: Vec<Value> =
             self.wires().iter().filter(|w| inside(w, "src") && inside(w, "dst")).cloned().collect();
-        self.clipboard = Some(json!({"nodes": nodes, "wires": wires}));
-        true
+        Some(json!({"nodes": nodes, "wires": wires}))
     }
 
     /// Ctrl+V: the copied nodes with new ids, their top-left corner at `at` (40 down and right without one).
     pub fn paste(&mut self, at: Option<Pos2>, now: f64) {
-        let Some(mut clip) = self.clipboard.clone() else { return };
+        if let Some(clip) = self.clipboard.clone() {
+            self.add_copies(clip, at, now);
+        }
+    }
+
+    fn add_copies(&mut self, mut clip: Value, at: Option<Pos2>, now: f64) {
         let Some(list) = clip["nodes"].as_array().filter(|l| !l.is_empty()) else { return };
         let x0 = list.iter().filter_map(|n| n["x"].as_f64()).fold(f64::INFINITY, f64::min);
         let y0 = list.iter().filter_map(|n| n["y"].as_f64()).fold(f64::INFINITY, f64::min);
@@ -527,16 +564,10 @@ impl AutomationUi {
         self.push(Push::Structure);
     }
 
-    /// Ctrl+D: a copy of the selected nodes, 40 down and right.
+    /// Ctrl+D: a copy of the selected nodes, 40 down and right. What was copied before stays copied.
     pub fn duplicate(&mut self, now: f64) {
-        let corner = self
-            .nodes()
-            .iter()
-            .filter(|n| self.selected.contains(doc::str_of(n, "id")))
-            .map(|n| (n["x"].as_f64().unwrap_or(0.0), n["y"].as_f64().unwrap_or(0.0)))
-            .fold((f64::INFINITY, f64::INFINITY), |a, b| (a.0.min(b.0), a.1.min(b.1)));
-        if self.copy() {
-            self.paste(Some(pos2(corner.0 as f32 + 40.0, corner.1 as f32 + 40.0)), now);
+        if let Some(copies) = self.picked() {
+            self.add_copies(copies, None, now);
         }
     }
 
@@ -773,8 +804,7 @@ impl AutomationUi {
             self.not_running(ui, rect, &tokens);
             return PageFrame::default();
         };
-        if !self.watching {
-            handle.with(|e| e.watch_pulses(true));
+        if !self.watching && handle.try_look(|e| e.watch_pulses(true)).is_some() {
             self.watching = true;
             self.stale = true;
         }
@@ -787,7 +817,12 @@ impl AutomationUi {
         let bg = ui.interact(rect, ui.scope_id().with("automation-canvas-bg"), Sense::click_and_drag());
         canvas::background(ui.painter(), &tokens, rect, &self.view);
         self.view.glide(ui.ctx(), rect);
-        let modal = self.picker.is_some() || self.menu.is_some() || self.ask.is_some() || self.vars.is_some();
+        let modal = self.picker.is_some()
+            || self.menu.is_some()
+            || self.ask.is_some()
+            || self.vars.is_some()
+            // the keys are for the field that records: F fitted the view, Delete deleted the node
+            || self.recording.is_some();
         if !modal {
             self.pointer(ui, rect, &bg, &layouts, env, now);
             escape_used = self.keys(ui, rect, &layouts);
@@ -826,9 +861,8 @@ impl AutomationUi {
         let ctx = ui.ctx();
         if moving || !self.flash.is_empty() || !self.heat.is_empty() {
             ctx.request_repaint();
-        } else if self.live {
-            // countdowns move by themselves
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        } else if let Some(soon) = self.next_look {
+            ctx.request_repaint_after(soon);
         }
         let typing = ctx.egui_wants_keyboard_input();
         PageFrame {
@@ -1063,15 +1097,19 @@ impl AutomationUi {
             (delete, i.consume_key(Modifiers::COMMAND, Key::A), i.consume_key(Modifiers::NONE, Key::F))
         });
         let shift_command = Modifiers::COMMAND | Modifiers::SHIFT;
-        let (undo, redo, copy, paste, duplicate) = ctx.input_mut(|i| {
+        let (undo, redo, copy, cut, paste, duplicate) = ctx.input_mut(|i| {
             let redo = i.consume_key(shift_command, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y);
             (
                 i.consume_key(Modifiers::COMMAND, Key::Z),
                 redo,
                 i.consume_key(Modifiers::COMMAND, Key::C)
                     || i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                i.consume_key(Modifiers::COMMAND, Key::X)
+                    || i.events.iter().any(|e| matches!(e, egui::Event::Cut)),
                 i.consume_key(Modifiers::COMMAND, Key::V)
-                    || i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
+                    || i.events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))),
                 i.consume_key(Modifiers::COMMAND, Key::D),
             )
         });
@@ -1081,6 +1119,9 @@ impl AutomationUi {
         }
         if copy {
             self.copy();
+        }
+        if cut {
+            self.cut();
         }
         if paste {
             let at = ui
@@ -1163,6 +1204,10 @@ impl AutomationUi {
             let status = match self.statuses.get(nid) {
                 _ if off => Status { text: "turned off".into(), progress: None },
                 Some(s) => s.clone(),
+                None if spec.id == "unknown" => Status {
+                    text: format!("⚠ {}: from a newer version?", doc::str_of(&n, "type")),
+                    progress: None,
+                },
                 None if !self.running && spec.is_trigger() => {
                     Status { text: "workspace off".into(), progress: None }
                 }
@@ -1224,7 +1269,11 @@ impl AutomationUi {
                 fields_ui.multiply_opacity(0.45);
             }
             let recording = self.recording.as_ref().filter(|(n, _)| n == nid).map(|(_, k)| k.as_str());
-            let fenv = node::FieldEnv { choices: &|name| self.choices(name, env), recording };
+            let fenv = node::FieldEnv {
+                choices: &|name| self.choices(name, env),
+                recording,
+                by_hand: spec.id == "keys",
+            };
             for (key, did) in
                 node::fields(&mut fields_ui, *origin, nid, &layout.layout, &n["fields"], &is_wired, &fenv)
             {
@@ -1401,18 +1450,22 @@ impl AutomationUi {
         let Some(m) = self.menu.take() else { return };
         let mut keep = true;
         let mut act: Option<MenuAct> = None;
-        let area = egui::Area::new(egui::Id::unique("automation-menu"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(m.at)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| {
+        // a real menu, so the categories open beside it on hover and a click in them counts as inside
+        egui::Popup::new(egui::Id::unique("automation-menu"), ui.ctx().clone(), m.at, ui.layer_id())
+            .kind(egui::PopupKind::Menu)
+            .layout(egui::Layout::top_down_justified(egui::Align::Min))
+            .style(egui::containers::menu::menu_style)
+            .gap(0.0)
+            .open_bool(&mut keep)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                {
                     ui.set_min_width(220.0);
                     match &m.on {
                         MenuOn::Node(nid) => {
                             let Some(n) = self.node(nid) else { return };
-                            let Some(spec) = lum_automation::spec::spec(doc::str_of(n, "type")) else {
-                                return;
-                            };
+                            let spec = lum_automation::spec::spec(doc::str_of(n, "type"))
+                                .unwrap_or(lum_automation::spec::unknown());
                             let sel = self.selected.clone();
                             let help =
                                 if spec.help.is_empty() { spec.title.clone() } else { spec.help.clone() };
@@ -1448,6 +1501,9 @@ impl AutomationUi {
                                     s.copy();
                                 }));
                             }
+                            if menu::item_with_hint(ui, "Cut", "Ctrl+X").clicked() {
+                                act = Some(Box::new(AutomationUi::cut));
+                            }
                             let all_off =
                                 sel.iter().all(|id| self.node(id).is_some_and(|n| n["off"] == true));
                             let label =
@@ -1476,15 +1532,19 @@ impl AutomationUi {
                         MenuOn::Canvas => {
                             let specs = lum_automation::spec::specs();
                             for cat in &specs.categories {
-                                crate::widgets::menu::submenu(ui, &cat.label, |ui| {
-                                    for t in specs.nodes.iter().filter(|t| t.category == cat.id) {
-                                        if menu::item(ui, &t.title).on_hover_text(&t.help).clicked() {
-                                            let (tid, at) = (t.id.clone(), m.scene);
-                                            act = Some(Box::new(move |s| {
-                                                s.pending_add = Some((tid, at));
-                                            }));
+                                menu::submenu(ui, &cat.label, |ui| {
+                                    // the actions are taller than a small window
+                                    let room = ui.ctx().content_rect().height() - 24.0;
+                                    egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                                        for t in specs.nodes.iter().filter(|t| t.category == cat.id) {
+                                            if menu::item(ui, &t.title).on_hover_text(&t.help).clicked() {
+                                                let (tid, at) = (t.id.clone(), m.scene);
+                                                act = Some(Box::new(move |s| {
+                                                    s.pending_add = Some((tid, at));
+                                                }));
+                                            }
                                         }
-                                    }
+                                    });
                                 });
                             }
                             if menu::item(ui, "Search for a node…").clicked() {
@@ -1532,14 +1592,10 @@ impl AutomationUi {
                             }
                         }
                     }
-                });
+                }
             });
-        let clicked_outside = ui.input(|i| {
-            i.pointer.any_pressed()
-                && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p))
-        });
         let escape = ui.ctx().input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        if act.is_some() || clicked_outside || escape {
+        if act.is_some() || escape {
             keep = false;
         }
         if keep {
@@ -1725,8 +1781,8 @@ impl AutomationUi {
         match panel.show(ui.ctx()) {
             vars::VarsDone::Open => {}
             vars::VarsDone::Cancelled => self.vars = None,
-            vars::VarsDone::Saved(map) => {
-                handle.with(|e| e.replace_vars(map));
+            vars::VarsDone::Saved { set, gone } => {
+                handle.with(|e| e.change_vars(&set, &gone));
                 self.vars = None;
             }
         }

@@ -12,7 +12,7 @@ use super::eval::{Lua, evaluate, join};
 use super::lex::{Kind, Tok};
 use super::parse::{Call, parse_config};
 use super::{is_lua, lua_dispatcher};
-use crate::lua::BIND_DESC;
+use crate::lua::{BIND_DESC, WORKSPACES_DESC};
 
 pub const MOD_BITS: [(i64, &str); 8] = [
     (64, "SUPER"),
@@ -160,7 +160,10 @@ impl Bind {
     pub fn combo_id(&self) -> (Vec<String>, String, bool) {
         let mut mods = self.mods.clone();
         mods.sort();
-        (mods, self.key.to_lowercase(), self.release)
+        // "code:10" and "1" are one key
+        let code = self.key.strip_prefix("code:").and_then(|n| n.parse().ok());
+        let key = code.and_then(keysym_of_code).unwrap_or(&self.key);
+        (mods, key.to_lowercase(), self.release)
     }
 }
 
@@ -184,6 +187,30 @@ pub fn key_label(key: &str) -> String {
         return (*label).to_owned();
     }
     key.to_owned()
+}
+
+/// The key's name for the key codes that mean the same key on every layout people bind them on.
+pub fn keysym_of_code(code: i64) -> Option<&'static str> {
+    Some(match code {
+        10 => "1",
+        11 => "2",
+        12 => "3",
+        13 => "4",
+        14 => "5",
+        15 => "6",
+        16 => "7",
+        17 => "8",
+        18 => "9",
+        19 => "0",
+        20 => "minus",
+        21 => "equal",
+        63 => "KP_Multiply",
+        82 => "KP_Subtract",
+        86 => "KP_Add",
+        104 => "KP_Enter",
+        106 => "KP_Divide",
+        _ => return None,
+    })
 }
 
 pub fn mods_of(mask: i64) -> Vec<String> {
@@ -494,6 +521,9 @@ fn flags(b: &Value) -> Vec<&'static str> {
     names.iter().filter(|(k, _)| truthy(b.get(*k))).map(|(_, label)| *label).collect()
 }
 
+/// The owner of the workspace sets' binds in the list.
+pub const WORKSPACES_OWNER: &str = "workspaces";
+
 /// Every bind: Hyprland's (`runtime`, from `hyprctl -j binds` with the Lua registry's values) matched to the
 /// config in `dir`, then Luminescent's own.
 pub fn load(dir: &Path, runtime: &[Value], own: &[OwnBind]) -> Vec<Bind> {
@@ -542,7 +572,12 @@ pub fn load(dir: &Path, runtime: &[Value], own: &[OwnBind]) -> Vec<Bind> {
             }
         }
         let call = found.map(|j| calls[j].clone());
-        let (action, detail) = describe(call.as_ref(), b);
+        let of_sets = b.get("description").and_then(Value::as_str) == Some(WORKSPACES_DESC);
+        let (action, detail) = if of_sets {
+            ("Workspace sets".to_owned(), "System Settings, Workspaces".to_owned())
+        } else {
+            describe(call.as_ref(), b)
+        };
         let mut keys = mods.clone();
         keys.push(key_label(&key));
         let (mut file, mut line) = call.as_ref().map_or((PathBuf::new(), 0), |c| (c.file.clone(), c.line));
@@ -555,8 +590,8 @@ pub fn load(dir: &Path, runtime: &[Value], own: &[OwnBind]) -> Vec<Bind> {
             key,
             action,
             detail,
-            origin: "hyprland",
-            owner: String::new(),
+            origin: if of_sets { "luminescent" } else { "hyprland" },
+            owner: if of_sets { WORKSPACES_OWNER.to_owned() } else { String::new() },
             file,
             line,
             call,

@@ -112,8 +112,13 @@ impl Hypr {
         let code = lua::bind(&self.names, id, keys, opts);
         match self.lua(&code) {
             // a second config reload wiped the table while the binds were going back
-            Err(e) if e.contains(&self.names.table) && self.bootstrap().is_ok() => self.lua(&code),
-            other => other,
+            Err(e) => {
+                // asked, not guessed from the error: the bootstrap switches every bind off, and for keys that
+                // Hyprland does not know that cost all the other hotkeys as well
+                let there = self.value(&format!("type({})", self.names.table)).is_some_and(|t| t == "table");
+                if there || self.bootstrap().is_err() { Err(e) } else { self.lua(&code) }
+            }
+            ok => ok,
         }
     }
 
@@ -186,6 +191,33 @@ impl Hypr {
     /// Sends a key combination to the focused window (`CTRL`, `V`).
     pub fn send_shortcut(&self, mods: &str, key: &str) -> Result<(), String> {
         self.lua(&lua::send_shortcut(mods, key))
+    }
+
+    /// Waits for a real left click and gives the window that was clicked (its `activewindow`), or `None` when there
+    /// was none in `wait`. Windows for which `ours` is true do not count.
+    pub fn clicked_window(&self, wait: Duration, ours: impl Fn(&Value) -> bool) -> Option<Value> {
+        let end = std::time::Instant::now() + wait;
+        let mut found = None;
+        self.lua(&lua::listen_for_click(&self.names)).ok()?;
+        while found.is_none() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(80));
+            if self.value(&lua::click_heard(&self.names)).as_deref() != Some("true") {
+                continue;
+            }
+            // the click gives that window the focus
+            std::thread::sleep(Duration::from_millis(120));
+            found = self.query("activewindow").filter(|w| w["class"].is_string() && !ours(w));
+            if found.is_none() {
+                let _ = self.lua(&lua::listen_for_click(&self.names));
+            }
+        }
+        let _ = self.lua(&lua::stop_listening_for_click(&self.names));
+        found
+    }
+
+    /// What names this run of Hyprland (its folder), so that something remembered about it is not used for another.
+    pub fn instance(&self) -> String {
+        self.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
     /// Hyprland binds that are not ours (the user's own config).

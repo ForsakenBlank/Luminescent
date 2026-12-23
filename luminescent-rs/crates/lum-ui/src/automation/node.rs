@@ -10,7 +10,9 @@ use serde_json::Value;
 
 use crate::fonts::Weight;
 use crate::theme::{self, Tokens};
-use crate::widgets::{Button, Checkbox, Combo, HotkeyField, TextArea, TextInput, recorded_key};
+use crate::widgets::{
+    Button, Checkbox, Combo, HotkeyField, TextArea, TextInput, record_button, recorded_key,
+};
 
 pub const HEAD: f32 = 32.0;
 pub const ROW: f32 = 22.0;
@@ -283,6 +285,8 @@ fn number_value(text: &str) -> Value {
 pub struct FieldEnv<'a> {
     pub choices: &'a dyn Fn(&str) -> Vec<(String, String)>,
     pub recording: Option<&'a str>,
+    /// A hotkey can be typed as well (Press keys): Ctrl+Alt+Del and the like never reach the recorder.
+    pub by_hand: bool,
 }
 
 /// What a field editor did this frame.
@@ -368,7 +372,12 @@ fn editor(
                     values.push(current.clone());
                     labels.len() - 1
                 }
-                None => 0,
+                // the first entry looked chosen, did nothing, and could not be picked
+                None => {
+                    labels.insert(0, "Choose…".to_owned());
+                    values.insert(0, String::new());
+                    0
+                }
             };
             let before = index;
             ui.add(Combo::new(id, &mut index, &labels).width(rect.width()));
@@ -378,12 +387,34 @@ fn editor(
         "hotkey" => {
             let combo = lum_automation::text::py_str(value);
             let recording = env.recording == Some(f.key.as_str());
-            let response = HotkeyField::new(&combo).recording(recording).show(ui);
-            if response.clear.clicked() {
-                return Some(FieldDid::Changed(Value::String(String::new())));
-            }
-            if response.record.clicked() || response.field.clicked() {
-                return Some(FieldDid::Record(!recording));
+            if env.by_hand {
+                let mut text = combo;
+                let (typed, record) = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let edit = TextInput::new(&mut text)
+                            .hint("ctrl+shift+s")
+                            .width(rect.width() - 110.0)
+                            .name("Keys to press")
+                            .id(id.with("line"));
+                        let typed = ui.add(edit).changed();
+                        (typed, record_button(ui, recording).clicked())
+                    })
+                    .inner;
+                if typed && !recording {
+                    return Some(FieldDid::Changed(Value::String(text.trim().to_lowercase())));
+                }
+                if record {
+                    return Some(FieldDid::Record(!recording));
+                }
+            } else {
+                let response = HotkeyField::new(&combo).recording(recording).show(ui);
+                if response.clear.clicked() {
+                    return Some(FieldDid::Changed(Value::String(String::new())));
+                }
+                if response.record.clicked() || response.field.clicked() {
+                    return Some(FieldDid::Record(!recording));
+                }
             }
             if recording && let Some(got) = recorded_key(ui) {
                 return Some(match got {

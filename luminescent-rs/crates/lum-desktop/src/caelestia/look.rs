@@ -142,6 +142,33 @@ pub fn kind_of(key: &str) -> Option<Kind> {
     OPTIONS.iter().flat_map(|g| g.rows).find(|r| r.key == key).map(|r| r.kind)
 }
 
+/// What Caelestia uses for a key that is not in shell.json, from its own source (plugin/src/Caelestia/Config, 2.5).
+/// `None` where that is not a number or a switch that can be shown (a picture inside the shell, no font of its own).
+pub fn default_of(key: &str) -> Option<Value> {
+    Some(match key {
+        "appearance.transparency.base" => json!(0.85),
+        "appearance.transparency.layers" => json!(0.4),
+        "appearance.rounding.scale"
+        | "appearance.spacing.scale"
+        | "appearance.padding.scale"
+        | "appearance.font.scale"
+        | "background.desktopClock.scale" => json!(1.0),
+        "border.thickness" => json!(10),
+        "border.rounding" => json!(25),
+        "appearance.font.clock" => json!("Rubik"),
+        "general.mediaGifSpeedAdjustment" => json!(300.0),
+        "general.sessionGifSpeed" => json!(0.7),
+        "lock.recolourLogo"
+        | "dashboard.showMedia"
+        | "dashboard.showPerformance"
+        | "dashboard.showWeather" => {
+            json!(true)
+        }
+        _ if kind_of(key) == Some(Kind::Bool) => json!(false),
+        _ => return None,
+    })
+}
+
 /// The extras that need the patched files: key, label, kind (`image` or `blur`).
 pub const EXTRAS: [(&str, &str, &str); 3] = [
     ("lyrics_image", "Picture in place of the lyrics (dashboard \u{2192} media)", "image"),
@@ -504,9 +531,10 @@ impl Look {
         }
         self.fill(tmp, "", patched, &dirs)?;
         let note = format!(
-            "Made by Luminescent (Caelestia extras). Links to {} plus a patched copy of:\n{}\nDelete this folder (or turn the extras off in Luminescent) to run Caelestia as installed.\n",
+            "Made by Luminescent (Caelestia extras). Links to {} plus a patched copy of:\n{}\nDelete this folder (or turn the extras off in Luminescent) to run Caelestia as installed.\n{}\n",
             self.system_qs.display(),
-            patched.iter().map(|(r, _)| *r).collect::<Vec<_>>().join("\n")
+            patched.iter().map(|(r, _)| *r).collect::<Vec<_>>().join("\n"),
+            self.made_from()
         );
         fs::write(tmp.join(MARK), note)?;
         let mirror = self.mirror();
@@ -554,30 +582,43 @@ impl Look {
             .map_err(|e| format!("Could not remove {}: {e}", self.mirror().display()))
     }
 
-    /// True when Caelestia was updated since the mirror was built (a file was added or removed up top, or a
-    /// patched file changed), so it should be built again.
-    pub fn mirror_outdated(&self) -> bool {
-        if self.mirror_state() != MirrorState::On {
-            return false;
-        }
-        let stamp = |p: PathBuf| fs::metadata(p).and_then(|m| m.modified());
-        let Ok(mark) = stamp(self.mirror().join(MARK)) else { return true };
+    /// A line that names the system files the mirror was made from: what is in the files we patch, and every name in
+    /// the folders the mirror has as real ones. Not their times: a package keeps the time it was built at, which can
+    /// be before the mirror was made although it was installed after.
+    fn made_from(&self) -> String {
+        // FNV-1a: the same in every build, which the standard hasher does not promise
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |bytes: &[u8]| {
+            for b in bytes.iter().chain(&[0]) {
+                hash = (hash ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
         for (_, rel, _) in PATCHED {
-            if stamp(self.system_qs.join(rel)).is_ok_and(|t| t > mark) {
-                return true;
+            add(rel.as_bytes());
+            add(&fs::read(self.system_qs.join(rel)).unwrap_or_default());
+            dirs.extend(Path::new(rel).ancestors().skip(1).map(Path::to_path_buf));
+        }
+        for dir in dirs {
+            let mut names: Vec<_> = fs::read_dir(self.system_qs.join(&dir))
+                .into_iter()
+                .flatten()
+                .filter_map(|e| Some(e.ok()?.file_name()))
+                .collect();
+            names.sort();
+            for name in names {
+                add(dir.join(name).to_string_lossy().as_bytes());
             }
         }
-        let names = |dir: &Path, skip: &str| -> Option<Vec<String>> {
-            let mut v: Vec<String> = fs::read_dir(dir)
-                .ok()?
-                .filter_map(Result::ok)
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n != skip)
-                .collect();
-            v.sort();
-            Some(v)
-        };
-        names(&self.system_qs, "") != names(&self.mirror(), MARK)
+        format!("Made from {hash:016x}")
+    }
+
+    /// True when Caelestia was updated since the mirror was built (a file was added or removed beside the patched
+    /// ones, or a patched one changed), so it should be built again.
+    pub fn mirror_outdated(&self) -> bool {
+        self.mirror_state() == MirrorState::On
+            && fs::read_to_string(self.mirror().join(MARK))
+                .map_or(true, |note| !note.lines().any(|l| l == self.made_from()))
     }
 
     /// Every running Caelestia shell: quickshell instances whose config is a caelestia folder.

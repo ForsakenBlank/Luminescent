@@ -26,6 +26,18 @@ pub fn reveal(path: &str) -> Result<(), String> {
     imp::reveal(&path)
 }
 
+/// [`reveal`] on a thread of its own: the file manager may have to start first. `failed` hears why it did not work.
+pub fn reveal_soon(path: String, failed: impl FnOnce(String) + Send + 'static) {
+    let started = std::thread::Builder::new().name("reveal".into()).spawn(move || {
+        if let Err(e) = reveal(&path) {
+            failed(e);
+        }
+    });
+    if let Err(e) = started {
+        tracing::warn!("could not start a thread for the file manager: {e}");
+    }
+}
+
 /// The real icon for a dashboard item's target, or None to use the kind's symbol.
 pub fn icon_for(target: &str, kind: Kind, size: u16) -> Option<IconSource> {
     let t = target.trim().trim_matches('"');
@@ -340,7 +352,8 @@ mod imp {
                         "ShowItems",
                         &body,
                     );
-                    tokio::time::timeout(std::time::Duration::from_secs(2), call)
+                    // it can take a while to start: after two seconds a second one was started beside it
+                    tokio::time::timeout(std::time::Duration::from_secs(15), call)
                         .await
                         .map_err(|e| e.to_string())?
                         .map(|_| ())
@@ -369,7 +382,8 @@ mod imp {
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .spawn();
-                if spawned.is_ok() {
+                if let Ok(child) = spawned {
+                    crate::runner::reap(child);
                     return Ok(());
                 }
             }

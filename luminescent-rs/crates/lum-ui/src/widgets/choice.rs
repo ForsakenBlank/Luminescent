@@ -37,16 +37,32 @@ fn wheel_steps(ui: &Ui, response: &Response) -> f32 {
     if !(response.hovered() && response.has_focus()) {
         return 0.0;
     }
-    ui.input(|i| {
-        i.events
-            .iter()
-            .filter_map(|e| match e {
-                Event::MouseWheel { delta, .. } => Some(delta.y.signum()),
-                _ => None,
-            })
-            .sum()
+    // the page does not scroll as well
+    let turned: f32 = ui.input_mut(|i| {
+        i.smooth_scroll_delta = Vec2::ZERO;
+        let mut turned = 0.0;
+        i.events.retain(|e| {
+            let Event::MouseWheel { unit, delta, .. } = e else { return true };
+            turned += match unit {
+                egui::MouseWheelUnit::Line => delta.y,
+                egui::MouseWheelUnit::Point => delta.y / NOTCH,
+                egui::MouseWheelUnit::Page => delta.y.signum(),
+            };
+            false
+        });
+        turned
+    });
+    // a fine wheel sends parts of a notch: one step for each whole one
+    let id = response.id.with("wheel");
+    ui.data_mut(|d| {
+        let sum = d.get_temp::<f32>(id).unwrap_or(0.0) + turned;
+        d.insert_temp(id, sum.fract());
+        sum.trunc()
     })
 }
+
+/// How many points of scrolling are one notch of a wheel.
+const NOTCH: f32 = 40.0;
 
 #[must_use = "add it with ui.add(...)"]
 pub struct Checkbox<'a> {
@@ -467,6 +483,10 @@ impl Widget for SpinBox<'_> {
     }
 }
 
+/// A row of a drop-down list, and how tall the list gets before it scrolls.
+const ROW: f32 = 26.0;
+const LIST: f32 = 312.0;
+
 #[must_use = "add it with ui.add(...)"]
 pub struct Combo<'a, S: AsRef<str>> {
     id: Id,
@@ -517,25 +537,54 @@ impl<S: AsRef<str>> Widget for Combo<'_, S> {
         }
         pointing(ui, &response);
         let mut picked = None;
+        let at_id = self.id.with("at");
+        if !open {
+            ui.data_mut(|d| d.remove::<usize>(at_id));
+        }
+        // room below or above the box, whichever the pop-up takes
+        let screen = ui.ctx().content_rect();
+        let room = (screen.max.y - rect.max.y).max(rect.min.y - screen.min.y) - 24.0;
         egui::Popup::from_toggle_button_response(&response).width(self.width).gap(4.0).show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for (i, option) in self.options.iter().enumerate() {
-                let row = ui.allocate_response(vec2(ui.available_width(), 26.0), Sense::click());
-                let p = &tokens.p;
-                if row.hovered() || i == *self.selected {
-                    ui.painter().rect_filled(row.rect, tokens.rs(), p.bg_card_hover);
+            let last = self.options.len().saturating_sub(1);
+            let before = ui.data(|d| d.get_temp::<usize>(at_id));
+            let (step, enter) = ui.input_mut(|i| {
+                let down = i.consume_key(egui::Modifiers::NONE, Key::ArrowDown);
+                let up = i.consume_key(egui::Modifiers::NONE, Key::ArrowUp);
+                (isize::from(down) - isize::from(up), i.consume_key(egui::Modifiers::NONE, Key::Enter))
+            });
+            let at = before.unwrap_or(*self.selected).saturating_add_signed(step).min(last);
+            ui.data_mut(|d| d.insert_temp(at_id, at));
+            let scroll = before.is_none() || step != 0;
+            let list = egui::ScrollArea::vertical().max_height(LIST.min(room).max(ROW * 3.0));
+            list.id_salt(at_id).show(ui, |ui| {
+                for (i, option) in self.options.iter().enumerate() {
+                    let row = ui.allocate_response(vec2(ui.available_width(), ROW), Sense::click());
+                    if i == at && scroll {
+                        row.scroll_to_me(None);
+                    }
+                    if !ui.is_rect_visible(row.rect) {
+                        continue;
+                    }
+                    let p = &tokens.p;
+                    if row.hovered() || i == at {
+                        ui.painter().rect_filled(row.rect, tokens.rs(), p.bg_card_hover);
+                    }
+                    let mut job = Text::new(option.as_ref()).px(13.0).colour(p.text_primary).job(&tokens);
+                    job.wrap.max_width = row.rect.width() - 16.0;
+                    job.wrap.max_rows = 1;
+                    job.wrap.break_anywhere = true;
+                    let words = ui.painter().layout_job(job);
+                    let place = pos2(row.rect.min.x + 8.0, row.rect.center().y - words.size().y / 2.0);
+                    ui.painter().galley(place, words, p.text_primary);
+                    if row.clicked() {
+                        picked = Some(i);
+                    }
                 }
-                let font = tokens.font(13.0, Weight::Regular, false);
-                ui.painter().text(
-                    row.rect.left_center() + vec2(8.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    option.as_ref(),
-                    font,
-                    p.text_primary,
-                );
-                if row.clicked() {
-                    picked = Some(i);
-                }
+            });
+            if enter && !self.options.is_empty() {
+                picked = Some(at);
+                ui.close();
             }
         });
         if let Some(i) = picked

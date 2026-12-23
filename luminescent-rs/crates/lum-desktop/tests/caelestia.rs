@@ -271,3 +271,108 @@ fn a_shell_json_with_a_mistake_in_it_is_left_alone() {
     assert!(said.is_err_and(|e| e.contains("left alone")));
     assert_eq!(fs::read_to_string(&file).expect("read"), broken);
 }
+
+#[test]
+fn an_update_with_old_times_or_a_file_deep_down_is_noticed() {
+    let r = rig();
+    let system = r.dir.path().join("system");
+    let media = system.join("modules/dashboard/media/LyricsAndSelector.qml");
+    let text = "import Quickshell\nItem {\n    ColumnLayout {\n        LyricList {\n            Layout.fillWidth: true\n            Layout.fillHeight: true\n        }\n    }\n}\n";
+    write(&system.join("shell.qml"), "x");
+    write(&media, text);
+    let look = Look::new(r.places.clone(), Tools::in_dirs(Vec::new())).with_system_files(&system);
+    look.build_mirror().expect("built");
+    assert!(!look.mirror_outdated());
+
+    // a package keeps the time it was built at, which can be long before the mirror was made
+    write(&media, &format!("{text}// new\n"));
+    let old = std::time::SystemTime::now() - Duration::from_secs(90 * 86_400);
+    fs::File::options().write(true).open(&media).and_then(|f| f.set_modified(old)).expect("an old time");
+    assert!(look.mirror_outdated());
+    look.build_mirror().expect("built again");
+    assert!(!look.mirror_outdated());
+
+    write(&system.join("modules/dashboard/media/New.qml"), "new");
+    assert!(look.mirror_outdated(), "beside a patched file, three folders down");
+}
+
+#[test]
+fn every_number_and_switch_has_caelestias_own_default() {
+    use lum_desktop::caelestia::look::{Kind, OPTIONS, default_of};
+    for row in OPTIONS.iter().flat_map(|g| g.rows) {
+        let default = default_of(row.key);
+        match row.kind {
+            Kind::Bool => assert!(default.is_some_and(|v| v.is_boolean()), "{}", row.key),
+            Kind::Real { lo, hi, .. } => {
+                assert!(default.and_then(|v| v.as_f64()).is_some_and(|v| v >= lo && v <= hi), "{}", row.key);
+            }
+            Kind::Int { lo, hi } => {
+                assert!(default.and_then(|v| v.as_i64()).is_some_and(|v| v >= lo && v <= hi), "{}", row.key);
+            }
+            Kind::Font | Kind::Image => {}
+        }
+    }
+}
+
+#[test]
+fn switching_the_module_off_gives_caelestia_its_own_look_back() {
+    let r = rig();
+    let shell = r.places.config.join("caelestia/shell.json");
+    write(&shell, r#"{"border": {"thickness": 7}}"#);
+    write(&scheme::path(&r.places), r##"{"colours": {"primary": "#111111"}}"##);
+    let (mut d, rx) = desktop(&r);
+    let mut config = running();
+    config.caelestia.restore_on_off = true;
+    let theme = json!({"id": "n", "name": "Night", "caelestia": {
+        "colours": {"primary": "#AA0000"},
+        "shell": {"border.thickness": 20, "appearance.rounding.scale": 2.0}
+    }});
+    d.theme_applied(obj(theme), config.clone());
+    config.caelestia.before_shell = obj(next_setting(&rx, "caelestia.before_shell"));
+    config.caelestia.before_theme = obj(next_setting(&rx, "caelestia.before_theme"));
+    d.settings_applied(config.clone());
+    config.caelestia.running = false;
+    d.settings_applied(config);
+    assert_eq!(next_setting(&rx, "caelestia.before_shell"), json!({}));
+    assert_eq!(next_setting(&rx, "caelestia.before_theme"), json!({}));
+    d.quit();
+    let now: Value = serde_json::from_str(&fs::read_to_string(&shell).expect("read")).expect("JSON");
+    assert_eq!(now, json!({"border": {"thickness": 7}}));
+    assert_eq!(first(&r), "#111111");
+}
+
+#[test]
+fn hyprland_gets_its_own_borders_back_at_quit_and_after_a_crash() {
+    use lum_hypr::fake::FakeHyprland;
+    let fake = FakeHyprland::start();
+    let now = std::sync::Arc::new(std::sync::Mutex::new("ff33ccff 0deg".to_owned()));
+    let seen = now.clone();
+    fake.answer(move |c| {
+        c.starts_with("j/getoption general:col.active_border").then(|| {
+            json!({"option": "general:col.active_border", "gradient": *seen.lock().expect("lock")})
+                .to_string()
+        })
+    });
+    let r = rig();
+    let spawn =
+        || ThemeDesktop::spawn(r.places.clone(), Tools::in_dirs(Vec::new()), Some(fake.hypr()), |_| {});
+    let theme = obj(json!({"id": "n", "borders": {"active": "#FF0000"}}));
+    let config = Config { performance_mode: true, ..Config::default() };
+    let mut d = spawn();
+    d.theme_started(theme.clone(), config.clone());
+    fake.wait_for(|c| c.contains("rgba(ff0000ff)")).expect("the theme's border");
+    // it crashed: the next run finds the theme's border in Hyprland, and what was there before on disk
+    std::thread::sleep(Duration::from_millis(100));
+    *now.lock().expect("lock") = "ffff0000 0deg".into();
+    fake.clear();
+    let mut again = spawn();
+    again.theme_started(theme, config);
+    fake.wait_for(|c| c.contains("rgba(ff0000ff)")).expect("the theme's border again");
+    fake.clear();
+    again.quit();
+    assert!(
+        fake.sent().iter().any(|c| c.contains("active_border") && c.contains("rgba(33ccffff)")),
+        "yours, not the theme's: {:?}",
+        fake.sent()
+    );
+}

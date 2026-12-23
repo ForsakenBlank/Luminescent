@@ -99,7 +99,18 @@ pub struct SnippetsModule {
     colour_for: Option<PathBuf>,
     screens: Vec<Screen>,
     auto_paste: bool,
+    copying: Copying,
+    paste_keys: String,
+    /// Window classes that paste with Ctrl+Shift+V, in lowercase.
+    terminals: Vec<String>,
+}
+
+/// How a snippet goes on the clipboard.
+#[derive(Debug, Clone, Copy, Default)]
+struct Copying {
     placeholders: bool,
+    /// A picture as a picture, for chats and editors; else as the file it is.
+    pictures: bool,
 }
 
 impl std::fmt::Debug for SnippetsModule {
@@ -135,8 +146,22 @@ impl SnippetsModule {
             colour_for: None,
             screens: Vec::new(),
             auto_paste: true,
-            placeholders: false,
+            copying: Copying::default(),
+            paste_keys: "auto".to_owned(),
+            terminals: Vec::new(),
         }
+    }
+
+    fn read_settings(&mut self, settings: &Settings) {
+        self.auto_paste = settings.get_bool("snippets.auto_paste", true);
+        self.copying = Copying {
+            placeholders: settings.get_bool("snippets.placeholders", false),
+            pictures: settings.get_str("snippets.paste_images").unwrap_or("picture") == "picture",
+        };
+        self.paste_keys = settings.get_str("snippets.paste_keys").unwrap_or("auto").to_owned();
+        let terminals = settings.get_str("snippets.terminal_classes").unwrap_or_default().to_lowercase();
+        self.terminals =
+            terminals.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned).collect();
     }
 
     fn browser_mut(&mut self, place: Place) -> &mut Browser {
@@ -223,16 +248,19 @@ impl SnippetsModule {
             Event::Up => {}
             Event::Search => self.browser_mut(place).wanted = true,
             Event::Use { path, ctrl } => self.use_clip(place, path, ctrl),
-            Event::Copy(path) => self.copy_only(path),
+            Event::Copy(path) => self.copy_only(path, self.copying),
+            Event::CopyFile(path) => self.copy_only(path, Copying { pictures: false, ..self.copying }),
             Event::OpenFile(path) => {
                 if let Err(e) = lum_platform::runner::open_path(&path.to_string_lossy()) {
                     tracing::warn!("could not open {}: {e}", path.display());
                 }
             }
-            Event::Favourite(path, on) => {
+            // only files are listed there: a folder would be kept and never shown
+            Event::Favourite(path, on) if !on || path.is_file() => {
                 self.meta.set_favourite(&path, on, None);
                 self.meta_changed();
             }
+            Event::Favourite(..) => {}
             Event::FolderColour(path) => self.ask_colour(path, ctx),
             Event::Rename(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -306,6 +334,9 @@ impl SnippetsModule {
             return;
         }
         if favourite {
+            if !src.is_file() {
+                return;
+            }
             self.meta.set_favourite(&src, true, Some(&target));
             self.meta_changed();
             return;
@@ -368,9 +399,10 @@ impl SnippetsModule {
             Place::Page => self.services.send(Request::HideOverlay),
         }
         let (inbox, services) = (self.inbox.clone(), self.services.clone());
-        let (paste, placeholders) = self.paste_settings();
+        let (paste, copying) = (self.auto_paste, self.copying);
+        let (keys, terminals) = (self.paste_keys.clone(), self.terminals.clone());
         self.on_thread("snippets-paste", move || {
-            if let Err(e) = copy_clip(&path, placeholders) {
+            if let Err(e) = copy_clip(&path, copying) {
                 services.send(Request::Notify { title: "Snippets".into(), text: e, ms: 4000 });
                 return;
             }
@@ -379,7 +411,8 @@ impl SnippetsModule {
             }
             // focus needs a moment to go back to the window you were using, and the overlay time to fade
             std::thread::sleep(PASTE_AFTER);
-            services.send(Request::SendKeys { combo: "ctrl+v".into(), release_modifiers: true });
+            let combo = paste_combo(&keys, &terminals, || lum_platform::control::focused_window().0);
+            services.send(Request::SendKeys { combo: combo.into(), release_modifiers: true });
             if ctrl {
                 std::thread::sleep(ENTER_AFTER - PASTE_AFTER);
                 services.send(Request::SendKeys { combo: "enter".into(), release_modifiers: false });
@@ -391,14 +424,10 @@ impl SnippetsModule {
         });
     }
 
-    fn paste_settings(&self) -> (bool, bool) {
-        (self.auto_paste, self.placeholders)
-    }
-
-    fn copy_only(&self, path: PathBuf) {
-        let (services, placeholders) = (self.services.clone(), self.placeholders);
+    fn copy_only(&self, path: PathBuf, copying: Copying) {
+        let services = self.services.clone();
         self.on_thread("snippets-copy", move || {
-            if let Err(e) = copy_clip(&path, placeholders) {
+            if let Err(e) = copy_clip(&path, copying) {
                 services.send(Request::Notify { title: "Snippets".into(), text: e, ms: 4000 });
             }
         });
@@ -489,6 +518,10 @@ impl SnippetsModule {
                 if text.is_empty() {
                     return;
                 }
+                if let Some(why) = bad_name(&text) {
+                    self.tell_error("New folder", why);
+                    return;
+                }
                 let at = self.browser_mut(place).path.join(&text);
                 match std::fs::create_dir(&at) {
                     Ok(()) => self.reload_all(),
@@ -501,6 +534,10 @@ impl SnippetsModule {
     fn rename(&mut self, path: &Path, name: &str) {
         let old = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if name.is_empty() || name == old {
+            return;
+        }
+        if let Some(why) = bad_name(name) {
+            self.tell_error("Rename", why);
             return;
         }
         let Some(dst) = path.parent().map(|p| p.join(name)) else { return };
@@ -653,18 +690,57 @@ impl SnippetsModule {
 
 /// Puts a snippet on the clipboard: a text file's contents as text (with its placeholders filled in when that is
 /// switched on), anything else as the file itself.
-fn copy_clip(path: &Path, placeholders: bool) -> Result<(), String> {
+fn copy_clip(path: &Path, copying: Copying) -> Result<(), String> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if snippets::is_text(path) {
         let text = snippets::read_text(path).map_err(|e| format!("Could not read {name}: {e}"))?;
         let mut text = text.trim().to_owned();
-        if placeholders {
+        if copying.placeholders {
             let before = clipboard::text().unwrap_or_default();
             text = snippets::fill_placeholders(&text, &before, jiff::ZonedDateTime::now().datetime());
         }
         clipboard::set_text(&text).map_err(|e| format!("Could not copy {name}: {e}"))
+    } else if let Some(picture) = copying.pictures.then(|| still_picture(path)).flatten() {
+        clipboard::set_picture(&picture).map_err(|e| format!("Could not copy {name}: {e}"))
     } else {
         clipboard::set_files(&[path]).map_err(|e| format!("Could not copy {name}: {e}"))
+    }
+}
+
+/// A picture file's pixels. `None` for anything else, one that can not be read, and a GIF, which would lose its
+/// movement: those go as files.
+fn still_picture(path: &Path) -> Option<clipboard::Picture> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    if !snippets::IMAGE_EXT.contains(&ext.as_str()) || ext == "gif" {
+        return None;
+    }
+    let image = thumbs::upright(path)?.into_rgba8();
+    Some(clipboard::Picture {
+        width: image.width() as usize,
+        height: image.height() as usize,
+        rgba: image.into_raw(),
+    })
+}
+
+/// The keys that paste in the window called `class`. A terminal takes Ctrl+V for something else.
+fn paste_combo(keys: &str, terminals: &[String], class: impl FnOnce() -> String) -> &'static str {
+    match keys {
+        "ctrl+v" => "ctrl+v",
+        "ctrl+shift+v" => "ctrl+shift+v",
+        _ if terminals.is_empty() => "ctrl+v",
+        _ if terminals.contains(&class().to_lowercase()) => "ctrl+shift+v",
+        _ => "ctrl+v",
+    }
+}
+
+/// Why a file or folder can not be called that. One with a dot in front is hidden, here as well.
+fn bad_name(name: &str) -> Option<&'static str> {
+    if name.starts_with('.') {
+        Some("A name that starts with a dot is hidden, so you would not find it here again.")
+    } else if name.contains(['/', '\\']) {
+        Some("A name can not have a slash in it. Drag it onto a folder to move it.")
+    } else {
+        None
     }
 }
 
@@ -690,8 +766,7 @@ impl Module for SnippetsModule {
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
         self.base = PathBuf::new();
-        self.auto_paste = cx.settings.get_bool("snippets.auto_paste", true);
-        self.placeholders = cx.settings.get_bool("snippets.placeholders", false);
+        self.read_settings(cx.settings);
         self.writer = Some(Writer::new("snippets-save"));
         self.sync(cx.settings);
         self.running = true;
@@ -708,8 +783,7 @@ impl Module for SnippetsModule {
     }
 
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
-        self.auto_paste = cx.settings.get_bool("snippets.auto_paste", true);
-        self.placeholders = cx.settings.get_bool("snippets.placeholders", false);
+        self.read_settings(cx.settings);
         self.thumbs.clear();
         self.sync(cx.settings);
         self.reload_all();
@@ -773,5 +847,38 @@ impl UiModule for SnippetsModule {
         let busy = self.draw_page(ui, rect, cx) || self.colour.as_ref().is_some_and(ColourDialog::is_open);
         self.after();
         PageFrame { busy }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminals_paste_with_shift() {
+        let terminals = ["kitty".to_owned(), "foot".to_owned()];
+        assert_eq!(paste_combo("auto", &terminals, || "Kitty".into()), "ctrl+shift+v");
+        assert_eq!(paste_combo("auto", &terminals, || "firefox".into()), "ctrl+v");
+        assert_eq!(paste_combo("ctrl+v", &terminals, || "kitty".into()), "ctrl+v");
+        assert_eq!(paste_combo("ctrl+shift+v", &[], String::new), "ctrl+shift+v");
+    }
+
+    #[test]
+    fn names_that_would_hide_or_move_a_file_are_refused() {
+        assert!(bad_name(".hidden").is_some() && bad_name("a/b").is_some() && bad_name("a\\b").is_some());
+        assert!(bad_name("notes v1.2.txt").is_none());
+    }
+
+    #[test]
+    fn a_picture_goes_as_its_pixels_and_a_gif_as_a_file() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let image = image::RgbaImage::from_pixel(3, 2, image::Rgba([1, 2, 3, 255]));
+        let (png, gif) = (dir.path().join("a.png"), dir.path().join("a.gif"));
+        image.save(&png).expect("saved");
+        image.save(&gif).expect("saved");
+        let picture = still_picture(&png).expect("read");
+        assert_eq!((picture.width, picture.height, &picture.rgba[..4]), (3, 2, &[1, 2, 3, 255][..]));
+        assert!(still_picture(&gif).is_none());
+        assert!(still_picture(&dir.path().join("a.txt")).is_none());
     }
 }

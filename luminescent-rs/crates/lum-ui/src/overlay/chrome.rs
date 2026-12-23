@@ -457,7 +457,10 @@ impl ChromeLayer {
         if self.editing && place.screen == place.host {
             self.edit_bar(ui, place, screen);
         }
-        self.dialog(ui.ctx());
+        // this runs once for every screen: one dialog is enough, where the switcher is
+        if place.screen == place.host {
+            self.dialog(ui.ctx());
+        }
     }
 
     fn edit_bar(&mut self, ui: &mut Ui, place: &Place<'_>, screen: Rect) {

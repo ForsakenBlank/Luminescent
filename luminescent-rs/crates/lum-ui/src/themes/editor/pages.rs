@@ -141,6 +141,7 @@ impl ThemeEditor {
                 changed = true;
                 self.key_changed(store, env);
             }
+            self.recording_seen |= self.recording;
             if self.recording {
                 self.record_key(ui, store, env, out, &mut changed);
             }

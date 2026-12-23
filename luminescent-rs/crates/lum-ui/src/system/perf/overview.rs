@@ -172,7 +172,8 @@ impl<'a> Builder<'a> {
 
     fn graph(&mut self, keys: &[(&str, Color32)], top: Option<f32>) {
         let n = self.n();
-        let series = keys.iter().map(|(k, c)| (self.env.history.series(k, n).to_vec(), *c)).collect();
+        let secs = self.cfg["history"].as_f64().unwrap_or(60.0).max(1.0);
+        let series = keys.iter().map(|(k, c)| (self.env.history.series(k, secs, n), *c)).collect();
         let style = Style::from_key(self.cfg["style"].as_str().unwrap_or("area"));
         self.parts.push(Part::Graph { series, top, height: self.graph_height(), style, n });
     }

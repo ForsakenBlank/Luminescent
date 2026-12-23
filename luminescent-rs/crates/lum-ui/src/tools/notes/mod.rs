@@ -103,6 +103,7 @@ fn env(settings: &Settings) -> Env {
         font_px: number(settings, "font_size", 16.0),
         todo_px: number(settings, "todo_font_size", 12.0),
         markdown: settings.get_bool("notes.markdown", true),
+        click_tasks: settings.get_bool("notes.click_tasks", true),
     }
 }
 
@@ -172,6 +173,7 @@ impl NotesModule {
 
     fn open_in_panel(&mut self, id: &str) {
         if self.notes.as_ref().is_some_and(|n| n.index_of(id).is_some()) {
+            self.keep_edits();
             self.current = Some(id.to_owned());
             self.panel_state.reset_note();
         }
@@ -183,7 +185,32 @@ impl NotesModule {
         }
     }
 
+    /// A task that is being typed in is saved before its box goes away.
+    fn keep_edits(&mut self) {
+        let shown =
+            [(&mut self.panel_state, self.current.clone()), (&mut self.page.note, self.page.current.clone())];
+        let stuck = self.stickies.iter_mut().map(|s| (&mut s.state, Some(s.id.clone())));
+        let typed: Vec<_> = shown
+            .into_iter()
+            .chain(stuck)
+            .filter_map(|(state, id)| Some((id?, state.take_edit()?)))
+            .collect();
+        for (note_id, (item_id, text)) in typed {
+            let note = self.notes.as_mut().and_then(|n| n.note_mut(&note_id));
+            let Some(item) = note.and_then(|n| n.items.iter_mut().find(|i| i.id == item_id)) else {
+                continue;
+            };
+            if !text.is_empty() && text != item.text {
+                item.text = text;
+                self.changed(&note_id);
+            }
+        }
+    }
+
     fn handle_one(&mut self, event: Event, from_page: bool) {
+        if matches!(event, Event::Open(_) | Event::Back | Event::Unstick(_)) {
+            self.keep_edits();
+        }
         let Some(notes) = self.notes.as_mut() else { return };
         match event {
             Event::Open(id) if from_page => {
@@ -293,6 +320,10 @@ impl NotesModule {
         let now = ZonedDateTime::now().datetime();
         for item in note.items.iter().filter(|i| !i.due.is_empty()) {
             self.services.send(Request::TodoReminder(notes::sync_for(&note, item, now)));
+        }
+        let place = notes.sticky_places().into_iter().find(|(id, _)| *id == note.id);
+        if let Some((id, place)) = place {
+            self.make_sticky(&id, Some(place), self.panel.opacity);
         }
         self.known.insert(note.id.clone(), note.items);
     }
@@ -861,6 +892,7 @@ impl Module for NotesModule {
     }
 
     fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
+        self.keep_edits();
         self.save_now();
         if let Some(notes) = self.notes.as_mut() {
             notes.flush();
@@ -900,6 +932,15 @@ impl Module for NotesModule {
 }
 
 impl UiModule for NotesModule {
+    fn due_todos(&self) -> Vec<notes::TodoSync> {
+        let now = ZonedDateTime::now().datetime();
+        let notes = self.notes.iter().flat_map(|n| &n.notes);
+        notes
+            .flat_map(|note| note.items.iter().map(move |item| notes::sync_for(note, item, now)))
+            .filter(|sync| matches!(sync, notes::TodoSync::Set { .. }))
+            .collect()
+    }
+
     fn binds(&self) -> Vec<Bind> {
         vec![
             Bind { setting: "hotkey", id: "toggle", label: "show/hide notes" },

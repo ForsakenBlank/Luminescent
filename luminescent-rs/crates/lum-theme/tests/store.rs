@@ -219,7 +219,7 @@ fn a_built_in_goes_back_to_its_colours() {
     t.colours_mut().insert("primary".into(), json!("#00FF00"));
     t.set("folder", json!("x"));
     store.update_theme(t);
-    store.reset_builtin("light");
+    store.reset_builtin("light", true);
     let t = store.get("light").unwrap();
     assert_eq!(t.colours()["primary"], "#F2B705");
     assert_eq!(t.folder(), "x", "it keeps its folder");
@@ -385,4 +385,38 @@ fn every_part_of_a_theme_survives_being_shared() {
     for picture in pictures {
         assert_eq!(fs::read(picture.as_str().unwrap()).unwrap(), b"a picture");
     }
+}
+
+#[test]
+fn a_new_accent_shows_on_a_theme_whose_accent_was_a_gradient() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path(), &Map::new());
+    let mut t = store.new_theme("Sunset", None, "");
+    let id = t.id().to_owned();
+    let stops = json!({"type": "linear", "angle": 90, "stops": [[0.0, "#FF0000"], [1.0, "#00FF00"]]});
+    t.set("gradients", json!({"primary": stops, "bg_base": stops}));
+    store.update_theme(t);
+    store.set_accent(&id, Rgb::from_u32(0x3366FF));
+    let now = store.get(&id).unwrap();
+    let left: Vec<String> = now.gradients().into_iter().map(|(role, _)| role).collect();
+    assert_eq!(left, ["bg_base"], "the background's own stays");
+}
+
+#[test]
+fn resetting_the_colours_leaves_the_rest_of_the_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path(), &Map::new());
+    let mut t = store.get("dark").unwrap().clone();
+    t.set("hotkey", json!("ctrl+f9"));
+    t.set("wallpaper", json!("/w.png"));
+    t.set("radius", json!(2));
+    t.colours_mut().insert("primary".into(), json!("#FF0000"));
+    store.update_theme(t);
+    store.reset_builtin("dark", false);
+    let t = store.get("dark").unwrap();
+    assert_eq!((t.hotkey(), t.0["wallpaper"].as_str()), ("ctrl+f9", Some("/w.png")));
+    assert_eq!(t.0["radius"], 10);
+    assert_ne!(t.colours()["primary"], "#FF0000");
+    store.reset_builtin("dark", true);
+    assert_eq!(store.get("dark").unwrap().hotkey(), "");
 }

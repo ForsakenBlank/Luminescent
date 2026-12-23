@@ -85,6 +85,16 @@ impl Rig {
     }
 }
 
+/// Steps until something is on screen: files are read on threads.
+fn wait_for(h: &mut Harness<'_, State>, label: &str) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.query_by_label_contains(label).is_none() {
+        assert!(std::time::Instant::now() < end, "{label} did not show");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+}
+
 fn steps(h: &mut Harness<'_, State>, n: usize) {
     for _ in 0..n {
         h.step();
@@ -95,7 +105,7 @@ fn steps(h: &mut Harness<'_, State>, n: usize) {
 fn the_files_are_listed_and_the_theme_notes_are_asked_for() {
     let rig = Rig::new();
     let mut h = rig.harness();
-    steps(&mut h, 4);
+    wait_for(&mut h, "Thickness");
     assert!(h.query_all_by_label_contains("shell.json").next().is_some());
     assert!(h.state().requests.iter().any(|r| matches!(r, Request::Caelestia(CaelestiaAsk::Themes(_)))));
 }
@@ -107,7 +117,7 @@ fn a_changed_colour_goes_to_caelestia_when_applied() {
     steps(&mut h, 3);
     h.get_by_label("Colours").click();
     steps(&mut h, 4);
-    assert!(h.query_by_label_contains("2 colours").is_some());
+    wait_for(&mut h, "2 colours");
     h.query_all_by_label("Primary").next().expect("primary's box").focus();
     h.step();
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -152,4 +162,57 @@ fn an_app_is_added_to_the_glass_list_and_stored() {
         .collect();
     assert_eq!(stored, vec![json!([{"cls": "kitty", "active": 0.92, "inactive": 0.78, "blur": true}])]);
     assert!(h.state().requests.iter().any(|r| matches!(r, Request::Caelestia(CaelestiaAsk::Glass))));
+}
+
+/// The file as text, with what is typed in place of it.
+fn type_file(h: &mut Harness<'_, State>, text: &str) {
+    h.get_by_label("File text").focus();
+    h.step();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_label("File text").type_text(text);
+    steps(h, 2);
+}
+
+#[test]
+fn edits_survive_another_tab_and_a_file_changed_elsewhere_is_asked_about() {
+    let rig = Rig::new();
+    let shell = rig.places.config.join("caelestia/shell.json");
+    let mut h = rig.harness();
+    wait_for(&mut h, "Thickness");
+    h.get_by_label("Edit as text").click();
+    steps(&mut h, 2);
+    type_file(&mut h, r#"{"border": {"thickness": 3}}"#);
+    h.get_by_label("Glass").click();
+    steps(&mut h, 3);
+    h.get_by_label("Shell files").click();
+    steps(&mut h, 3);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("unsaved changes").is_some(), "the edit is still there");
+
+    let theirs = "{\"border\": {\"thickness\": 25}, \"more\": true}\n";
+    fs::write(&shell, theirs).unwrap();
+    h.get_by_label("Save").click();
+    wait_for(&mut h, "changed on disk while you were editing");
+    assert_eq!(fs::read_to_string(&shell).unwrap(), theirs, "nothing is written over it unasked");
+    h.get_by_label("Overwrite it").click();
+    wait_for(&mut h, "· saved");
+    assert_eq!(fs::read_to_string(&shell).unwrap(), r#"{"border": {"thickness": 3}}"#);
+}
+
+#[test]
+fn text_that_is_not_json_stays_in_the_text_view() {
+    let rig = Rig::new();
+    let mut h = rig.harness();
+    wait_for(&mut h, "Thickness");
+    h.get_by_label("Edit as text").click();
+    steps(&mut h, 2);
+    type_file(&mut h, "{\"border\": 1,}");
+    h.get_by_label("Edit as text").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_label_contains("not valid JSON: trailing comma at line 1 column 14").is_some());
+    assert!(h.query_by_label("File text").is_some(), "still the text, with what was typed");
+    type_file(&mut h, "{\"border\": {\"rounding\": 1}}");
+    h.get_by_label("Edit as text").click();
+    wait_for(&mut h, "Rounding");
 }

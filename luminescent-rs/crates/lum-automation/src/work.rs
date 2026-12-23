@@ -122,6 +122,14 @@ impl Job {
         self.note(JobWhat::Msg(msg));
     }
 
+    /// Waits while the engine is behind, so a command that prints faster than its lines can be sent on does not fill
+    /// the memory with them.
+    pub(crate) fn wait_for_room(&self) {
+        while self.tx.len() > 500 && !self.stopped() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     pub(crate) fn note(&self, what: JobWhat) {
         if self.tx.send(JobNote { to: self.to.clone(), what }).is_ok() {
             (self.wake)();

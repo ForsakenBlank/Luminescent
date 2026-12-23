@@ -44,6 +44,11 @@ impl Rates {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
+
+    /// Whether a result is an amount in one of the currencies (`18.52 EUR`).
+    pub fn is_money(&self, result: &str) -> bool {
+        result.rsplit(' ').next().is_some_and(|unit| self.map.contains_key(unit))
+    }
 }
 
 fn rates_of(list: &serde_json::Map<String, Value>) -> HashMap<String, f64> {
@@ -54,26 +59,28 @@ fn rates_of(list: &serde_json::Map<String, Value>) -> HashMap<String, f64> {
 }
 
 /// Brings the rates up to date, at most once a day unless `force`. Blocks while it asks the network, so call it
-/// from a worker thread. Gives back the rates now on disk, or `None` when nothing could be read or fetched.
-pub fn refresh_rates(path: &Path, force: bool) -> Option<Rates> {
+/// from a worker thread. Gives back the rates now on disk, or `None` when nothing could be read or fetched, and
+/// whether they are up to date.
+pub fn refresh_rates(path: &Path, force: bool) -> (Option<Rates>, bool) {
     if !force && saved_today(path) {
-        return Some(Rates::load(path)).filter(|r| !r.is_empty());
+        return (Some(Rates::load(path)).filter(|r| !r.is_empty()), true);
     }
     for url in URLS {
         match fetch(url) {
             Ok(body) => {
                 if let Some(rates) = accept(path, &body) {
                     tracing::info!("currency rates for {}", rates.date);
-                    return Some(rates);
+                    return (Some(rates), true);
                 }
             }
             Err(e) => tracing::info!("currency rates from {url} failed: {e}"),
         }
     }
-    Some(Rates::load(path)).filter(|r| !r.is_empty())
+    (Some(Rates::load(path)).filter(|r| !r.is_empty()), false)
 }
 
-fn saved_today(path: &Path) -> bool {
+/// Whether the rates were fetched within the last day.
+pub fn saved_today(path: &Path) -> bool {
     let modified = std::fs::metadata(path).and_then(|m| m.modified());
     modified.ok().and_then(|at| SystemTime::now().duration_since(at).ok()).is_some_and(|age| age < DAY)
 }
@@ -113,5 +120,8 @@ mod tests {
         assert_eq!(again.map()["GBP"], 0.85);
         assert!(accept(&path, r#"{"rates":{}}"#).is_none());
         assert!(accept(&path, "nonsense").is_none());
+        assert!(rates.is_money("18.52 USD") && !rates.is_money("18.52 km") && !rates.is_money("18.52"));
+        // up to date, so nothing is asked of the network
+        assert!(refresh_rates(&path, false).1);
     }
 }

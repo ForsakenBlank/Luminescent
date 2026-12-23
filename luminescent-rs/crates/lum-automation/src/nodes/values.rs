@@ -1,5 +1,7 @@
 //! Values & text: nodes that are read through a ◆ wire when another node needs them.
 
+use std::path::Path;
+
 use crate::engine::{Cx, NodeRuntime};
 use crate::text::{self, MAX_TEXT, clip_chars, split_lines};
 
@@ -120,11 +122,29 @@ pub struct ReadFile;
 impl NodeRuntime for ReadFile {
     fn value(&self, _port: &str, input: &str, cx: &mut Cx<'_>) -> String {
         let path = text::expand_user(cx.f("path", input).trim());
-        match std::fs::read(path) {
-            Ok(bytes) => clip_chars(&String::from_utf8_lossy(&bytes), MAX_TEXT).to_owned(),
-            Err(_) => String::new(),
+        let (read, wrong) = match read_file(&path) {
+            Ok(text) => (text, ""),
+            Err(wrong) => (String::new(), wrong),
+        };
+        if cx.status() != wrong {
+            cx.set_status(wrong, None);
         }
+        read
     }
+}
+
+/// The text of an ordinary file. A pipe or a device could hold the engine up for ever.
+fn read_file(path: &Path) -> Result<String, &'static str> {
+    use std::io::Read;
+    let Ok(about) = std::fs::metadata(path) else { return Err("") };
+    if !about.is_file() {
+        return Err("⚠ that is not a file with text in it");
+    }
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).map_err(|_| "⚠ it could not be read")?;
+    // four bytes is the longest a character gets
+    file.take(MAX_TEXT as u64 * 4).read_to_end(&mut bytes).map_err(|_| "⚠ it could not be read")?;
+    Ok(clip_chars(&String::from_utf8_lossy(&bytes), MAX_TEXT).to_owned())
 }
 
 pub struct Replace;

@@ -42,7 +42,14 @@ pub enum Act {
     AddRule,
 }
 
-pub fn page(ui: &mut Ui, rect: Rect, data: &Value, cores: usize, state: &mut State) -> Vec<Act> {
+pub fn page(
+    ui: &mut Ui,
+    rect: Rect,
+    data: &Value,
+    cores: usize,
+    drives: &[String],
+    state: &mut State,
+) -> Vec<Act> {
     let mut acts = Vec::new();
     let sub = "A notification when something stays too high, and priorities that are set for an app every time it starts.";
     scroll_page(ui, rect, "perf-alerts", "Alerts & rules", sub, |ui| {
@@ -87,7 +94,25 @@ pub fn page(ui: &mut Ui, rect: Rect, data: &Value, cores: usize, state: &mut Sta
                         ui.end_row();
                     }
                 });
-            hint(ui, "Each alert waits 10 minutes before it tells you again.");
+            let skip = lum_perf::watch::names(&alerts["disk_full"]["skip"]);
+            let mounts: Vec<&String> =
+                drives.iter().chain(skip.iter().filter(|s| !drives.contains(s))).collect();
+            if alerts["disk_full"]["on"].as_bool() == Some(true) && mounts.len() > 1 {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(Text::new("Watch these drives:").px(12.0).tone(Tone::Muted));
+                    for mount in &mounts {
+                        let mut on = !skip.contains(*mount);
+                        if ui.add(Checkbox::new(&mut on, mount.as_str())).changed() {
+                            let mut list: Vec<&String> = skip.iter().filter(|s| s != mount).collect();
+                            if !on {
+                                list.push(*mount);
+                            }
+                            acts.push(Act::Set("disk_full", "skip", json!(list)));
+                        }
+                    }
+                });
+            }
+            hint(ui, "Each alert waits 10 minutes before it tells you again. A full drive is told once.");
         });
         ui.add_space(6.0);
         heading(ui, "Priority rules");

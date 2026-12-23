@@ -9,7 +9,7 @@ use lum_core::dashboard::{
     snap_to,
 };
 use lum_platform::hotkeys::{self, Os};
-use lum_platform::runner::{self, Kind};
+use lum_platform::runner::Kind;
 use lum_theme::Role;
 use serde_json::json;
 
@@ -104,26 +104,27 @@ impl DashboardUi {
     }
 
     /// The width a box has now (a resize in progress shows at once).
-    fn width_of(&self, tab: &TabView<'_>, cx: &Cx<'_>, x: i64) -> i64 {
+    fn width_of(&self, tab: &TabView<'_>, cx: &Cx<'_>) -> i64 {
         match &self.resize {
-            Some(r) if r.id == tab.id() => self.resized(tab, r, cx, x).0,
+            Some(r) if r.id == tab.id() => self.resized(tab, r, cx).0,
             _ => tab.w(),
         }
     }
 
-    fn resized(&self, tab: &TabView<'_>, r: &Resize, cx: &Cx<'_>, x: i64) -> (i64, i64) {
+    fn resized(&self, tab: &TabView<'_>, r: &Resize, cx: &Cx<'_>) -> (i64, i64) {
         let canvas = cx.slot.canvas;
+        // from where it is drawn: a place saved on a larger screen can be past the edge of this one
+        let (x, y) = Self::clamp(canvas, tab.x(), tab.y(), r.w0);
         let grid = cx.env.snap;
         let (w, h) = (
             snap_to(r.w0 as f64 + f64::from(r.total.x), grid),
             snap_to(r.h0 as f64 + f64::from(r.total.y), grid),
         );
         let room_w = canvas.width() as i64 - x;
-        let y = tab.y();
         let w = match tab.kind() {
             "page" => w.min(room_w).max(PAGE_MIN.0),
             "picture" => w.min(room_w).max(80),
-            _ => w.clamp(184, 720).min(room_w),
+            _ => w.min(room_w).clamp(184, 720),
         };
         let bar =
             if tab.kind() == "page" || (tab.kind() == "picture" && tab.title_bar()) { HEADER_H } else { 0 };
@@ -136,9 +137,9 @@ impl DashboardUi {
         (w, h)
     }
 
-    fn height_of(&self, tab: &TabView<'_>, cx: &Cx<'_>, x: i64) -> i64 {
+    fn height_of(&self, tab: &TabView<'_>, cx: &Cx<'_>) -> i64 {
         match &self.resize {
-            Some(r) if r.id == tab.id() => self.resized(tab, r, cx, x).1,
+            Some(r) if r.id == tab.id() => self.resized(tab, r, cx).1,
             _ => tab.h(),
         }
     }
@@ -162,7 +163,7 @@ impl DashboardUi {
     fn tab_box(&mut self, ui: &mut Ui, store: &DashboardStore, cx: &mut Cx<'_>, tab: TabView<'_>) {
         let tokens = cx.tokens.clone();
         let id = tab.id().to_owned();
-        let w = self.width_of(&tab, cx, tab.x()) as f32;
+        let w = self.width_of(&tab, cx) as f32;
         let origin = self.box_origin(ui, cx, &tab, w as i64);
         let rel = origin - cx.slot.canvas.min;
         let hits = !cx.q.is_empty() && tab.items().any(|i| i.runnable() && i.search_text().contains(&cx.q));
@@ -205,10 +206,17 @@ impl DashboardUi {
         let active = self.drag.as_ref().is_some_and(|d| d.boxes.iter().any(|b| b.id == id));
         let radius = tokens.r() + 2.0;
         paint::fill(ui.painter(), rect, radius, tokens, Role::BgCard, 1.0);
+        // only the top one of two that overlap: the last one drawn there on the frame before
+        let under = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
+        let hovered = tokens.hover
+            && under
+                .is_some_and(|p| self.drawn.iter().rfind(|d| d.rect.contains(p)).is_some_and(|d| d.id == id));
         let border = if selected {
             tokens.p.primary
         } else if active {
             mix(tokens.p.border, tokens.p.primary, 0.6)
+        } else if hovered {
+            tokens.hover_border(0.5)
         } else {
             tokens.p.border
         };
@@ -530,21 +538,33 @@ impl DashboardUi {
                 if tab.item_count() == 0 {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(body.width(), ROW_H as f32 + 18.0), Sense::hover());
-                    let text = "Right-click the header → Add item,\nor drop files here";
+                    // a layer of the desktop is given no files, and it covers the file manager
+                    let drops = !crate::window::layers_on(ui.ctx());
+                    let text = if drops {
+                        "Right-click the header → Add item,\nor drop files here"
+                    } else {
+                        "Right-click the header → Add item"
+                    };
                     let galley = ui.painter().layout(
                         text.into(),
                         tokens.font(12.0, Weight::Regular, false),
                         tokens.p.text_muted,
                         rect.width(),
                     );
-                    ui.painter().galley(
-                        pos2(
-                            rect.center().x - galley.size().x / 2.0,
-                            rect.center().y - galley.size().y / 2.0,
-                        ),
-                        galley,
-                        tokens.p.text_muted,
+                    let up = if drops { 0.0 } else { 14.0 };
+                    let at = pos2(
+                        rect.center().x - galley.size().x / 2.0,
+                        rect.center().y - galley.size().y / 2.0 - up,
                     );
+                    ui.painter().galley(at, galley, tokens.p.text_muted);
+                    if !drops && !cx.locked {
+                        let button =
+                            Rect::from_center_size(rect.center() + vec2(0.0, 12.0), vec2(96.0, 24.0));
+                        let add = crate::widgets::Button::ghost("Add files…");
+                        if ui.put(button, add).clicked() {
+                            self.acts.push(Act::AddFiles(tab.id().to_owned()));
+                        }
+                    }
                 }
                 for item in tab.items() {
                     let h = row_height(&item);
@@ -600,6 +620,14 @@ impl DashboardUi {
         }
         if hit {
             painter.rect_filled(rect, tokens.rs(), alpha(tokens.p.primary, 0.22));
+            if cx.pick.as_deref() == Some(item.id()) {
+                painter.rect_stroke(
+                    rect,
+                    tokens.rs(),
+                    Stroke::new(1.5, tokens.p.primary),
+                    StrokeKind::Inside,
+                );
+            }
         } else if resp.hovered() && !dim {
             painter.rect_filled(rect, tokens.rs(), tokens.p.bg_card_hover);
         }
@@ -616,7 +644,7 @@ impl DashboardUi {
                 .paint_at(ui, at);
         } else {
             let badge =
-                badge_for(kind, item.action(), target_kind(runner::kind_of(item.path())), item.path());
+                badge_for(kind, item.action(), target_kind(self.icons.facts(item.path()).kind), item.path());
             let b = Rect::from_center_size(column.center(), vec2(30.0, 17.0));
             painter.rect_stroke(b, 4.0, Stroke::new(1.0, alpha(tokens.p.border, fade)), StrokeKind::Inside);
             let galley = painter.layout_job(
@@ -651,18 +679,15 @@ impl DashboardUi {
             right -= 17.0;
         }
         if item.admin() {
-            let galley = painter.layout_no_wrap(
-                "ROOT".into(),
-                tokens.font(8.5, Weight::SemiBold, true),
-                alpha(tokens.p.text_primary, fade),
+            let red = alpha(tokens.tone(Tone::Danger), fade);
+            let galley = painter.layout_no_wrap("ROOT".into(), tokens.font(8.5, Weight::SemiBold, true), red);
+            let pill = Rect::from_min_size(
+                pos2(right - galley.size().x - 10.0, rect.center().y - 8.0),
+                vec2(galley.size().x + 10.0, 16.0),
             );
-            right -= galley.size().x;
-            painter.galley(
-                pos2(right, rect.center().y - galley.size().y / 2.0),
-                galley,
-                tokens.tone(Tone::Danger),
-            );
-            right -= 10.0;
+            painter.rect_stroke(pill, 4.0, Stroke::new(1.0, alpha(red, 0.6 * fade)), StrokeKind::Inside);
+            painter.galley(pill.center() - galley.size() / 2.0 + vec2(0.0, 0.5), galley, red);
+            right = pill.min.x - 8.0;
         }
         let name = if item.name().is_empty() { "(unnamed)" } else { item.name() };
         let mut job = egui::text::LayoutJob::single_section(
@@ -850,6 +875,11 @@ impl DashboardUi {
 
     fn grips(&mut self, ui: &mut Ui, cx: &Cx<'_>, tab: &TabView<'_>, rect: Rect, edges: &[Edge]) {
         let folded = tab.collapsed();
+        let bar = match tab.kind() {
+            "page" => HEADER_H + 2,
+            "picture" if tab.title_bar() => HEADER_H,
+            _ => 0,
+        };
         for edge in edges {
             if *edge != Edge::Right && folded {
                 continue;
@@ -878,7 +908,8 @@ impl DashboardUi {
                 self.resize = Some(Resize {
                     id: tab.id().to_owned(),
                     w0: rect.width() as i64,
-                    h0: tab.h(),
+                    // as tall as it is drawn: cut short by the toolbar, the first part of a drag did nothing
+                    h0: if folded { tab.h() } else { tab.h().min(rect.height() as i64 - bar) },
                     total: Vec2::ZERO,
                 });
             }
@@ -898,7 +929,7 @@ impl DashboardUi {
                 && let Some(r) = self.resize.take()
                 && r.id == tab.id()
             {
-                let (w, h) = self.resized(tab, &r, cx, tab.x());
+                let (w, h) = self.resized(tab, &r, cx);
                 let mut changes = vec![("w", json!(w))];
                 if tab.kind() != "items" {
                     changes.push(("h", json!(h)));
@@ -920,12 +951,12 @@ impl DashboardUi {
     ) {
         let tokens = cx.tokens.clone();
         let id = tab.id().to_owned();
-        let w = self.width_of(&tab, cx, tab.x()) as f32;
+        let w = self.width_of(&tab, cx) as f32;
         let origin = self.box_origin(ui, cx, &tab, w as i64);
         let rel = origin - cx.slot.canvas.min;
         let closed = HEADER_H as f32 + 2.0;
         let room = (self.bottom_limit(cx, rel.x, w, rel.y) - rel.y).max((HEADER_H + PAGE_MIN.1) as f32);
-        let open = (closed + self.height_of(&tab, cx, tab.x()) as f32).min(room);
+        let open = (closed + self.height_of(&tab, cx) as f32).min(room);
         let fold = anim::value(
             ui.ctx(),
             base_id().with(("fold", &id)),
@@ -987,10 +1018,10 @@ impl DashboardUi {
     fn picture_box(&mut self, ui: &mut Ui, store: &DashboardStore, cx: &mut Cx<'_>, tab: TabView<'_>) {
         let tokens = cx.tokens.clone();
         let id = tab.id().to_owned();
-        let w = self.width_of(&tab, cx, tab.x()).max(80) as f32;
+        let w = self.width_of(&tab, cx).max(80) as f32;
         let origin = self.box_origin(ui, cx, &tab, w as i64);
         let bar = if tab.title_bar() { HEADER_H as f32 } else { 0.0 };
-        let h = (self.height_of(&tab, cx, tab.x()) as f32).max(60.0) + bar;
+        let h = (self.height_of(&tab, cx) as f32).max(60.0) + bar;
         let rect = Rect::from_min_size(origin, vec2(w, h));
         self.record(ui, cx, &id, rect, false, false);
         let frame = tab.frame();
@@ -1053,7 +1084,7 @@ impl DashboardUi {
             if path.to_lowercase().ends_with(".gif") { self.gifs.frame(&ctx, &path, speed) } else { None };
         let texture = playing.or_else(|| self.pictures().get(&ctx, &path).map(|t| (t.id(), t.size_vec2())));
         let Some((tex, size)) = texture else {
-            let text = if path.is_empty() || !std::path::Path::new(&path).is_file() {
+            let text = if path.is_empty() || !self.icons.facts(&path).exists {
                 "Right-click → Choose a picture…"
             } else {
                 ""

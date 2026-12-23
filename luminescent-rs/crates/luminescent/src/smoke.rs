@@ -370,6 +370,8 @@ fn messages(app: &mut App) -> Result<(), String> {
     if app.toasts.len() != 1 || pass(app, &[]) == 0 {
         return Err("the card was not drawn".into());
     }
+    // keys count only a moment after it came up
+    app.alerts.keys_after = 0.0;
     pass(app, &[key(Key::Enter, Modifiers::NONE)]);
     if !app.alerts.is_empty() {
         return Err("Enter did not close the warning".into());

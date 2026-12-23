@@ -15,7 +15,7 @@ fn is_built(dotted: &str) -> bool {
 }
 
 /// Options that do nothing yet. Only take names off this list.
-const KNOWN_UNREAD: [&str; 2] = ["animations.theme", "animations.boxes"];
+const KNOWN_UNREAD: [&str; 1] = ["animations.boxes"];
 
 /// How many options have no help text. Lower it when one gets its text, never raise it.
 const WITHOUT_HELP: usize = 151;

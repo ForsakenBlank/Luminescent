@@ -737,6 +737,7 @@ impl ThemeStore {
         let value = Value::Object(cols.into_iter().map(|(k, v)| (k, json!(v))).collect());
         if let Some(old) = self.themes.iter().find(|t| t.name() == name && !t.builtin_flag()) {
             let mut t = old.clone();
+            drop_gradients(&mut t, value.as_object().into_iter().flatten().map(|(k, _)| k.as_str()));
             t.set("colours", value);
             let id = t.id().to_owned();
             self.update_theme(t);
@@ -744,6 +745,8 @@ impl ThemeStore {
         }
         let mut t = Theme::new((self.next_id)(), name, None);
         t.set("colours", value);
+        // the new colours are plain ones: a gradient left from Dark would be drawn over them
+        t.0.shift_remove("gradients");
         let id = t.id().to_owned();
         self.add(t);
         Some(id)
@@ -763,6 +766,8 @@ impl ThemeStore {
         } else {
             palette::accent_roles(accent, bg)
         };
+        // a gradient wins over the plain colour, so the new accent did not show where the theme had one
+        drop_gradients(&mut t, roles.iter().map(|(role, _)| role.key()).chain(["folder_border"]));
         for (role, colour) in roles {
             t.colours_mut().insert(role.key().to_owned(), json!(colour.hex()));
         }
@@ -773,14 +778,28 @@ impl ThemeStore {
         self.update_theme(t);
     }
 
-    /// The built-in theme back to its original colours.
-    pub fn reset_builtin(&mut self, id: &str) {
+    /// The built-in theme back to its original colours and shape. Its key, wallpaper, profile and what it does to the
+    /// desktop stay, unless `everything` goes back.
+    pub fn reset_builtin(&mut self, id: &str, everything: bool) {
         let Some(t) = self.get(id) else { return };
         if !t.builtin_flag() || !matches!(id, "dark" | "light") {
             return;
         }
         let mut fresh = Theme::builtin(id, t.name());
-        fresh.set("folder", json!(t.folder()));
+        if everything {
+            fresh.set("folder", json!(t.folder()));
+        } else {
+            let mut kept = t.clone();
+            for key in ["colours", "gradients", "font_family", "radius", "glow", "image_opacity"] {
+                match fresh.0.get(key) {
+                    Some(v) => kept.set(key, v.clone()),
+                    None => {
+                        kept.0.shift_remove(key);
+                    }
+                }
+            }
+            fresh = kept;
+        }
         self.update_theme(fresh);
     }
 
@@ -788,7 +807,34 @@ impl ThemeStore {
 
     /// Writes one theme to a `.lumtheme` file (JSON). Its pictures go inside it.
     pub fn export(&self, id: &str, path: &Path) -> Result<(), ThemeError> {
-        let t = self.get(id).ok_or(ThemeError::NoSuchTheme)?;
+        export_theme(self.get(id).ok_or(ThemeError::NoSuchTheme)?, path)
+    }
+
+    /// Adds the theme in a `.lumtheme` file.
+    pub fn import_file(&mut self, path: &Path) -> Result<Theme, ThemeError> {
+        let t = self.importer().read(path)?;
+        self.add(t.clone());
+        Ok(t)
+    }
+
+    /// What reads a `.lumtheme` file for this store on any thread; [`ThemeStore::add`] the theme it gives.
+    pub fn importer(&mut self) -> Importer {
+        Importer { id: (self.next_id)(), images_dir: self.images_dir.clone() }
+    }
+}
+
+/// Takes the gradients of these roles out of a theme, so their plain colours show.
+fn drop_gradients<'a>(t: &mut Theme, roles: impl Iterator<Item = &'a str>) {
+    if let Some(Value::Object(gradients)) = t.0.get_mut("gradients") {
+        for role in roles {
+            gradients.shift_remove(role);
+        }
+    }
+}
+
+/// Writes a theme to a `.lumtheme` file (JSON) with its pictures inside. They can be 20 MB each: not for the UI thread.
+pub fn export_theme(t: &Theme, path: &Path) -> Result<(), ThemeError> {
+    {
         let mut out: Map<String, Value> =
             t.0.iter()
                 .filter(|(k, _)| !matches!(k.as_str(), "id" | "builtin" | "folder" | "profile"))
@@ -821,9 +867,18 @@ impl ThemeStore {
         let doc = json!({"luminescent_theme": 1, "theme": out, "files": files});
         lum_core::store::save_json(path, &doc, Style::indented(1)).map_err(|e| ThemeError::Io(e.to_string()))
     }
+}
 
-    /// Adds the theme in a `.lumtheme` file.
-    pub fn import_file(&mut self, path: &Path) -> Result<Theme, ThemeError> {
+/// See [`ThemeStore::importer`].
+#[derive(Debug)]
+pub struct Importer {
+    id: String,
+    images_dir: PathBuf,
+}
+
+impl Importer {
+    /// The theme in a `.lumtheme` file, its pictures unpacked.
+    pub fn read(self, path: &Path) -> Result<Theme, ThemeError> {
         let d = fs::read_to_string(path)
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -834,7 +889,7 @@ impl ThemeStore {
             Some(n) if !n.is_empty() => n.to_owned(),
             _ => "Imported theme".to_owned(),
         };
-        let mut t = Theme::new((self.next_id)(), &name, None);
+        let mut t = Theme::new(self.id.clone(), &name, None);
         for key in [
             "colours",
             "gradients",
@@ -885,7 +940,6 @@ impl ThemeStore {
             }
         }
         t.0.shift_remove("hotkey");
-        self.add(t.clone());
         Ok(t)
     }
 
@@ -908,7 +962,9 @@ impl ThemeStore {
         fs::write(&dst, data)?;
         Ok(dst)
     }
+}
 
+impl ThemeStore {
     // ── what stays with a theme ────────────────────────────────────────────
 
     /// "Recently changed" for one theme, newest first.

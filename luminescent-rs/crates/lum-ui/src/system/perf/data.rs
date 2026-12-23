@@ -290,10 +290,14 @@ pub fn elements(cfg: &Value) -> Vec<String> {
     }
 }
 
-/// The last `n` values of every number Performance draws, kept for the graphs.
+/// Every number Performance draws with the time it was read at, kept for the graphs.
 #[derive(Debug, Default)]
 pub struct History {
-    series: HashMap<String, VecDeque<f32>>,
+    series: HashMap<String, VecDeque<(f64, f32)>>,
+    /// The time of the sample being recorded, in seconds.
+    now: f64,
+    /// What the last sample's own clock said.
+    last: f64,
 }
 
 impl History {
@@ -303,12 +307,23 @@ impl History {
         if h.len() == HISTORY {
             h.pop_front();
         }
-        h.push_back(v as f32);
-        // the graphs want one slice
-        h.make_contiguous();
+        h.push_back((self.now, v as f32));
     }
 
-    pub fn record(&mut self, d: &Sample) {
+    /// Takes a sample in, at its own time. A clock that was set back counts as one second on.
+    pub fn take(&mut self, d: &Sample) {
+        let passed = d.time - self.last;
+        self.last = d.time;
+        self.record_at(d, self.now + if passed > 0.0 { passed } else { 1.0 });
+    }
+
+    /// Takes a sample in. `at` never goes back, in seconds.
+    fn record_at(&mut self, d: &Sample, at: f64) {
+        self.now = at;
+        self.record(d);
+    }
+
+    fn record(&mut self, d: &Sample) {
         self.push("cpu", Some(d.cpu.usage));
         for (i, c) in d.cpu.cores.iter().enumerate() {
             self.push(&format!("core:{i}"), Some(*c));
@@ -330,15 +345,36 @@ impl History {
         self.push("hottest", d.hottest());
     }
 
-    /// The newest `n` values of a number (fewer when it is younger).
-    pub fn series(&self, key: &str, n: usize) -> &[f32] {
-        match self.series.get(key) {
-            Some(h) => {
-                let all = h.as_slices().0;
-                &all[all.len().saturating_sub(n)..]
+    /// The last `secs` seconds of a number in `n` even steps, the newest last. A step nobody measured in is NaN,
+    /// unless the reading before it is only a few readings old: the graph breaks there, instead of drawing what was
+    /// measured before a pause as if it had just been.
+    pub fn series(&self, key: &str, secs: f64, n: usize) -> Vec<f32> {
+        let mut out = vec![f32::NAN; n];
+        let Some(h) = self.series.get(key) else { return Vec::new() };
+        let step = secs / n.max(1) as f64;
+        let start = self.now - secs;
+        let mut times = Vec::with_capacity(n);
+        for (t, v) in h.iter().filter(|(t, _)| *t > start) {
+            let slot = (((t - start) / step).ceil() as usize).clamp(1, n) - 1;
+            out[slot] = *v;
+            // two readings can fall into one step: the later one counts
+            if times.last() != Some(&slot) {
+                times.push(slot);
             }
-            None => &[],
         }
+        let usual = times.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(1).max(1);
+        for w in times.windows(2) {
+            if w[1] - w[0] <= (3 * usual).max((6.0 / step).ceil() as usize) {
+                let (from, to) = (out[w[0]], out[w[1]]);
+                let steps = (w[1] - w[0]) as f32;
+                for (i, v) in out[w[0] + 1..w[1]].iter_mut().enumerate() {
+                    *v = from + (to - from) * (i + 1) as f32 / steps;
+                }
+            }
+        }
+        // nothing before the first reading: the line grows from the right
+        let first = out.iter().position(|v| !v.is_nan()).unwrap_or(n);
+        out.split_off(first)
     }
 }
 
@@ -376,12 +412,39 @@ mod tests {
     fn history_keeps_fifteen_minutes() {
         let mut h = History::default();
         for i in 0..1000 {
+            h.now = f64::from(i);
             h.push("cpu", Some(f64::from(i)));
         }
-        assert_eq!(h.series("cpu", 2000).len(), HISTORY);
-        assert_eq!(h.series("cpu", 3), &[997.0, 998.0, 999.0]);
-        assert!(h.series("nothing", 5).is_empty());
+        assert_eq!(h.series("cpu", 2000.0, 2000).len(), HISTORY);
+        assert_eq!(h.series("cpu", 3.0, 3), &[997.0, 998.0, 999.0]);
+        assert!(h.series("nothing", 5.0, 5).is_empty());
         h.push("cpu", None);
-        assert_eq!(h.series("cpu", 1), &[999.0]);
+        assert_eq!(h.series("cpu", 1.0, 1), &[999.0]);
+    }
+
+    #[test]
+    fn history_goes_by_time() {
+        let sample = |cpu: f64| Sample {
+            cpu: lum_perf::Cpu { usage: cpu, ..Default::default() },
+            ..Default::default()
+        };
+        let mut h = History::default();
+        for i in 0..100 {
+            h.record_at(&sample(f64::from(i)), f64::from(i) * 2.0);
+        }
+        let shown = h.series("cpu", 60.0, 30);
+        assert_eq!(shown.len(), 30, "a reading every 2 s: 30 in a minute");
+        assert_eq!((shown[0], shown[29]), (70.0, 99.0));
+        // closed for five minutes: what was before is not drawn as if it were seconds old
+        h.record_at(&sample(5.0), 500.0);
+        h.record_at(&sample(6.0), 502.0);
+        assert_eq!(h.series("cpu", 60.0, 30), [5.0, 6.0]);
+        let long = h.series("cpu", 600.0, 300);
+        assert!(long.iter().any(|v| v.is_nan()), "the line breaks where nothing was read");
+        assert_eq!(long.last(), Some(&6.0));
+        // two readings in the same step, as when two windows ask at once
+        h.record_at(&sample(7.0), 502.01);
+        h.record_at(&sample(8.0), 502.02);
+        assert_eq!(h.series("cpu", 60.0, 30).last(), Some(&8.0));
     }
 }

@@ -412,3 +412,107 @@ fn moving_a_node_does_not_wind_a_counter_back() {
     assert_ne!(doc::node_in(&workspace(h.state()), "show").unwrap()["x"], 100, "the node moved");
     assert_eq!(count(h.state()), 6);
 }
+
+fn types(h: &Harness<'_, State>) -> Vec<String> {
+    let ws = workspace(h.state());
+    ws["nodes"].as_array().unwrap().iter().map(|n| n["type"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn a_category_of_the_right_click_menu_adds_its_last_entry() {
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), Some(two_nodes()), false), false);
+    h.run();
+    let empty = at(-500.0, -330.0);
+    h.hover_at(empty);
+    button(&mut h, empty, true, egui::PointerButton::Secondary);
+    h.step();
+    button(&mut h, empty, false, egui::PointerButton::Secondary);
+    h.step();
+    h.step();
+    let category = h.get_by_label("Values & text").rect().center();
+    h.hover_at(category);
+    h.run();
+    let last = lum_automation::spec::specs().nodes.iter().rfind(|t| t.category == "value").unwrap();
+    let entry = h.get_by_label(&last.title).rect().center();
+    // on the way there the pointer leaves the first menu
+    h.hover_at(entry);
+    h.step();
+    click(&mut h, entry);
+    h.run();
+    assert_eq!(types(&h), ["manual", "show", last.id.as_str()]);
+    assert!(h.query_by_label("Values & text").is_none(), "the menu went");
+}
+
+#[test]
+fn cut_takes_the_nodes_along_and_duplicate_leaves_what_was_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), Some(two_nodes()), false), false);
+    h.run();
+    click(&mut h, at(100.0 + 120.0, -100.0 + 16.0));
+    h.event(egui::Event::Cut);
+    h.step();
+    assert_eq!(types(&h), ["manual"]);
+    click(&mut h, at(-300.0 + 120.0, -100.0 + 16.0));
+    key(&mut h, Key::D, Modifiers::COMMAND);
+    assert_eq!(types(&h), ["manual", "manual"]);
+    // the system's clipboard holds nothing: the page is told of the key all the same
+    h.event(egui::Event::Paste(String::new()));
+    h.step();
+    assert_eq!(types(&h), ["manual", "manual", "show"]);
+}
+
+#[test]
+fn keys_that_are_recorded_do_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = json!({"version": 1, "vars": {}, "workspaces": [{"id": "w", "name": "Keys", "enabled": true,
+        "nodes": [{"id": "k", "type": "keys", "x": -200, "y": -100, "fields": {}}], "wires": []}]});
+    let mut h = harness(make(dir.path(), Some(saved), false), false);
+    h.run();
+    click(&mut h, at(-200.0 + 120.0, -100.0 + 16.0));
+    let combo = |h: &Harness<'_, State>| workspace(h.state())["nodes"][0]["fields"]["combo"].clone();
+    for (event, want) in [
+        (None, "delete"),
+        (Some(egui::Event::Paste("x".into())), "ctrl+v"),
+        (Some(egui::Event::Copy), "ctrl+c"),
+    ] {
+        click(&mut h, at(-200.0 + 257.0, -100.0 + 97.0));
+        h.run();
+        match event {
+            Some(event) => h.event(event),
+            None => h.key_press(Key::Delete),
+        }
+        h.run();
+        assert_eq!(combo(&h), want);
+        assert_eq!(types(&h).len(), 1);
+    }
+    click(&mut h, at(-200.0 + 110.0, -100.0 + 97.0));
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(egui::Event::Text("ctrl+alt+Delete".into()));
+    h.run();
+    assert_eq!(combo(&h), "ctrl+alt+delete");
+}
+
+#[test]
+fn an_open_choice_says_choose_and_a_node_from_a_newer_version_is_kept() {
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().unwrap();
+    let saved = json!({"version": 1, "vars": {}, "workspaces": [{"id": "w", "name": "New", "enabled": true,
+        "nodes": [
+            {"id": "t", "type": "theme", "x": -300, "y": -150, "fields": {"theme": ""}},
+            {"id": "u", "type": "teleport", "x": 60, "y": -150, "fields": {"to": "Mars"}},
+            {"id": "k", "type": "keys", "x": -300, "y": 80, "fields": {"combo": "ctrl+v"}},
+            {"id": "c", "type": "set_clipboard", "x": 60, "y": 80, "fields": {}}
+        ], "wires": []}]});
+    let mut h = harness(make(dir.path(), Some(saved), false), true);
+    h.run();
+    photograph(&mut h, "automation_choices_dark");
+    h.get_by_label("Unknown node: ⚠ teleport: from a newer version?");
+    drag(&mut h, at(60.0 + 120.0, -150.0 + 16.0), at(60.0 + 160.0, -150.0 + 46.0));
+    let ws = workspace(h.state());
+    assert_eq!(ws["nodes"][1]["fields"]["to"], "Mars");
+    assert_ne!(ws["nodes"][1]["x"], 60);
+    h.run();
+    assert_eq!(h.run_ok(), Some(1), "a page where nothing moves is not painted again");
+}

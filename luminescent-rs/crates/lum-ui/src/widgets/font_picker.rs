@@ -42,6 +42,10 @@ struct Catalog {
     listing: Arc<Mutex<Option<Vec<Family>>>>,
     asked: bool,
     loaded: HashSet<String>,
+    /// Which set of egui's fonts they were added to.
+    generation: u64,
+    /// Handed to egui in this pass: it has them from the next one, and until then drew boxes for letters.
+    arriving: Vec<(u64, String)>,
     pending: HashSet<String>,
     read: Arc<Mutex<Vec<FontFile>>>,
     prefs: Prefs,
@@ -59,7 +63,15 @@ fn catalog_id() -> Id {
 }
 
 fn catalog(ctx: &egui::Context) -> Catalog {
-    ctx.data(|d| d.get_temp::<Catalog>(catalog_id())).unwrap_or_default()
+    let mut c = ctx.data(|d| d.get_temp::<Catalog>(catalog_id())).unwrap_or_default();
+    let generation = crate::fonts::generation(ctx);
+    if c.generation != generation {
+        // a theme with another font replaced them all: the rows' fonts have to be added again
+        c.generation = generation;
+        c.loaded.clear();
+        c.arriving.clear();
+    }
+    c
 }
 
 fn store(ctx: &egui::Context, c: Catalog) {
@@ -138,6 +150,11 @@ fn font_for(ctx: &egui::Context, name: &str, px: f32) -> FontId {
 fn load_previews(ctx: &egui::Context, names: &[String]) {
     use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
     let mut c = catalog(ctx);
+    let pass = crate::window::root_pass(ctx);
+    let (new, there): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut c.arriving).into_iter().partition(|(at, _)| *at == pass);
+    c.arriving = new;
+    c.loaded.extend(there.into_iter().map(|(_, name)| name));
     let ready: Vec<FontFile> = c.read.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
     for (name, bytes) in ready {
         c.pending.remove(&name);
@@ -153,12 +170,18 @@ fn load_previews(ctx: &egui::Context, names: &[String]) {
             egui::FontData::from_static(crate::fonts::GEIST_REGULAR),
             vec![InsertFontFamily { family, priority: FontPriority::Lowest }],
         ));
-        c.loaded.insert(name);
+        c.arriving.push((pass, name));
+        ctx.request_repaint();
     }
-    let room = LOADED_MOST.saturating_sub(c.loaded.len() + c.pending.len());
+    let room = LOADED_MOST.saturating_sub(c.loaded.len() + c.arriving.len() + c.pending.len());
     let wanted: Vec<String> = names
         .iter()
-        .filter(|n| !c.loaded.contains(*n) && !c.pending.contains(*n) && n.as_str() != DEFAULT)
+        .filter(|n| {
+            !c.loaded.contains(*n)
+                && !c.arriving.iter().any(|(_, a)| a == *n)
+                && !c.pending.contains(*n)
+                && n.as_str() != DEFAULT
+        })
         .take(LOAD_AT_ONCE.min(room))
         .cloned()
         .collect();

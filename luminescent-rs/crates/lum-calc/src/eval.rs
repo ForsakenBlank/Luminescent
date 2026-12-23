@@ -65,7 +65,6 @@ fn regex(pattern: &str) -> Regex {
 /// Turns what was typed into what the parser reads (`_prepare`): the typographic signs, `1,000`, `54 + 10%`,
 /// `50%` and the word operators.
 pub fn prepare(text: &str) -> String {
-    static PERCENT_OF: LazyLock<Regex> = LazyLock::new(|| regex(r"^(.+?)\s*([+-])\s*(\d+(?:\.\d+)?)\s*%$"));
     static PERCENT: LazyLock<Regex> = LazyLock::new(|| regex(r"(\d+(?:\.\d+)?|\))\s*%"));
     static MOD: LazyLock<Regex> = LazyLock::new(|| regex(r"\bmod\b"));
     static XOR: LazyLock<Regex> = LazyLock::new(|| regex(r"\bxor\b"));
@@ -73,17 +72,55 @@ pub fn prepare(text: &str) -> String {
     static OR: LazyLock<Regex> = LazyLock::new(|| regex(r"\bor\b"));
 
     let t = text.trim().replace('×', "*").replace('÷', "/").replace('−', "-").replace('^', "**");
-    let mut t = drop_thousands_commas(&t);
-    // 54 + 10% means 54 plus 10 % of it, like a phone
-    if let Some(m) = PERCENT_OF.captures(&t) {
-        t = format!("({})*(1{}{}/100)", &m[1], &m[2], &m[3]);
-    }
+    let t = percent_of(&drop_thousands_commas(&t));
     let t = PERCENT.replace_all(&t, "${1}/100");
     // `^` became `**` above, so a `^` after this is the word xor
     let t = MOD.replace_all(&t, "%");
     let t = XOR.replace_all(&t, "^");
     let t = AND.replace_all(&t, "&");
     OR.replace_all(&t, "|").into_owned()
+}
+
+/// 54 + 10% means 54 plus 10 % of it, like a phone, and 100 - 20% - 10% takes the 10 % off what the 20 % left.
+fn percent_of(text: &str) -> String {
+    static SHARE: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(\d+(?:\.\d+)?)\s*%\s*$"));
+    let mut done = String::new();
+    let mut sign = None;
+    let mut add = |sign: Option<char>, term: &str| match (sign, SHARE.captures(term)) {
+        (Some(sign), Some(share)) => done = format!("({})*(1{sign}{}/100)", done.trim_end(), &share[1]),
+        (Some(sign), None) => done = format!("{done}{sign}{term}"),
+        (None, _) => term.clone_into(&mut done),
+    };
+    let (mut from, mut depth) = (0, 0);
+    let mut before = None;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            // a sign between two values, not the one of a value (200*-10%) or of an exponent (1e-5)
+            '+' | '-' if depth == 0 && ends_a_value(before) && !in_exponent(&text[..at], &text[at + 1..]) => {
+                add(sign, &text[from..at]);
+                (sign, from) = (Some(c), at + 1);
+            }
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            before = Some(c);
+        }
+    }
+    add(sign, &text[from..]);
+    done
+}
+
+fn ends_a_value(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || matches!(c, ')' | '%' | '.' | '_'))
+}
+
+fn in_exponent(before: &str, after: &str) -> bool {
+    let mut back = before.chars().rev();
+    matches!(back.next(), Some('e' | 'E'))
+        && back.next().is_some_and(|c| c.is_ascii_digit() || c == '.')
+        && after.starts_with(|c: char| c.is_ascii_digit())
 }
 
 /// The functions that take more than one number.
@@ -692,5 +729,42 @@ mod tests {
     fn deep_nesting_is_refused_not_overflowed() {
         let deep = format!("{}1{}", "(".repeat(5000), ")".repeat(5000));
         assert!(evaluate(&deep, &scope()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod percent_tests {
+    use super::*;
+
+    #[test]
+    fn percentages_are_taken_one_after_another() {
+        let scope = Scope::default();
+        let sum = |text: &str| {
+            evaluate(text, &scope).unwrap_or_else(|e| panic!("{text}: {e:?}")).to_f64().expect("fits")
+        };
+        for (text, want) in [
+            ("54+10%", 59.4),
+            ("100 - 20% - 10%", 72.0),
+            ("100 + 50 - 10%", 135.0),
+            ("100 - 10% + 5", 95.0),
+            ("200*-10%", -20.0),
+            ("200 * 10%", 20.0),
+            ("(50+50)-10%", 90.0),
+            ("1e-2 + 100%", 0.02),
+            ("5 - -10%", 5.1),
+            ("-50 + 10%", -55.0),
+        ] {
+            assert!((sum(text) - want).abs() < 1e-9, "{text} gave {}", sum(text));
+        }
+    }
+
+    #[test]
+    fn rounding_to_a_place_far_beyond_the_number_is_quick() {
+        let scope = Scope::default();
+        let sum = |text: &str| evaluate(text, &scope).expect("a sum").to_f64().expect("fits");
+        assert_eq!(sum("round(5,-999999999)"), 0.0);
+        assert_eq!((sum("round(1250,-2)"), sum("round(50,-2)"), sum("round(51,-2)")), (1200.0, 0.0, 100.0));
+        assert_eq!(sum("round(5,-1)"), 0.0);
+        assert_eq!(sum("round(6,-1)"), 10.0);
     }
 }

@@ -274,8 +274,9 @@ impl Toasts {
         self.cards.clear();
     }
 
-    /// Draws the cards over `screen` (the primary screen's free area) for this frame.
-    pub fn show(&mut self, ctx: &Context, look: &Look, screen: Rect) -> ToastOut {
+    /// Draws the cards over `screen` (the primary screen's free area) for this frame. The stack starts clear of
+    /// `keep`, the overlay's buttons and bar.
+    pub fn show(&mut self, ctx: &Context, look: &Look, screen: Rect, keep: &[Rect]) -> ToastOut {
         let mut out = ToastOut::default();
         if self.cards.is_empty() {
             return out;
@@ -283,11 +284,19 @@ impl Toasts {
         let base = Tokens::of(ctx);
         let tokens = base.for_section("toasts").unwrap_or_else(|| (*base).clone());
         let now = ctx.input(|i| i.time);
-        let places = self.places(look, screen);
+        let places = self.places(look, screen, keep);
         let mut gone = Vec::new();
         let mut next_wake: Option<f64> = None;
         for (index, at) in places.into_iter().enumerate() {
             let card = &mut self.cards[index];
+            let Some(at) = at else {
+                // no room for it now: it waits, and its time with it
+                if card.closing {
+                    gone.push(card.serial);
+                }
+                card.until = None;
+                continue;
+            };
             if card.until.is_none() && !card.closing {
                 card.until = Some(now + card.life);
             }
@@ -347,7 +356,8 @@ impl Toasts {
                     .with_active(false)
                     .with_position(at)
                     .with_inner_size(size);
-                let id = ViewportId::from_hash_of(("lum-toast", card.serial));
+                // a card that was up when the overlay opened would be under it
+                let id = ViewportId::from_hash_of(("lum-toast", card.serial, crate::window::overlay_made()));
                 let layered = crate::window::layer_with(ctx, id, || {
                     let glass = crate::glass::on(ctx, "notifications");
                     crate::window::layer_screen(at)
@@ -393,25 +403,41 @@ impl Toasts {
         out
     }
 
-    /// Where each card goes, newest nearest the edge, from the sizes of the last frame.
-    fn places(&self, look: &Look, g: Rect) -> Vec<Pos2> {
+    /// Where each card goes, newest nearest the edge, from the sizes of the last frame. `None` for the ones the
+    /// screen has no room for; the newest always has a place.
+    fn places(&self, look: &Look, g: Rect, keep: &[Rect]) -> Vec<Option<Pos2>> {
         let bottom = look.position.starts_with('b');
+        let x = if look.position.ends_with('l') {
+            g.min.x + MARGIN
+        } else if look.position.ends_with('c') {
+            (g.center().x - look.width / 2.0).floor()
+        } else {
+            g.max.x - look.width - MARGIN
+        };
         let mut y = if bottom { g.max.y - MARGIN } else { g.min.y + MARGIN };
-        let mut places = vec![Pos2::ZERO; self.cards.len()];
+        let column = egui::Rangef::new(x, x + look.width);
+        for r in keep.iter().filter(|r| r.is_positive() && column.intersects(r.x_range())) {
+            // only what is at the edge the stack starts from, not a bar down the side of the screen
+            let near = g.height() * 0.2;
+            if bottom && r.min.y > g.max.y - near {
+                y = y.min(r.min.y - GAP);
+            } else if !bottom && r.max.y < g.min.y + near {
+                y = y.max(r.max.y + GAP);
+            }
+        }
+        let mut places = vec![None; self.cards.len()];
         for (i, card) in self.cards.iter().enumerate().rev() {
-            let x = if look.position.ends_with('l') {
-                g.min.x + MARGIN
-            } else if look.position.ends_with('c') {
-                (g.center().x - look.width / 2.0).floor()
-            } else {
-                g.max.x - look.width - MARGIN
-            };
+            let newest = i + 1 == self.cards.len();
+            let fits = if bottom { y - card.height >= g.min.y } else { y + card.height <= g.max.y };
+            if !newest && !fits {
+                break;
+            }
             if bottom {
                 y -= card.height;
-                places[i] = pos2(x, y);
+                places[i] = Some(pos2(x, y));
                 y -= GAP;
             } else {
-                places[i] = pos2(x, y);
+                places[i] = Some(pos2(x, y));
                 y += card.height + GAP;
             }
         }
@@ -597,11 +623,37 @@ mod tests {
         toasts.push("old", "", 4000, &look);
         toasts.push("new", "", 4000, &look);
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0));
-        let places = toasts.places(&look, screen);
-        assert_eq!(places[1], pos2(1920.0 - 360.0 - 16.0, 16.0));
-        assert_eq!(places[0].y, 16.0 + 46.0 + 10.0);
+        let places = toasts.places(&look, screen, &[]);
+        assert_eq!(places[1], Some(pos2(1920.0 - 360.0 - 16.0, 16.0)));
+        assert_eq!(places[0].map(|p| p.y), Some(16.0 + 46.0 + 10.0));
         let bottom = Look { position: "bl".into(), ..Look::default() };
-        let places = toasts.places(&bottom, screen);
-        assert_eq!(places[1], pos2(16.0, 1080.0 - 16.0 - 46.0));
+        let places = toasts.places(&bottom, screen, &[]);
+        assert_eq!(places[1], Some(pos2(16.0, 1080.0 - 16.0 - 46.0)));
+    }
+
+    #[test]
+    fn cards_keep_clear_of_the_overlays_buttons_and_wait_when_there_is_no_room() {
+        let look = Look::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+        let mut toasts = Toasts::default();
+        for n in 0..4 {
+            toasts.push(&format!("card {n}"), "", 3000, &look);
+        }
+        let buttons = Rect::from_min_max(pos2(1700.0, 26.0), pos2(1892.0, 62.0));
+        // a bar down the right side is no reason to start below it
+        let side_bar = Rect::from_min_max(pos2(1860.0, 200.0), pos2(1920.0, 900.0));
+        let places = toasts.places(&look, screen, &[buttons, side_bar]);
+        assert_eq!(places[3], Some(pos2(1544.0, 72.0)));
+        let left = Look { position: "tl".into(), ..Look::default() };
+        assert_eq!(toasts.places(&left, screen, &[buttons])[3], Some(pos2(16.0, 16.0)), "nothing there");
+
+        for card in &mut toasts.cards {
+            card.height = 450.0;
+        }
+        let places = toasts.places(&look, screen, &[]);
+        assert!(places[3].is_some() && places[2].is_some());
+        assert_eq!((places[1], places[0]), (None, None), "they would be past the edge");
+        toasts.cards[3].height = 2000.0;
+        assert!(toasts.places(&look, screen, &[])[3].is_some(), "the newest always shows");
     }
 }

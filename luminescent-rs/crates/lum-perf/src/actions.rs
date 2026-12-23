@@ -17,6 +17,12 @@ pub fn set_priority(pid: u32, level: Priority) -> Result<(), ActionError> {
     imp::set_priority(pid, level)
 }
 
+/// Whether a priority that was lowered can be raised to `level` again without root. A stock Linux says no, so an app
+/// Game mode lowered would stay slow until it is restarted.
+pub fn can_raise_to(level: Priority) -> bool {
+    imp::can_raise_to(level)
+}
+
 /// Lets the process run only on these cores (numbered from 0).
 pub fn set_affinity(pid: u32, cores: &[usize]) -> Result<(), ActionError> {
     if cores.is_empty() {
@@ -49,6 +55,14 @@ mod imp {
             Some(libc::ESRCH) => ActionError::Gone,
             _ => ActionError::Other(e.to_string()),
         }
+    }
+
+    pub fn can_raise_to(level: Priority) -> bool {
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: the call fills the struct; geteuid only reads.
+        let (r, root) = unsafe { (libc::getrlimit(libc::RLIMIT_NICE, &mut limit), libc::geteuid() == 0) };
+        // the limit counts the other way round: 20 is nice 0
+        root || (r == 0 && 20 - limit.rlim_cur.min(40) as i32 <= level.nice())
     }
 
     pub fn set_priority(pid: u32, level: Priority) -> Result<(), ActionError> {
@@ -133,6 +147,10 @@ mod imp {
         if h.is_null() { Err(last_error()) } else { Ok(Handle(h)) }
     }
 
+    pub fn can_raise_to(_level: Priority) -> bool {
+        true
+    }
+
     pub fn set_priority(pid: u32, level: Priority) -> Result<(), ActionError> {
         let class = match level {
             Priority::Idle | Priority::Low => IDLE_PRIORITY_CLASS,
@@ -177,6 +195,10 @@ mod imp {
 
     fn none<T>() -> Result<T, ActionError> {
         Err(ActionError::Other("not available here".into()))
+    }
+
+    pub fn can_raise_to(_level: Priority) -> bool {
+        false
     }
 
     pub fn set_priority(_pid: u32, _level: Priority) -> Result<(), ActionError> {

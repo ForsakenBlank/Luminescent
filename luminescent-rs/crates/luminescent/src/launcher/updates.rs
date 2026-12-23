@@ -12,6 +12,9 @@ use lum_update::{Installed, Net, Program, Release};
 use super::{App, AppMsg};
 
 const DAY: Duration = Duration::from_secs(86_400);
+const HOUR: Duration = Duration::from_secs(3600);
+/// After a check that did not get through.
+const AGAIN_AFTER: Duration = Duration::from_secs(600);
 
 /// What the app knows about updates, and how it reaches GitHub and its own program folder.
 pub struct Updates {
@@ -26,6 +29,8 @@ pub struct Updates {
     pub latest: Option<Release>,
     busy: bool,
     last_check: Option<Instant>,
+    /// Checks in a row that did not reach GitHub.
+    failed: u32,
 }
 
 impl Updates {
@@ -39,7 +44,7 @@ impl Updates {
 
     pub fn with(net: Arc<dyn Net>, program: Option<Program>, scripts: PathBuf) -> Updates {
         let writable = program.as_ref().is_some_and(|p| lum_platform::instance::can_write(&p.container()));
-        Updates { net, program, writable, scripts, latest: None, busy: false, last_check: None }
+        Updates { net, program, writable, scripts, latest: None, busy: false, last_check: None, failed: 0 }
     }
 
     /// A download in a folder this copy may write to (Python's `can_install`).
@@ -58,7 +63,8 @@ impl App {
     pub(crate) fn check_updates(&mut self, force: bool) {
         if !force {
             let wanted = self.settings.get_bool("general.check_updates", true) && !self.paths.custom_home;
-            let recent = self.updates.last_check.is_some_and(|at| at.elapsed() < DAY);
+            // the timer goes off once a day: a few seconds early must not count as "already looked today"
+            let recent = self.updates.last_check.is_some_and(|at| at.elapsed() < DAY - HOUR);
             if !wanted || recent {
                 return;
             }
@@ -77,7 +83,30 @@ impl App {
         self.background(move || AppMsg::Releases(lum_update::list(net.as_ref()).map_err(|e| e.to_string())));
     }
 
+    /// The answer to something you clicked shows even with notifications switched off.
+    fn answer_to(&self, asked: bool, title: &str, text: &str, ms: u32) {
+        if asked { self.notifier.toast(title, text, ms) } else { self.notifier.notify(title, text, ms) }
+    }
+
     pub(super) fn update_found(&mut self, found: Result<Option<Release>, String>, force: bool) {
+        match &found {
+            Ok(_) => self.updates.failed = 0,
+            // the network is often not up yet half a minute after logging in: a few more tries, not one a day
+            Err(_) if !force => {
+                self.updates.failed += 1;
+                self.updates.last_check = None;
+                if self.updates.failed <= 3
+                    && let Some(runtime) = &self.runtime
+                {
+                    let mailbox = self.mailbox.clone();
+                    runtime.spawn(async move {
+                        tokio::time::sleep(AGAIN_AFTER).await;
+                        mailbox.send(AppMsg::CheckUpdates);
+                    });
+                }
+            }
+            Err(_) => {}
+        }
         match found {
             Ok(Some(release)) => {
                 tracing::info!("update available: {}", release.tag);
@@ -88,7 +117,8 @@ impl App {
                     self.refresh_tray();
                     return;
                 }
-                self.notifier.notify(
+                self.answer_to(
+                    force,
                     &format!("{APP_NAME} {} is out", release.tag),
                     &format!(
                         "You have {VERSION}. Settings → General → Updates (or tray → Update now) installs it and \
@@ -100,13 +130,13 @@ impl App {
                 self.refresh_tray();
             }
             Ok(None) if force => {
-                self.notifier.notify(APP_NAME, &format!("You have the latest version ({VERSION})."), 3000)
+                self.answer_to(true, APP_NAME, &format!("You have the latest version ({VERSION})."), 3000)
             }
             Ok(None) => {}
             Err(e) => {
                 tracing::info!("update check failed: {e}");
                 if force {
-                    self.notifier.notify(APP_NAME, &format!("Could not reach GitHub: {e}"), 5000);
+                    self.answer_to(true, APP_NAME, &format!("Could not reach GitHub: {e}"), 5000);
                 }
             }
         }
@@ -128,7 +158,7 @@ impl App {
             return;
         }
         let Some(release) = self.updates.latest.clone() else {
-            self.notifier.notify(APP_NAME, "Checking for a new version…", 2500);
+            self.answer_to(true, APP_NAME, "Checking for a new version…", 2500);
             self.check_updates(true);
             return;
         };
@@ -167,7 +197,8 @@ impl App {
     }
 
     fn cannot_update(&mut self, release: &Release) {
-        self.notifier.notify(
+        self.answer_to(
+            true,
             APP_NAME,
             "This copy can not update itself (the folder is read-only or not a download); opening the release \
              page instead.",
@@ -184,12 +215,9 @@ impl App {
         self.updates.busy = false;
         match done {
             Err(e) => {
-                self.settings_ui.install_ended();
-                self.notifier.notify(
-                    "Update failed",
-                    &format!("{e}\nYou can download it from the release page instead."),
-                    8000,
-                );
+                let text = format!("{e}\nYou can download it from the release page instead.");
+                self.settings_ui.install_failed(&text);
+                self.answer_to(true, "Update failed", &text, 8000);
             }
             Ok(Installed::Swapped) => {
                 tracing::info!("update installed, restarting");
@@ -201,8 +229,9 @@ impl App {
                 tracing::info!("update unpacked, the swap script takes over");
                 // the script waits for this process to end, swaps the folders and starts the new one
                 if let Err(e) = lum_platform::instance::start_swap_script(&script) {
-                    self.settings_ui.install_ended();
-                    self.notifier.notify("Update failed", &format!("The swap could not start: {e}"), 8000);
+                    let text = format!("The swap could not start: {e}");
+                    self.settings_ui.install_failed(&text);
+                    self.answer_to(true, "Update failed", &text, 8000);
                     return;
                 }
                 self.quitting = true;

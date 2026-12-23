@@ -893,6 +893,232 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "general",
+      "before": "toast_max",
+      "field": {
+        "key": "toast_avoid_overlay",
+        "label": "Move notifications clear of the overlay's buttons",
+        "type": "bool",
+        "default": true,
+        "help": "While the overlay is open, notifications start below (or above) its page switcher and the buttons in the corner instead of covering them.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "toast_max",
+      "field": {
+        "key": "alert_keys_delay",
+        "label": "Wait before keys can close a warning (ms)",
+        "type": "int",
+        "default": 800,
+        "help": "A warning in the middle of the screen closes with Enter, Esc or Space. For this long after it comes up it ignores them, so the space bar you were already pressing does not close it before you have read it. 0 for no wait.",
+        "choices": [],
+        "min": 0,
+        "max": 5000,
+        "step": 100,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "type_to_search",
+      "field": {
+        "key": "palette_click_outside",
+        "label": "Clicking outside the search box closes it",
+        "type": "bool",
+        "default": true,
+        "help": "The command palette goes away when you click anywhere else, on any screen. Off, only Esc, its hotkey or picking something closes it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "caelestia",
+      "before": "glow",
+      "field": {
+        "key": "restore_on_off",
+        "label": "Put Caelestia back when this is switched off",
+        "type": "bool",
+        "default": true,
+        "help": "Switching Caelestia & Glass off gives Caelestia the settings, colours and pictures it had before a theme changed them. Off leaves the theme's look as it is.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "snap",
+      "field": {
+        "key": "lock_screen_button",
+        "label": "Lock screen button on the dashboard",
+        "type": "bool",
+        "default": true,
+        "help": "With Caelestia running, the dashboard's toolbar has a button that hides the overlay and locks the screen.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "keep",
+      "field": {
+        "key": "refresh_on_open",
+        "label": "Read settings again when a page opens",
+        "type": "bool",
+        "default": true,
+        "help": "The media keys, a headset or a config reload change these things too. Each page is read again when you open it; off reads it once and keeps that.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "check_updates",
+      "field": {
+        "key": "keep_awake_notice",
+        "label": "Say when keep awake goes on or off",
+        "type": "bool",
+        "default": true,
+        "help": "A short notification after the hotkey, the tray or an automation switched it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snippets",
+      "before": "placeholders",
+      "field": {
+        "key": "paste_images",
+        "label": "Pictures are copied as",
+        "type": "choice",
+        "default": "picture",
+        "help": "A picture pastes into chats, documents and image editors. A file pastes into file managers, and into chats that take files. The other way is in a card's right-click menu, and a GIF is always a file.",
+        "choices": [
+          [
+            "picture",
+            "Pictures"
+          ],
+          [
+            "file",
+            "Files"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snippets",
+      "before": "placeholders",
+      "field": {
+        "key": "paste_keys",
+        "label": "Paste with",
+        "type": "choice",
+        "default": "auto",
+        "help": "Terminals paste with Ctrl+Shift+V. By itself, Luminescent looks which window you were in.",
+        "choices": [
+          [
+            "auto",
+            "Whatever the window needs"
+          ],
+          [
+            "ctrl+v",
+            "Always Ctrl+V"
+          ],
+          [
+            "ctrl+shift+v",
+            "Always Ctrl+Shift+V"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snippets",
+      "before": "placeholders",
+      "field": {
+        "key": "terminal_classes",
+        "label": "Terminals",
+        "type": "text",
+        "default": "kitty, foot, footclient, Alacritty, org.wezfurlong.wezterm, com.mitchellh.ghostty, org.kde.konsole, org.gnome.Terminal",
+        "help": "Windows that paste with Ctrl+Shift+V, by their class, separated by commas (hyprctl clients lists them).",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "notes",
+      "before": "markdown",
+      "field": {
+        "key": "click_tasks",
+        "label": "Tick boxes in the preview",
+        "type": "bool",
+        "default": true,
+        "help": "A click on the box of a task in the preview ticks it in the note.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "remember_page",
+      "field": {
+        "key": "calendar_remember_day",
+        "label": "The Calendar opens on the day it showed last",
+        "type": "bool",
+        "default": false,
+        "help": "Off, it opens on today.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [
@@ -971,6 +1197,19 @@
           "type": "bool",
           "default": false,
           "help": "GIF wallpapers (a re-timed copy in Luminescent's cache folder; videos play at that speed in mpvpaper) and the Caelestia extras' pictures play at the GIF speed above. A theme can set its own speed (Theme editor, Terminal & more).",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "module_looks_on_pages",
+          "label": "A theme's look for one module also on its overlay page",
+          "type": "bool",
+          "default": true,
+          "help": "A theme can give a module (Calculator, Reminders, Performance…) colours of its own. They are used in its panels, and with this on also where that module is a page of the overlay or a box on the dashboard.",
           "choices": [],
           "min": 0,
           "max": 9999,

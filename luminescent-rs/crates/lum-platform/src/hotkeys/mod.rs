@@ -62,6 +62,11 @@ pub enum HotkeyEvent {
     ReleaseUnknown {
         combo: String,
     },
+    /// After a config reload these could not be put back. They stay registered and are tried again at the next one.
+    NotBack {
+        combos: Vec<String>,
+        reason: String,
+    },
     /// The system would not take a hotkey registered a moment ago (the keys are in your own Hyprland config,
     /// or Hyprland said no). It is no longer registered.
     Refused {
@@ -140,6 +145,12 @@ pub(crate) enum Signal {
     Released {
         combo: String,
         unknown: bool,
+    },
+    /// These could not be put back after a config reload.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    NotBack {
+        combos: Vec<String>,
+        reason: String,
     },
     // the Windows hook takes every combo it can name
     #[cfg_attr(windows, allow(dead_code))]
@@ -303,6 +314,10 @@ impl HotkeyManager {
             tracing::warn!("{owner}: {msg}");
             return Err(msg);
         }
+        // on Hyprland both would be the same bind, and whichever came last took it from the other
+        if let Some(hold) = self.holds.get(&combo) {
+            return Err(format!("{} is already the hold key of {}", pretty(&combo, self.os), hold.owner));
+        }
         if self.hotkeys.contains_key(&combo) {
             self.backend.remove(&combo);
         }
@@ -338,6 +353,9 @@ impl HotkeyManager {
         if let Some(other) = self.holds.get(&key).filter(|h| h.owner != owner) {
             return Err(format!("{} is already a hold key for {}", pretty(&key, self.os), other.owner));
         }
+        if let Some(h) = self.hotkeys.get(&key) {
+            return Err(format!("{} is already used by {}", pretty(&key, self.os), h.owner));
+        }
         if self.holds.contains_key(&key) {
             self.backend.remove_hold(&key);
         }
@@ -367,8 +385,23 @@ impl HotkeyManager {
         }
     }
 
+    /// Lets go of every key at once. Keys can only move from one owner to another when neither has them for a moment.
+    pub fn unregister_everyone(&mut self) {
+        let owners: std::collections::BTreeSet<String> = self
+            .hotkeys
+            .values()
+            .map(|h| h.owner.clone())
+            .chain(self.holds.values().map(|h| h.owner.clone()))
+            .collect();
+        for owner in owners {
+            self.unregister_all(&owner);
+        }
+    }
+
     pub fn owner_of(&self, combo: &str) -> Option<&str> {
-        self.hotkeys.get(&normalize(combo)).map(|h| h.owner.as_str())
+        let combo = normalize(combo);
+        let hold = || self.holds.get(&combo).map(|h| h.owner.as_str());
+        self.hotkeys.get(&combo).map(|h| h.owner.as_str()).or_else(hold)
     }
 
     /// Every hotkey and hold key, for the Keybinds page.
@@ -508,6 +541,10 @@ impl HotkeyManager {
                 } else {
                     HotkeyEvent::Released { combo }
                 });
+            }
+            Signal::NotBack { combos, reason } => {
+                tracing::warn!("{} hotkeys did not come back after a reload: {reason}", combos.len());
+                self.out.push(HotkeyEvent::NotBack { combos, reason });
             }
             Signal::Refused { combo, reason } => {
                 tracing::warn!("{combo}: {reason}");

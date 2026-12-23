@@ -5,18 +5,19 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use egui::{Color32, Id, ScrollArea, Sense, Stroke, StrokeKind, Ui, vec2};
 use lum_core::pyjson::{self, Style};
 use lum_desktop::Places;
-use lum_desktop::caelestia::{backup, config_dir, config_files, nice, scheme::is_colour};
+use lum_desktop::caelestia::{backup, config_dir, config_files, nice, replace_file, scheme::is_colour};
 use serde_json::{Map, Value, json};
 
-use super::muted;
+use super::{Cmd, muted};
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::widgets::{Button, Checkbox, SpinBox, TextArea, TextInput, card};
-use crate::{Request, Services};
+use crate::{Inbox, Request, Services};
 
 #[derive(Default)]
 pub struct Files {
@@ -33,31 +34,140 @@ pub struct Files {
     typing: HashMap<String, String>,
     /// A file was picked while there are unsaved changes: ask first.
     discard_for: Option<PathBuf>,
-    /// The old text of a `.json` file shown as text can still be put back as a form.
-    text_valid: bool,
+    /// The file whose contents are on screen (another one may be on its way).
+    shown: Option<PathBuf>,
+    stamp: Stamp,
+    saving: bool,
+    /// Something else wrote to the file while it was being edited here, and Save was pressed.
+    changed_on_disk: bool,
+    /// Why the text can not be saved or shown as a form, until it is edited.
+    problem: String,
+}
+
+fn is_json(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "json")
+}
+
+/// What a file was when it was read: a different one means that something else wrote to it.
+type Stamp = Option<(SystemTime, u64)>;
+
+fn stamp_of(path: &Path) -> Stamp {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// What a thread of this tab found or did.
+#[derive(Debug)]
+pub enum Done {
+    /// The files there are, and the one that was asked for.
+    List(Vec<PathBuf>, Option<PathBuf>),
+    Read {
+        path: PathBuf,
+        text: Result<String, String>,
+        stamp: Stamp,
+    },
+    Saved {
+        path: PathBuf,
+        stamp: Stamp,
+    },
+    /// Not saved: the file is not the one that was opened any more.
+    Changed,
+    Failed(String),
+}
+
+fn on_thread(inbox: &Inbox<Cmd>, work: impl FnOnce() -> Done + Send + 'static) {
+    let inbox = inbox.clone();
+    std::thread::spawn(move || inbox.push(Cmd::Files(work())));
 }
 
 impl Files {
-    pub fn reload(&mut self, places: &Places) {
-        self.list = config_files(places);
-        if self.list.is_empty() {
-            self.path = None;
-            return;
-        }
-        let keep = self.path.clone().filter(|p| self.list.contains(p));
-        let next = keep.unwrap_or_else(|| self.list[0].clone());
-        self.load(&next);
+    /// The list again, and the file that is open unless there are unsaved changes in it.
+    pub fn reload(&self, places: &Places, inbox: &Inbox<Cmd>) {
+        let places = places.clone();
+        on_thread(inbox, move || Done::List(config_files(&places), None));
     }
 
-    fn load(&mut self, path: &Path) {
+    /// Something in Caelestia's folder was written, by us or by something else.
+    pub fn disk_changed(&self, places: &Places, inbox: &Inbox<Cmd>) {
+        self.reload(places, inbox);
+    }
+
+    /// Opens a file, dropping what was edited.
+    fn open(&mut self, path: &Path, inbox: &Inbox<Cmd>) {
+        self.shown = None;
+        self.load(path, inbox);
+    }
+
+    fn load(&mut self, path: &Path, inbox: &Inbox<Cmd>) {
         self.path = Some(path.to_path_buf());
-        self.status.clear();
-        self.raw = fs::read_to_string(path).unwrap_or_else(|e| {
-            self.status = format!("Could not read it: {e}");
-            String::new()
+        self.dirty = false;
+        self.changed_on_disk = false;
+        let path = path.to_path_buf();
+        on_thread(inbox, move || {
+            let stamp = stamp_of(&path);
+            Done::Read { text: fs::read_to_string(&path).map_err(|e| e.to_string()), path, stamp }
         });
+    }
+
+    pub fn done(&mut self, done: Done, services: &Services, inbox: &Inbox<Cmd>) {
+        match done {
+            Done::List(list, wanted) => {
+                self.list = list;
+                let keep = wanted.or_else(|| self.path.clone()).filter(|p| self.list.contains(p));
+                if self.dirty && keep == self.path && keep.is_some() {
+                    return;
+                }
+                match keep.or_else(|| self.list.first().cloned()) {
+                    Some(next) => self.load(&next, inbox),
+                    None => self.path = None,
+                }
+            }
+            Done::Read { path, text, stamp } if self.path.as_ref() == Some(&path) && !self.dirty => {
+                self.stamp = stamp;
+                match text {
+                    // nothing new: what is open (as a form or as text) stays as it is
+                    Ok(text) if text == self.raw && self.shown.as_ref() == Some(&path) => {}
+                    Ok(text) => self.fill(&path, text),
+                    Err(e) => {
+                        self.fill(&path, String::new());
+                        self.status = format!("Could not read it: {e}");
+                    }
+                }
+            }
+            Done::Read { .. } => {}
+            Done::Saved { path, stamp } => {
+                self.saving = false;
+                self.changed_on_disk = false;
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if self.path.as_ref() == Some(&path) {
+                    self.dirty = false;
+                    self.stamp = stamp;
+                    self.status = format!("{name} · saved. Caelestia picks up changes by itself.");
+                }
+                services.send(Request::Notify {
+                    title: "Caelestia".into(),
+                    text: format!("Saved {name} (the old one is in data/caelestia-backups)"),
+                    ms: 3000,
+                });
+            }
+            Done::Changed => {
+                self.saving = false;
+                self.changed_on_disk = true;
+            }
+            Done::Failed(e) => {
+                self.saving = false;
+                self.status = e.clone();
+                services.send(Request::Notify { title: "Caelestia".into(), text: e, ms: 5000 });
+            }
+        }
+    }
+
+    fn fill(&mut self, path: &Path, raw: String) {
+        self.shown = Some(path.to_path_buf());
+        self.status.clear();
+        self.raw = raw;
         self.data = None;
-        if path.extension().is_some_and(|e| e == "json") {
+        if is_json(path) {
             let text = if self.raw.trim().is_empty() { "{}" } else { &self.raw };
             match serde_json::from_str::<Value>(text) {
                 Ok(v) => self.data = Some(v),
@@ -68,67 +178,67 @@ impl Files {
             Some(v) => pyjson::to_string(v, Style::indented(4)),
             None => self.raw.clone(),
         };
-        self.text_valid = true;
         self.typing.clear();
-        self.dirty = false;
     }
 
-    fn save(&mut self, places: &Places, services: &Services) {
-        let Some(path) = self.path.clone() else { return };
-        let is_json = path.extension().is_some_and(|e| e == "json");
+    /// Writes the file on a thread. `over` also when something else changed it since it was opened.
+    fn save(&mut self, places: &Places, inbox: &Inbox<Cmd>, over: bool) {
+        let Some(path) = self.path.clone().filter(|_| !self.saving) else { return };
         let as_form = self.data.is_some() && !self.as_text;
         let text = if as_form {
             pyjson::to_string(self.data.as_ref().unwrap_or(&Value::Null), Style::indented(4)) + "\n"
         } else {
-            if is_json {
+            if is_json(&path) {
                 match serde_json::from_str::<Value>(&self.text) {
                     Ok(v) => self.data = Some(v),
                     Err(e) => {
-                        self.status = format!("That is not valid JSON, so it was not saved: {e}");
+                        self.problem = format!("That is not valid JSON, so it was not saved: {e}");
                         return;
                     }
                 }
             }
             self.text.clone()
         };
-        if let Err(e) = backup(places, &path).and_then(|_| fs::write(&path, &text)) {
-            self.status = format!("Could not save it: {e}");
-            return;
-        }
-        self.dirty = false;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.status = format!("{name} · saved. Caelestia picks up changes by itself.");
-        services.send(Request::Notify {
-            title: "Caelestia".into(),
-            text: format!("Saved {name} (the old one is in data/caelestia-backups)"),
-            ms: 3000,
+        self.problem.clear();
+        self.saving = true;
+        self.raw.clone_from(&text);
+        let (places, opened) = (places.clone(), self.stamp);
+        on_thread(inbox, move || {
+            if !over && stamp_of(&path) != opened {
+                return Done::Changed;
+            }
+            match backup(&places, &path).and_then(|_| replace_file(&path, &text)) {
+                Ok(()) => Done::Saved { stamp: stamp_of(&path), path },
+                Err(e) => Done::Failed(format!("Could not save it: {e}")),
+            }
         });
     }
 
-    fn new_shell_json(&mut self, places: &Places) {
-        let path = config_dir(places).join("shell.json");
-        if !path.exists() {
-            let made = fs::create_dir_all(config_dir(places)).and_then(|()| fs::write(&path, "{}\n"));
-            if let Err(e) = made {
-                self.status = format!("Could not make shell.json: {e}");
-                return;
+    fn new_shell_json(&self, places: &Places, inbox: &Inbox<Cmd>) {
+        let places = places.clone();
+        on_thread(inbox, move || {
+            let dir = config_dir(&places);
+            let path = dir.join("shell.json");
+            if !path.exists()
+                && let Err(e) = fs::create_dir_all(&dir).and_then(|()| fs::write(&path, "{}\n"))
+            {
+                return Done::Failed(format!("Could not make shell.json: {e}"));
             }
-        }
-        self.path = Some(path);
-        self.reload(places);
+            Done::List(config_files(&places), Some(path))
+        });
     }
 
-    pub fn show(&mut self, ui: &mut Ui, places: &Places, services: &Services, tokens: &Tokens) {
+    pub fn show(&mut self, ui: &mut Ui, places: &Places, inbox: &Inbox<Cmd>, tokens: &Tokens) {
         let height = ui.available_height();
         ui.horizontal_top(|ui| {
-            ui.allocate_ui(vec2(220.0, height), |ui| self.left(ui, places));
+            ui.allocate_ui(vec2(220.0, height), |ui| self.left(ui, places, inbox));
             ui.add_space(10.0);
             let width = ui.available_width();
-            ui.allocate_ui(vec2(width, height), |ui| self.right(ui, places, services, tokens));
+            ui.allocate_ui(vec2(width, height), |ui| self.right(ui, places, inbox, tokens));
         });
     }
 
-    fn left(&mut self, ui: &mut Ui, places: &Places) {
+    fn left(&mut self, ui: &mut Ui, places: &Places, inbox: &Inbox<Cmd>) {
         ui.vertical(|ui| {
             ui.set_width(220.0);
             let room = (ui.available_height() - 80.0).max(60.0);
@@ -144,7 +254,7 @@ impl Files {
                         if self.dirty {
                             self.discard_for = Some(p);
                         } else {
-                            self.load(&p);
+                            self.open(&p, inbox);
                         }
                     }
                 }
@@ -153,22 +263,26 @@ impl Files {
             let new = ui.add(Button::ghost("New shell.json"));
             crate::widgets::tip(new.clone(), "Caelestia uses its defaults until you have one");
             if new.clicked() {
-                self.new_shell_json(places);
+                self.new_shell_json(places, inbox);
             }
             if ui.add(Button::ghost("Open the folder")).clicked() {
-                let dir = config_dir(places);
-                if let Err(e) = fs::create_dir_all(&dir) {
-                    self.status = format!("Could not make {}: {e}", dir.display());
-                } else {
-                    if let Err(e) = lum_platform::runner::open_path(&dir.to_string_lossy()) {
-                        self.status = e;
+                let places = places.clone();
+                on_thread(inbox, move || {
+                    let dir = config_dir(&places);
+                    let made = fs::create_dir_all(&dir)
+                        .map_err(|e| format!("Could not make {}: {e}", dir.display()));
+                    match made
+                        .and_then(|()| lum_platform::runner::open_path(&dir.to_string_lossy()).map(|_| ()))
+                    {
+                        Ok(()) => Done::List(config_files(&places), None),
+                        Err(e) => Done::Failed(e),
                     }
-                }
+                });
             }
         });
     }
 
-    fn right(&mut self, ui: &mut Ui, places: &Places, services: &Services, tokens: &Tokens) {
+    fn right(&mut self, ui: &mut Ui, places: &Places, inbox: &Inbox<Cmd>, tokens: &Tokens) {
         if self.list.is_empty() {
             let dir = config_dir(places);
             ui.add_space(40.0);
@@ -187,10 +301,28 @@ impl Files {
                 ui.add(Text::new("Throw away your unsaved changes?").px(12.5));
                 if ui.add(Button::danger("Throw away")).clicked() {
                     self.discard_for = None;
-                    self.load(&wanted);
+                    self.open(&wanted, inbox);
                 }
                 if ui.add(Button::ghost("Keep editing")).clicked() {
                     self.discard_for = None;
+                }
+            });
+        }
+        if self.changed_on_disk {
+            ui.horizontal(|ui| {
+                let name = self.path.as_ref().and_then(|p| p.file_name()).unwrap_or_default();
+                let text = format!("{} changed on disk while you were editing it.", name.to_string_lossy());
+                ui.add(Text::new(text).px(12.5));
+                if ui.add(Button::danger("Overwrite it")).clicked() {
+                    self.save(places, inbox, true);
+                }
+                if ui.add(Button::ghost("Load the new one")).clicked()
+                    && let Some(path) = self.path.clone()
+                {
+                    self.open(&path, inbox);
+                }
+                if ui.add(Button::ghost("Keep editing")).clicked() {
+                    self.changed_on_disk = false;
                 }
             });
         }
@@ -213,7 +345,7 @@ impl Files {
                 self.switch_view(as_text);
             }
             if ui.add(Button::primary("Save")).clicked() {
-                self.save(places, services);
+                self.save(places, inbox, false);
             }
         });
         ui.add_space(6.0);
@@ -236,10 +368,15 @@ impl Files {
                 );
             });
             if self.text != before {
+                self.problem.clear();
                 self.dirty = true;
             }
         }
         let name = self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        if !self.problem.is_empty() {
+            ui.add(Text::new(&self.problem).px(11.0).tone(Tone::Danger));
+            return;
+        }
         let line = match (&name, self.dirty, self.status.is_empty()) {
             (Some(n), true, _) => format!("{n} · unsaved changes"),
             (_, _, false) => self.status.clone(),
@@ -255,11 +392,17 @@ impl Files {
             if let Some(v) = &self.data {
                 self.text = pyjson::to_string(v, Style::indented(4));
             }
-        } else if let Ok(v) = serde_json::from_str::<Value>(&self.text)
-            && self.data.is_some()
-        {
-            self.data = Some(v);
+        } else if self.data.is_some() {
+            match serde_json::from_str::<Value>(&self.text) {
+                Ok(v) => self.data = Some(v),
+                Err(e) => {
+                    // the form can not show it, and going there would drop what was typed
+                    self.problem = format!("The form can not show this, it is not valid JSON: {e}");
+                    return;
+                }
+            }
         }
+        self.problem.clear();
         self.as_text = as_text;
         self.typing.clear();
     }
@@ -342,8 +485,11 @@ fn card_of(
                 continue;
             }
             ui.horizontal(|ui| {
-                let label =
-                    ui.add_sized([280.0, 24.0], Text::new(nice(k)).px(12.5).elide().sense(Sense::hover()));
+                let label = crate::widgets::label_column(
+                    ui,
+                    280.0,
+                    Text::new(nice(k)).px(12.5).elide().sense(Sense::hover()),
+                );
                 crate::widgets::tip(label, full.clone());
                 changed |= editor(ui, value, &full, typing, tokens);
             });

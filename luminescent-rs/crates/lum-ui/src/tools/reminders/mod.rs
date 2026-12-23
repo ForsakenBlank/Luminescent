@@ -161,6 +161,9 @@ impl RemindersModule {
         }
         if popup {
             self.show_popup(rem, settings);
+            if let Some(popup) = self.popups.last_mut() {
+                popup.preview = preview;
+            }
         }
     }
 
@@ -191,6 +194,7 @@ impl RemindersModule {
         let Some(at) = self.popups.iter().position(|p| p.serial == serial) else { return };
         let popup = self.popups.remove(at);
         if let Answer::Snooze(minutes) = answer
+            && !popup.preview
             && popup.rem.get("id").and_then(Value::as_str).is_some()
             && let Some(state) = self.state.as_mut()
         {

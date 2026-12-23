@@ -36,8 +36,11 @@ fn same_file_list_and_members_as_python() {
     let (dir, paths) = sample_home();
     let zip_path = dir.path().join("backup.zip");
     let count = backup::export(&paths, &zip_path).unwrap();
-    assert_eq!(count as u64, cases["count"].as_u64().unwrap());
     let mut members = backup::check(&zip_path).unwrap();
+    assert_eq!(count, members.len());
+    // Python left these out
+    members.retain(|m| !backup::MORE_FILES.contains(&m.as_str()));
+    assert_eq!(members.len() as u64, cases["count"].as_u64().unwrap());
     members.sort();
     assert_eq!(members, strings(&cases["sample_home_members"]));
 }
@@ -105,6 +108,47 @@ fn imports_a_python_backup_after_saving_the_current_files() {
         let restored = fs::read(paths.home.join(&name)).unwrap();
         assert_eq!(restored, fs::read(sample.join(&name)).unwrap(), "{name}");
     }
+}
+
+#[test]
+fn the_newer_files_and_theme_pictures_come_back() {
+    let (dir, paths) = sample_home();
+    let image = b"\x89PNG not json";
+    fs::create_dir_all(paths.home.join("data/theme-images")).unwrap();
+    fs::write(paths.home.join("data/theme-images/wall.png"), image).unwrap();
+    fs::write(paths.home.join("data/performance.json"), "{\"widgets\": [1]}").unwrap();
+    fs::write(paths.home.join("data/promptlog.json"), "{\"pins\": [\"a\"]}").unwrap();
+    let zip_path = dir.path().join("backup.zip");
+    backup::export(&paths, &zip_path).unwrap();
+
+    let other = Paths::at(dir.path().join("new"));
+    other.create_dirs().unwrap();
+    backup::restore(&other, &zip_path, NOW).unwrap();
+    assert_eq!(fs::read(other.home.join("data/theme-images/wall.png")).unwrap(), image);
+    assert_eq!(fs::read_to_string(other.home.join("data/performance.json")).unwrap(), "{\"widgets\": [1]}");
+    assert!(other.home.join("data/promptlog.json").is_file());
+    for bad in ["data/theme-images/../x.png", "data/theme-images/a/b.png", "data/theme-images/"] {
+        assert!(!backup::allowed(bad), "{bad}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backup_that_fails_leaves_the_older_one_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, paths) = sample_home();
+    let zip_path = dir.path().join("backup.zip");
+    backup::export(&paths, &zip_path).unwrap();
+    let before = fs::read(&zip_path).unwrap();
+    let locked = paths.home.join("data/notes.json");
+    fs::write(&locked, "{}").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&locked).is_ok() {
+        return; // root reads everything
+    }
+    assert!(backup::export(&paths, &zip_path).is_err());
+    assert_eq!(fs::read(&zip_path).unwrap(), before);
+    assert!(!dir.path().join("backup.zip.tmp").exists());
 }
 
 fn set_age(path: &Path, days: u64) {

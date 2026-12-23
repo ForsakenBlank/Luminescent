@@ -34,6 +34,21 @@ pub const FILES: &[&str] = &[
     "data/automation.json",
 ];
 
+/// What came with the later parts and is worth keeping too: Performance's widgets, alerts and rules, the pins of
+/// Prompt Log, where windows were, favourite fonts and colours.
+pub const MORE_FILES: &[&str] = &[
+    "data/performance.json",
+    "data/promptlog.json",
+    "data/media.json",
+    "data/sysmon.json",
+    "data/panel-places.json",
+    "data/picker.json",
+    "data/fonts.json",
+];
+
+/// The pictures themes brought with them (`.lumtheme` files). Themes point at these.
+const THEME_IMAGES: &str = "data/theme-images/";
+
 pub const WEEKLY_KEEP: usize = 5;
 const WEEK_SECS: f64 = 7.0 * 86400.0;
 
@@ -51,8 +66,12 @@ pub enum BackupError {
 
 /// What is there to back up right now.
 pub fn members(paths: &Paths) -> Vec<String> {
-    let mut out: Vec<String> =
-        FILES.iter().filter(|f| paths.home.join(f).is_file()).map(|f| (*f).to_owned()).collect();
+    let mut out: Vec<String> = FILES
+        .iter()
+        .chain(MORE_FILES)
+        .filter(|f| paths.home.join(f).is_file())
+        .map(|f| (*f).to_owned())
+        .collect();
     let mut profiles: Vec<String> = fs::read_dir(paths.profiles_dir())
         .into_iter()
         .flatten()
@@ -63,14 +82,35 @@ pub fn members(paths: &Paths) -> Vec<String> {
         .collect();
     profiles.sort();
     out.extend(profiles);
+    let mut images: Vec<String> = fs::read_dir(paths.home.join(THEME_IMAGES))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .map(|name| format!("{THEME_IMAGES}{name}"))
+        .collect();
+    images.sort();
+    out.extend(images);
     out
 }
 
 /// Writes the backup. Returns the number of files in it.
 pub fn export(paths: &Paths, zip_path: &Path) -> Result<usize, BackupError> {
     let members = members(paths);
-    let mut zip = ZipWriter::new(File::create(zip_path)?);
-    for name in &members {
+    let tmp = store::with_suffix(zip_path, ".tmp");
+    let written = write_members(paths, &members, &tmp).and_then(|()| Ok(fs::rename(&tmp, zip_path)?));
+    if let Err(e) = written {
+        // an older backup of that name is still whole
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(members.len())
+}
+
+fn write_members(paths: &Paths, members: &[String], to: &Path) -> Result<(), BackupError> {
+    let mut zip = ZipWriter::new(File::create(to)?);
+    for name in members {
         let source = paths.home.join(name);
         let mut options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         if let Some(when) = modified(&source) {
@@ -80,7 +120,7 @@ pub fn export(paths: &Paths, zip_path: &Path) -> Result<usize, BackupError> {
         zip.write_all(&fs::read(&source)?)?;
     }
     zip.finish()?.sync_all()?;
-    Ok(members.len())
+    Ok(())
 }
 
 /// The file's time in local time, as Python's `zipfile` stores it.
@@ -106,11 +146,12 @@ fn zip_time(at: DateTime) -> Option<zip::DateTime> {
 /// Names an import may restore: the backup list, and profile files directly in `data/profiles/`.
 pub fn allowed(name: &str) -> bool {
     let name = name.replace('\\', "/");
-    if FILES.contains(&name.as_str()) {
+    if FILES.contains(&name.as_str()) || MORE_FILES.contains(&name.as_str()) {
         return true;
     }
-    name.starts_with("data/profiles/")
-        && name.ends_with(".json")
+    let profile = name.starts_with("data/profiles/") && name.ends_with(".json");
+    (profile || name.starts_with(THEME_IMAGES))
+        && !name.ends_with('/')
         && name.matches('/').count() == 2
         && !name.contains("..")
 }
@@ -124,6 +165,9 @@ pub fn check(zip_path: &Path) -> Result<Vec<String>, BackupError> {
     }
     for name in &names {
         let bytes = read_member(&mut zip, name)?;
+        if name.replace('\\', "/").starts_with(THEME_IMAGES) {
+            continue;
+        }
         let damaged = |reason: String| BackupError::Damaged { name: name.clone(), reason };
         let text = String::from_utf8(bytes).map_err(|e| damaged(e.to_string()))?;
         serde_json::from_str::<serde_json::Value>(&text).map_err(|e| damaged(e.to_string()))?;
@@ -225,8 +269,18 @@ pub fn everything(paths: &Paths, zip_path: &Path, leave_out: &[PathBuf]) -> Resu
     let mut skip = vec![paths.backups_dir(), paths.data_file("instance.lock"), zip_path.to_owned()];
     skip.extend(leave_out.iter().cloned());
     collect(&paths.data, "data", &skip, &mut names)?;
-    let mut zip = ZipWriter::new(File::create(zip_path)?);
-    for name in &names {
+    let tmp = store::with_suffix(zip_path, ".tmp");
+    let written = write_everything(paths, &names, &tmp).and_then(|()| Ok(fs::rename(&tmp, zip_path)?));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(names.len())
+}
+
+fn write_everything(paths: &Paths, names: &[String], to: &Path) -> Result<(), BackupError> {
+    let mut zip = ZipWriter::new(File::create(to)?);
+    for name in names {
         let source = name.split('/').fold(paths.home.clone(), |p, part| p.join(part));
         let mut options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
@@ -238,7 +292,7 @@ pub fn everything(paths: &Paths, zip_path: &Path, leave_out: &[PathBuf]) -> Resu
         io::copy(&mut File::open(&source)?, &mut zip)?;
     }
     zip.finish()?.sync_all()?;
-    Ok(names.len())
+    Ok(())
 }
 
 /// Every file under `dir` as `prefix/relative/name`, sorted, without following links.

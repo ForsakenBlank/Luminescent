@@ -54,6 +54,12 @@ pub fn covering() -> bool {
     COVERING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The overlay was thrown away (after it broke while drawing) instead of closing.
+pub fn gone() {
+    COVERING.store(false, std::sync::atomic::Ordering::Relaxed);
+    window::set_overlay_up(false);
+}
+
 /// The layer for something small that has to stay in sight while the overlay is open: `layer`, or above the
 /// overlay while that covers the bars.
 pub fn above_it(layer: Layer) -> Layer {
@@ -326,6 +332,13 @@ pub struct MainOverlay {
     backdrop: Backdrop,
     pub chrome: ChromeLayer,
     nav: NavBar,
+    /// The page used the keys itself on the frame before.
+    was_busy: bool,
+    /// The bar and the buttons in the corner on the switcher's screen, in desktop coordinates: cards keep clear
+    /// of them.
+    keep: Vec<Rect>,
+    /// What the surfaces were made with (the layer and the blur of each screen).
+    made: Vec<(Layer, bool)>,
 }
 
 impl Default for MainOverlay {
@@ -345,6 +358,9 @@ impl Default for MainOverlay {
             backdrop: Backdrop::default(),
             chrome: ChromeLayer::default(),
             nav: NavBar::default(),
+            was_busy: false,
+            keep: Vec::new(),
+            made: Vec::new(),
         }
     }
 }
@@ -377,6 +393,39 @@ impl MainOverlay {
         self.screens.get(self.host)
     }
 
+    /// What cards should not cover while it is open: its bar and the buttons in the corner.
+    pub fn keep_clear(&self) -> &[Rect] {
+        if self.state == State::Open { &self.keep } else { &[] }
+    }
+
+    /// Something on it shows this kind of element ("media", "system", ...), as one of the elements or on the bar.
+    pub fn wants(config: &Config, tokens: &Tokens, kind: &str) -> bool {
+        if config.chrome_items.iter().any(|i| i.get("kind").and_then(|k| k.as_str()) == Some(kind)) {
+            return true;
+        }
+        let extra = match kind {
+            "media" => Extra::Playing,
+            "timers" => Extra::Timers,
+            _ => return false,
+        };
+        let bar = config.bar_with(tokens);
+        bar.start.iter().chain(&bar.end).any(|e| *e == extra)
+    }
+
+    /// A monitor came or went while it is open: the ones left keep their overlay, and the switcher stays on its
+    /// screen or goes to the first one. Two covers on one screen dimmed it twice and took each other's clicks.
+    fn follow_screens(&mut self) {
+        if self.screens.is_empty() {
+            return;
+        }
+        let Some(now) = window::other_screens(&self.screens) else { return };
+        let name = self.screens[self.host].name.clone();
+        self.host = now.iter().position(|s| s.name == name).unwrap_or(0);
+        tracing::info!("the screens changed under the overlay: {} now", now.len());
+        self.screens = now;
+        self.focus_pending = true;
+    }
+
     /// Picks the screen to open on: the one with the mouse when the settings say so, else the primary one
     /// (listed first).
     pub fn host_for(screens: &[Screen], on_cursor_screen: bool) -> usize {
@@ -398,6 +447,10 @@ impl MainOverlay {
         self.switches = 0;
         self.focus_pending = true;
         self.first_frame_pending = true;
+        self.was_busy = false;
+        self.keep.clear();
+        self.made.clear();
+        window::overlay_is_new(true);
         self.current = page.to_owned();
     }
 
@@ -462,6 +515,9 @@ impl MainOverlay {
     pub fn show(&mut self, ctx: &Context, config: &Config, data: &ChromeData, page: &mut PageFn<'_>) -> Out {
         let mut out = Out::default();
         let layers = window::layers_on(ctx);
+        if self.state != State::Closed && !ctx.embed_viewports() {
+            self.follow_screens();
+        }
         // Luminescent often starts before the bar, and a bar can be shown or hidden while this is open
         for screen in &mut self.screens {
             screen.work = window::work_now(screen).unwrap_or(screen.work);
@@ -531,6 +587,7 @@ impl MainOverlay {
             );
         } else {
             let focus_now = std::mem::take(&mut self.focus_pending);
+            let mut made = Vec::new();
             for i in 0..self.screens.len() {
                 let screen = self.screens[i].clone();
                 let host = i == self.host;
@@ -553,6 +610,7 @@ impl MainOverlay {
                     // a tool panel is open above it: whichever of the two is clicked gets the keys
                     spec.keyboard = Keyboard::OnDemand;
                 }
+                made.push((spec.layer, spec.blur));
                 let layered = window::layer(ctx, id, spec);
                 ctx.show_viewport_immediate(id, builder, |ui, _| {
                     let rect = if layered {
@@ -570,6 +628,12 @@ impl MainOverlay {
                     }
                 }
             }
+            if !self.made.is_empty() && self.made != made {
+                // a new surface is on top of what was opened above the old one
+                window::overlay_is_new(false);
+                ctx.request_repaint();
+            }
+            self.made = made;
         }
         if std::mem::take(&mut self.first_frame_pending) {
             out.first_frame = true;
@@ -723,7 +787,9 @@ impl MainOverlay {
                         other => out.nav.push(other),
                     }
                 }
-                match self.top_right(ui, area, config, bar) {
+                let (clicked, corner) = self.top_right(ui, area, config, bar);
+                self.keep = vec![corner.translate(to_desktop), bar.layout.dock.translate(to_desktop)];
+                match clicked {
                     Some(TopRight::Close) => self.hide(),
                     Some(TopRight::Edit) => self.toggle_editing(config),
                     None => {}
@@ -754,7 +820,9 @@ impl MainOverlay {
         if background.clicked() && empty_space && config.click_outside_closes && !self.menu_open {
             self.hide();
         }
-        self.keys(ui, config, frame, out);
+        if host {
+            self.keys(ui, config, frame, out);
+        }
         self.menu_now |= egui::Popup::is_any_open(ui.ctx());
     }
 
@@ -805,7 +873,14 @@ impl MainOverlay {
     }
 
     /// The overlay hotkey, SAFE MODE when it applies, ✎ and the round ✕.
-    fn top_right(&self, ui: &mut Ui, area: Rect, config: &Config, bar: &nav::Measured) -> Option<TopRight> {
+    /// Gives back what was clicked and the room it takes.
+    fn top_right(
+        &self,
+        ui: &mut Ui,
+        area: Rect,
+        config: &Config,
+        bar: &nav::Measured,
+    ) -> (Option<TopRight>, Rect) {
         let mut right = pos2(area.max.x - 28.0, area.min.y + 26.0);
         let corner = Rect::from_min_max(pos2(right.x - 100.0, right.y), pos2(right.x, right.y + 36.0));
         // a bar that reaches the corner moves them out of its way
@@ -846,11 +921,17 @@ impl MainOverlay {
         if words.is_positive() {
             row.painter().set(behind, config.backing.shape(words, &Tokens::of(row.ctx())));
         }
-        clicked
+        (clicked, row.min_rect())
     }
 
     /// Esc, Ctrl+1…9, and typing on the Dashboard or Themes page, which opens the palette with what was typed.
     fn keys(&mut self, ui: &mut Ui, config: &Config, frame: PageFrame, out: &mut Out) {
+        let busy = frame.busy || self.chrome.busy();
+        // a hotkey box that just heard Ctrl+2 is done with this frame, and those keys are still its own
+        let was_busy = std::mem::replace(&mut self.was_busy, busy);
+        if busy {
+            return;
+        }
         let typing = ui.ctx().memory(|m| m.focused().is_some());
         let (escape, jump, typed) = ui.input_mut(|i| {
             let escape = i.key_pressed(Key::Escape);
@@ -865,7 +946,8 @@ impl MainOverlay {
                 Key::Num8,
                 Key::Num9,
             ];
-            let jump = digits.iter().position(|k| i.consume_key(Modifiers::CTRL, *k));
+            let jump =
+                if was_busy { None } else { digits.iter().position(|k| i.consume_key(Modifiers::CTRL, *k)) };
             let plain = !(i.modifiers.ctrl || i.modifiers.alt || i.modifiers.mac_cmd);
             let typed: String = if plain {
                 i.events
@@ -885,9 +967,6 @@ impl MainOverlay {
                 let key = key.clone();
                 self.switch_to(&key, out);
             }
-            return;
-        }
-        if frame.busy || self.chrome.busy() {
             return;
         }
         if let Some(key) = nav::stepped(ui, &config.nav, &self.current) {

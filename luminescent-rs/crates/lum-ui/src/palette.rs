@@ -51,6 +51,15 @@ pub fn layer_spec(screen: &crate::window::Screen, rect: Rect) -> crate::window::
     LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::Exclusive).input(Input::Whole)
 }
 
+/// The palette's surface when a click beside it closes it (`ui.palette_click_outside`): the whole screen, see-through
+/// but for the box. It holds the keyboard as a layer, so a click elsewhere never takes that away and it could not
+/// tell; and the click went to the overlay behind it, which closed instead.
+pub fn cover_spec(screen: &crate::window::Screen, keys: bool) -> crate::window::LayerSpec {
+    use crate::window::{Input, Keyboard, LayerSpec};
+    let keyboard = if keys { Keyboard::Exclusive } else { Keyboard::None };
+    LayerSpec::cover(screen, LAYER, -1).keyboard(keyboard).input(Input::Whole)
+}
+
 /// One row of the palette. The app knows what to do with its `id` when it comes back from [`Palette::show`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -193,10 +202,15 @@ pub struct Palette {
     screen: Option<Rect>,
     serial: u64,
     fresh: bool,
+    /// Where the mouse was first seen after opening, and whether it has moved since.
+    mouse_at: Option<egui::Pos2>,
+    moved: bool,
     had_focus: bool,
     scroll_to_selected: bool,
     recent_path: PathBuf,
     writer: Writer,
+    /// `ui.palette_click_outside`
+    pub click_outside: bool,
 }
 
 impl std::fmt::Debug for Palette {
@@ -228,10 +242,13 @@ impl Palette {
             screen: None,
             serial: 0,
             fresh: false,
+            mouse_at: None,
+            moved: false,
             had_focus: false,
             scroll_to_selected: false,
             recent_path,
             writer: Writer::new("palette"),
+            click_outside: true,
         }
     }
 
@@ -294,6 +311,10 @@ impl Palette {
             return None;
         }
         self.refresh(extra);
+        if self.fresh {
+            self.moved = false;
+            self.mouse_at = None;
+        }
         let size = vec2(WIDTH + 2.0 * GLOW, BOX_H + 2.0 * GLOW);
         let screen = self.screen.unwrap_or_else(|| crate::window::fallback_screen(ctx).rect);
         let at = pos2(
@@ -326,10 +347,24 @@ impl Palette {
                 .with_position(at)
                 .with_inner_size(size);
             let viewport = ViewportId::from_hash_of(base_id());
+            let own = crate::window::layer_screen(screen.center());
+            let mut beside = false;
+            // where the box is in its surface, when that is the whole screen
+            let mut inside = None;
             let layered = crate::window::layer_with(ctx, viewport, || {
-                crate::window::layer_screen(screen.center())
-                    .map(|s| layer_spec(&s, Rect::from_min_size(at, size)))
+                let s = own.as_ref()?;
+                if !self.click_outside {
+                    return Some(layer_spec(s, Rect::from_min_size(at, size)));
+                }
+                Some(cover_spec(s, true))
             });
+            if layered
+                && self.click_outside
+                && let Some(own) = &own
+            {
+                inside = Some(Rect::from_min_size(pos2(0.0, 0.0) + (at - own.rect.min), size));
+                beside |= self.catchers(ctx, own);
+            }
             // read before the pass, which takes it to put the cursor in the search box
             let fresh = self.fresh;
             ctx.show_viewport_immediate(viewport, builder, |ui, _| {
@@ -337,10 +372,16 @@ impl Palette {
                 let focused = ui.input(|i| i.viewport().focused);
                 if focused == Some(true) {
                     self.had_focus = true;
-                } else if focused == Some(false) && self.had_focus {
+                } else if focused == Some(false) && self.had_focus && inside.is_none() {
                     close = true;
                 }
-                let rect = ui.max_rect();
+                let rect = inside.unwrap_or(ui.max_rect());
+                if inside.is_some() {
+                    self.watch_mouse(ui);
+                    let whole = ui.interact(ui.max_rect(), base_id().with("beside"), Sense::click());
+                    ui.interact(rect.shrink(GLOW), base_id().with("box"), Sense::click());
+                    beside |= whole.clicked();
+                }
                 let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
                 let (c, x) = self.draw(&mut child, extra);
                 if c.is_some() {
@@ -348,6 +389,9 @@ impl Palette {
                 }
                 close |= x;
             });
+            // someone who means it moves the mouse first: clicks that were already going on when it opened (in a
+            // game, or from an auto clicker) closed it before it could be read
+            close |= beside && self.moved;
             if !layered {
                 crate::window::shown(ctx, TITLE, Some(at), true);
                 if fresh {
@@ -363,6 +407,38 @@ impl Palette {
             ctx.request_repaint();
         }
         chosen
+    }
+
+    fn watch_mouse(&mut self, ui: &Ui) {
+        let Some(at) = ui.input(|i| i.pointer.latest_pos()) else { return };
+        match self.mouse_at {
+            None => self.mouse_at = Some(at),
+            Some(from) => self.moved |= from.distance(at) > 4.0,
+        }
+    }
+
+    /// See-through surfaces on the other screens, so a click there closes it too. True when one was clicked.
+    fn catchers(&mut self, ctx: &Context, own: &crate::window::Screen) -> bool {
+        let mut clicked = false;
+        for screen in crate::window::screens().iter().filter(|s| s.name != own.name) {
+            let id = ViewportId::from_hash_of((base_id(), "beside", &screen.name));
+            if !crate::window::layer(ctx, id, cover_spec(screen, false)) {
+                continue;
+            }
+            let builder = ViewportBuilder::default()
+                .with_title(format!("{TITLE} beside {}", screen.name))
+                .with_app_id(APP_ID)
+                .with_decorations(false)
+                .with_transparent(true)
+                .with_inner_size(screen.rect.size());
+            ctx.show_viewport_immediate(id, builder, |ui, _| {
+                if ui.interact(ui.max_rect(), base_id().with("beside"), Sense::click()).clicked() {
+                    clicked = true;
+                }
+                self.watch_mouse(ui);
+            });
+        }
+        clicked
     }
 
     fn ran(&mut self, entry: &Entry) {
@@ -507,6 +583,13 @@ impl Palette {
             .auto_shrink([false, false])
             .max_height(LIST_H)
             .show_rows(&mut list_ui, ROW_H, self.results.len(), |ui, range| {
+                if let Some(at) = scroll_to {
+                    // from its number: only the rows in sight are drawn, and it may be far from them
+                    let step = ROW_H + ui.spacing().item_spacing.y;
+                    let from = ui.cursor().min;
+                    let y = from.y + (at as f32 - range.start as f32) * step;
+                    ui.scroll_to_rect(Rect::from_min_size(pos2(from.x, y), vec2(1.0, ROW_H)), None);
+                }
                 for i in range {
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
@@ -514,9 +597,6 @@ impl Palette {
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::ListItem, true, &self.results[i].label)
                     });
-                    if scroll_to == Some(i) {
-                        ui.scroll_to_rect(rect, None);
-                    }
                     if response.clicked() {
                         chosen = Some(self.results[i].clone());
                     }

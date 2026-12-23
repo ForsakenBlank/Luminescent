@@ -87,6 +87,7 @@ fn harness(state: State, size: [f32; 2], render: bool) -> Harness<'static, State
                 reminders: state.reminders.as_deref(),
                 atlas_on: state.atlas_on,
                 atlas_file: state.paths.data_file("atlas_sync.json"),
+                remember_day: false,
             };
             state.overview.show(state.key, ui, rect, &mut env);
         },

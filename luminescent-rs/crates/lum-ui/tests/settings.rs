@@ -829,3 +829,21 @@ fn an_edit_goes_into_the_profile_a_theme_switched_to_without_the_old_ones_values
     assert_eq!(settings.get_i64("notes.font_size"), Some(20), "the new profile keeps its own");
     assert!(!settings.get_bool("calculator.enabled", true), "and has the edit");
 }
+
+/// Another section while it records: nothing on screen could end it any more, and every hotkey stayed off.
+#[test]
+fn a_recording_ends_when_its_field_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    open(&mut h, "general");
+    h.get_all_by_label_contains("Record").nth(1).unwrap().click();
+    h.run();
+    assert!(!h.state_mut().ui.recording_left(), "its field is there");
+    h.run();
+    h.get_by_label("Animations").click();
+    h.run();
+    h.state_mut().ui.recording_left();
+    h.run();
+    assert!(h.state_mut().ui.recording_left(), "and says so, for the keys to work again");
+    assert!(!h.state().ui.busy(), "it ended with the section");
+}

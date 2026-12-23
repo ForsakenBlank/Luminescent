@@ -71,6 +71,8 @@ pub(super) const EXTRA: [(&str, &str, &str, &str); 2] = [
 enum Ask {
     Reset(String),
     Discard,
+    /// Another theme's settings were asked for while there are changes here.
+    Switch(String),
     Message,
     /// The Caelestia extras on (`true`) or off.
     Extras(bool),
@@ -120,6 +122,8 @@ pub struct ThemeEditor {
     ask: Option<(Ask, AskDialog)>,
     tool: Option<BulkDialog>,
     recording: bool,
+    /// The box that records was on screen this frame.
+    recording_seen: bool,
     key_warning: String,
     wallpaper_missing: bool,
     checked_wallpaper: bool,
@@ -142,6 +146,36 @@ pub struct ThemeEditor {
     cael_solid_now: f32,
     /// Closed by Save or by giving up.
     pub finished: bool,
+    /// The theme to open once this one is closed.
+    pub next: Option<String>,
+}
+
+/// The theme to store: what was edited since `base`, over what the store has `now` (a rename, another folder or a new
+/// accent made while the editor was open).
+fn merged(base: &Value, edited: Map<String, Value>, now: &Map<String, Value>) -> Map<String, Value> {
+    let empty = Map::new();
+    let base = base.as_object().unwrap_or(&empty);
+    let mut out = now.clone();
+    let keys: std::collections::BTreeSet<&String> = edited.keys().chain(base.keys()).collect();
+    for key in keys {
+        match (edited.get(key), base.get(key)) {
+            (new, old) if new == old => {}
+            // colour by colour, gradient by gradient
+            (Some(Value::Object(new)), Some(old @ Value::Object(_)))
+                if matches!(key.as_str(), "colours" | "gradients" | "modules") =>
+            {
+                let there = now.get(key).and_then(Value::as_object).unwrap_or(&empty);
+                out.insert(key.clone(), Value::Object(merged(old, new.clone(), there)));
+            }
+            (Some(new), _) => {
+                out.insert(key.clone(), new.clone());
+            }
+            (None, _) => {
+                out.shift_remove(key);
+            }
+        }
+    }
+    out
 }
 
 impl ThemeEditor {
@@ -184,6 +218,7 @@ impl ThemeEditor {
             ask: None,
             tool: None,
             recording: false,
+            recording_seen: false,
             key_warning: String::new(),
             wallpaper_missing: false,
             checked_wallpaper: false,
@@ -199,6 +234,7 @@ impl ThemeEditor {
             cael_flash: None,
             cael_solid_now: 1.0,
             finished: false,
+            next: None,
         };
         let first = editor.snapshot();
         editor.saved = first.clone();
@@ -552,7 +588,17 @@ impl ThemeEditor {
 
     /// Save: the theme goes back into the store, and the recent changes stay with it for next time.
     fn save(&mut self, store: &mut ThemeStore) {
-        let t = self.result();
+        let mut t = self.result();
+        match store.get(&self.id) {
+            Some(now) => t = Theme(merged(&self.saved, t.0, &now.0)),
+            None => {
+                // deleted meanwhile: the edits come back as the theme they were made on
+                store.add(t.clone());
+                let text =
+                    format!("{} was deleted while you were editing it, so it was added again.", t.name());
+                self.asks.push(EditorAsk::Notify("Themes".into(), text));
+            }
+        }
         store.update_theme(t);
         store.set_recent_changes(&self.id, &self.recents);
         self.panel.close();
@@ -578,6 +624,33 @@ impl ThemeEditor {
         }
     }
 
+    /// Another theme's settings were asked for. True when this window can go at once; else it asks first.
+    pub fn leave_for(&mut self, id: &str) -> bool {
+        if !self.dirty() {
+            return true;
+        }
+        let text = format!("Save your changes to {} first?", self.fields.name);
+        let dialog = AskDialog::choose(
+            Id::unique("theme-editor-ask"),
+            "Unsaved changes",
+            &text,
+            &["Save", "Discard"],
+            "Keep editing",
+        );
+        self.ask = Some((Ask::Switch(id.to_owned()), dialog));
+        self.raise();
+        false
+    }
+
+    /// Brings the window to the front.
+    pub fn raise(&mut self) {
+        self.panel.open();
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording
+    }
+
     fn message(&mut self, title: &str, text: &str) {
         self.ask = Some((Ask::Message, AskDialog::error(Id::unique("theme-editor-ask"), title, text)));
     }
@@ -598,12 +671,15 @@ impl ThemeEditor {
         {
             self.cael_now = now.scheme.clone();
         }
+        let was_recording = self.recording;
+        self.recording_seen = false;
         let mut panel = self.panel.clone();
         panel.set_title(&format!("Theme settings · {}", self.fields.name), "");
         let response = panel.show(ctx, |ui| self.body(ui, store, picker, env, &mut out));
         let was_open = self.panel.is_open();
         self.panel = panel;
-        if response.escape && !self.finished && self.free(picker) {
+        // the Esc that ends a recording is not the window's
+        if response.escape && !self.finished && !was_recording && self.free(picker) {
             self.cancel(ctx);
         }
         if response.closed && was_open && self.ask.is_none() {
@@ -617,6 +693,11 @@ impl ThemeEditor {
         }
         self.tool_frame(ctx, picker);
         self.after_frame(ctx, picker);
+        if self.recording && (!self.recording_seen || self.finished) {
+            // another page, or closed: nothing is left that could end it, and every hotkey stayed off
+            self.recording = false;
+            out.suspend_keys = Some(false);
+        }
         out.asks.append(&mut self.asks);
         out
     }
@@ -640,12 +721,20 @@ impl ThemeEditor {
         }
     }
 
-    fn ask_frame(&mut self, ctx: &Context) {
+    fn ask_frame(&mut self, ctx: &Context, store: &mut ThemeStore) {
         let Some((kind, mut dialog)) = self.ask.take() else { return };
         match dialog.show(ctx) {
             Outcome::Open => self.ask = Some((kind, dialog)),
             Outcome::Cancelled => {}
-            Outcome::Accepted(_) => match kind {
+            Outcome::Accepted(answer) => match kind {
+                Ask::Switch(id) => {
+                    if answer == "Save" {
+                        self.save(store);
+                    }
+                    self.panel.close();
+                    self.finished = true;
+                    self.next = Some(id);
+                }
                 Ask::Reset(key) => self.clear_section(&key),
                 Ask::Discard => {
                     self.panel.close();
@@ -736,7 +825,7 @@ impl ThemeEditor {
         if self.free(picker) && !self.recording && crate::dialog::enter_saves(ui.ctx()) {
             self.save(store);
         }
-        self.ask_frame(ui.ctx());
+        self.ask_frame(ui.ctx(), store);
     }
 
     fn splitters(&mut self, ui: &mut Ui, main: Rect, left_x: f32, right_x: f32, tokens: &Tokens) {
@@ -774,7 +863,9 @@ impl ThemeEditor {
     }
 
     fn footer(&mut self, ui: &mut Ui, rect: Rect, store: &mut ThemeStore, tokens: &Tokens) {
-        ui.painter().rect_filled(rect, 0.0, tokens.p.bg_header);
+        let round = (tokens.r() - 1.0).max(0.0) as u8;
+        let low = egui::CornerRadius { nw: 0, ne: 0, sw: round, se: round };
+        ui.painter().rect_filled(rect, low, tokens.p.bg_header);
         ui.painter().hline(rect.x_range(), rect.min.y + 0.5, Stroke::new(1.0, tokens.p.border));
         ui.scope_builder(
             UiBuilder::new()
@@ -997,5 +1088,28 @@ mod tests {
             e.undo();
             assert_eq!(e.snapshot(), clean, "{target}: one undo goes back to before the drag");
         }
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn saving_keeps_what_was_changed_elsewhere_meanwhile() {
+        let map = |v: Value| v.as_object().cloned().unwrap_or_default();
+        let base = json!({"name": "A", "folder": "", "radius": 10, "hotkey": "f9",
+            "colours": {"primary": "#111111", "bg_base": "#222222"}});
+        // here: another radius, another background, and the key taken away
+        let edited = map(json!({"name": "A", "folder": "", "radius": 4,
+            "colours": {"primary": "#111111", "bg_base": "#333333"}}));
+        // meanwhile: renamed, moved, and "Use as accent"
+        let now = map(json!({"name": "B", "folder": "work", "radius": 10, "hotkey": "f9",
+            "colours": {"primary": "#AA0000", "bg_base": "#222222"}}));
+        assert_eq!(
+            Value::Object(merged(&base, edited, &now)),
+            json!({"name": "B", "folder": "work", "radius": 4,
+                "colours": {"primary": "#AA0000", "bg_base": "#333333"}})
+        );
     }
 }

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 enum Target {
-    Combo { combo: String, check_mods: Vec<String> },
+    Combo(String),
     HoldPress(String),
     HoldRelease(String),
 }
@@ -37,12 +37,6 @@ enum Cmd {
     Unbind(Vec<String>),
     UnbindAll,
     Reinstall(Vec<(String, Bind)>),
-    /// The combo's modifiers must really be down (an `always` hotkey: `ignore_mods` drops them).
-    FireIfHeld {
-        combo: String,
-        mods: Vec<String>,
-        at: Instant,
-    },
     Watch(String),
     Unwatch(String),
     ResetWatches,
@@ -112,40 +106,50 @@ impl HyprKeys {
 }
 
 const fn opts(release: bool, non_consuming: bool, ignore_mods: bool) -> BindOptions {
-    BindOptions { release, non_consuming, ignore_mods }
+    BindOptions { release, non_consuming, ignore_mods, own_mods: 0 }
 }
+
+/// `keys` with these modifiers, and with each set of the other modifiers on top.
+fn with_any_mods(mods: &[&str], key: &str) -> Vec<String> {
+    let others: Vec<&str> = keys::HYPR_MODS.iter().copied().filter(|m| !mods.contains(m)).collect();
+    (0..1_usize << others.len())
+        .map(|set| {
+            let more = others.iter().enumerate().filter(|(i, _)| set & (1 << i) != 0).map(|(_, m)| *m);
+            mods.iter().copied().chain(more).chain([key]).collect::<Vec<_>>().join(" + ")
+        })
+        .collect()
+}
+
+/// How long after a config reload the binds that failed are tried once more.
+const REINSTALL_WAIT: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 1 });
 
 impl Backend for HyprKeys {
     fn add(&mut self, combo: &str, o: Options, check_clash: bool) {
         let mut keys_list = keys::to_hyprland(combo);
         let (mods, key) = keys::split(combo);
-        let mut check_mods = Vec::new();
-        if o.always && !mods.is_empty() {
-            // Hyprland's ignore_mods drops the combo's own modifiers too: check those by hand
-            let ks = keys::keysym(&key, keys::Os::Linux);
-            if !ks.is_empty() {
-                keys_list = vec![ks];
-            }
-            check_mods = mods;
-        }
         // a bare modifier (the cheat sheet on "alt") fires on release, or it would eat every Alt shortcut
         let bare_mod = keys::is_modifier(combo);
         // hotkeys also reach the focused app, as the Windows hook does, unless Settings says to keep them
         let passes = bare_mod || o.non_consuming || o.always || super::pass_keys();
-        let options = opts(bare_mod, passes, o.always && !bare_mod);
+        let hmods: Vec<&str> = mods.iter().filter_map(|m| keys::hypr_modifier(m)).collect();
+        let ks = keys::keysym(&key, keys::Os::Linux);
+        let mut options = opts(bare_mod, passes, o.always && !bare_mod && hmods.is_empty());
+        if o.always && !hmods.is_empty() && !ks.is_empty() {
+            // Hyprland's ignore_mods drops the combo's own modifiers too, and it can not always say whether a
+            // modifier is down: a plain F set off Ctrl+F. A bind for each set of modifiers matches exactly.
+            keys_list = with_any_mods(&hmods, &ks);
+            options.own_mods = keys::mask(&hmods);
+        }
         let binds: Vec<(String, Bind)> = keys_list
             .iter()
-            .map(|k| {
-                let target = Target::Combo { combo: combo.to_owned(), check_mods: check_mods.clone() };
-                self.new_bind(k.clone(), options, target)
-            })
+            .map(|k| self.new_bind(k.clone(), options, Target::Combo(combo.to_owned())))
             .collect();
         let clash = check_clash.then(|| (combo.to_owned(), keys_list));
         self.bind(binds, clash);
     }
 
     fn remove(&mut self, combo: &str) {
-        self.drop_where(|t| matches!(t, Target::Combo { combo: c, .. } if c == combo));
+        self.drop_where(|t| matches!(t, Target::Combo(c) if c == combo));
     }
 
     fn add_hold(&mut self, key: &str) {
@@ -205,7 +209,7 @@ impl Backend for HyprKeys {
             DesktopEvent::Bind { id, at } => {
                 let Some(bind) = self.binds.get(id) else { return };
                 match bind.target.clone() {
-                    Target::Combo { combo, check_mods } => {
+                    Target::Combo(combo) => {
                         let by = combo.rsplit('+').next().unwrap_or(&combo).to_owned();
                         for hold in &self.held {
                             self.signal(Signal::Interrupt {
@@ -214,11 +218,7 @@ impl Backend for HyprKeys {
                                 by_combo: Some(combo.clone()),
                             });
                         }
-                        if check_mods.is_empty() {
-                            self.signal(Signal::Pressed { combo, at: *at });
-                        } else {
-                            let _ = self.tx.send(Cmd::FireIfHeld { combo, mods: check_mods, at: *at });
-                        }
+                        self.signal(Signal::Pressed { combo, at: *at });
                     }
                     Target::HoldPress(key) => {
                         if !self.held.contains(&key) {
@@ -310,7 +310,7 @@ impl Worker {
                             let _ = self.hypr.unbind(done);
                         }
                         let what = match &b.target {
-                            Target::Combo { combo, .. } => combo.clone(),
+                            Target::Combo(combo) => combo.clone(),
                             Target::HoldPress(k) | Target::HoldRelease(k) => k.clone(),
                         };
                         tracing::warn!("could not bind {what:?}: {e}");
@@ -328,13 +328,26 @@ impl Worker {
                 let _ = self.hypr.unbind_all();
             }
             Cmd::Reinstall(binds) => {
-                for (id, b) in binds {
-                    let _ = self.hypr.bind(&id, &b.keys, b.opts);
+                let bind = |b: &(String, Bind)| self.hypr.bind(&b.0, &b.1.keys, b.1.opts);
+                let mut failed: Vec<(String, Bind)> =
+                    binds.into_iter().filter(|b| bind(b).is_err()).collect();
+                if failed.is_empty() {
+                    return;
                 }
-            }
-            Cmd::FireIfHeld { combo, mods, at } => {
-                if mods.iter().all(|m| self.key_state(m) != Some(false)) {
-                    self.signal(Signal::Pressed { combo, at });
+                // Hyprland may still be busy with its config
+                std::thread::sleep(REINSTALL_WAIT);
+                let mut reason = String::new();
+                failed.retain(|b| bind(b).map_err(|e| reason = e).is_err());
+                let mut combos: Vec<String> = Vec::new();
+                for (_, b) in &failed {
+                    let (Target::Combo(what) | Target::HoldPress(what) | Target::HoldRelease(what)) =
+                        &b.target;
+                    if !combos.contains(what) {
+                        combos.push(what.clone());
+                    }
+                }
+                if !combos.is_empty() {
+                    self.signal(Signal::NotBack { combos, reason });
                 }
             }
             Cmd::Watch(key) => {
@@ -422,10 +435,19 @@ impl Worker {
         let key = key.to_lowercase();
         let mask = i64::from(keys::mask(hmods));
         binds.iter().find_map(|b| {
-            let same_key = b.get("key").and_then(Value::as_str).unwrap_or("").to_lowercase() == key;
+            let code = b.get("keycode").and_then(Value::as_i64).unwrap_or(0);
+            // a bind on "code:10" has no key name, but it is the 1 key all the same
+            let named = b.get("key").and_then(Value::as_str).filter(|k| !k.is_empty());
+            let named = named.or_else(|| lum_hypr::hyprbinds::keysym_of_code(code)).unwrap_or("");
+            let same_key = named.to_lowercase() == key;
             let same_mods = b.get("modmask").and_then(Value::as_i64).unwrap_or(-1) == mask;
             let release = b.get("release").and_then(Value::as_bool).unwrap_or(false);
             (same_key && same_mods && !release).then(|| {
+                if b.get("description").and_then(Value::as_str) == Some(lum_hypr::lua::WORKSPACES_DESC) {
+                    return format!(
+                        "{keys} is already used by the workspace sets (System Settings, Workspaces)"
+                    );
+                }
                 let what = b.get("dispatcher").and_then(Value::as_str).unwrap_or("");
                 let mut text = format!("{keys} is already bound in your Hyprland config");
                 if !what.is_empty() {
@@ -554,6 +576,82 @@ mod tests {
             poll_until(&mut m, 1),
             [HotkeyEvent::HoldUp { owner: "doodle".into(), key: "alt".into() }]
         );
+    }
+
+    #[test]
+    fn a_hotkey_that_works_with_other_keys_held_still_needs_its_own_modifiers() {
+        let fake = FakeHyprland::start();
+        let mut m = manager(&fake);
+        let always = Options { always: true, ..Default::default() };
+        m.register("mine", "ctrl+f", "one", "", always).expect("ok");
+        m.register("mine", "shift+f", "two", "", always).expect("ok");
+        fake.wait_for(|c| c.contains("\"k16\"")).expect("eight binds each");
+        let binds: Vec<String> = fake.sent().into_iter().filter(|c| c.contains("LUMRS.bind(")).collect();
+        assert_eq!(binds.len(), 16);
+        assert!(
+            binds.iter().all(|b| !b.contains("ignore_mods") && !b.contains("(\"f|")),
+            "never the bare key"
+        );
+        assert!(
+            binds[..8].iter().all(|b| b.contains("CTRL")) && binds[8..].iter().all(|b| b.contains("SHIFT"))
+        );
+        let slots: std::collections::BTreeSet<&str> =
+            binds.iter().filter_map(|b| b.split('"').nth(1)).collect();
+        assert_eq!(slots.len(), 16, "where the two meet each has its own slot");
+        m.desktop_event(&bind("k3"));
+        m.desktop_event(&bind("k9"));
+        let ids: Vec<String> = poll_until(&mut m, 2)
+            .into_iter()
+            .filter_map(|e| if let HotkeyEvent::Fired { id, .. } = e { Some(id) } else { None })
+            .collect();
+        assert_eq!(ids, ["one", "two"]);
+    }
+
+    #[test]
+    fn your_bind_by_key_code_is_seen_as_the_digit_it_is() {
+        let fake = FakeHyprland::start();
+        fake.answer(|c| {
+            (c == "j/binds").then(|| {
+                r#"[{"key": "", "keycode": 10, "modmask": 72, "dispatcher": "workspace", "description": ""},
+                    {"key": "Left", "modmask": 68, "description": "Luminescent workspaces"}]"#
+                    .into()
+            })
+        });
+        let mut m = manager(&fake);
+        m.register("overlay", "super+alt+1", "a", "", Default::default()).expect("ok for now");
+        m.register("overlay", "super+ctrl+left", "b", "", Default::default()).expect("ok for now");
+        let reasons: Vec<String> = poll_until(&mut m, 2)
+            .into_iter()
+            .filter_map(|e| if let HotkeyEvent::Refused { reason, .. } = e { Some(reason) } else { None })
+            .collect();
+        assert_eq!(reasons.len(), 2, "{reasons:?}");
+        assert!(reasons[0].contains("already bound in your Hyprland config (workspace)"), "{reasons:?}");
+        assert!(reasons[1].contains("workspace sets"), "{reasons:?}");
+    }
+
+    #[test]
+    fn hotkeys_that_do_not_come_back_after_a_reload_are_told_once() {
+        let fake = FakeHyprland::start();
+        let mut m = manager(&fake);
+        m.register("overlay", "ctrl+k", "open", "", Default::default()).expect("ok");
+        m.register("overlay", "ctrl+j", "other", "", Default::default()).expect("ok");
+        fake.wait_for(|c| c.contains("\"k2\"")).expect("bound");
+        fake.answer(|c| match c {
+            c if c.contains("LUMRS.bind(") => Some("error: LUMRS config is broken".into()),
+            "repl return type(LUMRS)" => Some("table".into()),
+            _ => None,
+        });
+        fake.clear();
+        m.desktop_event(&DesktopEvent::Reloaded);
+        let got = poll_until(&mut m, 1);
+        assert!(
+            matches!(&got[..], [HotkeyEvent::NotBack { combos, reason }]
+                if combos.len() == 2 && reason.contains("broken")),
+            "{got:?}"
+        );
+        assert_eq!(m.owner_of("ctrl+k"), Some("overlay"), "they are tried again at the next reload");
+        let booted = fake.sent().iter().any(|c| c.starts_with("eval LUMRS = LUMRS or {}"));
+        assert!(!booted, "the table is there: a bootstrap would switch every other bind off");
     }
 
     #[test]

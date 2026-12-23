@@ -87,13 +87,27 @@ pub(crate) fn parse_meminfo(text: &str) -> Memory {
     }
 }
 
-/// Bytes received and sent on every interface but loopback (`/proc/net/dev`).
-pub(crate) fn parse_net_dev(text: &str) -> (u64, u64) {
+/// A process last looked at longer ago than this (seconds) starts afresh.
+const STALE: f64 = 10.0;
+
+/// The interfaces with hardware behind them. What goes through a VPN, a bridge or a container goes through one of
+/// these as well, and was counted twice.
+pub(crate) fn physical_interfaces() -> HashSet<String> {
+    let entries = std::fs::read_dir("/sys/class/net").into_iter().flatten().flatten();
+    entries
+        .filter(|e| e.path().join("device").exists())
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .collect()
+}
+
+/// Bytes received and sent (`/proc/net/dev`) on the interfaces in `count`, or on all but loopback when it is empty.
+pub(crate) fn parse_net_dev(text: &str, count: &HashSet<String>) -> (u64, u64) {
     let (mut rx, mut tx) = (0, 0);
     for line in text.lines().skip(2) {
         let Some((name, rest)) = line.split_once(':') else { continue };
         let parts: Vec<&str> = rest.split_ascii_whitespace().collect();
-        if name.trim() == "lo" || parts.len() < 9 {
+        let name = name.trim();
+        if name == "lo" || parts.len() < 9 || !(count.is_empty() || count.contains(name)) {
             continue;
         }
         rx += parts[0].parse::<u64>().unwrap_or(0);
@@ -442,7 +456,8 @@ impl Linux {
     }
 
     pub fn net_bytes(&mut self) -> Option<(u64, u64)> {
-        read_into("/proc/net/dev", &mut self.buf).then(|| parse_net_dev(str_of(&self.buf)))
+        read_into("/proc/net/dev", &mut self.buf)
+            .then(|| parse_net_dev(str_of(&self.buf), &physical_interfaces()))
     }
 
     pub fn battery(&mut self) -> Option<Battery> {
@@ -579,6 +594,10 @@ impl Linux {
                 if read_into(&self.path, &mut self.buf) { parse_io(str_of(&self.buf)) } else { None }
             };
             let Some(state) = self.procs.get_mut(&pid) else { continue };
+            // counted from long ago, it would be the average of all that time shown as now
+            if now - state.at > STALE {
+                (state.at, state.ticks, state.io) = (now, stat.ticks, None);
+            }
             let cpu = if now > state.at && stat.ticks >= state.ticks {
                 100.0 * (stat.ticks - state.ticks) as f64 / self.clk_tck / (now - state.at)
             } else {
@@ -814,7 +833,10 @@ mod tests {
     #[test]
     fn network_skips_loopback() {
         let text = "Inter-|   Receive\n face |bytes\n    lo: 999 1 0 0 0 0 0 0 999 1 0 0 0 0 0 0\n  eth0: 100 1 0 0 0 0 0 0 40 1 0 0 0 0 0 0\n wlan0: 5 1 0 0 0 0 0 0 6 1 0 0 0 0 0 0\n";
-        assert_eq!(parse_net_dev(text), (105, 46));
+        assert_eq!(parse_net_dev(text, &HashSet::new()), (105, 46));
+        // what goes through a VPN goes through the cable too
+        let vpn = "a\nb\n  eth0: 100 0 0 0 0 0 0 0 40 0\n   wg0: 90 0 0 0 0 0 0 0 30 0\n";
+        assert_eq!(parse_net_dev(vpn, &HashSet::from(["eth0".to_owned()])), (100, 40));
     }
 
     #[test]

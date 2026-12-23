@@ -144,7 +144,7 @@ pub type Layouts = HashMap<String, (Pos2, NodeLayout)>;
 pub fn layouts(painter: &Painter, tokens: &Tokens, nodes: &[Value]) -> Layouts {
     let mut out = Layouts::new();
     for n in nodes {
-        let Some(spec) = spec::spec(doc::str_of(n, "type")) else { continue };
+        let spec = spec::spec(doc::str_of(n, "type")).unwrap_or(spec::unknown());
         let at = pos2(n["x"].as_f64().unwrap_or(0.0) as f32, n["y"].as_f64().unwrap_or(0.0) as f32);
         out.insert(
             doc::str_of(n, "id").to_owned(),

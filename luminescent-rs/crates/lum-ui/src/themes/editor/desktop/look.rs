@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::super::pages::{card, head};
 use super::super::{Ask, EditorOut, ThemeEditor};
-use super::{Kind, note, put, set_row};
+use super::{Current, Kind, note, put, set_row};
 use crate::dialog::AskDialog;
 use crate::text::{hint, label};
 use crate::theme::Tone;
@@ -57,7 +57,10 @@ impl ThemeEditor {
             card(ui, group.title, "", |ui| {
                 for row in group.rows {
                     let field = format!("caelestia/shell/{}", row.key);
-                    let current = look::lookup(&now.shell, row.key);
+                    let set = look::lookup(&now.shell, row.key);
+                    let default = look::default_of(row.key).filter(|_| set.is_none());
+                    // a key that is not in shell.json was shown (and, once ticked, set) as the least it can be
+                    let current = Current { value: set.or(default.as_ref()), is_default: set.is_none() };
                     if let Some(v) = set_row(
                         ui,
                         row.label,

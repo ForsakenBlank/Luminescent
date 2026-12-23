@@ -44,6 +44,8 @@ pub enum Event {
         ctrl: bool,
     },
     Copy(PathBuf),
+    /// A picture as the file it is, whatever the setting says.
+    CopyFile(PathBuf),
     OpenFile(PathBuf),
     Favourite(PathBuf, bool),
     FolderColour(PathBuf),
@@ -633,6 +635,13 @@ fn folder_card(
     }
     let target = drop_target(b, ui, rect, &folder.path);
     card_frame(ui, rect, &response, target, tokens);
+    if tokens.p.folder_color != tokens.p.bg_card {
+        // a theme can give folders a look of their own ("Folder cards")
+        let lit = if response.hovered() { 0.85 } else { 1.0 };
+        crate::paint::fill(ui.painter(), rect, tokens.r(), tokens, lum_theme::Role::FolderColor, lit);
+        let edge = if target { tokens.p.primary } else { crate::theme::alpha(tokens.p.folder_border, 0.55) };
+        ui.painter().rect_stroke(rect, tokens.r(), Stroke::new(1.0, edge), StrokeKind::Inside);
+    }
     let own = d.colours.get(&snippets::norm(&folder.path)).and_then(|c| crate::tools::draw::hex(c));
     let colour = own.unwrap_or_else(|| folder_accent(index, d.searching, tokens));
     let icon = Rect::from_center_size(pos2(rect.min.x + 14.0 + 11.0, rect.center().y), vec2(22.0, 16.0));
@@ -728,6 +737,9 @@ fn clip_card(ui: &mut Ui, rect: Rect, clip: &Clip, favourite: bool, b: &mut Brow
     response.context_menu(|ui| {
         if menu::item(ui, "Copy (don't paste)").clicked() {
             d.events.push(Event::Copy(path.clone()));
+        }
+        if matches!(clip.kind, Kind::Image) && menu::item(ui, "Copy as a file").clicked() {
+            d.events.push(Event::CopyFile(path.clone()));
         }
         if menu::item(ui, "Open file").clicked() {
             d.events.push(Event::OpenFile(path.clone()));
@@ -1043,15 +1055,19 @@ pub fn no_folder(ui: &mut Ui, rect: Rect, base: &Path) -> Option<NoFolder> {
         tokens.p.text_primary,
     );
     ui.painter().galley(pos2(centre.x - title.size().x / 2.0, centre.y - 70.0), title, tokens.p.text_primary);
-    let text = format!("Snippets keeps what you save from the clipboard in\n{}", base.display());
-    ui.painter().text(
-        pos2(centre.x, centre.y - 40.0),
-        Align2::CENTER_TOP,
-        text,
-        tokens.font(12.0, Weight::Regular, false),
-        tokens.p.text_muted,
-    );
-    let row = Rect::from_center_size(pos2(centre.x, centre.y + 30.0), vec2(300.0, 32.0));
+    let room = (rect.width() - 32.0).clamp(80.0, 420.0);
+    let mut at = centre.y - 40.0;
+    let path = middle_elided(&base.display().to_string(), (room / 7.0) as usize);
+    for line in ["Snippets keeps what you save from the clipboard in".to_owned(), path] {
+        let font = tokens.font(12.0, Weight::Regular, false);
+        let mut job = egui::text::LayoutJob::simple(line, font, tokens.p.text_muted, room);
+        job.halign = egui::Align::Center;
+        let galley = ui.painter().layout_job(job);
+        let height = galley.size().y;
+        ui.painter().galley(pos2(centre.x, at), galley, tokens.p.text_muted);
+        at += height + 2.0;
+    }
+    let row = Rect::from_center_size(pos2(centre.x, (at + 30.0).max(centre.y + 30.0)), vec2(300.0, 32.0));
     let mut child =
         ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
     child.spacing_mut().item_spacing.x = 10.0;

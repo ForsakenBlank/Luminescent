@@ -74,6 +74,12 @@ pub fn process_names() -> BTreeSet<String> {
     imp::process_names()
 }
 
+/// The processes that go by this name.
+#[cfg(target_os = "linux")]
+pub(crate) fn pids_of(name: &str) -> Vec<i32> {
+    imp::pids_of(name)
+}
+
 /// Whether this program runs with administrator rights (root on Linux, an elevated token on Windows). The vault
 /// refuses to open then: files it decrypted would belong to the administrator.
 pub fn elevated() -> bool {
@@ -90,24 +96,41 @@ mod imp {
     }
 
     pub fn process_names() -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        let Ok(dir) = std::fs::read_dir("/proc") else { return names };
-        for entry in dir.flatten() {
-            let name = entry.file_name();
-            if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
-                continue;
-            }
+        processes().flat_map(|(_, names)| names).collect()
+    }
+
+    /// Every process with its names in lowercase: the one it goes by (15 letters at most) and its program file's.
+    fn processes() -> impl Iterator<Item = (i32, Vec<String>)> {
+        std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|entry| {
+            let pid = entry.file_name().to_string_lossy().parse().ok()?;
             let path = entry.path();
-            if let Ok(comm) = std::fs::read_to_string(path.join("comm")) {
-                names.insert(comm.trim().to_lowercase());
-            }
-            if let Ok(exe) = std::fs::read_link(path.join("exe"))
-                && let Some(file) = exe.file_name()
-            {
-                names.insert(file.to_string_lossy().to_lowercase());
-            }
+            let comm = std::fs::read_to_string(path.join("comm")).ok().map(|c| c.trim().to_lowercase());
+            let exe = std::fs::read_link(path.join("exe")).ok();
+            let exe = exe.and_then(|e| Some(e.file_name()?.to_string_lossy().to_lowercase()));
+            Some((pid, comm.into_iter().chain(exe).collect()))
+        })
+    }
+
+    pub fn pids_of(name: &str) -> Vec<i32> {
+        let name = name.trim().to_lowercase();
+        // this one and the ones the system starts everything with stay out of it
+        let own = std::process::id() as i32;
+        let is_it = |(pid, names): &(i32, Vec<String>)| {
+            *pid > 1 && *pid != own && !name.is_empty() && (names.contains(&name) || is_script(*pid, &name))
+        };
+        processes().filter(is_it).map(|(pid, _)| pid).collect()
+    }
+
+    /// A program that is a script runs as its interpreter; a name over 15 letters is only whole on its command line.
+    fn is_script(pid: i32, name: &str) -> bool {
+        if name.len() <= 15 {
+            return false;
         }
-        names
+        let Ok(line) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+        line.split(|b| *b == 0).take(2).any(|word| {
+            let word = String::from_utf8_lossy(word).to_lowercase();
+            word.rsplit('/').next() == Some(name)
+        })
     }
 }
 
@@ -183,5 +206,29 @@ mod tests {
         let me = std::env::current_exe().expect("exe");
         let me = me.file_name().expect("name").to_string_lossy().to_lowercase();
         assert!(names.contains(&me), "{me} in {} names", names.len());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_long_name_is_closed_and_a_pattern_closes_nothing() {
+        let dir = tempfile::tempdir().expect("temp");
+        let program = dir.path().join("lum-test-sleeper-with-a-long-name");
+        std::fs::write(&program, "read line\n").expect("written");
+        let mut child = std::process::Command::new("sh")
+            .arg(&program)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("started");
+        // a moment until it is there under its name
+        let name = "Lum-Test-Sleeper-With-A-Long-Name";
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while super::pids_of(name).is_empty() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!crate::control::close_program("lum-test-sleeper.*", false));
+        assert!(!crate::control::close_program("lum-test-sleep", false));
+        assert!(crate::control::close_program(name, false));
+        assert!(!child.wait().expect("ended").success());
+        assert!(!crate::control::close_program(name, false));
     }
 }

@@ -826,11 +826,16 @@ impl Dispatch<WlKeyboard, ()> for State {
                 }
             }
             wl_keyboard::Event::Key { key, state: key_state, .. } => {
-                let (Some(keys), Some(id)) = (&state.keys, state.key_focus) else { return };
+                let (Some(keys), Some(id)) = (&mut state.keys, state.key_focus) else { return };
                 let Some(s) = state.surfaces.iter_mut().find(|s| s.id == id) else { return };
                 let pressed = key_state == WEnum::Value(wl_keyboard::KeyState::Pressed);
-                let (typed, text) = keys.press(key);
-                let plain = keys.plain(key);
+                let (typed, text, composed) = if pressed {
+                    keys.press_composed(key)
+                } else {
+                    let (typed, text) = keys.press(key);
+                    (typed, text, false)
+                };
+                let plain = keys.plain(key).filter(|_| !composed);
                 // Shift+2 types a character egui has no key for: it is still the 2 key, as winit says it
                 let egui_key = typed.or(plain);
                 let modifiers = keys.modifiers;
@@ -849,10 +854,10 @@ impl Dispatch<WlKeyboard, ()> for State {
                             // reading the clipboard can wait on another program: never on the UI thread
                             let (send, ctx) = (state.paste_to.clone(), state.ctx.clone());
                             std::thread::spawn(move || {
-                                if let Some(text) = lum_platform::clipboard::text() {
-                                    let _ = send.send((id, text));
-                                    ctx.request_repaint();
-                                }
+                                // with nothing to paste as well: the Automation page has nodes of its own to paste
+                                let text = lum_platform::clipboard::text().unwrap_or_default();
+                                let _ = send.send((id, text));
+                                ctx.request_repaint();
                             });
                         }
                     }

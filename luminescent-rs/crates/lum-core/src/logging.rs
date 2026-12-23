@@ -22,18 +22,22 @@ use tracing_subscriber::{Layer, Registry};
 pub const MAX_BYTES: u64 = 512_000;
 pub const BACKUPS: u32 = 2;
 
+/// Settings → General → Write a log file, while it runs.
+static TO_FILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_to_file(on: bool) {
+    TO_FILE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Starts logging. `file` is `None` when Settings → General → Write a log file is off.
 pub fn init(file: Option<&Path>) -> io::Result<()> {
     let to_stdout = io::stdout().is_terminal();
-    let file_layer = match file {
-        Some(path) => Some(
-            tracing_subscriber::fmt::layer()
-                .event_format(PythonStyle)
-                .with_writer(RotatingFile::open(path, MAX_BYTES, BACKUPS)?)
-                .with_filter(LevelFilter::INFO),
-        ),
-        None => None,
-    };
+    let file_layer = file.map(|path| {
+        tracing_subscriber::fmt::layer()
+            .event_format(PythonStyle)
+            .with_writer(RotatingFile::switched(path, MAX_BYTES, BACKUPS, &TO_FILE))
+            .with_filter(LevelFilter::INFO)
+    });
     let stdout_layer = to_stdout.then(|| {
         tracing_subscriber::fmt::layer()
             .event_format(PythonStyle)
@@ -92,6 +96,8 @@ pub fn logger_name(target: &str) -> &str {
 #[derive(Clone)]
 pub struct RotatingFile {
     inner: Arc<Mutex<Rotating>>,
+    /// Nothing is written while this is off.
+    on: Option<&'static std::sync::atomic::AtomicBool>,
 }
 
 struct Rotating {
@@ -107,11 +113,25 @@ impl RotatingFile {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         let size = file.metadata()?.len();
         let state = Rotating { path: path.to_owned(), max_bytes, backups, file: Some(file), size };
-        Ok(RotatingFile { inner: Arc::new(Mutex::new(state)) })
+        Ok(RotatingFile { inner: Arc::new(Mutex::new(state)), on: None })
+    }
+
+    /// A file that is opened with the first line written while `on` is set.
+    pub fn switched(
+        path: &Path,
+        max_bytes: u64,
+        backups: u32,
+        on: &'static std::sync::atomic::AtomicBool,
+    ) -> RotatingFile {
+        let state = Rotating { path: path.to_owned(), max_bytes, backups, file: None, size: 0 };
+        RotatingFile { inner: Arc::new(Mutex::new(state)), on: Some(on) }
     }
 
     /// Writes one whole record, rolling over first if it would not fit.
     pub fn write_record(&self, record: &[u8]) -> io::Result<()> {
+        if self.on.is_some_and(|on| !on.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Ok(());
+        }
         let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         state.write_record(record)
     }
@@ -119,12 +139,16 @@ impl RotatingFile {
 
 impl Rotating {
     fn write_record(&mut self, record: &[u8]) -> io::Result<()> {
+        if self.file.is_none() {
+            self.size = fs::metadata(&self.path).map_or(0, |m| m.len());
+        }
         if self.max_bytes > 0 && self.size + record.len() as u64 >= self.max_bytes {
             self.roll_over()?;
         }
         if self.file.is_none() {
-            self.file = Some(OpenOptions::new().create(true).append(true).open(&self.path)?);
-            self.size = 0;
+            let file = OpenOptions::new().create(true).append(true).open(&self.path)?;
+            self.size = file.metadata()?.len();
+            self.file = Some(file);
         }
         if let Some(file) = self.file.as_mut() {
             file.write_all(record)?;

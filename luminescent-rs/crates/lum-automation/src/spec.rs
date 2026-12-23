@@ -114,7 +114,7 @@ fn node(n: &Value) -> NodeSpec {
         title: s(&n["title"]),
         category: s(&n["category"]),
         ins: strings(&n["ins"]),
-        outs: strings(&n["outs"]),
+        outs: strings(&n["outs"]).into_iter().chain(own_outs(&id)).collect(),
         values: strings(&n["values"]),
         fields: list(&n["fields"]).iter().map(field).chain(own_fields(&id)).collect(),
         help,
@@ -122,6 +122,28 @@ fn node(n: &Value) -> NodeSpec {
         live: n["live"].as_bool().unwrap_or(false),
         id,
     }
+}
+
+/// The outputs only this app has.
+fn own_outs(id: &str) -> Option<String> {
+    matches!(id, "type_text" | "set_clipboard").then(|| "failed".to_owned())
+}
+
+/// What the editor shows for a node type this version does not know (a file from a newer one).
+pub fn unknown() -> &'static NodeSpec {
+    static UNKNOWN: OnceLock<NodeSpec> = OnceLock::new();
+    UNKNOWN.get_or_init(|| NodeSpec {
+        id: "unknown".into(),
+        title: "Unknown node".into(),
+        category: String::new(),
+        ins: Vec::new(),
+        outs: Vec::new(),
+        values: Vec::new(),
+        fields: Vec::new(),
+        help: "This version of Luminescent does not have this node, so it does nothing here. It is kept as it is.".into(),
+        width: 260,
+        live: false,
+    })
 }
 
 /// The fields only this app has. New nodes get the safe default, saved ones go on as they were.

@@ -2,6 +2,8 @@
 //! the opacity of every other app and Hyprland's blur strength. Luminescent adds Hyprland window rules while it
 //! runs; the Hyprland config is not changed.
 
+use std::time::{Duration, Instant};
+
 use lum_core::settings::Settings;
 use lum_desktop::caelestia::glass::Rule;
 use serde_json::{Value, json};
@@ -35,24 +37,20 @@ pub fn open_classes() -> Vec<String> {
     Vec::new()
 }
 
-/// Waits for another window to get focus (5 s at most) and gives its class.
+const PICK_TIME: Duration = Duration::from_secs(5);
+
+/// Waits for a click on another program's window and gives its class. Not for the focus to move: with focus following
+/// the mouse, that took the first window the mouse crossed on its way.
 fn wait_for_click() -> Option<String> {
     #[cfg(unix)]
     {
         let hypr = lum_hypr::Hypr::from_env()?;
-        let start = hypr.query("activewindow").and_then(|w| w["address"].as_str().map(str::to_owned));
-        for _ in 0..10 {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            let w = hypr.query("activewindow").unwrap_or(Value::Null);
-            let class = w["class"].as_str().unwrap_or_default();
-            if w["address"].as_str().map(str::to_owned) != start
-                && !class.is_empty()
-                && class != lum_platform::desktop::APP_ID
-            {
-                return Some(class.to_owned());
-            }
-        }
+        let window = hypr.clicked_window(PICK_TIME, |w| {
+            matches!(w["class"].as_str(), None | Some("" | lum_platform::desktop::APP_ID))
+        })?;
+        window["class"].as_str().map(str::to_owned)
     }
+    #[cfg(not(unix))]
     None
 }
 
@@ -67,7 +65,8 @@ pub struct Glass {
     every_inactive: f64,
     new_class: String,
     pub classes: Vec<String>,
-    picking: bool,
+    /// When "Add the app I click next" was pressed.
+    picking: Option<Instant>,
     blur_dirty: bool,
     status: String,
 }
@@ -134,7 +133,7 @@ impl Glass {
     }
 
     pub fn picked(&mut self, class: Option<String>, services: &Services) {
-        self.picking = false;
+        self.picking = None;
         match class {
             Some(c) => {
                 self.add(&c, services);
@@ -172,7 +171,7 @@ impl Glass {
                 ("Passes (0 = keep Hyprland's)", &mut self.blur_passes, 6.0),
             ] {
                 ui.horizontal(|ui| {
-                    ui.add_sized([240.0, 22.0], Text::new(label).px(12.5));
+                    crate::widgets::label_column(ui, 240.0, Text::new(label).px(12.5));
                     let r = ui.add(Slider::new(value, 0.0..=hi).step(1.0).width(260.0).name(label));
                     ui.add(Text::new(format!("{:.0}", *value)).px(12.0).mono());
                     if r.drag_stopped() || (r.changed() && !r.dragged()) {
@@ -199,8 +198,9 @@ impl Glass {
                 card(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [180.0, 22.0],
+                        crate::widgets::label_column(
+                            ui,
+                            180.0,
                             Text::new(r.cls.clone()).px(13.0).semibold().mono().elide(),
                         );
                         for (label, value) in [("Focused", &mut r.active), ("Not focused", &mut r.inactive)] {
@@ -258,14 +258,21 @@ impl Glass {
                 let class = self.new_class.clone();
                 self.add(&class, services);
             }
-            let text = if self.picking { "Click a window…" } else { "Add the app I click next" };
-            let pick = ui.add_enabled(!self.picking && live, Button::new(text));
+            let text = match self.picking {
+                None => "Add the app I click next".to_owned(),
+                Some(since) => {
+                    let left = PICK_TIME.saturating_sub(since.elapsed()).as_secs_f32();
+                    ui.ctx().request_repaint_after(Duration::from_secs_f32((left.fract()).max(0.05)));
+                    format!("Click a window… {:.0} s", left.ceil())
+                }
+            };
+            let pick = ui.add_enabled(self.picking.is_none() && live, Button::new(&text));
             crate::widgets::tip(
                 pick.clone(),
                 "Click any window within 5 seconds and it is added to the list",
             );
             if pick.clicked() {
-                self.picking = true;
+                self.picking = Some(Instant::now());
                 self.status.clear();
                 let inbox = inbox.clone();
                 std::thread::spawn(move || inbox.push(Cmd::Picked(wait_for_click())));
@@ -296,7 +303,7 @@ impl Glass {
                     ("Not focused", &mut self.every_inactive),
                 ] {
                     ui.horizontal(|ui| {
-                        ui.add_sized([240.0, 22.0], Text::new(label).px(12.5));
+                        crate::widgets::label_column(ui, 240.0, Text::new(label).px(12.5));
                         let s = ui.add(Slider::new(value, 20.0..=100.0).step(1.0).width(260.0).name(label));
                         ui.add(Text::new(format!("{:.0}", *value)).px(12.0).mono());
                         dirty |= s.drag_stopped() || (s.changed() && !s.dragged());

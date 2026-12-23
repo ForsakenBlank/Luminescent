@@ -21,6 +21,8 @@ fn cases() -> Value {
 #[derive(Default)]
 struct FakeHypr {
     errors: RefCell<Vec<String>>,
+    /// Errors the config had before anything was changed.
+    standing: Vec<String>,
     reloads: Cell<usize>,
 }
 
@@ -30,7 +32,8 @@ impl Hyprland for FakeHypr {
     }
 
     fn config_errors(&self) -> Vec<String> {
-        self.errors.borrow().clone()
+        // they come with the change
+        if self.reloads.get() == 0 { self.standing.clone() } else { self.errors.borrow().clone() }
     }
 }
 
@@ -148,6 +151,11 @@ fn binds_are_listed_like_python() {
     let want = cases()["listed"].as_array().unwrap().clone();
     assert_eq!(rows.len(), want.len());
     for (row, want) in rows.iter().zip(&want) {
+        let mut want = want.clone();
+        if want["keys"] == "SUPER + 1" {
+            // "1" and "code:10" are one key: Python did not see that clash
+            want["conflict"] = json!(true);
+        }
         let file = row.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let got = json!({
             "keys": row.keys, "mods": row.mods, "key": row.key, "action": row.action, "detail": row.detail,
@@ -155,7 +163,7 @@ fn binds_are_listed_like_python() {
             "release": row.release, "conflict": row.conflict, "editable": row.editable(), "combo": row.combo,
             "runs_command": hyprbinds::runs_command(row),
         });
-        assert_eq!(&got, want);
+        assert_eq!(got, want);
     }
 }
 
@@ -260,6 +268,36 @@ fn edits_write_what_python_wrote() {
             assert_eq!(hypr.reloads.get(), 2, "reloaded with the change, then without it");
         }
     }
+}
+
+#[test]
+fn a_mistake_that_was_there_before_does_not_undo_an_edit() {
+    let sample = Sample::new();
+    let binds = sample.file("binds.lua");
+    let before = fs::read_to_string(&binds).unwrap();
+    let rows = sample.rows();
+    let old = "rules.lua:12: unknown rule".to_owned();
+    // the same mistake, a line further down after the edit
+    let hypr = FakeHypr {
+        standing: vec![old],
+        errors: RefCell::new(vec!["rules.lua:13: unknown rule".into()]),
+        ..Default::default()
+    };
+    hyprbinds::change_keys(&hypr, &sample.places, by(&rows, "SUPER + C"), "SUPER + X").unwrap();
+    assert_ne!(fs::read_to_string(&binds).unwrap(), before, "the edit is kept");
+    assert_eq!(hypr.reloads.get(), 1);
+
+    let kept = fs::read_to_string(&binds).unwrap();
+    let rows = sample.rows();
+    let hypr = FakeHypr {
+        standing: vec!["rules.lua:13: unknown rule".into()],
+        errors: RefCell::new(vec!["rules.lua:13: unknown rule".into(), "binds.lua:3: syntax error".into()]),
+        ..Default::default()
+    };
+    let said =
+        hyprbinds::change_keys(&hypr, &sample.places, by(&rows, "SUPER + Q"), "SUPER + Y").unwrap_err();
+    assert!(said.contains("syntax error") && !said.contains("unknown rule"), "only the new one: {said}");
+    assert_eq!(fs::read_to_string(&binds).unwrap(), kept);
 }
 
 #[test]

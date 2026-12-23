@@ -134,7 +134,14 @@ impl DashboardUi {
     }
 
     /// What can be added: a tab of items, a picture, a page.
-    pub(super) fn add_menu(&mut self, ui: &mut Ui, cx: &Cx<'_>, at: Option<Pos2>, acts: &mut Vec<Act>) {
+    pub(super) fn add_menu(
+        &mut self,
+        ui: &mut Ui,
+        store: &DashboardStore,
+        cx: &Cx<'_>,
+        at: Option<Pos2>,
+        acts: &mut Vec<Act>,
+    ) {
         let screen = cx.slot.screen.to_owned();
         let board = self.board_for(&screen);
         let at_or_free = |this: &DashboardUi| at.unwrap_or_else(|| this.free_spot(cx.slot));
@@ -153,7 +160,20 @@ impl DashboardUi {
             });
         }
         let pick = |ui: &mut Ui, acts: &mut Vec<Act>, this: &DashboardUi| {
+            // a page has one state (what is typed, where it is scrolled), so two boxes of it would fight over it
+            let shown = if board.is_empty() { Some(store.active_board()) } else { store.board(&board) };
+            let there: Vec<String> = shown
+                .into_iter()
+                .flat_map(|b| b.tabs().collect::<Vec<_>>())
+                .filter(|t| t.kind() == "page")
+                .map(|t| t.page().to_owned())
+                .collect();
             for (key, name) in boxable_pages() {
+                if there.iter().any(|p| p == key) {
+                    let item = ui.add_enabled_ui(false, |ui| menu::item(ui, name)).inner;
+                    item.on_disabled_hover_text("This dashboard has that page already");
+                    continue;
+                }
                 if menu::item(ui, name).clicked() {
                     let at = at_or_free(this);
                     acts.push(Act::AddPage {
@@ -233,7 +253,7 @@ impl DashboardUi {
         let slot = cx.slot;
         self.ctx_screen = slot.screen.to_owned();
         let at = self.menu_at.map(|p| p - slot.canvas.min.to_vec2()).unwrap_or(Pos2::ZERO);
-        crate::widgets::menu::submenu(ui, "+  Add here", |ui| self.add_menu(ui, cx, Some(at), acts));
+        crate::widgets::menu::submenu(ui, "+  Add here", |ui| self.add_menu(ui, store, cx, Some(at), acts));
         // another screen: which dashboard it shows
         if slot.extra_screen.is_some() && slot.screens.len() > 1 {
             crate::widgets::menu::submenu(ui, "This screen shows", |ui| {
@@ -556,10 +576,12 @@ impl DashboardUi {
         } else if kind == "heading" && menu::item(ui, "Rename…").clicked() {
             acts.push(Act::Ask(Ask::RenameItem(iid.clone())));
         }
+        // the boxes of items on this item's own board, which on a pinned screen is not the active one
         let others: Vec<(String, String)> = store
-            .tabs()
+            .board_of_tab(tab.id())
             .into_iter()
-            .filter(|t| t.id() != tab.id() && t.kind() != "page")
+            .flat_map(|board| board.tabs().collect::<Vec<_>>())
+            .filter(|t| t.id() != tab.id() && t.kind() == "items")
             .map(|t| (t.id().to_owned(), t.title().to_owned()))
             .collect();
         if !others.is_empty() {
@@ -583,9 +605,10 @@ impl DashboardUi {
             acts.push(Act::MoveItem { id: iid.clone(), to_tab: String::new(), delta: 1, index: -1 });
         }
         let path = lum_platform::runner::expand(item.path());
-        if kind == "item" && !path.is_empty() && std::path::Path::new(&path).exists() {
+        let facts = self.icons.facts(&path);
+        if kind == "item" && !path.is_empty() && facts.exists {
             menu::separator(ui);
-            let folder = if std::path::Path::new(&path).is_dir() {
+            let folder = if facts.dir {
                 path.clone()
             } else {
                 std::path::Path::new(&path)

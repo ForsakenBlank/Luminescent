@@ -2755,6 +2755,7 @@ dependencies = [
  "lum-theme",
  "notify",
  "regex",
+ "serde",
  "serde_json",
  "shlex",
  "tempfile",

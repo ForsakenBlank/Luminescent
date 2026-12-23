@@ -263,31 +263,40 @@ pub fn run(options: Options, started: Instant) -> anyhow::Result<u8> {
     paths.create_dirs().with_context(|| format!("could not make {}", paths.data.display()))?;
 
     let lock_path = paths.data_file("instance.lock");
-    let lock =
-        match instance::acquire(&lock_path, Duration::ZERO).context("could not lock the data folder")? {
-            Some(lock) => lock,
-            None if options.smoke => {
-                println!("SMOKE skipped: already running");
-                return Ok(2);
+    let lock = match instance::acquire(&lock_path, Duration::ZERO)
+        .context("could not lock the data folder")?
+    {
+        Some(lock) => lock,
+        None if options.smoke => {
+            println!("SMOKE skipped: already running");
+            return Ok(2);
+        }
+        // A copy is running: hand it the request at once. Waiting for the lock first made every start from
+        // the app launcher take 3 s. Only a copy that does not answer (quitting for a restart or an update,
+        // which lets go within a second or two) is waited for.
+        None => match ask_running_copy(&paths) {
+            Ok(()) => {
+                if options.safe_mode {
+                    eprintln!(
+                        "--safe-mode does nothing to a copy that runs: quit it first (luminescent ctl quit)."
+                    );
+                    return Ok(1);
+                }
+                return Ok(0);
             }
-            // A copy is running: hand it the request at once. Waiting for the lock first made every start from
-            // the app launcher take 3 s. Only a copy that does not answer (quitting for a restart or an update,
-            // which lets go within a second or two) is waited for.
-            None => match ask_running_copy(&paths) {
-                Ok(()) => return Ok(0),
-                Err(e) => {
-                    match instance::acquire(&lock_path, Duration::from_secs(3))
-                        .context("could not lock the data folder")?
-                    {
-                        Some(lock) => lock,
-                        None => {
-                            eprintln!("{APP_NAME} is already running but did not answer ({e}).");
-                            return Ok(1);
-                        }
+            Err(e) => {
+                match instance::acquire(&lock_path, Duration::from_secs(3))
+                    .context("could not lock the data folder")?
+                {
+                    Some(lock) => lock,
+                    None => {
+                        eprintln!("{APP_NAME} is already running but did not answer ({e}).");
+                        return Ok(1);
                     }
                 }
-            },
-        };
+            }
+        },
+    };
     // before anything is written: the safety backup of a setup from before 2.0, and the load check
     let first_run = if options.bench {
         lum_core::migrate::FirstRun::default()
@@ -332,9 +341,16 @@ pub fn run(options: Options, started: Instant) -> anyhow::Result<u8> {
 
 /// A second start hands its request to the first copy and goes away.
 fn ask_running_copy(paths: &Paths) -> Result<(), String> {
-    CtlEndpoint::for_home(paths).request("overlay", Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    let answer =
+        CtlEndpoint::for_home(paths).request("overlay", Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    understood(&answer)?;
     println!("{APP_NAME} is already running, so it was asked to open.");
     Ok(())
+}
+
+/// The running copy has to have said "ok". One that is shutting down answers too, and then nothing was left running.
+fn understood(answer: &str) -> Result<(), String> {
+    if answer.trim() == "ok" { Ok(()) } else { Err(answer.trim().to_owned()) }
 }
 
 pub struct App {
@@ -393,6 +409,8 @@ pub struct App {
     dash: dashboard::Running,
     /// The dialog of an item that asks for its arguments each time it runs.
     ask_args: Option<(String, lum_ui::dialog::DialogWindow)>,
+    /// More items that ask for their arguments (a group can have several): id, name and the arguments they have.
+    ask_next: std::collections::VecDeque<(String, String, String)>,
     /// Other programs' windows put on top of the overlay while it is up.
     floated: Vec<String>,
     /// The app the overlay made way for: it gets the keyboard once the overlay is gone.
@@ -423,6 +441,8 @@ pub struct App {
     pub restart: Option<bool>,
     /// The program to start again, when it is not this one (an update put a new version in its place).
     pub restart_into: Option<std::path::PathBuf>,
+    /// `general.auto_backup`, for the thread that makes them.
+    auto_backup: Arc<std::sync::atomic::AtomicBool>,
     /// The update check and the one-click update.
     pub updates: updates::Updates,
     tray: Option<Tray>,
@@ -435,6 +455,8 @@ pub struct App {
     automation: Option<lum_automation::Automation>,
     /// The performance sampler, running only while something wants its numbers.
     pub perf: lum_perf::Perf,
+    /// The overlay shows CPU and memory, so the sampler runs for it.
+    overlay_measures: bool,
     /// Whether keep awake is on, for the Keep awake node's value port.
     auto_keep_awake: Arc<std::sync::atomic::AtomicBool>,
     /// `automation.idle_respects_inhibit`, for the engine's thread.
@@ -460,8 +482,9 @@ pub struct App {
 impl App {
     fn start(paths: Paths, options: &Options, first_run: lum_core::migrate::FirstRun) -> anyhow::Result<App> {
         let settings = Settings::load(&paths);
-        let log_file = settings.get_bool("general.log_to_file", true).then(|| paths.log_file());
-        if let Err(e) = logging::init(log_file.as_deref()) {
+        // the file is there either way, so the setting can be switched while it runs
+        logging::set_to_file(settings.get_bool("general.log_to_file", true));
+        if let Err(e) = logging::init(Some(&paths.log_file())) {
             eprintln!("could not open the log file: {e}");
         }
         let kind = if cfg!(debug_assertions) { "dev build" } else { "release" };
@@ -550,6 +573,7 @@ impl App {
             overview: lum_ui::tools::overview::Overview::new(),
             dash: dashboard::Running::default(),
             ask_args: None,
+            ask_next: Default::default(),
             floated: Vec::new(),
             made_way_for: None,
             restyle: None,
@@ -569,6 +593,7 @@ impl App {
             prewarm_due: false,
             restart: None,
             restart_into: None,
+            auto_backup: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             updates: updates::Updates::new(live),
             tray: None,
             keep_awake: None,
@@ -578,6 +603,7 @@ impl App {
             shut_down: false,
             automation: None,
             perf,
+            overlay_measures: false,
             auto_keep_awake: Arc::default(),
             auto_idle_respects: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             auto_terminal: Arc::default(),
@@ -679,8 +705,12 @@ impl App {
                 }
             });
             // a test copy with its own LUMINESCENT_HOME makes no weekly backups, as in Python
-            if self.settings.get_bool("general.auto_backup", true) && !self.paths.custom_home {
-                runtime.spawn(weekly_backups(self.paths.clone(), self.clock.clone()));
+            if !self.paths.custom_home {
+                runtime.spawn(weekly_backups(
+                    self.paths.clone(),
+                    self.clock.clone(),
+                    self.auto_backup.clone(),
+                ));
             }
         }
         self.runtime = Some(runtime);
@@ -716,14 +746,23 @@ impl App {
             }));
         });
         self.notifier.running = true;
+        // a full disk was only in the log, which could not be written either
+        let services = self.services.clone();
+        let told = Mutex::new(std::collections::HashSet::new());
+        lum_core::store::on_failed_save(move |path, why| {
+            let new = told.lock().is_ok_and(|mut t: std::sync::MutexGuard<'_, _>| t.insert(path.to_owned()));
+            if new {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let text = format!("{name} could not be saved, so changes in it will be lost: {why}");
+                services.send(lum_ui::Request::Toast { title: "Luminescent".into(), text, ms: 10_000 });
+            }
+        });
         lum_ui::panel_places::load(self.paths.data_file("panel-places.json"));
         self.settings_changed();
         self.overlay_config = OverlayConfig::from_settings(&self.settings, self.safe_mode);
-        self.register_hotkeys();
-        self.register_theme_hotkeys();
-        self.register_dashboard_hotkeys();
-        self.register_module_hotkeys();
-        self.register_automation_hotkeys();
+        self.register_all_hotkeys();
+        self.settings.write_on_a_thread();
+        self.usage.write_on_a_thread();
         self.desktop_started();
         let mailbox = self.mailbox.clone();
         self.keep_awake =
@@ -741,6 +780,8 @@ impl App {
     fn settings_changed(&mut self) {
         self.overlay_config = OverlayConfig::from_settings(&self.settings, self.safe_mode);
         self.toast_look = lum_ui::toast::Look::from_settings(&self.settings);
+        self.alerts.keys_after = self.settings.get_f64("general.alert_keys_delay").unwrap_or(800.0) / 1000.0;
+        self.palette.click_outside = self.settings.get_bool("ui.palette_click_outside", true);
         self.notifier.shown = self.settings.get_bool("general.tray_messages", true);
         self.notifier.cards_style =
             self.settings.get_str("general.notify_style").unwrap_or("luminescent") == "luminescent";
@@ -765,6 +806,9 @@ impl App {
         // a layer has no title for the blur marker: Hyprland blurs behind it by a layer rule instead
         self.desktop.set_layer_blur(self.layer_surfaces && self.overlay_config.blur);
         configure_reads(&self.settings);
+        self.auto_backup
+            .store(self.settings.get_bool("general.auto_backup", true), std::sync::atomic::Ordering::Relaxed);
+        logging::set_to_file(self.settings.get_bool("general.log_to_file", true));
         crate::watchdog::set_on(self.settings.get_bool("general.restart_when_stuck", true));
     }
 
@@ -772,6 +816,17 @@ impl App {
     fn follow_fullscreen(&self) {
         let on = self.settings.get_bool("ui.overlay_over_fullscreen", true);
         lum_ui::window::set_fullscreen(if on { self.fullscreen.clone() } else { Vec::new() });
+    }
+
+    /// Every hotkey anew. All are let go first: keys that moved from Notes to the overlay in one Save were refused,
+    /// because Notes still had them.
+    pub(crate) fn register_all_hotkeys(&mut self) {
+        self.hotkeys.unregister_everyone();
+        self.register_hotkeys();
+        self.register_theme_hotkeys();
+        self.register_dashboard_hotkeys();
+        self.register_module_hotkeys();
+        self.register_automation_hotkeys();
     }
 
     /// The launcher's own hotkeys, with the Python labels.
@@ -952,7 +1007,7 @@ impl App {
         if self.keep_awake.as_ref().is_some_and(KeepAwake::is_on) {
             lines.push("Keep awake is on".to_owned());
         }
-        lines.extend(self.status_lines());
+        lines.extend(self.tooltip_lines());
         tray::tooltip_text(&lines)
     }
 
@@ -1214,6 +1269,34 @@ impl App {
             let on = enabled && (!self.host.keys().contains(&s.key.as_str()) || self.host.is_running(&s.key));
             out.push(lum_ui::cheatsheet::Group { name: s.title.clone(), on, rows });
         }
+        out.extend(self.own_hotkey_groups());
+        out
+    }
+
+    /// The hotkeys you gave things yourself, which are the ones easiest to forget: dashboard items, automations,
+    /// themes and your own keybinds.
+    fn own_hotkey_groups(&self) -> Vec<lum_ui::cheatsheet::Group> {
+        use lum_ui::cheatsheet::Group;
+        let mut out = Vec::new();
+        let items: Vec<_> =
+            dashboard_key_list(&self.dashboard_keys).into_iter().map(|(combo, what)| (what, combo)).collect();
+        out.push(Group { name: "Dashboard items".into(), on: true, rows: items });
+        if let Some(auto) = &self.automation {
+            let (works, off): (Vec<_>, Vec<_>) =
+                auto.read(|e| e.hotkeys_and_off()).into_iter().partition(|(_, _, works)| *works);
+            let rows = |list: Vec<(String, String, bool)>| {
+                list.into_iter().map(|(name, combo, _)| (name, combo)).collect()
+            };
+            out.push(Group { name: "Automation hotkeys".into(), on: true, rows: rows(works) });
+            out.push(Group { name: "Automation hotkeys".into(), on: false, rows: rows(off) });
+        }
+        let themes = self.themes.themes().iter().filter(|t| !t.hotkey().is_empty());
+        let rows = themes.map(|t| (t.name().to_owned(), t.hotkey().to_owned())).collect();
+        out.push(Group { name: "Themes".into(), on: true, rows });
+        let binds = self.host.running_refs().flat_map(|m| m.custom_binds());
+        let rows = binds.filter(|b| !b.combo.is_empty()).map(|b| (b.name, b.combo)).collect();
+        out.push(Group { name: "My keybinds".into(), on: true, rows });
+        out.retain(|g| !g.rows.is_empty());
         out
     }
 
@@ -1223,6 +1306,11 @@ impl App {
     }
 
     fn open_log(&self) {
+        if !self.paths.log_file().exists() {
+            let text = "There is no log file: writing one is switched off (Settings → General).";
+            self.notifier.toast(APP_NAME, text, 5000);
+            return;
+        }
         if let Err(e) = lum_platform::runner::open_path(&self.paths.log_file().to_string_lossy()) {
             tracing::warn!("could not open the log: {e}");
         }
@@ -1237,8 +1325,8 @@ impl App {
     fn overlay_closed(&mut self) {
         self.emit("overlay.closed", "");
         self.automation_ui.hidden();
-        self.dashboard_ui.hidden();
-        if self.settings_ui.on_hide() {
+        let recording = self.dashboard_ui.hidden();
+        if self.settings_ui.on_hide() || recording {
             self.hotkeys.set_suspended(false);
         }
         self.unfloat_foreign();
@@ -1457,6 +1545,23 @@ impl App {
                 }
                 self.waker.wake();
             }
+            HotkeyEvent::NotBack { combos, reason } => {
+                let names: Vec<String> =
+                    combos.iter().map(|c| hotkeys::pretty(c, hotkeys::Os::current())).collect();
+                for name in &names {
+                    self.note_refused(name, &reason);
+                }
+                let more = names.len().saturating_sub(4);
+                let mut list = names[..names.len() - more].join(", ");
+                if more > 0 {
+                    list += &format!(" and {more} more");
+                }
+                self.notifier.notify(
+                    "Some hotkeys could not be set after the config reload",
+                    &format!("{list}\nHyprland says: {reason}"),
+                    8000,
+                );
+            }
             HotkeyEvent::Refused { owner, combo, reason } => {
                 tracing::warn!("{owner}: {combo} was refused: {reason}");
                 self.note_refused(&hotkeys::pretty(&combo, hotkeys::Os::current()), &reason);
@@ -1562,7 +1667,9 @@ impl App {
             AppMsg::Desktop(event) => {
                 tracing::debug!("desktop: {event:?}");
                 if matches!(event, DesktopEvent::MonitorsChanged | DesktopEvent::Reloaded) {
-                    lum_ui::window::refresh_screens_soon();
+                    // the overlay or the cheat sheet may be open: they follow the screens
+                    let waker = self.waker.clone();
+                    lum_ui::window::refresh_screens_after(Duration::ZERO, move || waker.wake());
                 }
                 if matches!(event, DesktopEvent::BarsChanged) {
                     let waker = self.waker.clone();
@@ -1622,6 +1729,14 @@ impl App {
                 // the event triggers hear it, as the Python app's keep-awake signal told them
                 if self.auto_keep_awake.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
                     self.emit("keepawake.changed", if on { "on" } else { "off" });
+                    if error.is_none() && self.settings.get_bool("general.keep_awake_notice", true) {
+                        let text = if on {
+                            "Keep awake is on: the PC will not sleep."
+                        } else {
+                            "Keep awake is off."
+                        };
+                        self.notifier.notify("Keep awake", text, 2500);
+                    }
                 }
                 if let Some(e) = error {
                     self.notifier.notify("Keep awake", &format!("Could not keep the PC awake: {e}"), 4000);
@@ -1646,9 +1761,18 @@ impl App {
                 // something on the overlay broke: throw all of it away; the next frame builds it again
                 tracing::error!("the overlay failed while drawing: building it again");
                 self.overlay = MainOverlay::default();
+                lum_ui::overlay::gone();
                 self.themes_ui.reset_page();
                 self.dashboard_repair();
-                self.notifier.toast("Luminescent error", "The overlay was rebuilt to recover.", 6000);
+                // what a closing overlay does, or hotkeys stayed off after a recording and floated windows stayed up
+                let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.overlay_closed()));
+                if closed.is_err() {
+                    tracing::error!("closing the broken overlay failed too");
+                    self.hotkeys.set_suspended(false);
+                }
+                self.settings_ui.reset_page();
+                let text = "The overlay hit an error and was closed. Open it again.";
+                self.notifier.toast("Luminescent error", text, 6000);
             }
         } else if std::mem::take(&mut self.prewarm_due) {
             let screens = lum_ui::window::screens();
@@ -1701,7 +1825,12 @@ impl App {
             let screens = lum_ui::window::screens();
             let primary =
                 screens.first().map_or_else(|| lum_ui::window::fallback_screen(ctx).rect, |s| s.work);
-            let out = self.toasts.show(ctx, &self.toast_look, primary);
+            let keep = if self.settings.get_bool("general.toast_avoid_overlay", true) {
+                self.overlay.keep_clear()
+            } else {
+                &[]
+            };
+            let out = self.toasts.show(ctx, &self.toast_look, primary, keep);
             if let Some(text) = out.copy {
                 // the clipboard can wait on whoever owns it, so not on this thread
                 std::thread::spawn(move || {
@@ -1780,17 +1909,58 @@ impl App {
         self.waker.wake();
     }
 
+    /// The chips under the clock: a new version, running timers and what the modules say.
+    fn status_chips(&self, timers_apart: bool) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let skipped = self.settings.get_str("general.skip_version").unwrap_or_default();
+        if let Some(release) = &self.updates.latest
+            && !lum_core::version::same(&release.tag, skipped)
+        {
+            out.push(("↑".to_owned(), format!("{} is out", release.tag)));
+        }
+        if !timers_apart {
+            out.extend(self.status_lines().into_iter().take(4).map(|line| ("⏱".to_owned(), line)));
+        }
+        out.extend(self.host.running_refs().flat_map(|m| m.chips()));
+        out
+    }
+
+    /// "CPU 12 %   RAM 8.1 / 31.2 GiB" for the overlay's element, measured only while that is there to see.
+    fn system_line(&mut self, ctx: &egui::Context, wanted: bool) -> Vec<(String, String)> {
+        if wanted != self.overlay_measures {
+            self.overlay_measures = wanted;
+            let ctx = ctx.clone();
+            let waker: lum_perf::Waker = Arc::new(move || ctx.request_repaint());
+            self.perf.want("overlay", wanted.then(|| lum_perf::Want::every(2.0)), wanted.then_some(waker));
+        }
+        let Some(sample) = self.perf.latest().filter(|_| wanted) else { return Vec::new() };
+        let gib = |b: u64| b as f64 / f64::from(1 << 30);
+        let mem = &sample.mem;
+        let line =
+            format!("CPU {:.0} %   RAM {:.1} / {:.1} GiB", sample.cpu.usage, gib(mem.used), gib(mem.total));
+        vec![("▤".to_owned(), line)]
+    }
+
     fn show_overlay(&mut self, ctx: &egui::Context) {
         let now = ZonedDateTime::now();
+        let tokens = Tokens::of(ctx);
+        let open = self.overlay.is_open();
+        let wants = |kind: &str| MainOverlay::wants(&self.overlay_config, &tokens, kind);
+        let (media, timers, system) = (wants("media"), wants("timers"), wants("system"));
+        let system = self.system_line(ctx, system && open);
         let data = lum_ui::overlay::ChromeData {
             time: now.strftime("%H:%M").to_string(),
             date: now.strftime("%A %d %B").to_string().to_uppercase().replace(" 0", " "),
             hour: now.hour().clamp(0, 23) as u8,
-            status: self.host.running_refs().flat_map(|m| m.chips()).collect(),
+            status: self.status_chips(timers),
             timers: self.status_lines().into_iter().take(6).map(|line| ("⏱".to_owned(), line)).collect(),
-            media: self.host.running_refs().flat_map(|m| m.overlay_lines("media")).collect(),
+            media: if media {
+                self.host.running_refs().flat_map(|m| m.overlay_lines(ctx, "media")).collect()
+            } else {
+                Vec::new()
+            },
+            system,
             battery: self.battery_line(),
-            ..Default::default()
         };
         let mut themes_out = lum_ui::themes::Out::default();
         let mut settings_result = lum_ui::settings::Out::default();
@@ -1812,7 +1982,10 @@ impl App {
         } else {
             Default::default()
         };
+        let module_looks = self.settings.get_bool("appearance.module_looks_on_pages", true);
         let guides = self.settings.get_bool("dashboard.align_guides", true);
+        let lock_screen =
+            self.host.is_running("caelestia") && self.settings.get_bool("dashboard.lock_screen_button", true);
         let auto_minimap = self.settings.get_bool("automation.minimap", true);
         let auto_snap = self.settings.get_f64("dashboard.snap").unwrap_or(8.0).max(0.0) as f32;
         let mut turn_on: Option<String> = None;
@@ -1863,6 +2036,7 @@ impl App {
                     key_owner: &key_owner,
                     tools: &tools,
                     guides,
+                    lock_screen,
                 };
                 let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| -> PageFrame {
                     // `near` is the page's place on the desktop, only for placing the dialogs Themes and
@@ -1906,6 +2080,7 @@ impl App {
                                     reminders: reminders.as_deref(),
                                     atlas_on: settings.get_bool("atlas_sync.enabled", false),
                                     atlas_file: paths.data_file("atlas_sync.json"),
+                                    remember_day: settings.get_bool("ui.calendar_remember_day", false),
                                 };
                                 overview.show(other, ui, rect, &mut page_env)
                             }
@@ -1916,8 +2091,28 @@ impl App {
                                     .map(|m| m.key());
                                 match owner.and_then(|key| host.running_module(key)) {
                                     Some(module) => {
+                                        let base = Tokens::of(ctx);
+                                        let own =
+                                            module_looks.then(|| base.for_section(module.key())).flatten();
+                                        if let Some(own) = &own {
+                                            // the page is drawn on the theme's own background: this module's first
+                                            lum_ui::paint::fill(
+                                                ui.painter(),
+                                                rect,
+                                                own.r(),
+                                                own,
+                                                lum_theme::Role::BgBase,
+                                                1.0,
+                                            );
+                                            ui.set_style(std::sync::Arc::new(own.style()));
+                                            own.clone().install(ctx);
+                                        }
                                         let mut cx = lum_ui::UiCx::new(ctx, settings);
-                                        module.page(ui, rect, &mut cx)
+                                        let frame = module.page(ui, rect, &mut cx);
+                                        if own.is_some() {
+                                            (*base).clone().install(ctx);
+                                        }
+                                        frame
                                     }
                                     None => {
                                         let module_key = lum_ui::overlay::pages::page_module(other);
@@ -1947,6 +2142,9 @@ impl App {
         self.dashboard_out(dashboard_out);
         self.automation_page_out();
         self.settings_out(settings_result);
+        if self.settings_ui.recording_left() {
+            self.hotkeys.set_suspended(false);
+        }
         self.themes_out(themes_out);
         if let Some(section) = self.overview.take_out().open_settings {
             // the Calendar's Sync with Atlas starts hosting when Atlas Sync runs, as Python's page does
@@ -2128,7 +2326,9 @@ impl App {
 
     /// Writes what is waiting to be saved now.
     fn flush_stores(&mut self) {
+        self.settings.flush();
         self.usage.flush();
+        self.usage.written();
         self.themes.flush();
         self.dashboard_flush();
         self.palette.flush();
@@ -2146,10 +2346,15 @@ impl App {
         self.flush_stores();
         self.toasts.clear();
         self.with_modules(|host, cx, actions| host.stop_all(cx, actions));
+        // a vault that was switched off in the middle of something finishes it first
+        lum_ui::vault::wait_for_closing();
         if let Some(start_guard) = &self.start_guard {
             start_guard.ok();
         }
         self.hotkeys.shutdown();
+        if let Some(d) = &self.theme_desktop {
+            d.quit();
+        }
         if let Some(k) = &self.keep_awake {
             k.shutdown();
         }
@@ -2305,9 +2510,14 @@ fn open_times(times: &[f64]) -> serde_json::Value {
 
 /// Once a week: zip the setup into data/backups and keep the newest five. Checked 20 s after the start and
 /// every 6 hours after that.
-async fn weekly_backups(paths: Paths, clock: Arc<dyn Clock>) {
+async fn weekly_backups(paths: Paths, clock: Arc<dyn Clock>, on: Arc<std::sync::atomic::AtomicBool>) {
     tokio::time::sleep(Duration::from_secs(20)).await;
     loop {
+        // switched on or off while it runs
+        if !on.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            continue;
+        }
         let (paths, clock) = (paths.clone(), clock.clone());
         let made =
             tokio::task::spawn_blocking(move || backup::weekly(&paths, clock.now(), clock.timestamp())).await;
@@ -2317,5 +2527,20 @@ async fn weekly_backups(paths: Paths, clock: Arc<dyn Clock>) {
             Ok(Ok(_)) => {}
         }
         tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_that_is_shutting_down_was_not_asked() {
+        assert_eq!(understood("ok\n"), Ok(()));
+        assert_eq!(
+            understood("Luminescent is shutting down."),
+            Err("Luminescent is shutting down.".to_owned())
+        );
+        assert!(understood("error: 'overlay' did not answer in time").is_err());
     }
 }

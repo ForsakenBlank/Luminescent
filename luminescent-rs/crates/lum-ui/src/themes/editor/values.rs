@@ -198,6 +198,11 @@ impl ThemeEditor {
     }
 
     /// The theme as it would be saved now: the fields put back in and every part's look cleaned.
+    /// The colours as they are being edited.
+    pub fn live_palette(&self) -> crate::theme::Palette {
+        crate::theme::Palette::from(&self.result().palette())
+    }
+
     pub(super) fn result(&self) -> Theme {
         let mut t = self.t.clone();
         self.fields.put(&mut t, self.key_warning.is_empty());

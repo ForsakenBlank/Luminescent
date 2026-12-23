@@ -25,6 +25,8 @@ struct Due {
     at: Instant,
     id: String,
     args: Option<String>,
+    /// One of a group: it waits while another one of it is asking for its arguments.
+    of_group: bool,
 }
 
 /// The processes the dashboard started and the runs that wait for their turn (a group's next item).
@@ -33,6 +35,8 @@ pub struct Running {
     procs: HashMap<String, Vec<Child>>,
     due: Vec<Due>,
     check_at: Option<Instant>,
+    /// An item is asking for its arguments.
+    asking: bool,
 }
 
 impl Running {
@@ -44,7 +48,7 @@ impl Running {
 
     /// When something has to happen next (a run that is due, or a look at the running processes).
     pub fn deadline(&self) -> Option<Instant> {
-        self.due.iter().map(|d| d.at).chain(self.check_at).min()
+        self.due.iter().filter(|d| !(self.asking && d.of_group)).map(|d| d.at).chain(self.check_at).min()
     }
 
     /// Forgets processes that ended; true if any did.
@@ -182,23 +186,34 @@ impl App {
 
     fn run_group(&mut self, own: &str, name: &str, ids: Vec<String>) {
         let ids: Vec<String> = ids.into_iter().filter(|i| i != own).collect();
+        let had = ids.len();
+        let ids: Vec<String> = ids.into_iter().filter(|i| self.dashboard.find_item(i).is_some()).collect();
+        if ids.is_empty() && had > 0 {
+            let title = if name.is_empty() { "Group" } else { name };
+            let text = "The items of this group are gone (right-click → Edit… to pick others).";
+            self.notifier.notify(title, text, 5000);
+            return;
+        }
         if ids.is_empty() {
             let title = if name.is_empty() { "Group" } else { name };
             self.notifier.notify(title, "This group has no items yet (right-click → Edit…).", 4000);
             return;
         }
-        let delay = Duration::from_millis(
-            self.settings.get_f64("dashboard.group_delay_ms").unwrap_or(400.0).max(0.0) as u64,
-        );
+        let delay = self.group_delay();
         let now = Instant::now();
         for (n, id) in ids.into_iter().enumerate() {
-            self.dash.due.push(Due { at: now + delay * n as u32, id, args: None });
+            self.dash.due.push(Due { at: now + delay * n as u32, id, args: None, of_group: true });
         }
         self.waker.wake();
     }
 
     /// An item that wants its arguments each time asks in a dialog of its own, since the overlay may be closed.
     fn ask_arguments(&mut self, iid: &str, name: &str, default: &str) {
+        if self.ask_args.is_some() {
+            self.ask_next.push_back((iid.to_owned(), name.to_owned(), default.to_owned()));
+            return;
+        }
+        self.dash.asking = true;
         let dialog = lum_ui::dialog::AskDialog::ask_text(
             egui::Id::unique("lum-ask-args"),
             name,
@@ -228,10 +243,11 @@ impl App {
     /// Starts what is due (a group's next item, an item the overlay hid for) and drops finished processes.
     pub(super) fn dashboard_tick(&mut self) {
         let now = Instant::now();
-        let (ready, waiting): (Vec<Due>, Vec<Due>) =
-            std::mem::take(&mut self.dash.due).into_iter().partition(|d| d.at <= now);
-        self.dash.due = waiting;
-        for due in ready {
+        // one at a time: an item of a group that asks for its arguments holds up the ones after it
+        while let Some(i) =
+            self.dash.due.iter().position(|d| d.at <= now && !(self.dash.asking && d.of_group))
+        {
+            let due = self.dash.due.remove(i);
             self.run_dashboard_item(&due.id, due.args);
         }
         if self.dash.check_at.is_some_and(|at| at <= now) && self.dash.reap() {
@@ -251,9 +267,38 @@ impl App {
                 let (id, text) = (id.clone(), dialog.dialog.text().to_owned());
                 self.ask_args = None;
                 self.run_dashboard_item(&id, Some(text));
+                self.asked();
             }
-            lum_ui::dialog::Outcome::Cancelled => self.ask_args = None,
+            lum_ui::dialog::Outcome::Cancelled => {
+                self.ask_args = None;
+                self.asked();
+            }
         }
+    }
+
+    /// A question about arguments was answered: the next one, or the rest of the group with its delay again.
+    fn asked(&mut self) {
+        if let Some((id, name, default)) = self.ask_next.pop_front() {
+            self.ask_arguments(&id, &name, &default);
+            return;
+        }
+        self.dash.asking = false;
+        let delay = self.group_delay();
+        let now = Instant::now();
+        if let Some(late) = self.dash.due.iter().filter(|d| d.of_group).map(|d| d.at).min()
+            && late < now + delay
+        {
+            let by = now + delay - late;
+            for due in self.dash.due.iter_mut().filter(|d| d.of_group) {
+                due.at += by;
+            }
+        }
+        self.waker.wake();
+    }
+
+    fn group_delay(&self) -> Duration {
+        let ms = self.settings.get_f64("dashboard.group_delay_ms").unwrap_or(400.0);
+        Duration::from_millis(ms.max(0.0) as u64)
     }
 
     // ── the page ──────────────────────────────────────────────────────────
@@ -270,8 +315,16 @@ impl App {
 
     /// What the page decided on the last frame: runs, stops, terminals, settings it changed.
     pub(super) fn dashboard_out(&mut self, out: Out) {
+        if out.lock_screen {
+            // once the overlay has faded out: Caelestia blurs what is on screen behind its lock screen
+            let services = self.services.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(AFTER_HIDING);
+                services.send(lum_ui::Request::Caelestia(lum_ui::CaelestiaAsk::LockScreen));
+            });
+        }
         for (id, args) in out.run {
-            self.dash.due.push(Due { at: Instant::now() + AFTER_HIDING, id, args });
+            self.dash.due.push(Due { at: Instant::now() + AFTER_HIDING, id, args, of_group: false });
         }
         for (id, args) in out.run_now {
             self.run_dashboard_item(&id, args);
@@ -286,9 +339,10 @@ impl App {
             }
         }
         for path in out.reveal {
-            if let Err(e) = lum_platform::apps::reveal(&path) {
-                self.notifier.notify("Dashboard", &e, 4000);
-            }
+            let services = self.services.clone();
+            lum_platform::apps::reveal_soon(path, move |text| {
+                services.send(lum_ui::Request::Notify { title: "Dashboard".into(), text, ms: 4000 });
+            });
         }
         for (title, text) in out.notify {
             self.notifier.notify(&title, &text, 2500);

@@ -98,7 +98,16 @@ impl NightLight {
                 use std::os::unix::process::CommandExt;
                 run.process_group(0);
             }
-            self.child = Some(run.spawn().map_err(|e| e.to_string())?);
+            let mut child = run.spawn().map_err(|e| e.to_string())?;
+            // a tool that can not do it here says so by ending at once
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!(
+                    "{} ended at once ({status}). Another night light may be running.",
+                    cmd[0]
+                ));
+            }
+            self.child = Some(child);
             Ok(())
         }
     }

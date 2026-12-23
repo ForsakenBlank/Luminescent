@@ -354,6 +354,8 @@ struct Trash {
     note: Note,
     index: usize,
     at: Instant,
+    /// Where it was stuck on the screen, if it was.
+    sticky: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -440,8 +442,21 @@ impl Notes {
         self.notes.len() - 1
     }
 
+    /// The note the list shows `delta` places further, as long as that is among the same (pinned or not).
+    fn neighbour(&self, index: usize, delta: isize) -> Option<usize> {
+        let pinned = self.notes.get(index)?.pinned;
+        let group: Vec<usize> =
+            self.order().into_iter().filter(|&i| self.notes[i].pinned == pinned).collect();
+        let at = group.iter().position(|&i| i == index)?;
+        group.get(at.checked_add_signed(delta)?).copied()
+    }
+
+    pub fn can_move(&self, index: usize, delta: isize) -> bool {
+        self.neighbour(index, delta).is_some()
+    }
+
     pub fn move_note(&mut self, index: usize, delta: isize) {
-        let Some(to) = index.checked_add_signed(delta).filter(|&to| to < self.notes.len()) else { return };
+        let Some(to) = self.neighbour(index, delta) else { return };
         self.notes.swap(index, to);
         self.dirty = true;
     }
@@ -449,7 +464,13 @@ impl Notes {
     /// A note was dragged in the list: `from` and `to` are positions in [`Notes::order`].
     pub fn reorder(&mut self, from: usize, to: usize) {
         let mut order = self.order();
-        if from >= order.len() || to >= order.len() || from == to {
+        if from >= order.len() || to >= order.len() {
+            return;
+        }
+        // pinned notes come first whatever the file says: a note dropped among the others goes next to them
+        let pinned = order.iter().filter(|&&i| self.notes[i].pinned).count();
+        let to = if from < pinned { to.min(pinned - 1) } else { to.max(pinned) };
+        if from == to {
             return;
         }
         let moved = order.remove(from);
@@ -465,17 +486,22 @@ impl Notes {
             return None;
         }
         let note = self.notes.remove(index);
+        let sticky = self.stickies().and_then(|s| s.get(&note.id)).cloned();
         self.remove_sticky(&note.id);
-        self.trash = Some(Trash { note: note.clone(), index, at: now });
+        self.trash = Some(Trash { note: note.clone(), index, at: now, sticky });
         self.dirty = true;
         Some(note)
     }
 
-    /// Puts the last deleted note back where it was. `None` when there is nothing to bring back.
+    /// Puts the last deleted note back where it was, on the screen as well. `None` when there is nothing to bring
+    /// back.
     pub fn restore(&mut self) -> Option<Note> {
-        let Trash { note, index, .. } = self.trash.take()?;
+        let Trash { note, index, sticky, .. } = self.trash.take()?;
         if self.notes.iter().any(|n| n.id == note.id) {
             return None;
+        }
+        if let (Some(place), Some(Value::Object(stickies))) = (sticky, self.root.get_mut("stickies")) {
+            stickies.insert(note.id.clone(), place);
         }
         self.notes.insert(index.min(self.notes.len()), note.clone());
         self.dirty = true;
@@ -672,6 +698,35 @@ mod tests {
     }
 
     #[test]
+    fn notes_move_among_the_pinned_or_the_others() {
+        let (_dir, mut notes) = sample();
+        notes.notes.clear();
+        for (name, pinned) in [("A", true), ("B", false), ("C", false)] {
+            let at = notes.add(name, Kind::Note);
+            notes.notes[at].pinned = pinned;
+        }
+        let shown = |n: &Notes| n.order().iter().map(|&i| n.notes[i].name.clone()).collect::<String>();
+        assert!(!notes.can_move(0, 1) && !notes.can_move(1, -1), "A and B are neighbours in the list only");
+        assert!(notes.can_move(1, 1) && notes.can_move(2, -1));
+        notes.move_note(2, -1);
+        assert_eq!(shown(&notes), "ACB");
+        // dropped above the pinned one, it goes first of its own
+        notes.reorder(2, 0);
+        assert_eq!(shown(&notes), "ABC");
+    }
+
+    #[test]
+    fn undo_brings_the_sticky_back_as_well() {
+        let (_dir, mut notes) = sample();
+        let id = notes.notes[0].id.clone();
+        notes.set_sticky(&id, [10.0, 20.0, 200.0, 150.0]);
+        notes.delete(0, Instant::now());
+        assert!(!notes.is_stuck(&id));
+        notes.restore();
+        assert!(notes.sticky_places().contains(&(id, [10.0, 20.0, 200.0, 150.0])));
+    }
+
+    #[test]
     fn a_missing_file_starts_with_the_first_note() {
         let dir = tempfile::tempdir().expect("a temporary folder");
         let notes = Notes::load(&dir.path().join("notes.json"), 360, 460);
@@ -838,10 +893,12 @@ mod tests {
         notes.reorder(2, 1);
         let names: Vec<&str> = notes.notes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["c", "b", "a"], "the list is saved in the order it shows");
+        notes.move_note(1, 1);
+        assert_eq!(notes.notes[1].name, "a");
+        notes.move_note(1, -1);
         notes.move_note(0, 1);
-        assert_eq!(notes.notes[0].name, "b");
-        notes.move_note(0, -1);
-        assert_eq!(notes.notes[0].name, "b", "the first note can not go further up");
+        let names: Vec<&str> = notes.notes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["c", "a", "b"], "the pinned one has nobody to change places with");
     }
 
     #[test]

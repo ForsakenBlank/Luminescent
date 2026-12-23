@@ -122,6 +122,8 @@ impl Host for AppHost {
     }
 }
 
+const CLOSE_ALL: &str = "Close all from this workspace";
+
 /// A box an automation put up, and where its answer goes.
 pub(super) struct AutoDialog {
     reply: Reply,
@@ -335,9 +337,20 @@ impl App {
         }
         let Some(auto) = &self.automation else { return };
         let mut problems = Vec::new();
+        let mut taken = std::collections::HashMap::new();
+        if !combo.is_empty() {
+            taken.insert(hotkeys::normalize(&combo), "Pause automations".to_owned());
+        }
         for n in auto.read(|e| e.hotkey_nodes()) {
             let id = format!("{}/{}", n.workspace, n.node);
             let label = format!("automation {}", n.label);
+            // the later one would take the key from the earlier without a word
+            if let Some(by) = taken.get(&hotkeys::normalize(&n.combo)) {
+                let status = format!("⚠ Also used by {by}");
+                auto.with(|e| e.set_status(&n.workspace, &n.node, &status));
+                continue;
+            }
+            taken.insert(hotkeys::normalize(&n.combo), n.label.clone());
             let status =
                 match self.hotkeys.register("automation", &n.combo, &id, &label, hotkeys::Options::default())
                 {
@@ -408,9 +421,12 @@ impl App {
                 if !sound.is_empty() && sound != "none" {
                     sounds::play(&sound, "", 1.0);
                 }
-                self.alert(&title, &text, &level, seconds);
                 if let Some(reply) = reply {
+                    self.drop_auto_alerts(&reply.workspace, &reply.node);
+                    self.alert(&title, &text, &level, seconds);
                     self.auto_alerts.push((title, reply));
+                } else {
+                    self.alert(&title, &text, &level, seconds);
                 }
             }
             Out::Message { title, text, reply } => {
@@ -493,29 +509,35 @@ impl App {
                 Err(e) => Answer::Failed(e),
             }),
             Out::Wallpaper { path, reply } => self.automation_wallpaper(path, reply),
-            Out::TypeText(text) => {
+            Out::TypeText { text, reply } => {
                 let services = self.services.clone();
-                std::thread::spawn(move || match control::type_text(&text) {
-                    Ok(true) => {}
+                self.answer_later(reply, move || match control::type_text(&text) {
+                    Ok(true) => Answer::Done(String::new()),
                     // nothing here can type: paste it instead
                     Ok(false) => {
                         if let Err(e) = clipboard::set_text(&text) {
-                            tracing::warn!("automation: could not copy the text to type: {e}");
-                            return;
+                            return Answer::Failed(format!("could not copy the text to type: {e}"));
                         }
                         std::thread::sleep(Duration::from_millis(120));
                         services.send(Request::SendKeys { combo: "ctrl+v".into(), release_modifiers: false });
+                        // the window needs a moment to take it in
+                        std::thread::sleep(Duration::from_millis(120));
+                        Answer::Done(String::new())
                     }
-                    Err(e) => tracing::warn!("automation: could not type: {e}"),
+                    Err(e) => Answer::Failed(e),
                 });
             }
             Out::PressKeys(combo) => self.hotkeys.send(&combo),
-            Out::SetClipboard(text) => {
-                std::thread::spawn(move || {
-                    if let Err(e) = clipboard::set_text(&text) {
-                        tracing::warn!("automation: could not copy: {e}");
-                    }
+            Out::SetClipboard { text, reply } => {
+                self.answer_later(reply, move || match clipboard::set_text(&text) {
+                    Ok(()) => Answer::Done(String::new()),
+                    Err(e) => Answer::Failed(format!("could not copy: {e}")),
                 });
+            }
+            Out::Dismiss { workspace, node } => {
+                self.auto_dialogs.retain(|d| d.reply.workspace != workspace || d.reply.node != node);
+                self.drop_auto_alerts(&workspace, &node);
+                self.waker.wake();
             }
             Out::KeepAwake { on, why, reply } => {
                 let answer = match &mut self.keep_awake {
@@ -569,6 +591,16 @@ impl App {
             self.answer_node(&reply, answer);
             return;
         }
+        // one box for each node: a flow that runs every second put up a new one every second
+        let same = |d: &&mut AutoDialog| {
+            d.kind == kind && d.reply.workspace == reply.workspace && d.reply.node == reply.node
+        };
+        if let Some(open) = self.auto_dialogs.iter_mut().find(same) {
+            open.window.dialog.replace(dialog);
+            open.reply = reply;
+            self.waker.wake();
+            return;
+        }
         let screens = lum_ui::window::screens();
         let screen = lum_ui::window::cursor_screen(&screens)
             .or((!screens.is_empty()).then_some(0))
@@ -580,9 +612,17 @@ impl App {
     /// The boxes automations put up, drawn with the other messages.
     pub(super) fn show_automation_dialogs(&mut self, ctx: &egui::Context) {
         let mut answered = Vec::new();
+        let mut close_all = None;
+        let from: Vec<String> = self.auto_dialogs.iter().map(|d| d.reply.workspace.clone()).collect();
         for (i, d) in self.auto_dialogs.iter_mut().enumerate() {
+            let several = from.iter().filter(|w| **w == d.reply.workspace).count() > 1;
+            d.window.dialog.set_also(several.then_some(CLOSE_ALL));
             let answer = match d.window.show(ctx) {
                 Outcome::Open => continue,
+                Outcome::Accepted(label) if label == CLOSE_ALL => {
+                    close_all = Some(d.reply.workspace.clone());
+                    continue;
+                }
                 Outcome::Accepted(_) if d.kind == DialogKind::Ask => {
                     Answer::Done(d.window.dialog.text().to_owned())
                 }
@@ -596,6 +636,30 @@ impl App {
         for (i, answer) in answered.into_iter().rev() {
             let d = self.auto_dialogs.remove(i);
             self.answer_node(&d.reply, answer);
+        }
+        if let Some(wid) = close_all {
+            let (gone, kept): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut self.auto_dialogs).into_iter().partition(|d| d.reply.workspace == wid);
+            self.auto_dialogs = kept;
+            for d in gone {
+                let read = d.kind == DialogKind::Message;
+                let answer = if read { Answer::Done(String::new()) } else { Answer::Cancelled };
+                self.answer_node(&d.reply, answer);
+            }
+        }
+    }
+
+    /// The warnings a node put up go, and nobody answers for them.
+    fn drop_auto_alerts(&mut self, workspace: &str, node: &str) {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.auto_alerts)
+            .into_iter()
+            .partition(|(_, r)| r.workspace == workspace && r.node == node);
+        self.auto_alerts = kept;
+        for (title, _) in gone {
+            // another node may have put the same one up
+            if !self.auto_alerts.iter().any(|(t, _)| *t == title) {
+                self.alerts.dismiss(&title);
+            }
         }
     }
 
@@ -617,12 +681,13 @@ impl App {
         });
         match wid {
             Ok(wid) => {
+                let unknown = auto.read(|e| e.workspace(&wid).map_or(0, lum_automation::doc::unknown_nodes));
                 self.automation_ui.show_workspace(&wid);
-                self.notifier.notify(
-                    "Automation",
-                    "Imported. It is switched off until you turn it on.",
-                    4000,
-                );
+                let mut text = "Imported. It is switched off until you turn it on.".to_owned();
+                if unknown > 0 {
+                    text += &format!(" Nodes this version does not know: {unknown}. They do nothing here.");
+                }
+                self.notifier.notify("Automation", &text, 4000 + 3000 * u32::from(unknown > 0));
             }
             Err(e) => self.notifier.notify("Import", &format!("Could not read that file: {e}"), 6000),
         }

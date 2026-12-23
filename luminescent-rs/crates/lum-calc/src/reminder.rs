@@ -158,6 +158,17 @@ fn interval(sch: &Value, after: DateTime) -> Option<DateTime> {
     Some(due)
 }
 
+/// "30 min" and "09:00 to 18:00" for a reminder that comes again and again all day; `None` for the others.
+pub fn every_minutes(rem: &Value) -> Option<(String, Option<String>)> {
+    let sch = schedule_of(rem);
+    if text(&sch, "type", "daily") != "interval" {
+        return None;
+    }
+    let window = sch.get("window").is_some_and(truthy);
+    let window = window.then(|| format!("{} to {}", text(&sch, "from", "09:00"), text(&sch, "to", "18:00")));
+    Some((format!("{} min", int(sch.get("every_minutes"), 60).max(1)), window))
+}
+
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Bool(b) => *b,
@@ -542,7 +553,11 @@ impl State {
     pub fn next_reminder(&self, items: &[Value], now: DateTime) -> Option<(DateTime, String)> {
         let mut best: Option<(DateTime, String)> = None;
         for rem in items_with_ids(items).filter(|r| self.waits(r)) {
-            let due = self.snoozed_until(id_of(rem)).or_else(|| next_due(rem, now));
+            // "every hour" counts from when it last went off: from now, the time shown slid along for ever
+            let counts = text(&schedule_of(rem), "type", "daily") == "interval";
+            let last = self.last(id_of(rem)).filter(|last| counts && *last <= now);
+            let from_last = || last.and_then(|last| next_due(rem, last)).filter(|due| *due > now);
+            let due = self.snoozed_until(id_of(rem)).or_else(from_last).or_else(|| next_due(rem, now));
             let title =
                 rem.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Reminder");
             if let Some(due) = due
@@ -648,6 +663,19 @@ mod tests {
 
     fn at(text: &str) -> DateTime {
         text.parse().expect("a date and time")
+    }
+
+    #[test]
+    fn the_next_of_an_hourly_reminder_counts_from_the_last() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let mut state = State::load(&dir.path().join("state.json"));
+        let list =
+            [json!({"id": "a", "title": "Drink", "schedule": {"type": "interval", "every_minutes": 60}})];
+        state.prime(&list, at("2026-11-23T10:00:00"));
+        let next = |now: &str| state.next_reminder(&list, at(now)).map(|(when, _)| when);
+        assert_eq!(next("2026-11-23T10:50:00"), Some(at("2026-11-23T11:00:00")));
+        // the computer slept over it: some time ahead, not in the past
+        assert_eq!(next("2026-11-23T15:00:00"), Some(at("2026-11-23T16:00:00")));
     }
 
     #[test]

@@ -45,6 +45,8 @@ fn backup(path: &Path, backups: &Path) -> std::io::Result<PathBuf> {
 /// Writes `path`, reloads Hyprland, and puts the old file back if Hyprland complains. `Err` is what to tell.
 fn write_and_reload(hypr: &dyn Hyprland, places: &Places, path: &Path, new_text: &str) -> Result<(), String> {
     let old = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    // the config may have had a mistake somewhere else already: that is no reason to undo this
+    let known = hypr.config_errors();
     let saved = backup(path, &places.backups).map_err(|e| format!("Could not keep a backup: {e}"))?;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".luminescent-tmp");
@@ -52,7 +54,7 @@ fn write_and_reload(hypr: &dyn Hyprland, places: &Places, path: &Path, new_text:
     fs::write(&tmp, new_text).map_err(|e| e.to_string())?;
     fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     hypr.reload();
-    let errors = hypr.config_errors();
+    let errors = new_errors(&known, hypr.config_errors());
     if !errors.is_empty() {
         fs::write(path, old).map_err(|e| e.to_string())?;
         hypr.reload();
@@ -61,6 +63,21 @@ fn write_and_reload(hypr: &dyn Hyprland, places: &Places, path: &Path, new_text:
     }
     tracing::info!("edited {} (backup {})", path.display(), saved.display());
     Ok(())
+}
+
+/// The errors that are not in `known`. Their numbers are left out of it: a line added above moves an old one down.
+fn new_errors(known: &[String], now: Vec<String>) -> Vec<String> {
+    let plain = |e: &String| e.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+    let mut known: Vec<String> = known.iter().map(plain).collect();
+    now.into_iter()
+        .filter(|e| match known.iter().position(|k| *k == plain(e)) {
+            Some(i) => {
+                known.swap_remove(i);
+                false
+            }
+            None => true,
+        })
+        .collect()
 }
 
 /// The call as it is in the file now, or `None` if the file changed since it was listed.

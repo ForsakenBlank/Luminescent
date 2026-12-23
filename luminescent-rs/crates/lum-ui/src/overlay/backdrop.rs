@@ -24,11 +24,17 @@ const LARGEST_GIF: u32 = 1280;
 pub struct Backdrop {
     pictures: Pictures,
     gifs: Gifs,
+    /// The picture shown now and the one before it (on its way out while a theme change blends).
+    shown: [String; 2],
 }
 
 impl Default for Backdrop {
     fn default() -> Backdrop {
-        Backdrop { pictures: Pictures::with_largest(LARGEST_PICTURE), gifs: Gifs::with_largest(LARGEST_GIF) }
+        Backdrop {
+            pictures: Pictures::with_largest(LARGEST_PICTURE),
+            gifs: Gifs::with_largest(LARGEST_GIF),
+            shown: Default::default(),
+        }
     }
 }
 
@@ -59,6 +65,14 @@ impl Backdrop {
     /// The picture scaled to cover the whole screen and centred, like `KeepAspectRatioByExpanding`.
     fn picture(&mut self, painter: &Painter, rect: Rect, within: Option<(Rect, f32)>, tokens: &Tokens) {
         let path = &tokens.p.background_image;
+        if *path != self.shown[0] {
+            let [now, before] = &mut self.shown;
+            std::mem::swap(now, before);
+            now.clone_from(path);
+            let keep = [now.as_str(), before.as_str()];
+            self.pictures.keep(&keep);
+            self.gifs.keep(&keep);
+        }
         // a GIF plays, and shows the still picture while its frames load
         let playing =
             if is_gif(path) { self.gifs.frame(painter.ctx(), path, tokens.gif_speed) } else { None };

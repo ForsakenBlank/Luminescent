@@ -99,11 +99,13 @@ fn spark(
     let top = top.unwrap_or_else(|| values.iter().fold(1.0f32, |a, b| a.max(*b)));
     let step = r.width() / (HISTORY - 1) as f32;
     let x0 = r.right() - step * (values.len() - 1) as f32;
-    let points: Vec<egui::Pos2> = values
-        .iter()
-        .enumerate()
-        .map(|(i, v)| pos2(x0 + i as f32 * step, r.bottom() - (v / top).min(1.0) * r.height()))
-        .collect();
+    let at = |i: usize, v: f32| pos2(x0 + i as f32 * step, r.bottom() - (v / top).min(1.0) * r.height());
+    for points in super::graph::pieces(values.iter().copied(), at) {
+        spark_piece(painter, r, points, colour);
+    }
+}
+
+fn spark_piece(painter: &egui::Painter, r: Rect, points: Vec<egui::Pos2>, colour: Color32) {
     let fill = alpha(colour, 50.0 / 255.0);
     let mut mesh = egui::Mesh::default();
     for pair in points.windows(2) {
@@ -208,10 +210,22 @@ impl SysmonModule {
         self.seq = seq;
         let Some(s) = self.perf.latest() else { return };
         // the panel keeps one point a second however often Performance measures
-        if s.time - self.last_push < 0.9 {
+        // (a clock that was set back makes this negative: that froze the panel until the time had caught up)
+        let since = s.time - self.last_push;
+        if (0.0..0.9).contains(&since) {
             return;
         }
         self.last_push = s.time;
+        // it was closed for a while: what was before is that much further back
+        let missed = if since > 3.0 { (since as usize).min(HISTORY) } else { 0 };
+        for (_, h) in &mut self.rows {
+            for _ in 0..missed {
+                if h.len() == HISTORY {
+                    h.pop_front();
+                }
+                h.push_back(f32::NAN);
+            }
+        }
         for (i, (text, value)) in row_values(&s).into_iter().enumerate() {
             self.shown[i] = value.is_some() || ROWS[i].0 != "gpu";
             self.rows[i].0 = text;

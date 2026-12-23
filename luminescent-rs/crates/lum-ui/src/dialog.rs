@@ -200,6 +200,7 @@ pub struct AskDialog {
     choice: Option<(Vec<String>, usize)>,
     /// The picker of `ask_datetime`.
     when: Option<WhenState>,
+    also: Option<String>,
     focused: bool,
 }
 
@@ -214,6 +215,7 @@ impl AskDialog {
             input: None,
             choice: None,
             when: None,
+            also: None,
             focused: false,
         }
     }
@@ -300,6 +302,21 @@ impl AskDialog {
         text.clone_into(&mut self.text);
     }
 
+    /// The same box with another question in it: what is typed in it stays.
+    pub fn replace(&mut self, new: AskDialog) {
+        let typed = self.input.take().filter(|_| new.input.is_some());
+        let (id, focused) = (self.id, self.focused);
+        *self = AskDialog { id, focused, ..new };
+        if typed.is_some() {
+            self.input = typed;
+        }
+    }
+
+    /// One more button on the left that closes the box with its own label as the answer; `None` takes it away.
+    pub fn set_also(&mut self, label: Option<&str>) {
+        self.also = label.map(str::to_owned);
+    }
+
     /// What is typed in an `ask_text` dialog.
     pub fn text(&self) -> &str {
         self.input.as_deref().unwrap_or("")
@@ -360,6 +377,11 @@ impl AskDialog {
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                if let Some(also) = &self.also
+                    && ui.add(Button::ghost(also)).clicked()
+                {
+                    outcome = Outcome::Accepted(also.clone());
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     for button in self.buttons.iter().rev() {

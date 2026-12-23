@@ -11,6 +11,81 @@ pub struct Keys {
     pub modifiers: egui::Modifiers,
     /// SUPER is held (egui has no place for it on Linux; the keybind recorder wants it with mouse buttons).
     pub logo: bool,
+    compose: Option<Compose>,
+}
+
+/// The compose key and dead keys: several presses that make one character, from the system's Compose file.
+struct Compose {
+    xkb: &'static xkbcommon_dl::XkbCommonCompose,
+    state: *mut xkbcommon_dl::xkb_compose_state,
+}
+
+impl Compose {
+    fn new(context: *mut xkbcommon_dl::xkb_context) -> Option<Compose> {
+        let xkb = xkbcommon_dl::xkbcommon_compose_option()?;
+        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .find(|v| !v.is_empty())
+            .unwrap_or_else(|| "C".into());
+        let locale = std::ffi::CString::new(locale.into_encoded_bytes()).ok()?;
+        // SAFETY: called as documented; the state keeps its own reference to the table.
+        let state = unsafe {
+            let table = (xkb.xkb_compose_table_new_from_locale)(
+                context,
+                locale.as_ptr(),
+                xkbcommon_dl::xkb_compose_compile_flags::XKB_COMPOSE_COMPILE_NO_FLAGS,
+            );
+            if table.is_null() {
+                return None;
+            }
+            let state = (xkb.xkb_compose_state_new)(
+                table,
+                xkbcommon_dl::xkb_compose_state_flags::XKB_COMPOSE_STATE_NO_FLAGS,
+            );
+            (xkb.xkb_compose_table_unref)(table);
+            state
+        };
+        (!state.is_null()).then_some(Compose { xkb, state })
+    }
+
+    fn feed(&mut self, sym: u32) -> Composed {
+        use xkbcommon_dl::xkb_compose_status as Status;
+        // SAFETY: the state is valid while Compose lives; the buffer is long enough for xkb's string.
+        unsafe {
+            (self.xkb.xkb_compose_state_feed)(self.state, sym);
+            match (self.xkb.xkb_compose_state_get_status)(self.state) {
+                Status::XKB_COMPOSE_COMPOSED => {
+                    let mut buf = [0u8; 64];
+                    let get = &self.xkb.xkb_compose_state_get_utf8;
+                    let n = get(self.state, buf.as_mut_ptr().cast(), buf.len()).max(0) as usize;
+                    (self.xkb.xkb_compose_state_reset)(self.state);
+                    Composed::Text(String::from_utf8_lossy(&buf[..n.min(buf.len() - 1)]).into_owned())
+                }
+                Status::XKB_COMPOSE_COMPOSING => Composed::Waiting,
+                Status::XKB_COMPOSE_CANCELLED => {
+                    (self.xkb.xkb_compose_state_reset)(self.state);
+                    Composed::Waiting
+                }
+                Status::XKB_COMPOSE_NOTHING => Composed::Nothing,
+            }
+        }
+    }
+}
+
+impl Drop for Compose {
+    fn drop(&mut self) {
+        // SAFETY: made by xkbcommon and released once.
+        unsafe { (self.xkb.xkb_compose_state_unref)(self.state) }
+    }
+}
+
+enum Composed {
+    /// Not part of a sequence.
+    Nothing,
+    /// In the middle of one: the key types nothing.
+    Waiting,
+    Text(String),
 }
 
 impl Keys {
@@ -46,7 +121,15 @@ impl Keys {
                 return None;
             }
             let state = (xkb.xkb_state_new)(keymap);
-            Some(Keys { xkb, context, keymap, state, modifiers: egui::Modifiers::default(), logo: false })
+            Some(Keys {
+                xkb,
+                context,
+                keymap,
+                state,
+                modifiers: egui::Modifiers::default(),
+                logo: false,
+                compose: Compose::new(context),
+            })
         }
     }
 
@@ -88,6 +171,19 @@ impl Keys {
             (sym, String::from_utf8_lossy(&buf[..n]).into_owned())
         };
         (key_of(sym), text)
+    }
+
+    /// [`Keys::press`] for a key that was just pressed (not one that repeats), with the compose key and dead keys:
+    /// in the middle of a sequence it types nothing and is no key, at its end it is the finished character.
+    pub fn press_composed(&mut self, key: u32) -> (Option<egui::Key>, String, bool) {
+        let (typed, text) = self.press(key);
+        // SAFETY: the state is valid while Keys lives.
+        let sym = unsafe { (self.xkb.xkb_state_key_get_one_sym)(self.state, key + 8) };
+        match self.compose.as_mut().map(|c| c.feed(sym)) {
+            None | Some(Composed::Nothing) => (typed, text, false),
+            Some(Composed::Waiting) => (None, String::new(), true),
+            Some(Composed::Text(text)) => (None, text, true),
+        }
     }
 
     /// The key without Shift or any other modifier: 1 for the key that types ! with Shift.
@@ -228,5 +324,24 @@ mod tests {
         assert!(!typed("c", ctrl), "Ctrl+C is a shortcut");
         assert!(!typed("\r", Modifiers::default()), "Enter is a key, not text");
         assert!(!typed("", Modifiers::default()));
+    }
+
+    #[test]
+    fn a_compose_sequence_types_one_letter() {
+        let Some(xkb) = xkbcommon_dl::xkbcommon_option() else { return };
+        // SAFETY: a context made here and released below; Compose keeps nothing of it but its own references.
+        unsafe {
+            let context = (xkb.xkb_context_new)(xkbcommon_dl::xkb_context_flags::XKB_CONTEXT_NO_FLAGS);
+            if let Some(mut compose) = Compose::new(context) {
+                assert!(matches!(compose.feed(0x61), Composed::Nothing), "a plain a");
+                // dead_acute, e; a system without Compose files has no sequences
+                if matches!(compose.feed(0xfe51), Composed::Waiting) {
+                    let Composed::Text(text) = compose.feed(0x65) else { panic!("the sequence did not end") };
+                    assert_eq!(text, "é");
+                    assert!(matches!(compose.feed(0x65), Composed::Nothing), "and then it is over");
+                }
+            }
+            (xkb.xkb_context_unref)(context);
+        }
     }
 }

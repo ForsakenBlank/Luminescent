@@ -250,3 +250,42 @@ fn every_dashboard_has_its_own_tools_box() {
     store.restore_tools(&[], 0, 0, &empty, "");
     assert_eq!(boxes(&store, &empty).len(), 1, "only one each");
 }
+
+fn group(store: &DashboardStore, item: &str) -> Vec<String> {
+    store
+        .find_item(item)
+        .map(|(_, i)| i.group().iter().map(|g| (*g).to_owned()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn sorting_leaves_headings_and_separators_where_they_are() {
+    let (_dir, mut store) = store_with(
+        r#"{"layout": 3, "active": "m", "boards": [{"id": "m", "name": "M", "tabs": [{"id": "t", "title": "T", "items": [
+            {"id": "1", "name": "pear"}, {"id": "2", "name": "Apple"}, {"id": "3", "kind": "heading", "name": "Work"},
+            {"id": "4", "name": "zed"}, {"id": "5", "name": "code"}, {"id": "6", "kind": "separator"},
+            {"id": "7", "name": "b"}, {"id": "8", "name": "a"}]}]}]}"#,
+    );
+    store.sort_tab("t");
+    assert_eq!(names(&store, "t"), ["Apple", "pear", "Work", "code", "zed", "", "a", "b"]);
+}
+
+#[test]
+fn a_copied_boards_group_runs_the_copies_and_loses_what_is_deleted() {
+    let (_dir, mut store) = store_with(
+        r#"{"layout": 3, "active": "m", "boards": [{"id": "m", "name": "M", "tabs": [
+            {"id": "t", "title": "T", "items": [{"id": "a", "name": "A"}, {"id": "g", "kind": "group", "name": "G", "group": ["a", "b"]}]},
+            {"id": "u", "title": "U", "items": [{"id": "b", "name": "B"}]}]}]}"#,
+    );
+    let copy = store.add_board("Copy", "m", false, &[]);
+    let board = store.board(&copy).expect("the copy");
+    let own: Vec<String> =
+        board.tabs().flat_map(|t| t.items().map(|i| i.id().to_owned()).collect::<Vec<_>>()).collect();
+    let copied = group(&store, &own[1]);
+    assert_eq!(copied, [own[0].clone(), own[2].clone()], "its own A and B");
+    assert_eq!(group(&store, "g"), ["a", "b"]);
+    store.delete_tabs(&["u".to_owned()]);
+    assert_eq!(group(&store, "g"), ["a"]);
+    store.delete_board("m");
+    assert_eq!(group(&store, &own[1]), copied, "the copy needs nothing of the first one");
+}

@@ -204,6 +204,16 @@ pub struct Item {
     pub colour: Option<String>,
 }
 
+/// In front of "30 min": the column is as wide as a time.
+const EVERY: &str = "\u{21bb} ";
+
+impl Item {
+    /// It is there every day, so it says nothing about this one.
+    pub fn is_constant(&self) -> bool {
+        self.kind == Kind::Reminder && self.when.starts_with(EVERY)
+    }
+}
+
 fn clock(ms: i64, tz: &TimeZone) -> String {
     local(ms, tz).map(|d| d.strftime("%H:%M").to_string()).unwrap_or_default()
 }
@@ -250,6 +260,17 @@ pub fn items_on(day: Date, calendar: &Calendar, reminders: Option<&[Value]>, tz:
     for rem in
         reminders.unwrap_or_default().iter().filter(|r| r.get("enabled").is_none_or(|e| truthy(Some(e))))
     {
+        if let Some((every, window)) = reminder::every_minutes(rem) {
+            let title = Some(text(rem, "title")).filter(|s| !s.is_empty()).unwrap_or("Reminder");
+            out.push(Item {
+                sort: 1,
+                when: EVERY.to_owned() + &every,
+                title: window.map_or_else(|| title.to_owned(), |w| format!("{title} ({w})")),
+                kind: Kind::Reminder,
+                colour: None,
+            });
+            continue;
+        }
         let Some(due) = before.and_then(|b| reminder::next_due(rem, b)) else { continue };
         if due.date() != day {
             continue;

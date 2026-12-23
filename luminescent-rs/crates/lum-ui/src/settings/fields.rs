@@ -48,6 +48,10 @@ pub(super) fn marked(ui: &mut Ui, text: &Text, plain: &str, query: &str, wrap: b
     ui.add(if wrap { widget.wrap() } else { widget.extend() });
 }
 
+/// How tall most controls are, and the row a tick box is in the middle of.
+const CONTROL: f32 = 30.0;
+const BOOL_ROW: f32 = 22.0;
+
 impl SettingsUi {
     /// The page of the current section, drawn into `rect`.
     pub(super) fn content(
@@ -185,9 +189,7 @@ impl SettingsUi {
                 if !hide_label {
                     ui.allocate_ui_with_layout(vec2(LABEL_WIDTH, 0.0), Layout::top_down(Align::Min), |ui| {
                         ui.set_width(LABEL_WIDTH);
-                        if self.top_label(field) {
-                            ui.add_space(8.0);
-                        }
+                        ui.add_space(self.label_drop(ui, field));
                         self.field_label(ui, field, query, LABEL_WIDTH - 16.0);
                     });
                 }
@@ -207,9 +209,15 @@ impl SettingsUi {
         }
     }
 
-    /// Labels sit at the top when the field is tall (a help line under it, a list).
-    fn top_label(&self, field: &Field) -> bool {
-        field.kind == FieldType::Custom || (!field.help.is_empty() && field.kind != FieldType::Bool)
+    /// How far down a label starts, so that its first line is level with the middle of the control beside it.
+    fn label_drop(&self, ui: &Ui, field: &Field) -> f32 {
+        let tokens = Tokens::of(ui.ctx());
+        let line = ui.fonts_mut(|f| f.row_height(&tokens.font(13.0, crate::fonts::Weight::Regular, false)));
+        match field.kind {
+            FieldType::Custom => 8.0,
+            FieldType::Bool => ((BOOL_ROW - line) / 2.0).max(0.0),
+            _ => ((CONTROL - line) / 2.0).max(0.0),
+        }
     }
 
     fn field_label(&self, ui: &mut Ui, field: &Field, query: &str, width: f32) {
@@ -237,8 +245,12 @@ impl SettingsUi {
                     let help = hint(&field.help).px(12.0);
                     let width = ui.available_width();
                     let clicked = ui
-                        .allocate_ui(vec2(width, 0.0), |ui| {
+                        .allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
                             ui.set_width(width);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let font = Tokens::of(ui.ctx()).font(12.0, crate::fonts::Weight::Regular, false);
+                            let line = ui.fonts_mut(|f| f.row_height(&font));
+                            ui.add_space(((BOOL_ROW - line) / 2.0).max(0.0));
                             marked(ui, &help, &field.help, query, true);
                         })
                         .response
@@ -363,6 +375,7 @@ impl SettingsUi {
                 self.out.suspend_keys = Some(true);
             }
         }
+        self.recording_seen |= self.recording.as_deref() == Some(full);
         if response.clear.clicked() {
             self.set_value(&section.key, &field.key, Value::String(String::new()));
         }

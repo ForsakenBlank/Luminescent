@@ -64,14 +64,25 @@ struct Alert {
     /// When it closes by itself (`ctx` time), set on its first frame from `seconds`.
     closes_at: Option<f64>,
     seconds: f64,
+    /// When it came up (`ctx` time): keys close it only a moment after that.
+    since: Option<f64>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Alerts {
     open: Vec<Alert>,
     serial: u64,
     /// The screen they open on (the one with the mouse), in desktop coordinates.
     screen: Option<Rect>,
+    /// `general.alert_keys_delay` in seconds: a warning that came up while you were typing took the next space
+    /// as "Got it" and was gone before it was read.
+    pub keys_after: f64,
+}
+
+impl Default for Alerts {
+    fn default() -> Alerts {
+        Alerts { open: Vec::new(), serial: 0, screen: None, keys_after: 0.8 }
+    }
 }
 
 fn base_id() -> Id {
@@ -102,7 +113,13 @@ impl Alerts {
             level: level.to_owned(),
             closes_at: None,
             seconds,
+            since: None,
         });
+    }
+
+    /// Takes a warning away without anyone having read it: what put it up is gone.
+    pub fn dismiss(&mut self, title: &str) {
+        self.open.retain(|a| a.title != title);
     }
 
     /// Draws the warnings for this frame. Gives back the titles of the ones that closed.
@@ -117,7 +134,9 @@ impl Alerts {
         let screen = self.screen.unwrap_or_else(|| crate::window::fallback_screen(ctx).rect);
         let now = ctx.input(|i| i.time);
         let width = 640.0_f32.min((screen.width() / 3.0).max(420.0)).floor();
+        let keys_after = self.keys_after;
         for alert in &mut self.open {
+            let keys = now - *alert.since.get_or_insert(now) >= keys_after;
             if alert.closes_at.is_none() && alert.seconds > 0.0 {
                 alert.closes_at = Some(now + alert.seconds);
             }
@@ -134,7 +153,7 @@ impl Alerts {
                     let mut child = ui.new_child(
                         UiBuilder::new().max_rect(Rect::from_min_size(ui.cursor().min, vec2(width, 4000.0))),
                     );
-                    (done, measured) = draw(&mut child, alert, &tokens, now, screen.height());
+                    (done, measured) = draw(&mut child, alert, &tokens, now, screen.height(), keys);
                     ui.allocate_rect(
                         Rect::from_min_size(ui.cursor().min, vec2(width, measured)),
                         Sense::hover(),
@@ -162,7 +181,7 @@ impl Alerts {
                 ctx.show_viewport_immediate(viewport, builder, |ui, _| {
                     let rect = ui.max_rect();
                     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-                    (done, measured) = draw(&mut child, alert, &tokens, now, screen.height());
+                    (done, measured) = draw(&mut child, alert, &tokens, now, screen.height(), keys);
                 });
                 if layered {
                     if last_height.is_none() {
@@ -200,7 +219,7 @@ impl Alerts {
 }
 
 /// The warning's box; gives back whether it was closed and how tall it is.
-fn draw(ui: &mut Ui, alert: &Alert, tokens: &Tokens, now: f64, screen_h: f32) -> (bool, f32) {
+fn draw(ui: &mut Ui, alert: &Alert, tokens: &Tokens, now: f64, screen_h: f32, keys: bool) -> (bool, f32) {
     let c = colour(&alert.level, tokens);
     let fade = anim::value_from(
         ui.ctx(),
@@ -274,8 +293,21 @@ fn draw(ui: &mut Ui, alert: &Alert, tokens: &Tokens, now: f64, screen_h: f32) ->
             egui::Shape::rect_stroke(frame.shrink(1.0), radius, Stroke::new(2.0, c), StrokeKind::Inside),
         ]),
     );
-    let keys = ui.input(|i| [Key::Enter, Key::Escape, Key::Space].iter().any(|k| i.key_pressed(*k)));
-    (close || keys, height)
+    // a key held down since before the warning does not count
+    let pressed = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: Key::Enter | Key::Escape | Key::Space,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        })
+    });
+    (close || (keys && pressed), height)
 }
 
 #[cfg(test)]

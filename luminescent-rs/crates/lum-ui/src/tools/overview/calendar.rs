@@ -1,6 +1,11 @@
 //! The Calendar page: a month with a dot on every day that has something, and the chosen day's events and tasks
 //! from Atlas (as of the last sync) with Luminescent's own reminders. Events and tasks are made in Atlas.
 
+use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Align2, Color32, CursorIcon, Id, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
@@ -9,6 +14,7 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use lum_calc::calendar::{self, Calendar, Item, Kind};
+use serde_json::Value;
 
 use super::{Env, Out, returning};
 use crate::fonts::Weight;
@@ -27,8 +33,10 @@ fn cell_width(room: f32) -> f32 {
 const WEEKDAYS: [&str; 7] = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
 
 /// What was worked out for the month and day on show; made again when either changes or the page comes back.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Cache {
+    month: Date,
+    day: Date,
     weeks: Vec<[Date; 7]>,
     counts: Vec<usize>,
     agenda: Vec<Item>,
@@ -37,42 +45,90 @@ struct Cache {
     last_sync_ms: i64,
 }
 
+/// Atlas's calendar as it was read, with the time of its file.
+type Kept = Arc<Mutex<Option<(SystemTime, Arc<Calendar>)>>>;
+
 #[derive(Debug, Default)]
 pub struct CalendarPage {
+    /// The month and day picked; none follows today, so the page does not open on yesterday tomorrow.
     month: Option<Date>,
     day: Option<Date>,
     cache: Option<Cache>,
+    /// Something changed, so the cache has to be made again. What it holds is shown until then.
+    stale: bool,
+    coming: Option<Receiver<Cache>>,
+    kept: Kept,
     pass: Option<u64>,
 }
 
+/// The stored calendar, read again only when the file changed.
+fn read(file: &Path, kept: &Kept) -> Arc<Calendar> {
+    let time = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+    if let (Some(time), Some((of, calendar))) = (time, kept.as_ref())
+        && time == *of
+    {
+        return calendar.clone();
+    }
+    let calendar = Arc::new(Calendar::load(file));
+    *kept = time.map(|time| (time, calendar.clone()));
+    calendar
+}
+
+fn work_out(month: Date, day: Date, calendar: &Calendar, reminders: Option<&[Value]>) -> Cache {
+    let tz = TimeZone::system();
+    let weeks = calendar::month_weeks(month);
+    let busy = |d: &Date| {
+        // one that comes every half hour would put a dot on every day there is
+        calendar::items_on(*d, calendar, reminders, &tz).iter().filter(|i| !i.is_constant()).count()
+    };
+    Cache {
+        month,
+        day,
+        counts: weeks.iter().flatten().map(busy).collect(),
+        weeks,
+        agenda: calendar::items_on(day, calendar, reminders, &tz),
+        events: calendar.events.len(),
+        tasks: calendar.tasks.len(),
+        last_sync_ms: calendar.last_sync_ms,
+    }
+}
+
 impl CalendarPage {
-    fn refresh(&mut self, env: &Env<'_>) {
-        let today = env.today;
-        let month = self.month.get_or_insert(today.first_of_month());
-        let day = *self.day.get_or_insert(today);
-        let calendar = if env.atlas_on { Calendar::load(&env.atlas_file) } else { Calendar::default() };
-        let tz = TimeZone::system();
-        let weeks = calendar::month_weeks(*month);
-        let counts = weeks
-            .iter()
-            .flatten()
-            .map(|d| calendar::items_on(*d, &calendar, env.reminders, &tz).len())
-            .collect();
-        self.cache = Some(Cache {
-            weeks,
-            counts,
-            agenda: calendar::items_on(day, &calendar, env.reminders, &tz),
-            events: calendar.events.len(),
-            tasks: calendar.tasks.len(),
-            last_sync_ms: calendar.last_sync_ms,
+    /// Works out the page on a thread: the stored calendar can be large, and a month is 43 lists of what is on.
+    fn refresh(&mut self, ctx: &egui::Context, env: &Env<'_>) {
+        let month = self.month.unwrap_or(env.today.first_of_month());
+        let day = self.day.unwrap_or(env.today);
+        let reminders = env.reminders.map(<[Value]>::to_vec);
+        let (file, kept) = (env.atlas_on.then(|| env.atlas_file.clone()), self.kept.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new().name("calendar".into()).spawn(move || {
+            let calendar = file.map_or_else(Default::default, |file| read(&file, &kept));
+            if tx.send(work_out(month, day, &calendar, reminders.as_deref())).is_ok() {
+                ctx.request_repaint();
+            }
         });
+        if let Err(e) = spawned {
+            tracing::warn!("could not start the calendar thread: {e}");
+        }
+        // nearly always it is there at once, and then nothing flickers
+        self.cache = rx.recv_timeout(Duration::from_millis(4)).ok().or(self.cache.take());
+        self.coming = Some(rx);
+    }
+
+    fn arrived(&mut self) {
+        if let Some(cache) = self.coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.cache = Some(cache);
+            self.coming = None;
+        }
     }
 
     fn step_month(&mut self, months: i32, today: Date) {
         let month = self.month.unwrap_or(today.first_of_month());
         self.month =
             month.checked_add(i64::from(months).months()).ok().map(Date::first_of_month).or(Some(month));
-        self.cache = None;
+        self.stale = true;
     }
 
     fn pick(&mut self, day: Date) {
@@ -80,24 +136,29 @@ impl CalendarPage {
         if self.month.is_none_or(|m| m.month() != day.month() || m.year() != day.year()) {
             self.month = Some(day.first_of_month());
         }
-        self.cache = None;
+        self.stale = true;
     }
 
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, env: &mut Env<'_>, out: &mut Out) -> PageFrame {
         if returning(ui.ctx(), &mut self.pass) {
-            self.cache = None;
+            if !env.remember_day {
+                (self.month, self.day) = (None, None);
+            }
+            self.stale = true;
         }
-        if self.cache.is_none() {
-            self.refresh(env);
+        if std::mem::take(&mut self.stale) {
+            self.refresh(ui.ctx(), env);
         }
+        self.arrived();
         let tokens = Tokens::of(ui.ctx());
         let p = &tokens.p;
         let today = env.today;
         let narrow = rect.width() < NARROW;
         let pad = if narrow { 12.0 } else { 24.0 };
         let area = Rect::from_min_max(rect.min + vec2(pad, 12.0), rect.max - vec2(pad, 18.0));
-        let month = self.month.unwrap_or(today.first_of_month());
-        let day = self.day.unwrap_or(today);
+        let shown = self.cache.as_ref();
+        let month = shown.map_or(today.first_of_month(), |c| c.month);
+        let day = shown.map_or(today, |c| c.day);
 
         let title = month.strftime("%B %Y").to_string();
         let title_room = if narrow { area.width() } else { area.width() - 330.0 };
@@ -120,9 +181,8 @@ impl CalendarPage {
             self.step_month(1, today);
         }
         if bar.add(Button::ghost("Today")).clicked() {
-            self.day = Some(today);
-            self.month = Some(today.first_of_month());
-            self.cache = None;
+            (self.month, self.day) = (None, None);
+            self.stale = true;
         }
         if bar.add(IconButton::new("‹").size(30.0).font_px(14.0).tooltip("Month before")).clicked() {
             self.step_month(-1, today);

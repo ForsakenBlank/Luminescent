@@ -39,7 +39,12 @@ impl Hyprland for FakeHypr {
     }
 
     fn config_errors(&self) -> Vec<String> {
-        self.errors.lock().unwrap().clone()
+        // they come with the change
+        if self.reloads.load(Ordering::SeqCst) == 0 {
+            Vec::new()
+        } else {
+            self.errors.lock().unwrap().clone()
+        }
     }
 }
 
@@ -252,13 +257,14 @@ fn the_list_with_clashes_and_a_search() {
     assert!(
         rows.contains(&"SUPER + c | Notes: Clashes with Close window |  | Luminescent · Notes".to_owned())
     );
-    assert_eq!(h.state().module.clashing(), ["SUPER + C", "SUPER + c"]);
-    assert_eq!(h.state().module.count(), "19 shown · 19 keybinds · 2 clashing");
+    // the 1 key bound by its name and by its code is one key
+    assert_eq!(h.state().module.clashing(), ["SUPER + C", "SUPER + 1", "SUPER + 1", "SUPER + c"]);
+    assert_eq!(h.state().module.count(), "19 shown · 19 keybinds · 4 clashing");
 
     h.get_by_role(egui::Role::TextInput).type_text("fuzzel");
     steps(&mut h, 2);
     assert_eq!(h.state().module.rows().len(), 2);
-    assert_eq!(h.state().module.count(), "2 shown · 19 keybinds · 2 clashing");
+    assert_eq!(h.state().module.count(), "2 shown · 19 keybinds · 4 clashing");
 }
 
 #[test]

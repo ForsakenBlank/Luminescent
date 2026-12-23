@@ -38,7 +38,7 @@ impl Style {
 
 /// History as a filled line, a line or bars; more than one series is drawn on top of each other. The newest
 /// value sits at the right edge and `n` values fill the width. `top`: the value at the top (`None`: a little over
-/// the largest value shown).
+/// the largest value shown). NaN is "not measured": the line breaks there.
 pub fn graph(
     painter: &Painter,
     rect: Rect,
@@ -62,7 +62,7 @@ pub fn graph(
     painter.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, tokens.p.border));
     let n = n.max(2);
     let top = top.unwrap_or_else(|| {
-        let most = series.iter().flat_map(|(s, _)| s.iter().rev().take(n)).fold(0.0f32, |a, b| a.max(*b));
+        let most = series.iter().flat_map(|(s, _)| s.iter().rev().take(n)).fold(0.0f32, |a, b| a.max(*b)); // NaN never wins
         most.max(1.0) * 1.1
     });
     let step = r.width() / (n - 1) as f32;
@@ -72,15 +72,41 @@ pub fn graph(
             continue;
         }
         let x0 = r.right() - step * (values.len() - 1) as f32;
-        let points: Vec<Pos2> = values
-            .iter()
-            .enumerate()
-            .map(|(i, v)| pos2(x0 + i as f32 * step, r.bottom() - (v.max(0.0) / top).min(1.0) * r.height()))
-            .collect();
+        let at = |i: usize, v: f32| {
+            pos2(x0 + i as f32 * step, r.bottom() - (v.max(0.0) / top).min(1.0) * r.height())
+        };
+        for points in pieces(values.iter().copied(), at) {
+            draw_piece(painter, r, points, *colour, step, style);
+        }
+    }
+}
+
+/// The points of a line, in pieces where something was not measured (NaN).
+pub fn pieces(values: impl Iterator<Item = f32>, at: impl Fn(usize, f32) -> Pos2) -> Vec<Vec<Pos2>> {
+    let mut out: Vec<Vec<Pos2>> = Vec::new();
+    let mut open = false;
+    for (i, v) in values.enumerate() {
+        if v.is_nan() {
+            open = false;
+            continue;
+        }
+        if !open {
+            out.push(Vec::new());
+            open = true;
+        }
+        if let Some(piece) = out.last_mut() {
+            piece.push(at(i, v));
+        }
+    }
+    out
+}
+
+fn draw_piece(painter: &Painter, r: Rect, points: Vec<Pos2>, colour: Color32, step: f32, style: Style) {
+    {
         match style {
             Style::Bars => {
                 let w = (step * 0.7).max(1.0);
-                let fill = alpha(*colour, 170.0 / 255.0);
+                let fill = alpha(colour, 170.0 / 255.0);
                 for p in &points {
                     let bar = Rect::from_min_max(pos2(p.x - w / 2.0, p.y), pos2(p.x + w / 2.0, r.bottom()));
                     painter.rect_filled(bar, 0.0, fill);
@@ -89,7 +115,7 @@ pub fn graph(
             Style::Area | Style::Line if points.len() >= 2 => {
                 if style == Style::Area {
                     // one quad per step keeps the fill right under a line that goes up and down
-                    let fill = alpha(*colour, 45.0 / 255.0);
+                    let fill = alpha(colour, 45.0 / 255.0);
                     let mut mesh = egui::Mesh::default();
                     for pair in points.windows(2) {
                         let i = mesh.vertices.len() as u32;
@@ -102,7 +128,7 @@ pub fn graph(
                     }
                     painter.add(mesh);
                 }
-                painter.add(Shape::line(points, Stroke::new(1.6, *colour)));
+                painter.add(Shape::line(points, Stroke::new(1.6, colour)));
             }
             _ => {}
         }

@@ -7,6 +7,7 @@ use jiff::civil::Date;
 use lum_calc::timeparse::fmt_secs;
 use lum_core::overview::{self, Entry};
 use serde_json::Value;
+use std::sync::mpsc::Receiver;
 
 use super::{Env, returning};
 use crate::fonts::Weight;
@@ -25,7 +26,11 @@ pub struct TodayPage {
     day: Option<Date>,
     /// The log of that day, read when the page comes up or the day changes.
     loaded: Option<(Date, Vec<Value>)>,
+    /// The log being read, off this thread.
+    coming: Option<Receiver<(Date, Vec<Value>)>>,
     pass: Option<u64>,
+    /// Another day was asked for.
+    wanted: bool,
 }
 
 enum Line {
@@ -34,24 +39,39 @@ enum Line {
 }
 
 impl TodayPage {
-    fn load(&mut self, env: &mut Env<'_>) {
+    fn load(&mut self, ctx: &egui::Context, env: &mut Env<'_>) {
         let day = self.day.unwrap_or(env.today).min(env.today);
         self.day = (day != env.today).then_some(day);
-        env.usage.flush();
-        self.loaded = Some((day, env.usage.day_activity(Some(day))));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        env.usage.read_day(day, move |values| {
+            if tx.send((day, values)).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        self.coming = Some(rx);
+    }
+
+    fn arrived(&mut self) {
+        if let Some(got) = self.coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.loaded = Some(got);
+            self.coming = None;
+        }
     }
 
     fn step(&mut self, env: &mut Env<'_>, days: i64) {
         let day = self.day.unwrap_or(env.today);
         let next = day.checked_add(days.days()).unwrap_or(day).min(env.today);
         self.day = (next != env.today).then_some(next);
-        self.loaded = None;
+        self.wanted = true;
     }
 
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, env: &mut Env<'_>) -> PageFrame {
-        if returning(ui.ctx(), &mut self.pass) || self.loaded.is_none() {
-            self.load(env);
+        let wanted = std::mem::take(&mut self.wanted);
+        if returning(ui.ctx(), &mut self.pass) || wanted || (self.loaded.is_none() && self.coming.is_none()) {
+            self.load(ui.ctx(), env);
         }
+        self.arrived();
         let Some((day, values)) = self.loaded.as_ref() else { return PageFrame::default() };
         let tokens = Tokens::of(ui.ctx());
         let p = &tokens.p;

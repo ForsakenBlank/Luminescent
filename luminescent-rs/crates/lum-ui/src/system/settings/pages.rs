@@ -139,7 +139,14 @@ pub fn screen(ui: &mut Ui, data: &ScreenData<'_>, acts: &mut Vec<Act>) {
     ui.add_space(10.0);
     heading(ui, "Night light");
     if data.tool.is_empty() {
-        hint(ui, "Needs hyprsunset, gammastep or wlsunset (sudo pacman -S hyprsunset).");
+        hint(ui, "Night light needs hyprsunset, gammastep or wlsunset, and none of them is installed.");
+        ui.horizontal(|ui| {
+            const INSTALL: &str = "sudo pacman -S hyprsunset";
+            ui.add(Text::new(INSTALL).px(12.0).mono());
+            if ui.add(Button::ghost("Copy")).clicked() {
+                ui.ctx().copy_text(INSTALL.to_owned());
+            }
+        });
         return;
     }
     let mut on = data.night_on;

@@ -156,6 +156,8 @@ pub struct ThemesUi {
     editor: Option<ThemeEditor>,
     /// Where the page was drawn last, in desktop coordinates: the editor and dialogs open in front of it.
     near: egui::Rect,
+    /// An editor that was recording a key went: hotkeys may fire again.
+    resume_keys: bool,
 }
 
 impl ThemesUi {
@@ -166,18 +168,19 @@ impl ThemesUi {
             picker: ColourDialog::new(picker_file, eyedropper_file),
             editor: None,
             near: egui::Rect::from_min_size(egui::pos2(160.0, 90.0), egui::vec2(1040.0, 720.0)),
+            resume_keys: false,
         }
     }
 
     /// The editor or the colour dialog is open, so there is something to draw even with the overlay hidden.
     pub fn has_windows(&self) -> bool {
-        self.editor.is_some() || self.picker.is_open()
+        self.editor.is_some() || self.picker.is_open() || self.page.is_working()
     }
 
     /// Something of the page's own uses the keyboard right now (a dialog, the colour dialog, the editor), so Esc
     /// and typing are not the overlay's.
     pub fn busy(&self) -> bool {
-        self.page.has_dialog() || self.has_windows()
+        self.page.has_dialog() || self.editor.is_some() || self.picker.is_open()
     }
 
     /// Throws the page's state away (it failed while drawing); the next frame builds it afresh.
@@ -195,6 +198,16 @@ impl ThemesUi {
 
     /// Opens the editor on a theme, as big as the screen the page is on allows.
     pub fn edit(&mut self, ctx: &Context, store: &ThemeStore, id: &str) {
+        if let Some(editor) = &mut self.editor {
+            if editor.theme_id() == id {
+                editor.raise();
+                return;
+            }
+            if !editor.leave_for(id) {
+                return;
+            }
+            self.resume_keys |= editor.is_recording();
+        }
         if let Some(theme) = store.get(id) {
             let area = work_area(ctx, self.near);
             self.editor = Some(ThemeEditor::new(theme, store.recent_changes(id), area));
@@ -232,10 +245,26 @@ impl ThemesUi {
             out.suspend_keys = result.suspend_keys.or(out.suspend_keys);
             out.asks.extend(result.asks);
             if editor.finished {
+                let next = editor.next.take();
                 self.editor = None;
+                if let Some(id) = next {
+                    self.edit(ctx, store, &id);
+                }
+            } else if self.picker.is_open() {
+                self.picker.set_palette(Some(editor.live_palette()));
             }
         }
+        if std::mem::take(&mut self.resume_keys) {
+            out.suspend_keys = out.suspend_keys.or(Some(false));
+        }
         let near = self.near;
+        if self.page.is_working() {
+            // also with the page closed meanwhile, or nobody hears that the file was saved
+            let mut page_out = PageOut::default();
+            let mut cx = PageCx { store, picker: &mut self.picker, near, profile_name: env.profile_name };
+            self.page.files_done(&mut cx, &mut page_out);
+            out.take(page_out);
+        }
         for event in self.picker.show(ctx) {
             self.picked(&event, store, env, near);
         }
@@ -258,16 +287,14 @@ impl ThemesUi {
         store: &mut ThemeStore,
         env: &Env<'_>,
     ) -> Out {
-        let mut out = Out::default();
+        let out = Out::default();
         let near = self.near;
         if let (FileJob::Browse(field), Some(editor)) = (job, &mut self.editor) {
             editor.file_chosen(field, path, near);
             return out;
         }
-        let mut page_out = PageOut::default();
         let mut cx = PageCx { store, picker: &mut self.picker, near, profile_name: env.profile_name };
-        self.page.file_chosen(job, path, &mut cx, &mut page_out);
-        out.take(page_out);
+        self.page.file_chosen(job, path, &mut cx);
         out
     }
 }

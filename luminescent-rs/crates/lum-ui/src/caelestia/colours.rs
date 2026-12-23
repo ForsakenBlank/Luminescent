@@ -4,7 +4,6 @@
 //! Caelestia draws every colour flat (one value per colour role), so gradients can not go into its scheme.
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::SystemTime;
 
 use egui::{Color32, Id, ScrollArea, Sense, Stroke, StrokeKind, Ui, vec2};
 use lum_core::settings::Settings;
@@ -13,12 +12,12 @@ use lum_desktop::caelestia::nice;
 use lum_desktop::caelestia::scheme::{self, is_colour};
 use serde_json::{Map, Value, json};
 
-use super::muted;
+use super::{Cmd, muted};
 use crate::module::{CaelestiaAsk, ThemeNotes};
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::widgets::{Button, TextInput};
-use crate::{Request, Services};
+use crate::{Inbox, Request, Services};
 
 #[derive(Default)]
 pub struct Colours {
@@ -31,12 +30,14 @@ pub struct Colours {
     search: String,
     status: String,
     wallpaper: Option<String>,
-    /// scheme.json as it was when read: a newer one is read again unless there are edits.
-    stamp: Option<SystemTime>,
 }
 
-fn stamp_of(places: &Places) -> Option<SystemTime> {
-    std::fs::metadata(scheme::path(places)).and_then(|m| m.modified()).ok()
+/// The scheme as a thread read it.
+#[derive(Debug)]
+pub struct Read {
+    scheme: Vec<(String, String)>,
+    id: String,
+    wallpaper: Option<String>,
 }
 
 fn colour32(text: &str) -> Color32 {
@@ -45,12 +46,31 @@ fn colour32(text: &str) -> Color32 {
 }
 
 impl Colours {
-    pub fn reload(&mut self, places: &Places) {
-        self.scheme = scheme::colours(places);
-        self.scheme_id = scheme::scheme_id(scheme::file(places).as_ref());
-        self.wallpaper = scheme::wallpaper(places).map(|p| p.to_string_lossy().into_owned());
-        self.stamp = stamp_of(places);
-        self.typing.clear();
+    pub fn reload(&self, places: &Places, inbox: &Inbox<Cmd>) {
+        let (places, inbox) = (places.clone(), inbox.clone());
+        std::thread::spawn(move || {
+            inbox.push(Cmd::Scheme(Read {
+                scheme: scheme::colours(&places),
+                id: scheme::scheme_id(scheme::file(&places).as_ref()),
+                wallpaper: scheme::wallpaper(&places).map(|p| p.to_string_lossy().into_owned()),
+            }));
+        });
+    }
+
+    /// Caelestia switched schemes or made one from a wallpaper: show the new one while nothing is being edited.
+    pub fn disk_changed(&self, places: &Places, inbox: &Inbox<Cmd>) {
+        if self.edits.is_empty() {
+            self.reload(places, inbox);
+        }
+    }
+
+    pub fn arrived(&mut self, read: Read) {
+        if (&self.scheme, &self.scheme_id) != (&read.scheme, &read.id) {
+            self.typing.clear();
+        }
+        self.scheme = read.scheme;
+        self.scheme_id = read.id;
+        self.wallpaper = read.wallpaper;
     }
 
     fn saved_for_scheme(&self, settings: &Settings) -> Map<String, Value> {
@@ -74,7 +94,7 @@ impl Colours {
             .send(Request::SetSetting { key: "caelestia.scheme_colours".into(), value: Value::Object(all) });
     }
 
-    fn apply(&mut self, services: &Services, places: &Places) {
+    fn apply(&mut self, services: &Services) {
         let changes: Vec<(String, String)> = self.edits.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         let n = changes.len();
         services.send(Request::Caelestia(CaelestiaAsk::Colours(changes)));
@@ -85,7 +105,6 @@ impl Colours {
             }
         }
         self.typing.clear();
-        self.stamp = stamp_of(places);
         self.status = format!(
             "Applied {n} colour{}. The old scheme is in data/caelestia-backups.",
             if n == 1 { "" } else { "s" }
@@ -101,10 +120,6 @@ impl Colours {
         notes: &ThemeNotes,
         tokens: &Tokens,
     ) {
-        // Caelestia switched schemes or made one from a wallpaper: show the new one while nothing is being edited
-        if self.edits.is_empty() && stamp_of(places) != self.stamp {
-            self.reload(places);
-        }
         let saved = self.saved_for_scheme(settings);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -138,7 +153,7 @@ impl Colours {
             let apply = ui.add_enabled(n > 0, Button::primary("Apply to Caelestia"));
             crate::widgets::tip(apply.clone(), "Write the changed colours into its scheme now");
             if apply.clicked() {
-                self.apply(services, places);
+                self.apply(services);
             }
             if ui.add_enabled(n > 0, Button::ghost("Undo changes")).clicked() {
                 self.edits.clear();
@@ -153,7 +168,7 @@ impl Colours {
                 if ui.add_enabled(!self.scheme_id.is_empty() && !changed.is_empty(), egui::Button::new(label)).clicked() {
                     self.keep_for_scheme(settings, services, &changed);
                     if !self.edits.is_empty() {
-                        self.apply(services, places);
+                        self.apply(services);
                     }
                     self.status = format!(
                         "Kept {} colours for {}. They come back whenever Caelestia uses this scheme again.",

@@ -53,7 +53,7 @@ impl<'a> HotkeyField<'a> {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let field = self.caps_box(ui, &tokens);
-            let record = record_button(ui, &tokens, self.recording);
+            let record = record_button(ui, self.recording);
             let clear = ui.add(IconButton::close().tooltip("Clear (no hotkey)"));
             if let Some(warning) = self.warning {
                 ui.add(Text::new(format!("⚠ {warning}")).px(12.0).tone(Tone::Danger));
@@ -134,7 +134,9 @@ impl<'a> HotkeyField<'a> {
     }
 }
 
-fn record_button(ui: &mut Ui, tokens: &Tokens, recording: bool) -> Response {
+/// The Record button on its own, for a field that shows its keys some other way.
+pub fn record_button(ui: &mut Ui, recording: bool) -> Response {
+    let tokens = &*Tokens::of(ui.ctx());
     let p = &tokens.p;
     let label = if recording { "Press keys…" } else { "Record" };
     let galley = ui.painter().layout_no_wrap(

@@ -26,6 +26,8 @@ pub struct Env {
     pub font_px: f32,
     pub todo_px: f32,
     pub markdown: bool,
+    /// The boxes of tasks in the preview can be ticked.
+    pub click_tasks: bool,
 }
 
 /// Things a view can not do by itself.
@@ -87,6 +89,11 @@ impl State {
     pub fn reset_note(&mut self) {
         self.input.clear();
         self.editing = None;
+    }
+
+    /// The task being typed in and what it says now, which only its box losing the keyboard saved.
+    pub fn take_edit(&mut self) -> Option<(String, String)> {
+        self.editing.take().map(|e| (e.item, e.text.trim().to_owned()))
     }
 }
 
@@ -336,7 +343,8 @@ pub fn list(
                 let note = &notes.notes[i];
                 let on = selected == Some(note.id.as_str());
                 let (rect, response) = card(ui, note, style, on, &tokens);
-                let kind = MenuKind { list: true, can_up: i > 0, can_down: i + 1 < notes.notes.len() };
+                let kind =
+                    MenuKind { list: true, can_up: notes.can_move(i, -1), can_down: notes.can_move(i, 1) };
                 let meta = Meta::of(note, notes);
                 if response.clicked() {
                     events.push(Event::Open(note.id.clone()));
@@ -466,7 +474,7 @@ pub fn body(
     if note.is_todo() {
         todo_body(&mut child, note, state, look, env, events);
     } else if look.preview && env.markdown {
-        preview_body(&mut child, note, state, look, env);
+        preview_body(&mut child, note, state, look, env, events);
     } else {
         text_body(&mut child, note, state, look, env, events);
     }
@@ -511,7 +519,14 @@ fn text_body(
         });
 }
 
-fn preview_body(ui: &mut Ui, note: &Note, state: &mut State, look: Look, env: &Env) {
+fn preview_body(
+    ui: &mut Ui,
+    note: &mut Note,
+    state: &mut State,
+    look: Look,
+    env: &Env,
+    events: &mut Vec<Event>,
+) {
     let full = ui.available_size();
     egui::ScrollArea::vertical()
         .id_salt(state.salt.with(("preview", &note.id)))
@@ -525,10 +540,18 @@ fn preview_body(ui: &mut Ui, note: &Note, state: &mut State, look: Look, env: &E
                     ui.set_width(full.x - look.pad.x * 2.0);
                     if note.content.trim().is_empty() {
                         ui.add(Text::new("Empty note. Click 👁 to write.").px(env.font_px).tone(Tone::Muted));
-                    } else if let Some(url) = markdown::show(ui, &note.content, env.font_px)
-                        && let Err(e) = lum_platform::runner::open_path(&url)
-                    {
-                        tracing::warn!("could not open {url}: {e}");
+                    } else {
+                        let clicked = markdown::show(ui, &note.content, env.font_px, env.click_tasks);
+                        if let Some(url) = clicked.link
+                            && let Err(e) = lum_platform::runner::open_path(&url)
+                        {
+                            tracing::warn!("could not open {url}: {e}");
+                        }
+                        let ticked = clicked.task.and_then(|n| markdown::toggle_task(&note.content, n));
+                        if let Some(text) = ticked {
+                            note.content = text;
+                            events.push(Event::Changed(note.id.clone()));
+                        }
                     }
                 });
             });
@@ -584,7 +607,10 @@ fn todo_body(
         ui.painter().rect_filled(fill, 1.0, note_colour(note).unwrap_or(p.primary));
         ui.add_space(10.0);
     }
-    let input_h = if look.compact { 40.0 } else { 56.0 };
+    // the field with its margin above and below, whatever the text size makes of it
+    let (px, py) = if look.compact { (8.0, 8.0) } else { (14.0, 12.0) };
+    let field_h = ui.data(|d| d.get_temp::<f32>(state.salt.with("field-h"))).unwrap_or(30.0);
+    let input_h = field_h + 2.0 * py;
     let list_h = (ui.available_height() - input_h).max(40.0);
     let list_rect = Rect::from_min_size(ui.cursor().min + vec2(6.0, 0.0), vec2(width - 12.0, list_h));
     let mut list_ui =
@@ -659,18 +685,25 @@ fn todo_body(
     }
 
     // the "Add a task" box and Clear done
-    let (px, py) = if look.compact { (10.0, 6.0) } else { (14.0, 10.0) };
-    ui.add_space(py);
-    ui.horizontal(|ui| {
+    let row = Rect::from_min_size(pos2(ui.min_rect().min.x, list_rect.max.y + py), vec2(width, field_h));
+    let mut row_ui =
+        ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    ui.advance_cursor_after_rect(row);
+    {
+        let ui = &mut row_ui;
         ui.add_space(px);
         ui.spacing_mut().item_spacing.x = 8.0;
-        let clear_w = if look.compact { 0.0 } else { 96.0 };
+        let clear_w = if look.compact { 0.0 } else { 96.0 + 8.0 };
         let response = ui.add(
             TextInput::new(&mut state.input)
                 .id(state.salt.with(("add", &note_id)))
                 .hint("Add a task…")
-                .width(ui.available_width() - px - clear_w - 8.0),
+                .width(ui.available_width() - px - clear_w),
         );
+        if (response.rect.height() - field_h).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(state.salt.with("field-h"), response.rect.height()));
+            ui.ctx().request_repaint();
+        }
         let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if enter {
             if note.add_item(&state.input) {
@@ -685,7 +718,7 @@ fn todo_body(
             note.clear_done();
             events.push(Event::Changed(note_id.clone()));
         }
-    });
+    }
 }
 
 fn todo_row(

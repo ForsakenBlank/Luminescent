@@ -177,6 +177,7 @@ impl App {
             },
             extras: self.settings.get_bool("caelestia.extras", false),
             glow: self.settings.get_bool("caelestia.glow", true),
+            restore_on_off: self.settings.get_bool("caelestia.restore_on_off", true),
         }
     }
 

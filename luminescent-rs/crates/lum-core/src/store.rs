@@ -82,9 +82,28 @@ pub struct Writer {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// Something else that has to happen on the disk, in order with the saves.
+struct Job(Box<dyn FnOnce() + Send>);
+
+impl std::fmt::Debug for Job {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Job")
+    }
+}
+
+type Told = Box<dyn Fn(&Path, &str) + Send + Sync>;
+
+static ON_FAILED: std::sync::OnceLock<Told> = std::sync::OnceLock::new();
+
+/// Who hears about a file that could not be saved (a full disk): in the log alone nobody saw it.
+pub fn on_failed_save(told: impl Fn(&Path, &str) + Send + Sync + 'static) {
+    let _ = ON_FAILED.set(Box::new(told));
+}
+
 #[derive(Debug)]
 enum WriteJob {
     Save(PathBuf, String),
+    Run(Job),
     Flush(std::sync::mpsc::Sender<()>),
 }
 
@@ -99,19 +118,27 @@ impl Writer {
                     batch.extend(rx.try_iter());
                     let mut latest: Vec<(PathBuf, String)> = Vec::new();
                     let mut waiting = Vec::new();
+                    let mut jobs = Vec::new();
                     for job in batch {
                         match job {
                             WriteJob::Save(path, text) => match latest.iter_mut().find(|(p, _)| *p == path) {
                                 Some(slot) => slot.1 = text,
                                 None => latest.push((path, text)),
                             },
+                            WriteJob::Run(job) => jobs.push(job),
                             WriteJob::Flush(done) => waiting.push(done),
                         }
                     }
                     for (path, text) in latest {
                         if let Err(e) = save_text(&path, &text) {
                             tracing::error!("{e}");
+                            if let Some(told) = ON_FAILED.get() {
+                                told(&path, &e.to_string());
+                            }
                         }
+                    }
+                    for job in jobs {
+                        (job.0)();
                     }
                     for done in waiting {
                         let _ = done.send(());
@@ -125,6 +152,12 @@ impl Writer {
     pub fn save(&self, path: &Path, text: String) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(WriteJob::Save(path.to_owned(), text));
+        }
+    }
+
+    pub fn run(&self, job: impl FnOnce() + Send + 'static) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(WriteJob::Run(Job(Box::new(job))));
         }
     }
 

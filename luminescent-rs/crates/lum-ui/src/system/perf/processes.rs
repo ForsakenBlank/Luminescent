@@ -2,7 +2,9 @@
 //! processes), searchable, sortable by any column, the busy cells tinted, and a right-click menu to end them,
 //! change their priority or cores, or remember them for rules and Game mode.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use egui::{Align, Align2, Layout, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use lum_perf::format::{bytes, human_rate};
@@ -36,7 +38,11 @@ const ROW: f32 = 26.0;
 /// What the person asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
-    End { pids: Vec<u32>, names: Vec<String>, force: bool },
+    End {
+        pids: Vec<u32>,
+        names: Vec<String>,
+        force: bool,
+    },
     Priority(Vec<(u32, String)>, Priority),
     Cores(Vec<(u32, String)>, Vec<usize>),
     Rule(String, Priority),
@@ -44,6 +50,8 @@ pub enum Act {
     Reveal(String),
     Copy(String),
     Columns(Vec<String>),
+    /// A column was dragged to this width.
+    Width(String, f32),
     Group(bool),
 }
 
@@ -61,6 +69,17 @@ pub struct State {
     expanded: HashSet<String>,
     selected: HashSet<String>,
     cores: Option<CoresDialog>,
+    shown: Option<Shown>,
+    /// Columns being dragged wider, until they are let go.
+    widths: HashMap<String, f32>,
+}
+
+/// The table as it was made last, and what it was made from.
+#[derive(Debug, Clone)]
+struct Shown {
+    key: u64,
+    rows: Arc<Vec<Line>>,
+    summary: String,
 }
 
 impl Default for State {
@@ -72,11 +91,14 @@ impl Default for State {
             expanded: HashSet::new(),
             selected: HashSet::new(),
             cores: None,
+            shown: None,
+            widths: HashMap::new(),
         }
     }
 }
 
 /// A row as it is shown: a group, a process inside an open group, or a lone process.
+#[derive(Debug)]
 struct Line {
     key: String,
     depth: u8,
@@ -255,17 +277,32 @@ pub fn page(
     let all = sample.and_then(|s| s.procs.as_ref()).unwrap_or(&empty);
     let query = state.search.trim().to_lowercase();
     let mine = state.mine.then(me);
-    let procs: Vec<&Proc> = all.iter().filter(|p| visible(p, &query, mine.as_deref())).collect();
+    // made again for a new sample or another view, not for every move of the mouse
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    sample.map(|s| (s.time.to_bits(), all.len())).hash(&mut hasher);
+    (&query, &mine, group, per_core, &state.sort).hash(&mut hasher);
+    let mut open: Vec<&String> = state.expanded.iter().collect();
+    open.sort();
+    open.hash(&mut hasher);
+    let key = hasher.finish();
+    let kept = state.shown.as_ref().filter(|shown| shown.key == key).cloned();
+    let Shown { rows, summary, .. } = kept.unwrap_or_else(|| {
+        let procs: Vec<&Proc> = all.iter().filter(|p| visible(p, &query, mine.as_deref())).collect();
+        let total_cpu: f64 = procs.iter().map(|p| proc_cpu(p, per_core, logical)).sum();
+        let summary = format!(
+            "  {} processes  ·  CPU {total_cpu:.0} %  ·  RAM {}  ·  VRAM {}",
+            procs.len(),
+            bytes(procs.iter().map(|p| p.mem).sum()),
+            bytes(procs.iter().map(|p| p.vram).sum()),
+        );
+        let rows = Arc::new(lines(&procs, state, group, per_core, logical));
+        let made = Shown { key, rows, summary };
+        state.shown = Some(made.clone());
+        made
+    });
     let inner = Rect::from_min_max(rect.min + vec2(16.0, 12.0), rect.max - vec2(16.0, 12.0));
     let mut ui = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
     ui.spacing_mut().item_spacing.y = 8.0;
-    let total_cpu: f64 = procs.iter().map(|p| proc_cpu(p, per_core, logical)).sum();
-    let summary = format!(
-        "  {} processes  ·  CPU {total_cpu:.0} %  ·  RAM {}  ·  VRAM {}",
-        procs.len(),
-        bytes(procs.iter().map(|p| p.mem).sum()),
-        bytes(procs.iter().map(|p| p.vram).sum()),
-    );
     ui.horizontal(|ui| {
         ui.add(Text::new("Processes").px(18.0).semibold());
         ui.add(Text::new(summary).px(11.0).mono().tone(Tone::Muted));
@@ -279,22 +316,21 @@ pub fn page(
             .filter(|(p, _)| seen.insert(*p))
             .collect()
     };
-    let rows = lines(&procs, state, group, per_core, logical);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let w = (ui.available_width() - 360.0).max(160.0);
-        ui.add(
-            TextInput::new(&mut state.search)
-                .search()
-                .hint("Search apps, scripts, PIDs, command lines…")
-                .width(w),
-        );
-        let mut grouped = group;
-        if ui.add(Checkbox::new(&mut grouped, "Group by app")).changed() {
-            acts.push(Act::Group(grouped));
-        }
-        ui.add(Checkbox::new(&mut state.mine, "Only mine"))
+    let narrow = inner.width() < 640.0;
+    let mut grouped = group;
+    let mut boxes = |ui: &mut Ui, mine: &mut bool| {
+        ui.add(Checkbox::new(mine, "Only mine"))
             .on_hover_text("Hide processes that belong to the system and other users");
+        ui.add(Checkbox::new(&mut grouped, "Group by app"));
+    };
+    if narrow {
+        ui.horizontal(|ui| boxes(ui, &mut state.mine));
+    }
+    let row = vec2(inner.width(), 32.0);
+    // from the right, so the search box takes exactly what is left
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let end_task = ui.add(Button::danger("End task")).clicked();
         let cols = ui.add(Button::new("Columns ▾"));
         egui::Popup::menu(&cols).show(|ui| {
             for (key, title, _) in &COLUMNS[1..] {
@@ -308,163 +344,224 @@ pub fn page(
                 }
             }
         });
-        if ui.add(Button::danger("End task")).clicked() {
+        if !narrow {
+            boxes(ui, &mut state.mine);
+        }
+        let w = ui.available_width().max(160.0);
+        ui.add(
+            TextInput::new(&mut state.search)
+                .search()
+                .hint("Search apps, scripts, PIDs, command lines…")
+                .width(w),
+        );
+        if end_task {
             let sel = selected_pids(state, &rows);
             if !sel.is_empty() {
                 acts.push(end(&sel, false));
             }
         }
     });
-    let cols: Vec<(&str, &str, f32)> =
-        COLUMNS.iter().copied().filter(|(k, _, _)| *k == "name" || shown.iter().any(|s| s == k)).collect();
-    let fixed: f32 = cols[1..].iter().map(|c| c.2).sum();
-    let table = ui.available_rect_before_wrap();
-    let name_w = (table.width() - fixed).max(160.0);
-    let widths: Vec<f32> = cols.iter().map(|c| if c.0 == "name" { name_w } else { c.2 }).collect();
-    let head = Rect::from_min_size(table.min, vec2(table.width(), 24.0));
-    let mut x = head.left();
-    for ((key, title, _), w) in cols.iter().zip(&widths) {
-        let cell = Rect::from_min_size(pos2(x, head.top()), vec2(*w, head.height()));
-        let r = ui.interact(cell, ui.scope_id().with(("proc-head", *key)), Sense::click());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *title));
-        let arrow = if state.sort.0 == *key { if state.sort.1 { " ▾" } else { " ▴" } } else { "" };
-        let colour = if r.hovered() { tokens.p.text_primary } else { tokens.p.text_secondary };
-        ui.painter().text(
-            cell.left_center() + vec2(6.0, 0.0),
-            Align2::LEFT_CENTER,
-            format!("{title}{arrow}"),
-            tokens.font(11.5, Weight::Medium, false),
-            colour,
-        );
-        if r.clicked() {
-            state.sort = if state.sort.0 == *key {
-                (key.to_string(), !state.sort.1)
-            } else {
-                (key.to_string(), NUMERIC.contains(key))
-            };
-        }
-        x += w;
+    if grouped != group {
+        acts.push(Act::Group(grouped));
     }
-    ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, tokens.p.border));
-    let body = Rect::from_min_max(
-        pos2(table.left(), head.bottom() + 2.0),
-        pos2(table.right(), table.bottom() - 22.0),
-    );
-    let total_mem = sample.map_or(1.0, |s| s.mem.total.max(1) as f64);
-    let vram_total =
-        sample.and_then(|s| s.gpus.iter().filter_map(|g| g.vram_total).max()).unwrap_or(0).max(1) as f64;
-    let mut list = ui.new_child(UiBuilder::new().max_rect(body));
+    let own_width = |key: &str, usual: f32| {
+        let saved = data["proc_widths"][key].as_f64().map(|w| w as f32);
+        state.widths.get(key).copied().or(saved).unwrap_or(usual).clamp(44.0, 900.0)
+    };
+    let cols: Vec<(&str, &str, f32)> = COLUMNS
+        .iter()
+        .copied()
+        .filter(|(k, _, _)| *k == "name" || shown.iter().any(|s| s == k))
+        .map(|(k, title, w)| (k, title, own_width(k, w)))
+        .collect();
+    let fixed: f32 = cols[1..].iter().map(|c| c.2).sum();
+    // the page's own edges, however wide the row above came out
+    let room = Rect::from_min_max(pos2(inner.left(), ui.cursor().min.y), inner.max);
+    let list_room = Rect::from_min_max(room.min, room.max - vec2(0.0, 20.0));
+    let name_w = (room.width() - fixed).max(200.0);
+    let wide = name_w + fixed;
     let mut toggled = None;
     let mut clicked: Option<(String, bool)> = None;
     let mut menu_act = None;
-    egui::ScrollArea::vertical().id_salt("perf-procs").auto_shrink([false, false]).show_rows(
-        &mut list,
-        ROW,
-        rows.len(),
-        |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for line in &rows[range] {
-                let (rect, _) = ui.allocate_exact_size(vec2(table.width(), ROW), Sense::hover());
-                let r = ui.interact(rect, ui.scope_id().with(("proc-row", &line.key)), Sense::click());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, line.app.name()));
-                let selected = state.selected.contains(&line.key);
-                if selected {
-                    ui.painter().rect_filled(rect, 4.0, alpha(tokens.p.primary, 0.28));
-                } else if r.hovered() {
-                    ui.painter().rect_filled(rect, 4.0, tokens.p.bg_card_hover);
+    let mut across = ui.new_child(UiBuilder::new().max_rect(list_room));
+    let sideways = egui::ScrollArea::horizontal()
+        .id_salt("perf-procs-across")
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(if wide > room.width() + 0.5 {
+            egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+        } else {
+            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+        });
+    sideways.show(&mut across, |ui| {
+        let (table, _) =
+            ui.allocate_exact_size(vec2(wide.max(room.width()), room.height() - 20.0), Sense::hover());
+        let widths: Vec<f32> = cols.iter().map(|c| if c.0 == "name" { name_w } else { c.2 }).collect();
+        let head = Rect::from_min_size(table.min, vec2(table.width(), 24.0));
+        let mut x = head.left();
+        for ((key, title, _), w) in cols.iter().zip(&widths) {
+            let cell = Rect::from_min_size(pos2(x, head.top()), vec2(*w, head.height()));
+            let r = ui.interact(cell, ui.scope_id().with(("proc-head", *key)), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *title));
+            let arrow = if state.sort.0 == *key { if state.sort.1 { " ▾" } else { " ▴" } } else { "" };
+            let colour = if r.hovered() { tokens.p.text_primary } else { tokens.p.text_secondary };
+            ui.painter().text(
+                cell.left_center() + vec2(6.0, 0.0),
+                Align2::LEFT_CENTER,
+                format!("{title}{arrow}"),
+                tokens.font(11.5, Weight::Medium, false),
+                colour,
+            );
+            if *key != "name" {
+                // the edge between two columns: drag it to make this one wider
+                let edge = Rect::from_center_size(cell.left_center(), vec2(7.0, cell.height()));
+                let grip = ui.interact(edge, ui.scope_id().with(("proc-edge", *key)), Sense::drag());
+                if grip.hovered() || grip.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    ui.painter().vline(
+                        edge.center().x,
+                        head.y_range().shrink(4.0),
+                        Stroke::new(1.0, tokens.p.primary),
+                    );
                 }
-                let mut x = rect.left();
-                for ((key, _, _), w) in cols.iter().zip(&widths) {
-                    let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, ROW));
-                    let h = heat(line, key, total_mem, vram_total);
-                    if h > 0.02 {
-                        ui.painter().rect_filled(
-                            cell.shrink2(vec2(1.0, 2.0)),
-                            2.0,
-                            alpha(tokens.p.primary, (h.min(1.0) * 150.0 / 255.0) as f32),
-                        );
+                if grip.dragged() {
+                    state.widths.insert((*key).to_owned(), (*w - grip.drag_delta().x).clamp(44.0, 900.0));
+                }
+                if grip.drag_stopped()
+                    && let Some(w) = state.widths.remove(*key)
+                {
+                    acts.push(Act::Width((*key).to_owned(), w));
+                }
+            }
+            if r.clicked() {
+                state.sort = if state.sort.0 == *key {
+                    (key.to_string(), !state.sort.1)
+                } else {
+                    (key.to_string(), NUMERIC.contains(key))
+                };
+            }
+            x += w;
+        }
+        ui.painter()
+            .line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, tokens.p.border));
+        let body = Rect::from_min_max(
+            pos2(table.left(), head.bottom() + 2.0),
+            pos2(table.right(), table.bottom() - 4.0),
+        );
+        let total_mem = sample.map_or(1.0, |s| s.mem.total.max(1) as f64);
+        let vram_total =
+            sample.and_then(|s| s.gpus.iter().filter_map(|g| g.vram_total).max()).unwrap_or(0).max(1) as f64;
+        let mut list = ui.new_child(UiBuilder::new().max_rect(body));
+        egui::ScrollArea::vertical().id_salt("perf-procs").auto_shrink([false, false]).show_rows(
+            &mut list,
+            ROW,
+            rows.len(),
+            |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for line in &rows[range] {
+                    let (rect, _) = ui.allocate_exact_size(vec2(table.width(), ROW), Sense::hover());
+                    let r = ui.interact(rect, ui.scope_id().with(("proc-row", &line.key)), Sense::click());
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, line.app.name()));
+                    let selected = state.selected.contains(&line.key);
+                    if selected {
+                        ui.painter().rect_filled(rect, 4.0, alpha(tokens.p.primary, 0.28));
+                    } else if r.hovered() {
+                        ui.painter().rect_filled(rect, 4.0, tokens.p.bg_card_hover);
                     }
-                    if *key == "name" {
-                        let mut nx = cell.left() + 4.0 + 16.0 * f32::from(line.depth);
-                        if let Some(open) = line.open {
-                            let arrow =
-                                Rect::from_center_size(pos2(nx + 7.0, cell.center().y), vec2(14.0, 14.0));
-                            let ar = ui.interact(
-                                arrow,
-                                ui.scope_id().with(("proc-open", &line.key)),
-                                Sense::click(),
+                    let mut x = rect.left();
+                    for ((key, _, _), w) in cols.iter().zip(&widths) {
+                        let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, ROW));
+                        let h = heat(line, key, total_mem, vram_total);
+                        if h > 0.02 {
+                            ui.painter().rect_filled(
+                                cell.shrink2(vec2(1.0, 2.0)),
+                                2.0,
+                                alpha(tokens.p.primary, (h.min(1.0) * 150.0 / 255.0) as f32),
                             );
-                            ar.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    true,
-                                    if open { "Close group" } else { "Open group" },
-                                )
-                            });
-                            crate::widgets::choice::chevron(
-                                ui.painter(),
-                                arrow.center(),
-                                vec2(8.0, 5.0),
-                                open,
-                                tokens.p.text_secondary,
-                            );
-                            if ar.clicked() {
-                                toggled = Some(line.key.clone());
-                            }
                         }
-                        nx += 16.0;
-                        let icon = Rect::from_center_size(pos2(nx + 9.0, cell.center().y), vec2(18.0, 18.0));
-                        let texture = icons.get(ui.ctx(), &line.app.meta, line.pids[0]);
-                        draw_icon(ui.painter(), icon, texture.as_ref(), line.app.name(), tokens);
-                        let text_rect = Rect::from_min_max(pos2(icon.right() + 6.0, cell.top()), cell.max);
-                        let galley = ui.painter().layout(
-                            cell_text(line, key),
-                            tokens.font(12.5, Weight::Regular, false),
-                            tokens.p.text_primary,
-                            f32::INFINITY,
-                        );
-                        let clip = ui.painter().with_clip_rect(text_rect);
-                        clip.galley(
-                            pos2(text_rect.left(), cell.center().y - galley.size().y / 2.0),
-                            galley,
-                            tokens.p.text_primary,
-                        );
-                    } else {
-                        let text = cell_text(line, key);
-                        if !text.is_empty() {
-                            let numeric = NUMERIC.contains(key) && *key != "pid";
-                            let (at, align) = if numeric {
-                                (cell.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER)
-                            } else {
-                                (cell.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER)
-                            };
-                            let clip = ui.painter().with_clip_rect(cell);
-                            clip.text(
-                                at,
-                                align,
-                                text,
-                                tokens.font(12.0, Weight::Regular, NUMERIC.contains(key)),
+                        if *key == "name" {
+                            let mut nx = cell.left() + 4.0 + 16.0 * f32::from(line.depth);
+                            if let Some(open) = line.open {
+                                let arrow =
+                                    Rect::from_center_size(pos2(nx + 7.0, cell.center().y), vec2(14.0, 14.0));
+                                let ar = ui.interact(
+                                    arrow,
+                                    ui.scope_id().with(("proc-open", &line.key)),
+                                    Sense::click(),
+                                );
+                                ar.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Button,
+                                        true,
+                                        if open { "Close group" } else { "Open group" },
+                                    )
+                                });
+                                crate::widgets::choice::chevron(
+                                    ui.painter(),
+                                    arrow.center(),
+                                    vec2(8.0, 5.0),
+                                    open,
+                                    tokens.p.text_secondary,
+                                );
+                                if ar.clicked() {
+                                    toggled = Some(line.key.clone());
+                                }
+                            }
+                            nx += 16.0;
+                            let icon =
+                                Rect::from_center_size(pos2(nx + 9.0, cell.center().y), vec2(18.0, 18.0));
+                            let texture = icons.get(ui.ctx(), &line.app.meta, line.pids[0]);
+                            draw_icon(ui.painter(), icon, texture.as_ref(), line.app.name(), tokens);
+                            let text_rect =
+                                Rect::from_min_max(pos2(icon.right() + 6.0, cell.top()), cell.max);
+                            let galley = ui.painter().layout(
+                                cell_text(line, key),
+                                tokens.font(12.5, Weight::Regular, false),
+                                tokens.p.text_primary,
+                                f32::INFINITY,
+                            );
+                            let clip = ui.painter().with_clip_rect(text_rect);
+                            clip.galley(
+                                pos2(text_rect.left(), cell.center().y - galley.size().y / 2.0),
+                                galley,
                                 tokens.p.text_primary,
                             );
+                        } else {
+                            let text = cell_text(line, key);
+                            if !text.is_empty() {
+                                let numeric = NUMERIC.contains(key) && *key != "pid";
+                                let (at, align) = if numeric {
+                                    (cell.right_center() - vec2(6.0, 0.0), Align2::RIGHT_CENTER)
+                                } else {
+                                    (cell.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER)
+                                };
+                                let clip = ui.painter().with_clip_rect(cell);
+                                clip.text(
+                                    at,
+                                    align,
+                                    text,
+                                    tokens.font(12.0, Weight::Regular, NUMERIC.contains(key)),
+                                    tokens.p.text_primary,
+                                );
+                            }
                         }
+                        x += w;
                     }
-                    x += w;
-                }
-                if r.clicked() {
-                    clicked = Some((line.key.clone(), ui.input(|i| i.modifiers.command)));
-                }
-                if r.secondary_clicked() && !state.selected.contains(&line.key) {
-                    state.selected = HashSet::from([line.key.clone()]);
-                }
-                r.context_menu(|ui| {
-                    let sel = selected_pids(state, &rows);
-                    if let Some(a) = row_menu(ui, line, &sel) {
-                        menu_act = Some(a);
+                    if r.clicked() {
+                        clicked = Some((line.key.clone(), ui.input(|i| i.modifiers.command)));
                     }
-                });
-            }
-        },
-    );
+                    if r.secondary_clicked() && !state.selected.contains(&line.key) {
+                        state.selected = HashSet::from([line.key.clone()]);
+                    }
+                    r.context_menu(|ui| {
+                        let sel = selected_pids(state, &rows);
+                        if let Some(a) = row_menu(ui, line, &sel) {
+                            menu_act = Some(a);
+                        }
+                    });
+                }
+            },
+        );
+    });
     if let Some(key) = toggled {
         if !state.expanded.remove(&key) {
             state.expanded.insert(key);
@@ -493,7 +590,7 @@ pub fn page(
             acts.push(a);
         }
     }
-    let foot = Rect::from_min_max(pos2(table.left(), table.bottom() - 18.0), table.max);
+    let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - 18.0), room.max);
     ui.painter().text(
         foot.left_center(),
         Align2::LEFT_CENTER,

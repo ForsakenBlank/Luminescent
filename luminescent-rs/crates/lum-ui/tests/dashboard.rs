@@ -121,6 +121,7 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
                 key_owner: &owner,
                 tools: &[],
                 guides: *guides,
+                lock_screen: false,
             };
             let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| {
                 let mut sub = |ui: &mut egui::Ui, key: &str, rect: Rect| {
@@ -617,6 +618,7 @@ mod two_screens {
                     key_owner: &owner,
                     tools: &[],
                     guides: true,
+                    lock_screen: false,
                 };
                 for (i, screen) in state.screens.clone().iter().enumerate() {
                     let canvas = Rect::from_min_size(pos2(800.0 * i as f32, 0.0), vec2(800.0, 800.0));
@@ -693,4 +695,46 @@ mod two_screens {
         // snap to the 8 px grid with halves going to the even number, as Python's round() does
         assert_eq!((tab.x(), tab.y()), (144, 336));
     }
+}
+
+#[test]
+fn a_box_saved_past_the_edge_moves_with_the_first_arrow_and_keeps_a_sane_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let far = layout().replace(r#""title": "Games", "x": 392"#, r#""title": "Games", "x": 5000"#);
+    let mut h = harness(&dir, Look::Dark, &far);
+    h.run();
+    h.run();
+    let drawn = h.state().ui.drawn_at("games").map(|(_, r)| r).unwrap();
+    h.key_press_modifiers(Modifiers::CTRL, Key::A);
+    h.run();
+    h.key_press(Key::ArrowLeft);
+    h.run();
+    let (x, _) = tab_xy(&h, "games");
+    assert_eq!(x, drawn.min.x as i64 - 1, "one press, one pixel from where it was seen");
+
+    let edge = h.state().ui.drawn_at("games").map(|(_, r)| r).unwrap();
+    let grip = pos2(edge.max.x - 2.0, edge.center().y);
+    drag(&mut h, grip, grip - vec2(40.0, 0.0));
+    let w = h.state().store.tab("games").unwrap().w();
+    assert!((184..=720).contains(&w), "{w}");
+}
+
+#[test]
+fn enter_in_the_search_box_runs_the_marked_match_and_the_overlay_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    h.run();
+    h.get_by_label("Find an item").focus();
+    h.run();
+    h.get_by_label("Find an item").type_text("games/c");
+    h.run();
+    assert!(h.query_by_label_contains("↑↓ pick").is_some());
+    h.key_press(Key::ArrowDown);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    let out = h.state().outs.iter().find(|o| !o.run.is_empty()).expect("something ran");
+    assert_eq!(out.run[0].0, "g2", "Cards, the one after Chess");
+    assert!(out.hide_overlay);
 }

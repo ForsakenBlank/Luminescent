@@ -153,22 +153,36 @@ fn number(v: Option<&Value>) -> Option<f64> {
     v.and_then(|v| v.as_f64().or_else(|| v.as_bool().map(f64::from)))
 }
 
+/// What an unticked row shows: what is set now, or what is used while nothing is.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Current<'a> {
+    pub value: Option<&'a Value>,
+    pub is_default: bool,
+}
+
+impl<'a> From<Option<&'a Value>> for Current<'a> {
+    fn from(value: Option<&'a Value>) -> Current<'a> {
+        Current { value, is_default: false }
+    }
+}
+
 /// One optional setting: tick it to have the theme set it, then pick the value. Unticked it shows what is there
 /// now, greyed out. Gives back the new value when it changed, `Null` when it was unticked. An image's Browse…
 /// goes into `asks` as the file job `desktop:<field>`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn set_row(
+pub(super) fn set_row<'c>(
     ui: &mut Ui,
     text: &str,
     kind: Kind,
     value: Option<&Value>,
-    current: Option<&Value>,
+    current: impl Into<Current<'c>>,
     hint: &str,
     field: &str,
     asks: &mut Vec<FileAsk>,
 ) -> Option<Value> {
+    let current: Current<'c> = current.into();
     let mut on = value.is_some_and(|v| !v.is_null());
-    let shown = if on { value } else { current };
+    let shown = if on { value } else { current.value };
     let mut out: Option<Value> = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
@@ -182,7 +196,14 @@ pub(super) fn set_row(
         let room = (ui.available_width() - control_width - 10.0).max(120.0);
         ui.scope(|ui| {
             ui.set_width(room);
-            let response = ui.add(Checkbox::new(&mut on, text));
+            let response = ui.horizontal(|ui| {
+                let response = ui.add(Checkbox::new(&mut on, text));
+                if !on && current.is_default && ui.available_width() > 60.0 {
+                    ui.add(crate::text::hint("default").px(10.5));
+                }
+                response
+            });
+            let response = response.inner;
             let response = if hint.is_empty() { response } else { tip(response, hint) };
             if response.changed() {
                 out = Some(if on { start_value(kind, shown) } else { Value::Null });

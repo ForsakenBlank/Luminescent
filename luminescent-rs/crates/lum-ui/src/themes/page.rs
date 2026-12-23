@@ -75,7 +75,15 @@ enum Ask {
     RenameFolder(String),
     FromColour(Rgb),
     UseImported(String),
+    Reset(String),
     Message,
+}
+
+/// What a thread did with a `.lumtheme` file.
+#[derive(Debug)]
+enum FileDone {
+    Exported(Result<PathBuf, String>),
+    Imported(Result<Box<Theme>, String>),
 }
 
 enum Act {
@@ -111,7 +119,24 @@ pub struct ThemesPage {
     pub pictures: Pictures,
     /// The name typed for a folder, until its colour is picked.
     folder_name: String,
+    done: Done,
+    working: usize,
+    ctx: Option<egui::Context>,
 }
+
+/// Where the threads that read and write theme files report.
+#[derive(Debug)]
+struct Done(std::sync::mpsc::Sender<FileDone>, std::sync::mpsc::Receiver<FileDone>);
+
+impl Default for Done {
+    fn default() -> Done {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Done(tx, rx)
+    }
+}
+
+/// The answer that leaves everything but the colours, the font and the corners alone.
+const RESET_COLOURS: &str = "Reset the colours";
 
 fn dialog_id() -> Id {
     Id::unique("themes-page-dialog")
@@ -127,6 +152,8 @@ impl ThemesPage {
         let tokens = Tokens::of(ui.ctx());
         let mut out = PageOut::default();
         let mut acts: Vec<Act> = Vec::new();
+        self.ctx = Some(ui.ctx().clone());
+        self.files_done(cx, &mut out);
         self.toolbar(ui, cx, &mut acts);
         egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("themes-page-scroll").show(
             ui,
@@ -542,9 +569,6 @@ impl ThemesPage {
         let palette = Palette::from(&t.palette());
         let radius = crate::themes::previews::card_radius(palette.radius);
         for path in [t.icon(), t.background_image()] {
-            if path.is_empty() || !std::path::Path::new(path).is_file() {
-                continue;
-            }
             let ctx = ui.ctx().clone();
             if let Some(texture) = self.pictures.get(&ctx, path) {
                 let painter = ui.painter().with_clip_rect(area);
@@ -601,7 +625,23 @@ impl ThemesPage {
                 }
                 Act::Swap(a, b) => cx.store.swap_themes(&a, &b),
                 Act::MoveTo(id, folder) => cx.store.move_to_folder(&id, &folder),
-                Act::Reset(id) => cx.store.reset_builtin(&id),
+                Act::Reset(id) => {
+                    let name = cx.store.get(&id).map(|t| t.name().to_owned()).unwrap_or_default();
+                    let text = format!(
+                        "Put {name}'s colours, font and corners back to how they came?\n\nEverything also takes away \
+                         its hotkey, wallpaper, pictures, settings profile and what it changes on the desktop."
+                    );
+                    self.ask(
+                        Ask::Reset(id),
+                        AskDialog::choose(
+                            dialog_id(),
+                            "Reset theme",
+                            &text,
+                            &[RESET_COLOURS, "Reset everything"],
+                            "Cancel",
+                        ),
+                    );
+                }
                 Act::Delete(id) => {
                     let name = cx.store.get(&id).map(|t| t.name().to_owned()).unwrap_or_default();
                     self.ask(
@@ -705,6 +745,7 @@ impl ThemesPage {
             }
             Ask::Rename(id) => cx.store.rename(&id, &text),
             Ask::Delete(id) => cx.store.delete(&id),
+            Ask::Reset(id) => cx.store.reset_builtin(&id, answer != RESET_COLOURS),
             Ask::NewFolder if !text.is_empty() => {
                 self.folder_name = text;
                 let start = Rgb::from_u32(0x7B6CF6);
@@ -756,37 +797,66 @@ impl ThemesPage {
     }
 
     /// A file dialog the page asked for came back.
-    pub fn file_chosen(
-        &mut self,
-        job: &FileJob,
-        path: Option<PathBuf>,
-        cx: &mut PageCx<'_>,
-        out: &mut PageOut,
-    ) {
+    pub fn file_chosen(&mut self, job: &FileJob, path: Option<PathBuf>, cx: &mut PageCx<'_>) {
         let Some(path) = path else { return };
         match job {
-            FileJob::Import => match cx.store.import_file(&path) {
-                Ok(t) => {
-                    let text = format!("Added \"{}\". Use it now?", t.name());
-                    self.ask(
-                        Ask::UseImported(t.id().to_owned()),
-                        AskDialog::choose(dialog_id(), "Import theme", &text, &["Use it"], "Not now"),
-                    );
-                }
-                Err(e) => self.message("Import theme", &e.to_string()),
-            },
+            FileJob::Import => {
+                let importer = cx.store.importer();
+                self.work(move || {
+                    FileDone::Imported(importer.read(&path).map(Box::new).map_err(|e| e.to_string()))
+                });
+            }
             FileJob::Export(id) => {
                 let path = if path.extension().is_some_and(|e| e == "lumtheme") {
                     path
                 } else {
                     path.with_extension("lumtheme")
                 };
-                match cx.store.export(id, &path) {
-                    Ok(()) => out.notify.push(("Themes".to_owned(), format!("Saved {}", path.display()))),
-                    Err(e) => self.message("Export theme", &e.to_string()),
-                }
+                let Some(theme) = cx.store.get(id).cloned() else { return };
+                self.work(move || {
+                    let done = lum_theme::store::export_theme(&theme, &path);
+                    FileDone::Exported(done.map(|()| path).map_err(|e| e.to_string()))
+                });
             }
             FileJob::Browse(_) => {}
+        }
+    }
+
+    /// Pictures of 20 MB are read, packed and written: not in a frame.
+    fn work(&mut self, job: impl FnOnce() -> FileDone + Send + 'static) {
+        self.working += 1;
+        let (done, ctx) = (self.done.0.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let _ = done.send(job());
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// A theme file is being read or written.
+    pub fn is_working(&self) -> bool {
+        self.working > 0
+    }
+
+    pub fn files_done(&mut self, cx: &mut PageCx<'_>, out: &mut PageOut) {
+        while let Ok(done) = self.done.1.try_recv() {
+            self.working -= 1;
+            match done {
+                FileDone::Exported(Ok(path)) => {
+                    out.notify.push(("Themes".to_owned(), format!("Saved {}", path.display())));
+                }
+                FileDone::Exported(Err(e)) => self.message("Export theme", &e),
+                FileDone::Imported(Ok(t)) => {
+                    let text = format!("Added \"{}\". Use it now?", t.name());
+                    self.ask(
+                        Ask::UseImported(t.id().to_owned()),
+                        AskDialog::choose(dialog_id(), "Import theme", &text, &["Use it"], "Not now"),
+                    );
+                    cx.store.add(*t);
+                }
+                FileDone::Imported(Err(e)) => self.message("Import theme", &e),
+            }
         }
     }
 

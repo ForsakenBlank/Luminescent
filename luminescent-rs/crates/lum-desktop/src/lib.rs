@@ -9,6 +9,8 @@ pub mod caelestia;
 pub mod cava;
 pub mod cursor;
 pub mod gif_speed;
+#[cfg(unix)]
+mod kept;
 pub mod now;
 pub mod places;
 pub mod procs;

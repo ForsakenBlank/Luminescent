@@ -445,7 +445,7 @@ pub trait UiModule: Module {
     }
 
     /// Lines for the overlay's line boxes of `kind` (`media`: "Now playing"), each an icon and a line.
-    fn overlay_lines(&self, _kind: &str) -> Vec<(String, String)> {
+    fn overlay_lines(&self, _ctx: &egui::Context, _kind: &str) -> Vec<(String, String)> {
         Vec::new()
     }
 
@@ -467,6 +467,11 @@ pub trait UiModule: Module {
     /// Reminders only: sets or drops the reminder of a to-do item. `false` when this module is not Reminders.
     fn todo_reminder(&mut self, _sync: &lum_core::notes::TodoSync) -> bool {
         false
+    }
+
+    /// Every due date that is still ahead, for when Reminders is switched on after they were set.
+    fn due_todos(&self) -> Vec<lum_core::notes::TodoSync> {
+        Vec::new()
     }
 
     /// Reminders only: goes off as a test (the Settings editor's "Test this reminder now"). `false` when this

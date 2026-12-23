@@ -162,11 +162,10 @@ impl App {
         self.settings_changed();
         // every hotkey is registered again below; what is still refused is noted again
         self.refused_keys.borrow_mut().clear();
-        self.hotkeys.unregister_all("launcher");
-        self.register_hotkeys();
-        self.register_dashboard_hotkeys();
+        let had_reminders = self.host.is_running("reminders");
         self.with_modules(|host, cx, actions| host.apply_changed(cx, actions, changed));
-        self.register_module_hotkeys();
+        self.remind_of_due_todos(had_reminders);
+        self.register_all_hotkeys();
         self.automation_settings();
         self.refresh_tray();
         self.sync_autostart();
@@ -257,10 +256,23 @@ impl App {
         if let Err(e) = self.settings.save_quiet() {
             tracing::warn!("could not store that {key} is {}: {e}", if on { "on" } else { "off" });
         }
+        let had_reminders = self.host.is_running("reminders");
         self.with_modules(|host, cx, actions| host.apply_changed(cx, actions, &[]));
+        self.remind_of_due_todos(had_reminders);
         self.register_module_hotkeys();
         self.refresh_tray();
         self.waker.wake();
+    }
+
+    /// Reminders was off when these due dates were set, so nobody took them.
+    fn remind_of_due_todos(&mut self, had_reminders: bool) {
+        if had_reminders || !self.host.is_running("reminders") {
+            return;
+        }
+        let due: Vec<_> = self.host.running_refs().flat_map(|m| m.due_todos()).collect();
+        for sync in due {
+            self.todo_reminder(&sync);
+        }
     }
 
     /// Shows a card with the values on the page, saved or not. The look goes back to the saved one once the
@@ -284,6 +296,8 @@ impl App {
         &mut self,
         job: impl FnOnce(&lum_core::Paths, jiff::civil::DateTime) -> BackupDone + Send + 'static,
     ) {
+        // what was changed a moment ago is in it
+        self.flush_stores();
         let paths = self.paths.clone();
         let now = self.clock.now();
         let mailbox = self.mailbox.clone();

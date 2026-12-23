@@ -200,6 +200,8 @@ pub struct SettingsUi {
     reminders: reminders::RemindersEditor,
     /// `section.key` of the hotkey field that is waiting for keys.
     recording: Option<String>,
+    /// The field that records was on screen in the last frame.
+    recording_seen: bool,
     warnings: HashMap<String, String>,
     /// Changes to the draft so far, so the clash warnings are only worked out again when something moved.
     revision: u64,
@@ -246,6 +248,7 @@ impl SettingsUi {
             nav: NavState::from_value(&[]),
             reminders: reminders::RemindersEditor::default(),
             recording: None,
+            recording_seen: false,
             warnings: HashMap::new(),
             revision: 0,
             warned_at: None,
@@ -278,6 +281,13 @@ impl SettingsUi {
     pub fn on_hide(&mut self) -> bool {
         self.dialog = None;
         self.recording.take().is_some()
+    }
+
+    /// Ends a recording whose field is not on screen any more (another section, another page): keys were suspended
+    /// for it, and nothing was left that could end it. Gives back true when it did. Ask once after every frame.
+    pub fn recording_left(&mut self) -> bool {
+        let seen = std::mem::take(&mut self.recording_seen);
+        !seen && self.recording.take().is_some()
     }
 
     pub fn open_section(&mut self, key: &str) {

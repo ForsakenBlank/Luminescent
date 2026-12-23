@@ -194,12 +194,16 @@ impl eframe::App for Shell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut app = self.app.borrow_mut();
         app.passes.logic.fetch_add(1, Ordering::Relaxed);
+        // messages, hotkeys and the tray are handled here: a hang in one of them looks the same from outside
+        let _watched = crate::watchdog::pass(app.overlay.current());
         let next = app.poll();
         // a theme switch: every window draws with the new tokens from this pass on
         if let Some(tokens) = app.take_restyle() {
-            tokens.install(ctx);
+            tokens.change_to(ctx);
             lum_ui::glass::install(ctx, app.glass());
             ctx.request_repaint();
+        } else {
+            lum_ui::Tokens::fade(ctx);
         }
         // The main window is hidden but is still a window to the desktop, so a "close window" from a bind, a
         // window list or a dock reached it and ended the whole app. Only our own Quit closes it.

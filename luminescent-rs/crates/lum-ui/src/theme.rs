@@ -9,6 +9,7 @@ use std::sync::Arc;
 use egui::style::{ScrollStyle, Selection, TextCursorStyle, WidgetVisuals, Widgets};
 use egui::{Color32, CornerRadius, FontId, Margin, Shadow, Stroke, Style, TextStyle, Vec2, Visuals};
 
+use crate::anim;
 use crate::fonts::{self, Weight};
 
 pub const DANGER: Color32 = Color32::from_rgb(0xE8, 0x64, 0x5E);
@@ -185,6 +186,61 @@ impl Palette {
         self.gradients.iter().find(|(r, _)| *r == role).map(|(_, g)| g)
     }
 
+    fn towards(&self, to: &Palette, t: f32) -> Palette {
+        let c = |role: Role| mix(self.colour(role), to.colour(role), t);
+        let gradients = to
+            .gradients
+            .iter()
+            .map(|(role, g)| {
+                // from the old gradient when it runs the same way, else from the old plain colour
+                let old =
+                    self.gradient(*role).filter(|old| (old.kind, old.stops.len()) == (g.kind, g.stops.len()));
+                let stops = g.stops.iter().enumerate().map(|(i, (at, colour))| match old {
+                    Some(old) => {
+                        (old.stops[i].0 + (at - old.stops[i].0) * t, mix(old.stops[i].1, *colour, t))
+                    }
+                    None => (*at, mix(self.colour(*role), *colour, t)),
+                });
+                let angle = old.map_or(g.angle, |old| old.angle + (g.angle - old.angle) * t);
+                (*role, Gradient { kind: g.kind, angle, stops: stops.collect() })
+            })
+            .collect();
+        // one picture at a time: the old one goes in the first half, the new one comes in the second
+        let same = self.background_image == to.background_image;
+        let (image, opacity) = if same {
+            (to, self.image_opacity + (to.image_opacity - self.image_opacity) * t)
+        } else if t < 0.5 {
+            (self, self.image_opacity * (1.0 - 2.0 * t))
+        } else {
+            (to, to.image_opacity * (2.0 * t - 1.0))
+        };
+        let radius = f32::from(self.radius) + (f32::from(to.radius) - f32::from(self.radius)) * t;
+        Palette {
+            primary: c(Role::Primary),
+            primary_hover: c(Role::PrimaryHover),
+            primary_muted: c(Role::PrimaryMuted),
+            primary_text: c(Role::PrimaryText),
+            on_primary: c(Role::OnPrimary),
+            bg_base: c(Role::BgBase),
+            bg_card: c(Role::BgCard),
+            bg_card_hover: c(Role::BgCardHover),
+            bg_frame: c(Role::BgFrame),
+            bg_header: c(Role::BgHeader),
+            border: c(Role::Border),
+            text_primary: c(Role::TextPrimary),
+            text_secondary: c(Role::TextSecondary),
+            text_muted: c(Role::TextMuted),
+            folder_color: c(Role::FolderColor),
+            folder_border: c(Role::FolderBorder),
+            radius: radius.round() as u8,
+            font_family: to.font_family.clone(),
+            glow: to.glow,
+            background_image: image.background_image.clone(),
+            image_opacity: opacity,
+            gradients,
+        }
+    }
+
     /// The background is light (picks the light tray icon, the pale scrim and so on).
     pub fn is_light(&self) -> bool {
         luminance(self.bg_base) > 140.0
@@ -209,6 +265,8 @@ pub struct Tokens {
     pub sections: Vec<(String, Palette)>,
     /// The theme's own navigation bar: the options of `nav` it sets.
     pub nav: Option<Arc<serde_json::Map<String, serde_json::Value>>>,
+    /// Between a dark and a light theme: the tint of a dimmed screen on its way from one to the other.
+    pub scrim_now: Option<Color32>,
 }
 
 /// The colour a label takes, as the `tone` property in the Python stylesheet.
@@ -223,6 +281,18 @@ pub enum Tone {
     /// The accent itself.
     Accent2,
     Danger,
+}
+
+/// A theme change on its way.
+#[derive(Clone)]
+struct Fade {
+    from: Arc<Tokens>,
+    to: Arc<Tokens>,
+    serial: u64,
+}
+
+fn fade_id() -> egui::Id {
+    egui::Id::unique("lum-theme-fade")
 }
 
 fn tokens_id() -> egui::Id {
@@ -241,7 +311,63 @@ impl Tokens {
             gif_speed: 1.0,
             sections: Vec::new(),
             nav: None,
+            scrim_now: None,
         }
+    }
+
+    /// The look `t` of the way (0 to 1) from this one to `to`: colours blend, and the picture goes and the new
+    /// one comes.
+    fn towards(&self, to: &Tokens, t: f32) -> Tokens {
+        let sections = to
+            .sections
+            .iter()
+            .map(|(key, p)| {
+                let from = self.sections.iter().find(|(k, _)| k == key).map_or(&self.p, |(_, p)| p);
+                (key.clone(), from.towards(p, t))
+            })
+            .collect();
+        Tokens {
+            p: self.p.towards(&to.p, t),
+            sections,
+            scrim_now: Some(mix(self.scrim(), to.scrim(), t)),
+            ..to.clone()
+        }
+    }
+
+    /// Makes these the tokens every widget reads, blending from the ones before for a moment ("Crossfade when the
+    /// theme changes"). [`Tokens::fade`] carries it on.
+    pub fn change_to(self, ctx: &egui::Context) {
+        let from = Tokens::of(ctx);
+        let id = fade_id();
+        if from.p == self.p {
+            ctx.data_mut(|d| d.remove::<Fade>(id));
+            self.install(ctx);
+            return;
+        }
+        let serial = ctx.data(|d| d.get_temp::<u64>(id)).unwrap_or(0) + 1;
+        ctx.data_mut(|d| {
+            d.insert_temp(id, serial);
+            d.insert_temp(id, Fade { from, to: Arc::new(self), serial });
+        });
+        Tokens::fade(ctx);
+    }
+
+    /// One step of the blend after a theme change; does nothing (and asks for no frames) when there is none.
+    /// Gives back true when the tokens changed.
+    pub fn fade(ctx: &egui::Context) -> bool {
+        let id = fade_id();
+        let Some(fade) = ctx.data(|d| d.get_temp::<Fade>(id)) else { return false };
+        let step = id.with(fade.serial);
+        let t = anim::value_from(ctx, step, 0.0, 1.0, anim::Kind::Theme, 340.0, anim::Ease::Linear);
+        if t >= 1.0 {
+            ctx.data_mut(|d| d.remove::<Fade>(id));
+            anim::forget(ctx, step);
+            (*fade.to).clone().install(ctx);
+        } else {
+            fade.from.towards(&fade.to, t).install(ctx);
+        }
+        ctx.request_repaint();
+        true
     }
 
     /// The palette with the Text size, Hover effects, Performance mode, Enter saves and closes and GIF speed settings applied.
@@ -343,6 +469,9 @@ impl Tokens {
 
     /// The tint of a dimmed screen: near-black on dark themes, a pale paper colour on light ones.
     pub fn scrim(&self) -> Color32 {
+        if let Some(now) = self.scrim_now {
+            return now;
+        }
         if self.p.is_light() { Color32::from_rgb(236, 236, 230) } else { Color32::from_rgb(6, 6, 10) }
     }
 
@@ -509,5 +638,36 @@ mod tests {
         assert_eq!(g.at(0.0), hex(0xFFFFFF));
         assert_eq!(g.at(0.5), hex(0x808080));
         assert!(Gradient::new(GradientKind::Radial, 0.0, vec![(0.0, hex(0))]).is_none());
+    }
+
+    #[test]
+    fn a_theme_change_blends_and_then_rests() {
+        let ctx = egui::Context::default();
+        let step = |time: f64, f: &mut dyn FnMut(&egui::Context)| {
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            ctx.run_ui(input, |ui| f(ui.ctx())).textures_delta.clear();
+        };
+        crate::Motion::default().install(&ctx);
+        step(0.0, &mut |ctx| Tokens::dark().install(ctx));
+        step(1.0, &mut |ctx| Tokens::light().change_to(ctx));
+        step(1.1, &mut |ctx| {
+            assert!(Tokens::fade(ctx));
+            let (now, dark, light) = (Tokens::of(ctx), Tokens::dark(), Tokens::light());
+            let r = |t: &Tokens| t.p.bg_base.r();
+            assert!(r(&dark) < r(&now) && r(&now) < r(&light), "{} is on its way", r(&now));
+            assert!(now.scrim() != dark.scrim() && now.scrim() != light.scrim());
+        });
+        step(9.0, &mut |ctx| {
+            Tokens::fade(ctx);
+            assert_eq!(*Tokens::of(ctx), Tokens::light());
+        });
+        step(9.1, &mut |ctx| assert!(!Tokens::fade(ctx)));
+        step(9.2, &mut |ctx| assert!(!Tokens::fade(ctx)));
+
+        crate::Motion::off().install(&ctx);
+        step(10.0, &mut |ctx| {
+            Tokens::dark().change_to(ctx);
+            assert_eq!(*Tokens::of(ctx), Tokens::dark(), "at once without animations");
+        });
     }
 }

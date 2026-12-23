@@ -578,6 +578,13 @@ impl Meta {
                 .collect();
             *colours = renamed;
         }
+        // the order inside a folder is kept under its path, and so is that of every folder in it
+        if let Some(Value::Object(order)) = self.data.get_mut("order") {
+            *order = std::mem::take(order)
+                .into_iter()
+                .map(|(k, v)| if under(&k) { (moved(&k), v) } else { (k, v) })
+                .collect();
+        }
         let folder = old.parent().map(|p| self.order_key(p)).unwrap_or_default();
         let (old_name, new_name) = (name_of(old), name_of(new));
         let same_folder = old.parent().zip(new.parent()).is_some_and(|(a, b)| same(a, b));
@@ -928,6 +935,24 @@ mod tests {
         meta.path_moved(&dir.path().join("hello.txt"), &dir.path().join("hi.txt"));
         assert!(meta.is_favourite(&dir.path().join("hi.txt")));
         assert_eq!(meta.order_of(dir.path()), ["Jobs", "hi.txt"]);
+    }
+
+    #[test]
+    fn a_renamed_folder_keeps_the_order_inside_it() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let (old, new) = (dir.path().join("F"), dir.path().join("G"));
+        fs::create_dir_all(old.join("in")).expect("folders");
+        for name in ["F/a.txt", "F/b.txt", "F/in/a.txt", "F/in/b.txt"] {
+            write(dir.path(), name, name);
+        }
+        let mut meta = Meta::load(dir.path());
+        meta.place_before(&old.join("b.txt"), &old.join("a.txt"));
+        meta.place_before(&old.join("in/b.txt"), &old.join("in/a.txt"));
+        fs::rename(&old, &new).expect("renamed");
+        meta.path_moved(&old, &new);
+        assert_eq!(meta.order_of(&new), ["b.txt", "a.txt"]);
+        assert_eq!(meta.order_of(&new.join("in")), ["b.txt", "a.txt"]);
+        assert!(meta.order_of(&old).is_empty());
     }
 
     #[test]

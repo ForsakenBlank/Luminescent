@@ -60,6 +60,16 @@ impl Handle {
         f(&lock(&self.engine))
     }
 
+    /// [`Handle::read`] for something drawn on every frame: `None` while the engine is busy, so a node that waits for a
+    /// slow disk does not hold up the page.
+    pub fn try_look<R>(&self, f: impl FnOnce(&mut Engine) -> R) -> Option<R> {
+        match self.engine.try_lock() {
+            Ok(mut engine) => Some(f(&mut engine)),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(f(&mut e.into_inner())),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     /// The app's answer to a node's request.
     pub fn answer(&self, reply: &Reply, answer: Answer) {
         self.with(|e| e.answer(reply, answer));

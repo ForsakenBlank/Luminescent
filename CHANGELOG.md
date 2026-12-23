@@ -93,6 +93,111 @@
 * An open page that is not on the bar has a place there while it is open, and you can choose which page Luminescent
   opens on.
 * Themes can bring their own navigation bar (Theme settings → Navigation bar). It goes along in shared themes.
+* **Notifications keep clear of the overlay's page switcher, ✕ and ✎** while it is open. One that was already up stays
+  in front of the overlay and can be clicked, and a stack that is too tall for the screen waits its turn instead of
+  running off the edge.
+* **The cheat sheet shows your own keys too**: dashboard items, automations, themes and My keybinds. Keys are drawn as
+  keys, nothing is left out when there are many, and in toggle mode you can type to find one.
+* **Crossfade when the theme changes** works again: the colours blend over about a third of a second.
+* **The status chips under the clock show running timers and a new version** again. "CPU and memory" shows something,
+  "Now playing" follows the music without the mouse moving, and "Running timers" no longer needs the tray setting.
+* **Clicking outside the command palette closes it**, and no longer the overlay behind it. The chosen row is always in
+  sight.
+* **A warning on screen can no longer be closed by the space bar you were already pressing.** Settings → General sets
+  how long it waits.
+* **Unplugging a monitor while the overlay is open** no longer puts two of them on the one that is left.
+* The compose key and dead keys (é, ñ, ü) work in the overlay's text boxes. Recording Ctrl+2 as a hotkey no longer
+  switches the page. "Your own text" asks on one screen only.
+* **A keybind that "works while other keys are held" needs its own modifiers again.** A plain F could set off a Ctrl+F
+  keybind after a start, and of two such keybinds on one key only the last one worked.
+* **Keybinds can be edited while your Hyprland config has a mistake somewhere else.** Every edit was undone. The page
+  now shows the mistake, with a button that opens it.
+* **A clash with a bind on a key code is seen** ("code:10" is the 1 key), and so are the keys of the workspace sets, which
+  are in the Keybinds list now. A hotkey and a hold key can no longer be on the same key.
+* **You are told when hotkeys did not come back after a config reload**, and one key Hyprland does not know no longer
+  switches the others off.
+* **Workspace sets give things back.** Your own binds work again as soon as you switch scrolling, digits, moving or the
+  second set off, and Caelestia's bar gets its old number of workspaces back.
+* **Window borders and blur go back when Luminescent quits.** After a restart it took the theme's borders for your own.
+* **Switching Caelestia & Glass off puts Caelestia back** as it was before the theme (an option turns that off).
+  Unticking a theme extra (cursor, cava, cmatrix, the glow) works at once.
+* **Shell files keep your edits** when you look at another tab, and ask before writing over a shell.json that something
+  else changed. Text that is not valid JSON stays in the text view, with the place of the mistake.
+* **Caelestia look in the theme editor shows Caelestia's own defaults** for what is not set. Ticking Text size started at
+  70 %, and Rounding at 0.
+* Caelestia's extras notice an update of Caelestia in every case. "Add the app I click next" waits for a real click and
+  no longer takes the first window the mouse passes over.
+* **The dashboard's search box runs what it marks.** The arrow keys pick another match, and Enter runs it and hides the
+  overlay, as a double-click does.
+* **Sort items A-Z keeps your headings and separators** and sorts the items between them. New boxes go to a free place
+  and not on top of another box, and a box saved on a larger screen moves with the first arrow key.
+* **A copied dashboard's groups run its own items**, two items of a group that ask for arguments both get to ask, and
+  "Move to tab" lists the boxes of the right dashboard.
+* **Lock screen is back on the dashboard's toolbar** with Caelestia (Settings → Dashboard turns it off). Boxes light up
+  under the mouse again, and ROOT is red.
+* **Leaving a page while a hotkey is being recorded** no longer switches every hotkey off.
+* Every label on the Settings page is level with its control, and the page no longer reads the profiles from disk on
+  every frame. Dialogs of the dashboard open on the screen you clicked on.
+* **"Use as accent" and colours from Caelestia or Atlas show on themes with gradients.** A gradient was drawn over the
+  new colour, so nothing seemed to change.
+* **The theme editor never loses your work.** Opening another theme's settings asks first, and Save keeps what was
+  changed elsewhere meanwhile (a new name, folder or accent). A theme that was deleted while you edited it comes back.
+* **Reset a built-in theme** asks, and puts back the colours, font and corners only; its hotkey, wallpaper and desktop
+  parts stay unless you pick "Reset everything".
+* **A theme's own look for one module** is used on its overlay page and dashboard box too, not only in its panel
+  (Settings → Appearance turns it off). "Folder cards" and "Folder card outline" colour the folders of Snippets.
+* **Drop-down lists scroll** when they are long, and the arrow keys and Enter work in them. The mouse wheel over a slider
+  you clicked no longer scrolls the page as well, and a fine wheel no longer jumps.
+* The colour picker offers the colours of the theme you are editing and measures against its background. Hard colour
+  stops in a gradient are hard. Exporting and importing a theme with a big picture no longer freezes the window.
+* Switching between themes with big wallpapers or GIFs no longer fills the video memory, and lists of gradient cards
+  scroll smoothly. Labels in the theme editor line up, and its window has its border and round corners at the bottom.
+* **Monitor brightness works with NVIDIA cards.** Its driver does not say which bus a monitor is on, so System Settings
+  showed no screens; they are found by what the monitors say about themselves now.
+* **Processes fits its page.** The toolbar and the table ran off the right edge at every width. Columns can be dragged
+  wider, a table that is too wide scrolls sideways, and moving the mouse no longer sorts every process again.
+* **Performance graphs show the time they say**, and break where nothing was measured instead of joining old readings to
+  new ones. The first numbers after opening are real and not 0 %.
+* **System Settings reads a page again when you open it** (an option turns that off), so the volume, the screens and the
+  options are what they are now, also after a monitor or a headset was plugged in. A slider whose change failed goes
+  back to the real value.
+* **Night light says On only when it is on.** Without a tool for it the page shows the command that installs one.
+* **Quick rules in Performance count at once for an app that is running**, and keep the cores you picked. Game mode says
+  which apps it could not raise again, keeps a HUD you had on, and puts things back even if you quit while it waited
+  for a password. "+ Running app" needs one click.
+* **"Drive nearly full" is told once** and not every ten minutes, and drives can be left out. A VPN no longer doubles the
+  network speed, and "since Luminescent started" really is that. System Monitor no longer freezes when the clock is set
+  back.
+* **Backups hold everything.** Performance's widgets, alerts and rules, Prompt Log's pins, window places, favourite
+  fonts and the pictures of themes were left out. A backup that fails half way no longer destroys the older one.
+* **Answers you asked for always show.** With notifications switched off, "Check for updates" and "Update now" said
+  nothing at all, not even that they failed. A failed daily check is tried again after ten minutes instead of a day.
+* **Nothing waits for the disk.** Settings and usage are saved in the background, "Show in file manager" no longer
+  freezes the overlay, and a file that can not be saved (a full disk) says so.
+* **Hotkeys can be swapped in one Save.** Giving a tool's key to the overlay was refused because the tool still had it.
+* Keep awake says when it goes on or off (**Settings → General**). Weekly backups and the log file can be switched on
+  and off without a restart. Turning Ghost Vault off while it works no longer freezes the app.
+* **Automation: what you wire happens in order.** Type text and Copy to clipboard say done when they are, so an Enter
+  behind them no longer lands in the middle. A command that was cut off or crashed counts as failed, a closed
+  terminal window ends its command, and long lists no longer switch the workspace off as "a loop".
+* **Automation: real loops are stopped.** An event the workspace caused itself does not fire it again. Slow web
+  requests, downloads and file jobs wait their turn, and a message from a quick flow is one box and not dozens.
+* **Automation: editing leaves running things alone.** Undo restarts only what it changed, a trigger waits until you
+  stop typing, Variables saves only what you changed, and nodes from a newer version are kept.
+* **Automation: Cut (Ctrl+X)**, keys to press can be typed, Delete, F and Ctrl+V can be recorded, the right-click
+  menu opens its categories beside it, and "Choose…" shows where nothing is chosen yet. Big downloads are no
+  longer cut off after a minute, and a broken one leaves the older file alone.
+* **Snippets: pictures paste as pictures**, terminals get Ctrl+Shift+V, and a renamed folder keeps its order
+  (**Settings → Clipboard**). Thumbnails no longer cancel each other while the mouse moves. A name that would hide
+  a file is refused.
+* **Calculator:** `100 - 20% - 10%` is 72 and `200*-10%` is -20. Long results stay inside the panel, currency rates
+  no longer get a week old, and "Update currency rates" says whether it worked. ↓ gives back what you were typing.
+* **Notes:** undo brings a deleted sticky note back to the screen, a task you are typing is not lost when the panel
+  closes, boxes in the preview can be ticked, and moving a note up or down works beside pinned ones. Due dates set
+  while Reminders was off are picked up when it is switched on.
+* **Calendar and reminders:** the Calendar opens on today, "every 30 minutes" is no longer listed at 00:59, and the
+  next-reminder time counts from the last one. Snooze on a test reminder only closes it.
+* Timers: "3m 2 eggs" is three minutes for "2 eggs". Today and Calendar are read in the background.
 
 ## 2.0.5
 

@@ -23,7 +23,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::lua::{BIND_DESC, lstr};
+use crate::lua::{WORKSPACES_DESC, lstr};
 
 pub const WRAPS: &[(&str, &str)] = &[
     ("round", "Goes round to the other end of the set"),
@@ -267,7 +267,7 @@ pub fn lua_code(
         .replace("__ASPEED__", &float_text(anim.speed))
         .replace("__ABEZ__", &q(&anim.bezier))
         .replace("__ASTYLE__", &q(&anim.style))
-        .replace("__DESC__", &q(BIND_DESC));
+        .replace("__DESC__", &q(WORKSPACES_DESC));
     // the stray workspaces go before the rules: a rule would pull the workspace over
     let mut lines = vec![code];
     lines.extend(stray.iter().cloned());
@@ -409,12 +409,28 @@ pub fn available(hypr: &crate::Hypr) -> bool {
     hypr.available() && hypr.value("type(hl.timer)").as_deref() == Some("function")
 }
 
-/// Installs the binds (or does nothing when switched off).
+/// Your own binds for the sets' keys are taken out of Hyprland while the sets have them, and only a config reload
+/// brings them back. True when `new` gives up keys that `old` had.
+pub fn frees_keys(old: &Value, new: &Value) -> bool {
+    let (old, new) = (config(old), config(new));
+    let digits = |c: &Config| if c.digits { c.per.min(10) } else { 0 };
+    old.on
+        && ((old.sets > 1 && new.sets < 2)
+            || (old.move_keys && !new.move_keys)
+            || (old.scroll && !new.scroll)
+            || digits(&old) > digits(&new))
+}
+
+/// Where the number Caelestia's bar had before the sets changed it is kept in the settings (`null`: it had none).
+pub const BAR_BEFORE: &str = "bar_before";
+
+/// Installs the binds (or does nothing when switched off). Gives back what Caelestia's bar had before, when it was
+/// changed for the first time.
 #[cfg(unix)]
-pub fn apply(hypr: &crate::Hypr, saved: &Value) -> Result<(), String> {
+pub fn apply(hypr: &crate::Hypr, saved: &Value) -> Result<Option<Value>, String> {
     let cfg = config(saved);
     if !cfg.on {
-        return Ok(());
+        return Ok(None);
     }
     if !available(hypr) {
         return Err("needs Hyprland 0.55 or newer with a Lua config".into());
@@ -438,10 +454,11 @@ pub fn apply(hypr: &crate::Hypr, saved: &Value) -> Result<(), String> {
     );
     let anim = anim_of(&hypr.query("animations").unwrap_or(Value::Null));
     hypr.lua(&lua_code(&cfg, &anim, &order, &own, &strays))?;
-    if cfg.bar {
-        set_caelestia_shown(cfg.per)?;
+    if !cfg.bar {
+        return Ok(None);
     }
-    Ok(())
+    let before = set_shown_in(&caelestia_shell(), Some(cfg.per))?;
+    Ok(before.filter(|_| saved.get(BAR_BEFORE).is_none()))
 }
 
 /// Removes ours and reloads Hyprland's config, so your own binds for those keys come back.
@@ -474,19 +491,36 @@ pub fn caelestia_shell() -> std::path::PathBuf {
 /// What is said when Caelestia's own settings file can not be understood, so nothing is written into it.
 pub const NOT_JSON: &str = "Caelestia's shell.json is not valid JSON, so it was left alone";
 
-/// Tells Caelestia's bar how many workspaces make a set. Without Caelestia there is nothing to tell.
-pub fn set_caelestia_shown(n: usize) -> Result<(), String> {
-    set_shown_in(&caelestia_shell(), n)
+/// Gives Caelestia's bar the number it had before the sets. One you set yourself in the meantime stays.
+pub fn restore_caelestia_shown(saved: &Value) -> Result<(), String> {
+    restore_shown_in(&caelestia_shell(), saved)
 }
 
-fn set_shown_in(path: &std::path::Path, n: usize) -> Result<(), String> {
+fn restore_shown_in(path: &std::path::Path, saved: &Value) -> Result<(), String> {
+    let Some(before) = saved.get(BAR_BEFORE) else { return Ok(()) };
+    let now = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let ours = config(saved).per as u64;
+    if now.is_some_and(|n| n["bar"]["workspaces"]["shown"].as_u64() == Some(ours)) {
+        set_shown_in(path, before.as_u64().map(|n| n as usize))?;
+    }
+    Ok(())
+}
+
+/// Tells Caelestia's bar how many workspaces make a set (`None`: Caelestia's own number). Without Caelestia there is
+/// nothing to tell. Gives back what the file had when it was changed.
+fn set_shown_in(path: &std::path::Path, n: Option<usize>) -> Result<Option<Value>, String> {
     if !path.is_file() {
-        return Ok(());
+        return Ok(None);
     }
     let text =
         std::fs::read_to_string(path).map_err(|e| format!("Could not read Caelestia's shell.json: {e}"))?;
     let shell: Value = serde_json::from_str(&text).map_err(|e| format!("{NOT_JSON} (line {})", e.line()))?;
-    let Some(next) = caelestia_shown(&shell, n) else { return Ok(()) };
+    let was = shell["bar"]["workspaces"]["shown"].clone();
+    let next = match n {
+        Some(n) => caelestia_shown(&shell, n),
+        None => without_shown(&shell),
+    };
+    let Some(next) = next else { return Ok(None) };
     let mut text = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
     let mut ser = serde_json::Serializer::with_formatter(&mut text, formatter);
@@ -499,7 +533,23 @@ fn set_shown_in(path: &std::path::Path, n: usize) -> Result<(), String> {
         std::fs::copy(path, &before).map_err(fail)?;
     }
     std::fs::write(&tmp, &text).map_err(fail)?;
-    std::fs::rename(&tmp, path).map_err(fail)
+    std::fs::rename(&tmp, path).map_err(fail)?;
+    Ok(Some(was))
+}
+
+/// shell.json without the number, and without the groups that leaves empty.
+fn without_shown(shell: &Value) -> Option<Value> {
+    let mut d = shell.clone();
+    let bar = d.get_mut("bar")?.as_object_mut()?;
+    let workspaces = bar.get_mut("workspaces")?.as_object_mut()?;
+    workspaces.shift_remove("shown")?;
+    if workspaces.is_empty() {
+        bar.shift_remove("workspaces");
+    }
+    if bar.is_empty() {
+        d.as_object_mut()?.shift_remove("bar");
+    }
+    Some(d)
 }
 
 // Hyprland picks the direction of a workspace slide from the workspace numbers alone (a higher number comes in
@@ -672,15 +722,63 @@ mod tests {
         let path = dir.path().join("shell.json");
         let broken = "{\n  \"bar\": {\"persistent\": true},\n}";
         std::fs::write(&path, broken).expect("written");
-        assert!(set_shown_in(&path, 4).is_err_and(|e| e.contains("left alone")));
+        assert!(set_shown_in(&path, Some(4)).is_err_and(|e| e.contains("left alone")));
         assert_eq!(std::fs::read_to_string(&path).expect("read"), broken);
         std::fs::write(&path, "{\"bar\": {\"persistent\": true}}").expect("written");
-        assert_eq!(set_shown_in(&path, 4), Ok(()));
+        assert_eq!(set_shown_in(&path, Some(4)), Ok(Some(Value::Null)));
         let now: Value =
             serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("still JSON");
         assert_eq!(now["bar"]["persistent"], true);
         assert_eq!(now["bar"]["workspaces"]["shown"], 4);
         let before = std::fs::read_to_string(dir.path().join("shell.json.before-luminescent"));
         assert!(before.expect("a copy").contains("persistent"));
+    }
+
+    #[test]
+    fn the_bar_gets_its_own_number_back() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("shell.json");
+        let shown = || -> Value {
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("still JSON")
+        };
+        std::fs::write(&path, r#"{"bar": {"workspaces": {"shown": 5}}}"#).expect("written");
+        let before = set_shown_in(&path, Some(4)).expect("changed").expect("it was changed");
+        assert_eq!(before, 5);
+        let mut saved = serde_json::json!({"on": true, "per": 4});
+        saved[BAR_BEFORE] = before;
+        restore_shown_in(&path, &saved).expect("put back");
+        assert_eq!(shown()["bar"]["workspaces"]["shown"], 5);
+
+        std::fs::write(&path, r#"{"border": {}, "bar": {"workspaces": {"shown": 7}}}"#).expect("written");
+        restore_shown_in(&path, &saved).expect("nothing to do");
+        assert_eq!(shown()["bar"]["workspaces"]["shown"], 7, "you set that one yourself");
+
+        std::fs::write(&path, r#"{"border": {}}"#).expect("written");
+        saved[BAR_BEFORE] = set_shown_in(&path, Some(4)).expect("changed").expect("it was changed");
+        restore_shown_in(&path, &saved).expect("put back");
+        assert_eq!(shown(), serde_json::json!({"border": {}}), "it had none");
+    }
+
+    #[test]
+    fn turning_something_off_gives_its_keys_back() {
+        let saved = |more: Value| {
+            let mut d = serde_json::json!({"on": true, "scroll": true, "digits": true, "per": 6});
+            for (k, v) in more.as_object().into_iter().flatten() {
+                d[k] = v.clone();
+            }
+            d
+        };
+        let all = saved(serde_json::json!({}));
+        for less in [
+            serde_json::json!({"scroll": false}),
+            serde_json::json!({"digits": false}),
+            serde_json::json!({"move_keys": false}),
+            serde_json::json!({"sets": 1}),
+            serde_json::json!({"per": 4}),
+        ] {
+            assert!(frees_keys(&all, &saved(less.clone())), "{less}");
+            assert!(!frees_keys(&saved(less), &all), "more keys need no reload");
+        }
+        assert!(!frees_keys(&all, &saved(serde_json::json!({"wrap": "stop"}))));
     }
 }

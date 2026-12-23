@@ -38,6 +38,11 @@ pub fn parse_entry(text: &str, now: DateTime) -> Option<(f64, String)> {
         return Some((secs.max(1.0) * 1000.0, words[2..].join(" ")));
     }
     for k in (1..=words.len()).rev() {
+        // "3m 2 eggs" is three minutes for two eggs, while "1h 30" is an hour and a half
+        let bare = |word: &str| word.bytes().all(|b| b.is_ascii_digit());
+        if k > 1 && k < words.len() && bare(words[k - 1]) {
+            continue;
+        }
         if let Some(secs) = parse_duration(&words[..k].join(" "), 60)
             && secs > 0.0
         {
@@ -346,6 +351,15 @@ mod tests {
 
     fn at(secs: u64, base: Instant) -> Instant {
         base + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn a_label_may_start_with_a_number() {
+        let now: DateTime = "2026-11-23T14:30:00".parse().expect("a date and time");
+        let entry = |text: &str| parse_entry(text, now).expect("a time");
+        assert_eq!(entry("3m 2 eggs"), (180_000.0, "2 eggs".to_owned()));
+        assert_eq!(entry("1h 30"), (5_400_000.0, String::new()));
+        assert_eq!(entry("1h30 tea"), (5_400_000.0, "tea".to_owned()));
     }
 
     #[test]

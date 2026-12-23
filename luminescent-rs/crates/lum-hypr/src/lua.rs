@@ -15,6 +15,9 @@ use std::path::PathBuf;
 pub const RULES_VERSION: u32 = 3;
 /// Every bind of ours carries this description, which is how [`crate::Hypr::foreign_binds`] tells them apart.
 pub const BIND_DESC: &str = "Luminescent";
+/// The keys of the workspace sets are ours too, but not in the hotkey manager's hands: a name of their own, so the
+/// Keybinds page can list them and a hotkey on the same keys is told.
+pub const WORKSPACES_DESC: &str = "Luminescent workspaces";
 /// The Python app's table.
 pub const PYTHON_TABLE: &str = "LUMI";
 
@@ -171,6 +174,10 @@ pub struct BindOptions {
     pub release: bool,
     pub non_consuming: bool,
     pub ignore_mods: bool,
+    /// For a hotkey that works while other modifiers are held: its own modifiers as a mask. It is bound once for
+    /// every set of modifiers with these in it, and two such hotkeys can meet on the same keys (Ctrl+F and Shift+F
+    /// on Ctrl+Shift+F), so each has slots of its own there. 0 for every other bind.
+    pub own_mods: u32,
 }
 
 /// Binds `keys` (`CTRL + SHIFT + space`) so that pressing it writes `id` into the FIFO.
@@ -188,6 +195,9 @@ pub fn bind(names: &Names, id: &str, keys: &str, opts: BindOptions) -> String {
     let mut slot = format!("{keys}|{}|{}", u8::from(opts.release), u8::from(opts.non_consuming));
     if opts.ignore_mods {
         slot.push_str("|i");
+    }
+    if opts.own_mods != 0 {
+        slot.push_str(&format!("|m{}", opts.own_mods));
     }
     names.own(format!(
         "LUMI.bind({}, {}, {}, {{ {} }})",
@@ -274,6 +284,28 @@ pub fn send_shortcut(mods: &str, key: &str) -> String {
 /// A Lua expression that is true while any of the xkb keysyms (`Alt_L`, `a`) is held.
 pub fn key_down(keysyms: &[&str]) -> String {
     keysyms.iter().map(|k| format!("hl.is_key_down({})", lstr(k))).collect::<Vec<_>>().join(" or ")
+}
+
+/// Listens for one left click, wherever it goes: `LUMRS.pick.clicked` turns true. The app under the mouse gets the
+/// click as well.
+pub fn listen_for_click(names: &Names) -> String {
+    names.own(format!(
+        "LUMI = LUMI or {{}} LUMI.pick = LUMI.pick or {{}} LUMI.pick.clicked = false \
+         if LUMI.pick.bind then LUMI.pick.bind:set_enabled(true) else \
+         LUMI.pick.bind = hl.bind(\"mouse:272\", function() LUMI.pick.clicked = true end, \
+         {{ description = {}, non_consuming = true, ignore_mods = true }}) end",
+        lstr(BIND_DESC)
+    ))
+}
+
+/// A Lua expression: a click was heard since [`listen_for_click`].
+pub fn click_heard(names: &Names) -> String {
+    names.own("LUMI and LUMI.pick and LUMI.pick.clicked".to_owned())
+}
+
+pub fn stop_listening_for_click(names: &Names) -> String {
+    names
+        .own("if LUMI and LUMI.pick and LUMI.pick.bind then LUMI.pick.bind:set_enabled(false) end".to_owned())
 }
 
 /// The rule for our glass windows (panels and notifications with glass on): what is behind them is blurred,
@@ -456,6 +488,7 @@ mod tests {
                 release: flag("release"),
                 non_consuming: flag("non_consuming"),
                 ignore_mods: flag("ignore_mods"),
+                own_mods: 0,
             };
             let (id, keys) = (b["id"].as_str().expect("id"), b["keys"].as_str().expect("keys"));
             assert_eq!(bind(&names, id, keys, opts), eval(&b["sent"]), "{keys}");

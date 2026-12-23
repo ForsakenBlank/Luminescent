@@ -315,7 +315,7 @@ pub fn open_path(path: &str) -> Result<(), String> {
     #[cfg(windows)]
     return win::shell_execute("open", path, "", "").map(|_| ());
     #[cfg(not(windows))]
-    spawn(&["xdg-open".to_owned(), path.to_owned()], None).map(|_| ()).map_err(|e| e.to_string())
+    spawn(&["xdg-open".to_owned(), path.to_owned()], None).map(reap).map_err(|e| e.to_string())
 }
 
 /// `cmd` through pkexec, keeping what a graphical program needs to reach your session.
@@ -440,7 +440,7 @@ mod imp {
                     .collect(),
                 (None, None) => vec!["xdg-open".to_owned(), file],
             };
-            spawn(&cmd, Some(&cwd)).map_err(err)?;
+            spawn(&cmd, Some(&cwd)).map(reap).map_err(err)?;
             log_command(log, &joined(&cmd));
             return Ok(None);
         }
@@ -739,7 +739,7 @@ pub fn open_terminal(cwd: &Path, command: &str, configured: &str, preferred: &st
     }
     let term = terminal::find(configured, preferred).unwrap_or_else(|| "powershell.exe".into());
     let full = terminal::command(&term, "PowerShell", cwd, &cmd, &[]);
-    spawn(&full, Some(cwd)).map(|_| ()).map_err(|e| e.to_string())
+    spawn(&full, Some(cwd)).map(reap).map_err(|e| e.to_string())
 }
 
 /// A new terminal window in `cwd`, optionally running a shell command first (then staying open).

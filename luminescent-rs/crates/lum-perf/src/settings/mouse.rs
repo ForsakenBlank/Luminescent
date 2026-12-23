@@ -8,6 +8,9 @@
 //! ratbagd writes to the mouse some time after it was asked and reads the old values back in when that failed, so
 //! every change is read again afterwards. All of this takes a moment: use it on a worker thread.
 
+// ratbagd is a Linux service: elsewhere only the types are used
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 use serde_json::{Map, Value, json};
 
 /// How to get ratbagd on Arch and its relatives.

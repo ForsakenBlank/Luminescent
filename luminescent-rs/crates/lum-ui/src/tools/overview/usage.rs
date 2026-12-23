@@ -238,6 +238,26 @@ fn paint_chart(
     let n = days.len().max(1) as f32;
     let gap = 4.0;
     let w = (plot.width() - gap * (n - 1.0)) / n;
+    // from the newest back, so a date that would touch the one after it is left out
+    let mut free_until = plot.max.x;
+    let mut labels = Vec::new();
+    for (i, (day, _)) in days.iter().enumerate().rev().filter(|(i, (day, _))| i % 7 == 2 || *day == today) {
+        let text = if *day == today {
+            "TODAY".to_owned()
+        } else {
+            format!("{} {}", day.day(), day.strftime("%b")).to_uppercase()
+        };
+        let g = ui.painter().layout_no_wrap(text, tokens.font(9.0, Weight::Regular, true), p.text_muted);
+        let middle = plot.min.x + i as f32 * (w + gap) + w / 2.0;
+        let x = (middle - g.size().x / 2.0).min(plot.max.x - g.size().x).max(plot.min.x);
+        if x + g.size().x <= free_until {
+            free_until = x - 6.0;
+            labels.push((x, g));
+        }
+    }
+    for (x, g) in labels {
+        ui.painter().galley(pos2(x, plot.max.y + 3.0), g, p.text_muted);
+    }
     for (i, (day, count)) in days.iter().enumerate() {
         let x = plot.min.x + i as f32 * (w + gap);
         if *count > 0 {
@@ -245,14 +265,9 @@ fn paint_chart(
             let colour = if *day == today { p.primary_text } else { p.primary };
             ui.painter().rect_filled(Rect::from_min_size(pos2(x, plot.max.y - h), vec2(w, h)), 2.0, colour);
         }
-        if i % 7 == 2 || *day == today {
-            let text = if *day == today {
-                "TODAY".to_owned()
-            } else {
-                format!("{} {}", day.day(), day.strftime("%b")).to_uppercase()
-            };
-            let g = ui.painter().layout_no_wrap(text, tokens.font(9.0, Weight::Regular, true), p.text_muted);
-            ui.painter().galley(pos2(x + w / 2.0 - g.size().x / 2.0, plot.max.y + 3.0), g, p.text_muted);
-        }
+        let column = Rect::from_min_max(pos2(x - gap / 2.0, plot.min.y), pos2(x + w + gap / 2.0, plot.max.y));
+        let uses = if *count == 1 { "1 use".to_owned() } else { format!("{count} uses") };
+        ui.interact(column, ui.scope_id().with(("usage-bar", i)), Sense::hover())
+            .on_hover_text(format!("{}: {uses}", day.strftime("%a %-d %b")));
     }
 }

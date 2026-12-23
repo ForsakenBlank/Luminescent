@@ -158,15 +158,18 @@ pub fn panel_body(
     let laps_h = if lap_rows > 0 { 20.0 + (lap_rows as f32 * 28.0).min(96.0) } else { 0.0 };
     let bar_h = if bar { 2.0 } else { 0.0 };
     let top = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - laps_h - bar_h));
-    let inner = Rect::from_min_max(top.min + vec2(18.0, 16.0), top.max - vec2(18.0, 16.0));
+    // the row of edit mode takes the room of the margins in a short panel, not that of the time
+    let tight = edit_mode && top.height() < 170.0;
+    let (margin, gap) = if tight { (8.0, 4.0) } else { (16.0, 10.0) };
+    let inner = Rect::from_min_max(top.min + vec2(18.0, margin), top.max - vec2(18.0, margin));
 
     // from the bottom up: buttons, edit controls, caption; the time takes what is left
     let mut y = inner.max.y;
     let buttons = Rect::from_min_max(pos2(inner.min.x, y - 34.0), pos2(inner.max.x, y));
-    y -= 34.0 + 10.0;
+    y -= 34.0 + gap;
     let edit_row = edit_mode.then(|| {
         let r = Rect::from_min_max(pos2(inner.min.x, y - 28.0), pos2(inner.max.x, y));
-        y -= 28.0 + 10.0;
+        y -= 28.0 + gap;
         r
     });
     // a short panel in edit mode has no room for the caption as well
@@ -227,12 +230,22 @@ pub fn panel_body(
         let mut row = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(Align::Center)));
         row.spacing_mut().item_spacing.x = 6.0;
         let switch = if stopwatch { "→ Timer" } else { "→ Stopwatch" };
-        row.add_space(((r.width() - 150.0) / 2.0).max(0.0));
-        if row.add(Button::ghost("Reset")).clicked() {
+        // centred on what the two took last time: that depends on the text size
+        let width_id = salt.with(("edit-row", stopwatch));
+        let known = row.data(|d| d.get_temp::<f32>(width_id));
+        row.add_space(((r.width() - known.unwrap_or(174.0)) / 2.0).max(0.0));
+        let reset = row.add(Button::ghost("Reset"));
+        if reset.clicked() {
             acts.push(Act::Reset);
         }
-        if row.add(Button::ghost(switch)).clicked() {
+        let other = row.add(Button::ghost(switch));
+        if other.clicked() {
             acts.push(Act::SwitchMode);
+        }
+        let width = other.rect.max.x - reset.rect.min.x;
+        if known.is_none_or(|w| (w - width).abs() > 0.5) {
+            row.data_mut(|d| d.insert_temp(width_id, width));
+            row.ctx().request_repaint();
         }
     }
 

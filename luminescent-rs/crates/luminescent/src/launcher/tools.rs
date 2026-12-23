@@ -322,7 +322,7 @@ impl App {
 
     /// A to-do item's due date changed: Reminders keeps its reminder in step. With Reminders off there is
     /// nobody to remind, which is said once, when a date that would have reminded is set.
-    fn todo_reminder(&mut self, sync: &lum_core::notes::TodoSync) {
+    pub(super) fn todo_reminder(&mut self, sync: &lum_core::notes::TodoSync) {
         let mut handled = false;
         self.host.each_running("setting a to-do reminder", |m| handled |= m.todo_reminder(sync));
         if !handled && matches!(sync, lum_core::notes::TodoSync::Set { .. }) {
@@ -334,17 +334,22 @@ impl App {
         }
     }
 
-    /// Lines for the tray's tooltip and the overlay's chips: running timers.
-    pub(crate) fn status_lines(&self) -> Vec<String> {
+    /// Lines for the tray's tooltip: running timers, unless Settings leaves them out of it.
+    pub(crate) fn tooltip_lines(&self) -> Vec<String> {
         if !self.settings.get_bool("ui.tray_timers", true) {
             return Vec::new();
         }
+        self.status_lines()
+    }
+
+    /// Running timers, for the overlay.
+    pub(crate) fn status_lines(&self) -> Vec<String> {
         self.host.running_refs().flat_map(|m| m.status_lines()).collect()
     }
 
     /// Makes the tooltip again every so often while there is something counting in it.
     pub(super) fn tooltip_deadline(&mut self) -> Option<Instant> {
-        if self.status_lines().is_empty() {
+        if self.tooltip_lines().is_empty() {
             self.tooltip_at = None;
             return None;
         }

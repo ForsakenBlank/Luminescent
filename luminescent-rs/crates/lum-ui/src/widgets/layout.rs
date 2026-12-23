@@ -101,6 +101,18 @@ pub fn section_header(ui: &mut Ui, title: &str) -> Response {
 }
 
 /// A 1 px line in the border colour across the available width (`rule()`).
+/// A label (or a readout) in a column of its own width, left-aligned. `add_sized` centres it, and the labels of a
+/// form then all started somewhere else.
+pub fn label_column(ui: &mut Ui, width: f32, label: impl egui::Widget) -> Response {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(width, 22.0), layout, |ui| {
+        ui.set_min_width(width);
+        ui.set_max_width(width);
+        ui.add(label)
+    })
+    .inner
+}
+
 pub fn rule(ui: &mut Ui) -> Response {
     let tokens = Tokens::of(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());

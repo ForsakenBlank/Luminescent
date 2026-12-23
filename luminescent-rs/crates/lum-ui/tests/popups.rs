@@ -230,7 +230,7 @@ fn messages(light: bool) -> Harness<'static, Messages> {
                 state.ready = true;
             }
             let screen = ui.ctx().content_rect();
-            let out = state.toasts.show(ui.ctx(), &state.look, screen);
+            let out = state.toasts.show(ui.ctx(), &state.look, screen, &[]);
             state.copied.extend(out.copy);
             state.alerts.show(ui.ctx());
         },
@@ -302,4 +302,75 @@ fn the_quit_question_answers_once() {
     harness.get_by_label("Quit").click();
     harness.run();
     assert_eq!(harness.state().answers, [Outcome::Accepted("Quit".into())]);
+}
+
+#[test]
+fn the_chosen_row_is_always_in_sight() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = palette(&dir, false, "");
+    let many = (0..50).map(|n| Entry::new(format!("n:{n}"), format!("Row number {n:02}"), "x", "note"));
+    harness.state_mut().palette.open(many.collect(), "", None);
+    harness.run();
+    let seen = |h: &Harness<'_, State>, label: &str| {
+        h.query_by_label(label).is_some_and(|n| {
+            let r = n.rect();
+            r.min.y > 180.0 && r.max.y < 180.0 + 460.0
+        })
+    };
+    assert!(seen(&harness, "Row number 00"));
+    for _ in 0..3 {
+        harness.key_press(Key::PageDown);
+        harness.run();
+    }
+    assert!(seen(&harness, "Row number 24"), "three pages down");
+    assert!(!seen(&harness, "Row number 00"));
+    harness.event(egui::Event::Text("row".into()));
+    harness.run();
+    assert!(seen(&harness, "Row number 00"), "a new search starts at its first result");
+}
+
+/// More hotkeys than fit in rows: they go into columns, and what is still too much is said and can be scrolled to.
+#[test]
+fn a_full_cheat_sheet_leaves_nothing_out() {
+    let group = |n: usize, rows: usize| Group {
+        name: format!("Module {n}"),
+        on: true,
+        rows: (0..rows).map(|r| (format!("Hotkey {n}.{r}"), format!("ctrl+alt+f{}", r + 1))).collect(),
+    };
+    let mut harness = sheet(false, true);
+    let mut list: Vec<Group> = (0..14).map(|n| group(n, [2, 9, 3, 5][n % 4])).collect();
+    harness.state_mut().sheet.open(list.clone(), Vec::new(), true);
+    photograph(&mut harness, "cheatsheet_columns");
+    list.extend((14..30).map(|n| group(n, 7)));
+    harness.state_mut().sheet.open(list, Vec::new(), true);
+    photograph(&mut harness, "cheatsheet_more");
+    harness.event(egui::Event::Text("module 29".into()));
+    photograph(&mut harness, "cheatsheet_search");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.state().sheet.is_open(), "the first Esc empties the search");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(!harness.state().sheet.is_open());
+}
+
+#[test]
+fn keys_do_not_close_a_warning_that_just_came_up() {
+    let mut alerts = lum_ui::alert::Alerts::default();
+    alerts.show_alert("CPU is hot", "", "warning", 0.0, None);
+    let mut harness = Harness::builder().with_size([1000.0, 700.0]).with_step_dt(0.1).build_ui_state(
+        |ui, alerts: &mut lum_ui::alert::Alerts| {
+            setup(ui.ctx(), false);
+            alerts.show(ui.ctx());
+        },
+        alerts,
+    );
+    harness.step();
+    harness.key_press(Key::Space);
+    harness.step();
+    assert!(!harness.state().is_empty(), "that space was meant for something else");
+    harness.run_steps(10);
+    harness.key_press(Key::Space);
+    harness.run_steps(2);
+    assert!(harness.state().is_empty());
 }

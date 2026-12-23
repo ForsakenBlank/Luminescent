@@ -2,10 +2,9 @@
 //! (turned the right way up by its EXIF tag) and shrunk to fit 720 x 520; a video's first frame comes from
 //! `ffmpeg` when it is installed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::SystemTime;
 
 use egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2};
@@ -30,7 +29,8 @@ fn to_colour_image(image: image::DynamicImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw())
 }
 
-fn picture(path: &Path) -> Option<ColorImage> {
+/// A picture turned the right way up, as its EXIF tag says.
+pub fn upright(path: &Path) -> Option<image::DynamicImage> {
     let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut decoder = reader.into_decoder().ok()?;
     let orientation = image::ImageDecoder::orientation(&mut decoder).ok();
@@ -38,7 +38,11 @@ fn picture(path: &Path) -> Option<ColorImage> {
     if let Some(orientation) = orientation {
         image.apply_orientation(orientation);
     }
-    Some(to_colour_image(image))
+    Some(image)
+}
+
+fn picture(path: &Path) -> Option<ColorImage> {
+    upright(path).map(to_colour_image)
 }
 
 fn video(path: &Path) -> Option<ColorImage> {
@@ -46,25 +50,75 @@ fn video(path: &Path) -> Option<ColorImage> {
     Some(to_colour_image(image::load_from_memory(&png).ok()?))
 }
 
-/// Makes the thumbnails in order, giving each to `deliver` as it is done, until `stop` is set.
-pub fn make_all(jobs: Vec<(PathBuf, bool)>, stop: Arc<AtomicBool>, deliver: impl Fn(Made) + Send + 'static) {
-    let spawned = std::thread::Builder::new().name("thumbnails".into()).spawn(move || {
-        for (path, is_video) in jobs {
-            if stop.load(Ordering::Relaxed) {
-                return;
-            }
-            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-            let image = if is_video { video(&path) } else { picture(&path) };
-            if image.is_none() {
-                tracing::debug!("no thumbnail for {}", path.display());
-            }
-            if !stop.load(Ordering::Relaxed) {
-                deliver(Made { path, modified, image });
-            }
+type Deliver = Arc<dyn Fn(Made) + Send + Sync>;
+
+struct Job {
+    path: PathBuf,
+    video: bool,
+    deliver: Deliver,
+}
+
+/// What is still to do, for the one thread that makes them all.
+#[derive(Default)]
+struct Queue {
+    jobs: Mutex<(VecDeque<Job>, bool)>,
+    news: Condvar,
+}
+
+impl std::fmt::Debug for Queue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Queue")
+    }
+}
+
+/// More than this waiting are from folders long left.
+const LONGEST: usize = 300;
+
+impl Queue {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (VecDeque<Job>, bool)> {
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What is on view goes first. Gives back the ones that are let go for it.
+    fn add(&self, jobs: Vec<Job>) -> Vec<PathBuf> {
+        let mut queue = self.lock();
+        for job in jobs.into_iter().rev() {
+            queue.0.push_front(job);
         }
-    });
-    if let Err(e) = spawned {
-        tracing::warn!("could not start the thumbnail thread: {e}");
+        let keep = queue.0.len().min(LONGEST);
+        let gone = queue.0.split_off(keep).into_iter().map(|job| job.path).collect();
+        self.news.notify_one();
+        gone
+    }
+
+    fn close(&self) {
+        let mut queue = self.lock();
+        queue.0.clear();
+        queue.1 = true;
+        self.news.notify_one();
+    }
+
+    fn work(&self) {
+        loop {
+            let job = {
+                let mut queue = self.lock();
+                loop {
+                    if queue.1 {
+                        return;
+                    }
+                    if let Some(job) = queue.0.pop_front() {
+                        break job;
+                    }
+                    queue = self.news.wait(queue).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            let modified = std::fs::metadata(&job.path).and_then(|m| m.modified()).ok();
+            let image = if job.video { video(&job.path) } else { picture(&job.path) };
+            if image.is_none() {
+                tracing::debug!("no thumbnail for {}", job.path.display());
+            }
+            (job.deliver)(Made { path: job.path, modified, image });
+        }
     }
 }
 
@@ -84,9 +138,12 @@ impl std::fmt::Debug for Thumb {
 #[derive(Debug, Default)]
 pub struct Thumbs {
     made: HashMap<PathBuf, Thumb>,
-    /// Asked for and not back yet, or tried and failed (until the file changes).
+    /// Asked for and not back yet.
     asked: HashSet<PathBuf>,
-    stop: Option<Arc<AtomicBool>>,
+    /// Tried and failed, as the file was then: a video without ffmpeg was tried again for ever.
+    failed: HashMap<PathBuf, Option<SystemTime>>,
+    /// The thread that makes them, once there was something to make.
+    queue: Option<Arc<Queue>>,
 }
 
 impl Thumbs {
@@ -96,52 +153,66 @@ impl Thumbs {
 
     /// Whether this file still needs a thumbnail (none yet, or it changed since).
     pub fn wants(&self, path: &Path, modified: Option<SystemTime>) -> bool {
-        match self.made.get(path) {
-            Some(t) => t.modified != modified,
-            None => !self.asked.contains(path),
-        }
+        !self.asked.contains(path)
+            && self.made.get(path).is_none_or(|t| t.modified != modified)
+            && self.failed.get(path).is_none_or(|at| *at != modified)
     }
 
-    /// Starts making thumbnails for `jobs` that are still wanted; an earlier batch is told to stop.
+    /// Makes thumbnails for the `jobs` that are still wanted, before what was asked for earlier.
     pub fn ask(
         &mut self,
         jobs: Vec<(PathBuf, bool, Option<SystemTime>)>,
-        deliver: impl Fn(Made) + Send + 'static,
+        deliver: impl Fn(Made) + Send + Sync + 'static,
     ) {
-        let jobs: Vec<(PathBuf, bool)> =
-            jobs.into_iter().filter(|(p, _, m)| self.wants(p, *m)).map(|(p, v, _)| (p, v)).collect();
+        let deliver: Deliver = Arc::new(deliver);
+        let jobs: Vec<Job> = jobs
+            .into_iter()
+            .filter(|(path, _, modified)| self.wants(path, *modified))
+            .map(|(path, video, _)| Job { path, video, deliver: deliver.clone() })
+            .collect();
         if jobs.is_empty() {
             return;
         }
-        self.stop();
-        for (path, _) in &jobs {
-            self.asked.insert(path.clone());
+        self.asked.extend(jobs.iter().map(|job| job.path.clone()));
+        let queue = self.queue.get_or_insert_with(|| {
+            let queue = Arc::new(Queue::default());
+            let theirs = queue.clone();
+            let spawned = std::thread::Builder::new().name("thumbnails".into()).spawn(move || theirs.work());
+            if let Err(e) = spawned {
+                tracing::warn!("could not start the thumbnail thread: {e}");
+            }
+            queue
+        });
+        for path in queue.add(jobs) {
+            self.asked.remove(&path);
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        self.stop = Some(stop.clone());
-        make_all(jobs, stop, deliver);
     }
 
     pub fn arrived(&mut self, ctx: &Context, made: Made) {
-        let Some(image) = made.image else { return };
+        self.asked.remove(&made.path);
+        let Some(image) = made.image else {
+            self.failed.insert(made.path, made.modified);
+            return;
+        };
         let size = Vec2::new(image.size[0] as f32, image.size[1] as f32);
         let texture =
             ctx.load_texture(format!("snippet {}", made.path.display()), image, TextureOptions::LINEAR);
         self.made.insert(made.path, Thumb { modified: made.modified, texture, size });
     }
 
-    /// Stops the batch being made, and forgets what was asked of it so the next look asks again.
-    pub fn stop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            stop.store(true, Ordering::Relaxed);
-            self.asked.retain(|p| self.made.contains_key(p));
-        }
-    }
-
     pub fn clear(&mut self) {
-        self.stop();
+        if let Some(queue) = self.queue.take() {
+            queue.close();
+        }
         self.made.clear();
         self.asked.clear();
+        self.failed.clear();
+    }
+}
+
+impl Drop for Thumbs {
+    fn drop(&mut self) {
+        self.clear();
     }
 }
 
@@ -180,23 +251,32 @@ mod tests {
     }
 
     #[test]
-    fn the_worker_delivers_each_file_and_stops_when_told() {
+    fn each_file_is_made_once_and_a_bad_one_is_not_tried_again() {
         let dir = tempfile::tempdir().expect("a temp folder");
         let (a, b) = (dir.path().join("a.png"), dir.path().join("b.png"));
         write_png(&a, 8, 8);
         std::fs::write(&b, b"bad").expect("written");
+        let time = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let jobs = || vec![(a.clone(), false, time(&a)), (b.clone(), false, time(&b))];
         let (tx, rx) = std::sync::mpsc::channel();
-        make_all(vec![(a.clone(), false), (b.clone(), false)], Arc::new(AtomicBool::new(false)), move |m| {
-            let _ = tx.send(m);
-        });
-        let first = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the first arrives");
-        assert_eq!((first.path, first.image.is_some()), (a, true));
-        let second = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the second arrives");
-        assert_eq!((second.path, second.image.is_some()), (b, false));
-        let (tx, rx) = std::sync::mpsc::channel();
-        make_all(vec![(dir.path().join("a.png"), false)], Arc::new(AtomicBool::new(true)), move |m| {
-            let _ = tx.send(m);
-        });
-        assert!(rx.recv_timeout(std::time::Duration::from_millis(300)).is_err());
+        let ctx = Context::default();
+        let mut thumbs = Thumbs::default();
+        // every frame asks again while the mouse moves
+        for _ in 0..20 {
+            let tx = tx.clone();
+            thumbs.ask(jobs(), move |m| {
+                let _ = tx.send(m);
+            });
+        }
+        let wait = std::time::Duration::from_secs(5);
+        for (path, good) in [(&a, true), (&b, false)] {
+            let made = rx.recv_timeout(wait).expect("it arrives");
+            assert_eq!((&made.path, made.image.is_some()), (path, good));
+            thumbs.arrived(&ctx, made);
+        }
+        assert!(thumbs.get(&a).is_some());
+        assert!(jobs().iter().all(|(p, _, m)| !thumbs.wants(p, *m)));
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(50)).is_err(), "nothing was made twice");
+        assert!(thumbs.wants(&b, None), "a changed file is tried again");
     }
 }

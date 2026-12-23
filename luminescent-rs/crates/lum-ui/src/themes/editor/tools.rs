@@ -619,7 +619,7 @@ impl BulkDialog {
         value: Rgb,
     ) {
         ui.horizontal(|ui| {
-            ui.add_sized([110.0, 20.0], label(text).px(12.0));
+            crate::widgets::label_column(ui, 110.0, label(text).px(12.0));
             if swatch(ui, Some(&Picked::Colour(value)), "", 140.0, text).clicked() {
                 self.asked = Some((key.to_owned(), value));
                 picker.open(&format!("editor:tool:{key}"), text, Picked::Colour(value), false, near);
@@ -631,7 +631,7 @@ impl BulkDialog {
     fn optional_row(&mut self, ui: &mut Ui, picker: &mut ColourDialog, near: Rect, text: &str, key: &str) {
         let value = Rgb::parse(self.main.get(key)).filter(|_| Rgb::is_hex(self.main.get(key)));
         ui.horizontal(|ui| {
-            ui.add_sized([110.0, 20.0], label(text).px(12.0));
+            crate::widgets::label_column(ui, 110.0, label(text).px(12.0));
             let shown = value.map(Picked::Colour);
             if swatch(ui, shown.as_ref(), "Worked out", 140.0, text).clicked() {
                 let start = value.unwrap_or_else(|| Rgb::parse(&self.main.accent).unwrap_or(Rgb::BLACK));
@@ -698,7 +698,7 @@ impl BulkDialog {
                         .zip(rows)
                 {
                     ui.horizontal(|ui| {
-                        ui.add_sized([104.0, 20.0], label(name).px(12.0));
+                        crate::widgets::label_column(ui, 104.0, label(name).px(12.0));
                         changed |=
                             ui.add(Slider::new(value, lo..=hi).step(1.0).width(130.0).name(name)).changed();
                         ui.add(mono(format!("{}{unit}", *value as i32)).px(11.0).tone(Tone::Secondary));
@@ -737,7 +737,7 @@ impl BulkDialog {
             Tool::Variance => {
                 self.mode_row(ui);
                 ui.horizontal(|ui| {
-                    ui.add_sized([104.0, 20.0], label("Step size").px(12.0));
+                    crate::widgets::label_column(ui, 104.0, label("Step size").px(12.0));
                     if ui
                         .add(Slider::new(&mut self.step, 2.0..=10.0).step(1.0).width(130.0).name("Step size"))
                         .changed()

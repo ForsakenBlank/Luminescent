@@ -43,6 +43,9 @@ const MOD_KEYSYMS: [(&str, [&str; 2]); 4] = [
     ("windows", ["Super_L", "Super_R"]),
 ];
 
+/// Every modifier as Hyprland names it.
+pub const HYPR_MODS: [&str; 4] = ["SUPER", "CTRL", "ALT", "SHIFT"];
+
 /// Hyprland's bits for each modifier in a bind's `modmask`.
 pub const MODMASK: [(&str, u32); 4] = [("SHIFT", 1), ("CTRL", 4), ("ALT", 8), ("SUPER", 64)];
 

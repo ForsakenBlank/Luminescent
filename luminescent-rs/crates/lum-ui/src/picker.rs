@@ -83,6 +83,10 @@ pub struct ColourDialog {
     hex: String,
     stop_edit: Vec<Option<String>>,
     recent: Vec<Rgb>,
+    /// `recent` as a thread reads it.
+    reading: Option<std::sync::mpsc::Receiver<Vec<Rgb>>>,
+    /// The colours it picks for, when they are not the active theme's (the editor's live ones).
+    palette: Option<crate::theme::Palette>,
     files: (PathBuf, PathBuf),
     events: Vec<PickerEvent>,
     /// The screen colour picker (phase 9) is there to ask.
@@ -134,6 +138,8 @@ impl ColourDialog {
             hex: String::new(),
             stop_edit: Vec::new(),
             recent: Vec::new(),
+            reading: None,
+            palette: None,
             files: (picker_file, eyedropper_file),
             events: Vec::new(),
             screen_picker: false,
@@ -156,7 +162,13 @@ impl ColourDialog {
     pub fn open(&mut self, target: &str, title: &str, start: Picked, gradient: bool, near: Rect) {
         self.target = target.to_owned();
         self.allow_gradient = gradient;
-        self.recent = picker::recent(&self.files.0, &self.files.1);
+        self.palette = None;
+        let files = self.files.clone();
+        let (send, reading) = std::sync::mpsc::channel();
+        self.reading = Some(reading);
+        std::thread::spawn(move || {
+            let _ = send.send(picker::recent(&files.0, &files.1));
+        });
         self.start = match &start {
             Picked::Gradient(_) if !gradient => Picked::Colour(start.first()),
             _ => start,
@@ -190,6 +202,11 @@ impl ColourDialog {
         self.hsv = picker::hsv_of(start_colour);
         self.hex = start_colour.hex();
         self.panel.open();
+    }
+
+    /// The theme whose colours are offered and measured against; the active one when nothing is given.
+    pub fn set_palette(&mut self, palette: Option<crate::theme::Palette>) {
+        self.palette = palette;
     }
 
     pub fn close(&mut self) {
@@ -228,15 +245,20 @@ impl ColourDialog {
 
     fn finish(&mut self, accepted: bool) {
         if accepted {
-            match self.value() {
-                Some(Picked::Colour(c)) => picker::remember(&self.files.0, c),
-                Some(Picked::Gradient(ref g)) => {
-                    for (_, c) in &g.stops {
-                        picker::remember(&self.files.0, *c);
-                    }
+            let used: Vec<Rgb> = match self.value() {
+                Some(Picked::Colour(c)) => vec![c],
+                Some(Picked::Gradient(ref g)) => g.stops.iter().map(|(_, c)| *c).collect(),
+                None => Vec::new(),
+            };
+            let file = self.files.0.clone();
+            std::thread::spawn(move || {
+                // one at a time, also when two dialogs were finished right after each other
+                static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let _one = WRITING.lock();
+                for c in used {
+                    picker::remember(&file, c);
                 }
-                None => {}
-            }
+            });
             if let Some(v) = self.value() {
                 self.events.push(PickerEvent { target: self.target.clone(), kind: PickerKind::Done(v) });
             }
@@ -323,6 +345,16 @@ impl ColourDialog {
         if std::mem::take(&mut self.refit) {
             let rect = Rect::from_min_size(self.panel.geometry.rect().min, self.size());
             self.panel.geometry = Geometry::from_rect(fitted(rect, &crate::window::screens_in(ctx)));
+        }
+        if let Some(reading) = &self.reading {
+            match reading.try_recv() {
+                Ok(list) => {
+                    self.recent = list;
+                    self.reading = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint(),
+                Err(_) => self.reading = None,
+            }
         }
         if self.panel.is_open() {
             let tokens = Tokens::of(ctx);
@@ -502,7 +534,8 @@ impl ColourDialog {
         let white_on = picker::contrast(c, Rgb::WHITE);
         let black_on = picker::contrast(c, Rgb::from_u32(0x111111));
         let (name, ratio) = if white_on >= black_on { ("WHITE", white_on) } else { ("BLACK", black_on) };
-        let background = Rgb::new(tokens.p.bg_base.r(), tokens.p.bg_base.g(), tokens.p.bg_base.b());
+        let base = self.palette.as_ref().unwrap_or(&tokens.p).bg_base;
+        let background = Rgb::new(base.r(), base.g(), base.b());
         ui.add(
             mono(format!(
                 "TEXT ON IT: {name} {ratio:.1}:1   ·   AGAINST THE BACKGROUND {:.1}:1",
@@ -521,7 +554,7 @@ impl ColourDialog {
             self.solid
         };
         let theme: Vec<Rgb> = {
-            let p = &tokens.p;
+            let p = self.palette.as_ref().unwrap_or(&tokens.p);
             let mut out: Vec<Rgb> = Vec::new();
             for c in [
                 p.primary,

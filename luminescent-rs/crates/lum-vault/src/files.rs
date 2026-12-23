@@ -94,6 +94,7 @@ pub fn make_private_dirs(path: &Path) -> io::Result<Vec<PathBuf>> {
     let missing: Vec<&Path> = path.ancestors().take_while(|p| !p.exists()).collect();
     let mut made = Vec::new();
     for dir in missing.into_iter().rev().filter(|p| !p.as_os_str().is_empty()) {
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

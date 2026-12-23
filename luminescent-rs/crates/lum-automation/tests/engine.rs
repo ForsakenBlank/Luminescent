@@ -210,7 +210,7 @@ fn a_wire_loop_trips_the_safety_stop() {
     assert_eq!(notes.len(), 1);
     assert_eq!(
         notes[0],
-        "“Test” fired more than 50 times in a second, so it was switched off. Look for a wire loop."
+        "“Test” fired more than 50 times in a second, so it was switched off. Look for a wire loop near “Show”."
     );
     assert_eq!(r.engine.next_deadline(), None);
     assert_eq!(r.engine.to_json()["workspaces"][0]["nodes"][1]["state"]["count"], json!(25));
@@ -306,7 +306,8 @@ fn edits_keep_running_nodes_running() {
     r.engine.edited("w", false, "tick");
     r.run_for(5.0);
     assert_eq!(r.engine.info("w", &show_id).unwrap().text, "4");
-    r.run_for(5.0);
+    // it starts again once the typing has stopped for a moment
+    r.run_for(5.8);
     assert_eq!(r.engine.info("w", &show_id).unwrap().text, "1", "a trigger with a new time starts again");
 }
 

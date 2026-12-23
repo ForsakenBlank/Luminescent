@@ -109,7 +109,8 @@ impl Session for lum_hypr::Hypr {
 #[derive(Debug)]
 enum Cmd {
     Toggle,
-    Loaded(u64, Vec<HyprBind>),
+    /// The binds, and what Hyprland has to say against its config as it is.
+    Loaded(u64, Vec<HyprBind>, Vec<String>),
     Edited(Result<(), String>, String),
     Apps(Vec<(String, String)>),
 }
@@ -201,6 +202,7 @@ pub struct KeybindsModule {
     panel: Option<FloatingPanel>,
     custom: Vec<Map<String, Value>>,
     rows: Vec<HyprBind>,
+    config_errors: Vec<String>,
     shown: Vec<Shown>,
     selected: Option<usize>,
     hotkeys: Vec<HotkeyRow>,
@@ -288,8 +290,25 @@ fn text_of(entry: &Map<String, Value>, key: &str) -> String {
 pub fn owner_section(owner: &str) -> &str {
     match owner {
         "launcher" => "general",
+        hyprbinds::WORKSPACES_OWNER => "syscontrol",
         other => other,
     }
+}
+
+/// The file and line a config error names ("binds.lua:3: ..."), or the main config file.
+fn error_place(error: &str, config: &std::path::Path) -> (std::path::PathBuf, usize) {
+    for word in error.split_whitespace() {
+        let mut parts = word.trim_matches(|c: char| "\"'()[],".contains(c)).split(':');
+        let (Some(name), Some(line)) = (parts.next(), parts.next().and_then(|n| n.parse().ok())) else {
+            continue;
+        };
+        let file = config.join(name);
+        if file.is_file() {
+            return (file, line);
+        }
+    }
+    let lua = config.join("hyprland.lua");
+    (if lua.is_file() { lua } else { config.join("hyprland.conf") }, 1)
 }
 
 /// Which setting holds this Luminescent hotkey ("notes.hotkey"), or `None` (a dashboard item...).
@@ -340,6 +359,7 @@ impl KeybindsModule {
             panel: None,
             custom: Vec::new(),
             rows: Vec::new(),
+            config_errors: Vec::new(),
             shown: Vec::new(),
             selected: None,
             hotkeys: Vec::new(),
@@ -403,6 +423,7 @@ impl KeybindsModule {
         match owner {
             "launcher" => "Luminescent".into(),
             "dashboard" => "Dashboard".into(),
+            hyprbinds::WORKSPACES_OWNER => "Workspaces".into(),
             MY_KEYS => "My keybinds".into(),
             _ => self
                 .hotkeys
@@ -482,8 +503,9 @@ impl KeybindsModule {
         let (config, session, serial) = (self.places.config.clone(), self.session.clone(), self.serial);
         self.busy = true;
         self.on_thread("keybinds-read", move |inbox| {
-            let runtime = session.map(|s| s.binds()).unwrap_or_default();
-            inbox.push(Cmd::Loaded(serial, hyprbinds::load(&config, &runtime, &own)));
+            let runtime = session.as_ref().map(|s| s.binds()).unwrap_or_default();
+            let errors = session.map(|s| s.config_errors()).unwrap_or_default();
+            inbox.push(Cmd::Loaded(serial, hyprbinds::load(&config, &runtime, &own), errors));
         });
     }
 
@@ -871,7 +893,12 @@ impl KeybindsModule {
     /// What your Hyprland config does with these keys.
     fn hyprland_user(&self, keys: &str) -> Option<String> {
         let wanted = combo_of_keys(keys)?;
-        let user = self.rows.iter().find(|r| r.origin == "hyprland" && r.combo_id() == wanted)?;
+        let user = self.rows.iter().find(|r| {
+            (r.origin == "hyprland" || r.owner == hyprbinds::WORKSPACES_OWNER) && r.combo_id() == wanted
+        })?;
+        if user.owner == hyprbinds::WORKSPACES_OWNER {
+            return Some("the workspace sets (System Settings, Workspaces)".to_owned());
+        }
         Some(format!("{} {}", user.action, user.detail).trim().to_owned())
     }
 
@@ -1079,6 +1106,25 @@ impl KeybindsModule {
         };
     }
 
+    /// "Your Hyprland config already has errors", with the first one and its line in an editor.
+    fn config_banner(&mut self, ui: &mut Ui) {
+        let Some(first) = self.config_errors.first().map(|e| e.trim().to_owned()) else { return };
+        let more = self.config_errors.len() - 1;
+        let mut open = false;
+        ui.horizontal(|ui| {
+            open = ui.add(Button::new("Open in editor")).clicked();
+            let more = if more > 0 { format!("  (and {more} more)") } else { String::new() };
+            let text = format!("Your Hyprland config already has errors: {first}{more}");
+            tip(ui.add(Text::new(text).px(12.0).tone(crate::theme::Tone::Danger).elide()), &first);
+        });
+        if open {
+            let (file, line) = error_place(&first, &self.places.config);
+            if let Err(e) = lum_platform::runner::open_in_editor(&file, line) {
+                self.error(&e);
+            }
+        }
+    }
+
     fn body(&mut self, ui: &mut Ui, tokens: &Tokens, acts: &mut Vec<Act>) {
         let rect = ui.max_rect();
         let inner = Rect::from_min_max(rect.min + vec2(12.0, 10.0), rect.max - vec2(12.0, 12.0));
@@ -1116,6 +1162,8 @@ impl KeybindsModule {
                 acts.push(Act::Refresh);
             }
         });
+
+        self.config_banner(ui);
 
         let list_height = (ui.available_height() - self.bottom_height).max(ROW * 3.0);
         list::list_frame(ui, |ui| {
@@ -1353,7 +1401,12 @@ impl UiModule for KeybindsModule {
         for cmd in self.inbox.take() {
             match cmd {
                 Cmd::Toggle => self.toggle(cx.ctx),
-                Cmd::Loaded(serial, rows) => self.loaded(serial, rows, cx.settings),
+                Cmd::Loaded(serial, rows, errors) => {
+                    if serial == self.serial {
+                        self.config_errors = errors;
+                    }
+                    self.loaded(serial, rows, cx.settings);
+                }
                 Cmd::Edited(result, ok) => {
                     self.busy = false;
                     self.done(result, &ok);

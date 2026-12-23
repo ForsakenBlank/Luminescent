@@ -301,6 +301,27 @@ pub fn set_overlay_up(up: bool) {
     OVERLAY_UP.store(up, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// How often the overlay was opened, and how often its surfaces were made again while it was open.
+static OVERLAY_OPENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static OVERLAY_REMADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The overlay's surfaces are new. Within a layer the newest is on top, so what has to stay in front of the
+/// overlay and was there before it is made again: `opened` for an open, or a new surface while it is up.
+pub fn overlay_is_new(opened: bool) {
+    let count = if opened { &OVERLAY_OPENS } else { &OVERLAY_REMADE };
+    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Changes when the overlay's surfaces were made again while it was open (for what was opened above it).
+pub fn overlay_remade() -> u64 {
+    OVERLAY_REMADE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Changes with every new overlay surface, an open included (for what is always above it).
+pub fn overlay_made() -> (u64, u64) {
+    (OVERLAY_OPENS.load(std::sync::atomic::Ordering::Relaxed), overlay_remade())
+}
+
 pub fn overlay_up() -> bool {
     OVERLAY_UP.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -556,6 +577,15 @@ pub fn set_clear_of_side_bars(on: bool) {
 
 pub fn clear_of_side_bars() -> bool {
     CLEAR_OF_SIDE_BARS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The screens as they are now, when they are not the ones in `had` any more: a monitor was plugged in or out, or
+/// moved. `None` while nothing changed or the screens are not known.
+pub fn other_screens(had: &[Screen]) -> Option<Vec<Screen>> {
+    let now = screens();
+    let same = now.len() == had.len()
+        && now.iter().all(|n| had.iter().any(|h| h.name == n.name && h.rect == n.rect));
+    (!now.is_empty() && !same).then_some(now)
 }
 
 /// The screens the layer-shell host sees, for desktops nothing else lists them on (Sway, river, KDE).

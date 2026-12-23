@@ -22,6 +22,8 @@ pub struct Span {
 pub struct ListItem {
     /// `Some(done)` for a `- [x]` task.
     pub task: Option<bool>,
+    /// Which of the text's tasks it is, counted from the top.
+    pub nth: usize,
     pub blocks: Vec<Block>,
 }
 
@@ -36,9 +38,12 @@ pub enum Block {
     Table { head: Vec<Vec<Span>>, rows: Vec<Vec<Vec<Span>>> },
 }
 
+fn options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+}
+
 pub fn parse(text: &str) -> Vec<Block> {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let events: Vec<Event> = Parser::new_ext(text, options).collect();
+    let events: Vec<Event> = Parser::new_ext(text, options()).collect();
     let mut at = 0;
     blocks(&events, &mut at)
 }
@@ -98,7 +103,8 @@ fn inline_run(events: &[Event], at: &mut usize) -> Vec<Span> {
             Event::End(TagEnd::Link) => {
                 links.pop();
             }
-            Event::End(TagEnd::Image) => {}
+            // the box is drawn beside the text; the list has looked at it already
+            Event::End(TagEnd::Image) | Event::TaskListMarker(_) => {}
             _ => break,
         }
         *at += 1;
@@ -205,14 +211,23 @@ fn list(events: &[Event], at: &mut usize, first: Option<u64>) -> Block {
         match event {
             Event::Start(Tag::Item) => {
                 *at += 1;
-                let task = match events.get(*at) {
-                    Some(Event::TaskListMarker(done)) => {
+                // with empty lines between the items the marker is inside the paragraph
+                let task = match (events.get(*at), events.get(*at + 1)) {
+                    (Some(Event::TaskListMarker(done)), _) => {
                         *at += 1;
                         Some(*done)
                     }
+                    (Some(Event::Start(Tag::Paragraph)), Some(Event::TaskListMarker(done))) => Some(*done),
                     _ => None,
                 };
-                items.push(ListItem { task, blocks: blocks(events, at) });
+                let is_task = |e: &&Event| matches!(e, Event::TaskListMarker(_));
+                let nth = events[..*at].iter().filter(is_task).count();
+                let nth = if matches!(events.get(at.wrapping_sub(1)), Some(Event::TaskListMarker(_))) {
+                    nth - 1
+                } else {
+                    nth
+                };
+                items.push(ListItem { task, nth, blocks: blocks(events, at) });
             }
             Event::End(TagEnd::List(_)) => {
                 *at += 1;
@@ -271,25 +286,48 @@ pub fn safe_link(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
 }
 
+/// The text with its `nth` task ticked, or no longer.
+pub fn toggle_task(text: &str, nth: usize) -> Option<String> {
+    let mut tasks = Parser::new_ext(text, options()).into_offset_iter();
+    let (done, at) = tasks
+        .by_ref()
+        .filter_map(|(e, at)| if let Event::TaskListMarker(done) = e { Some((done, at)) } else { None })
+        .nth(nth)?;
+    let inside = at.start + text.get(at.clone())?.find('[')? + 1;
+    let mark = text.get(inside..)?.chars().next()?;
+    Some(format!("{}{}{}", &text[..inside], if done { " " } else { "x" }, &text[inside + mark.len_utf8()..]))
+}
+
 struct Look<'a> {
     tokens: &'a Tokens,
     px: f32,
+    /// Its boxes can be ticked.
+    ticks: bool,
 }
 
-/// Draws the preview into `ui`. Gives back a link that was clicked, if it is safe to open.
-pub fn show(ui: &mut Ui, text: &str, px: f32) -> Option<String> {
+/// What was clicked in the preview.
+#[derive(Debug, Default)]
+pub struct Clicked {
+    pub link: Option<String>,
+    /// Which task's box.
+    pub task: Option<usize>,
+}
+
+/// Draws the preview into `ui`. Gives back what was clicked: a link only if it is safe to open.
+pub fn show(ui: &mut Ui, text: &str, px: f32, ticks: bool) -> Clicked {
     let tokens = Tokens::of(ui.ctx());
     let tree = parse(text);
-    let look = Look { tokens: &tokens, px };
-    let mut clicked = None;
+    let look = Look { tokens: &tokens, px, ticks };
+    let mut clicked = Clicked::default();
     ui.spacing_mut().item_spacing.y = 8.0;
     for block in &tree {
         draw_block(ui, block, &look, &mut clicked);
     }
-    clicked.filter(|url| safe_link(url))
+    clicked.link = clicked.link.filter(|url| safe_link(url));
+    clicked
 }
 
-fn draw_block(ui: &mut Ui, block: &Block, look: &Look<'_>, clicked: &mut Option<String>) {
+fn draw_block(ui: &mut Ui, block: &Block, look: &Look<'_>, clicked: &mut Clicked) {
     let (tokens, px) = (look.tokens, look.px);
     let p = &tokens.p;
     match block {
@@ -327,7 +365,11 @@ fn draw_block(ui: &mut Ui, block: &Block, look: &Look<'_>, clicked: &mut Option<
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let (gutter, _) = ui.allocate_exact_size(vec2(24.0, tokens.fs(px) * 1.3), Sense::hover());
                     match (item.task, first) {
-                        (Some(done), _) => paint_task(ui, gutter, done, tokens),
+                        (Some(done), _) => {
+                            if paint_task(ui, gutter, done, item.nth, look) {
+                                clicked.task = Some(item.nth);
+                            }
+                        }
                         (None, Some(start)) => {
                             ui.painter().text(
                                 gutter.right_center(),
@@ -384,10 +426,19 @@ fn draw_block(ui: &mut Ui, block: &Block, look: &Look<'_>, clicked: &mut Option<
     }
 }
 
-fn paint_task(ui: &Ui, gutter: Rect, done: bool, tokens: &Tokens) {
-    let p = &tokens.p;
+/// The box of a task. Whether it was clicked.
+fn paint_task(ui: &Ui, gutter: Rect, done: bool, nth: usize, look: &Look<'_>) -> bool {
+    let p = &look.tokens.p;
     let size = 13.0;
     let rect = Rect::from_center_size(pos2(gutter.right() - 7.0, gutter.center().y), vec2(size, size));
+    let mut clicked = false;
+    if look.ticks {
+        let response = ui.interact(rect.expand(4.0), ui.scope_id().with(("task", nth)), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::CheckBox, true, done, format!("Task {}", nth + 1))
+        });
+        clicked = response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+    }
     if done {
         ui.painter().rect_filled(rect, 3.0, p.primary);
         let at = |x: f32, y: f32| rect.min + vec2(x, y) * size;
@@ -398,6 +449,7 @@ fn paint_task(ui: &Ui, gutter: Rect, done: bool, tokens: &Tokens) {
     } else {
         ui.painter().rect_stroke(rect, 3.0, Stroke::new(1.5, p.text_muted), egui::StrokeKind::Inside);
     }
+    clicked
 }
 
 /// The text of one paragraph, heading or table cell. Spans flow on from one another and wrap together.
@@ -407,7 +459,7 @@ fn spans_row(
     look: &Look<'_>,
     px: f32,
     weight: Option<Weight>,
-    clicked: &mut Option<String>,
+    clicked: &mut Clicked,
 ) {
     let tokens = look.tokens;
     let p = &tokens.p;
@@ -436,7 +488,7 @@ fn spans_row(
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         if response.on_hover_text(url).clicked() {
-                            *clicked = Some(url.clone());
+                            clicked.link = Some(url.clone());
                         }
                     }
                     None => {
@@ -468,6 +520,25 @@ mod tests {
         assert!(spans.iter().any(|s| s.text == "really" && s.italic));
         assert!(spans.iter().any(|s| s.text == "not" && s.strike));
         assert!(spans.iter().any(|s| s.text == "now" && s.code));
+    }
+
+    #[test]
+    fn tasks_with_empty_lines_between_them_are_tasks_and_can_be_ticked() {
+        let source = "Do:\n\n- [x] a\n\n- [ ] b\n  - [ ] c\n\n- plain";
+        let Block::List { items, .. } = &parse(source)[1] else { panic!("a list") };
+        let tasks: Vec<_> = items.iter().map(|i| i.task).collect();
+        assert_eq!(tasks, [Some(true), Some(false), None]);
+        assert_eq!((items[0].nth, items[1].nth), (0, 1));
+        let Block::Paragraph(spans) = &items[1].blocks[0] else { panic!("its text") };
+        assert_eq!(text(spans), "b");
+        let Block::List { items: inner, .. } = &items[1].blocks[1] else { panic!("a list in it") };
+        assert_eq!((inner[0].task, inner[0].nth), (Some(false), 2));
+        let ticked = toggle_task(source, 2).expect("there");
+        assert_eq!(ticked, source.replace("- [ ] c", "- [x] c"));
+        assert_eq!(toggle_task(&ticked, 0).expect("there"), ticked.replace("- [x] a", "- [ ] a"));
+        assert_eq!(toggle_task(source, 3), None);
+        let Block::List { items, .. } = &parse("- [ ] a\n- [x] b")[0] else { panic!("a list") };
+        assert_eq!((items[0].nth, items[1].nth), (0, 1));
     }
 
     #[test]

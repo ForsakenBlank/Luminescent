@@ -54,6 +54,25 @@ pub fn covering() -> bool {
     COVERING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the overlay or the palette is up, and since when it is not.
+static SHOWN: std::sync::Mutex<(bool, Option<std::time::Instant>)> = std::sync::Mutex::new((false, None));
+
+/// The app says after every pass whether the overlay or the palette is on the screen.
+pub fn set_shown(on: bool) {
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if shown.0 && !on {
+        shown.1 = Some(std::time::Instant::now());
+    }
+    shown.0 = on;
+}
+
+/// Nothing of them is left on the screen: they are closed, and the desktop had the time to paint without them. A tool
+/// that takes a picture of the screen had half a dashboard on it.
+pub fn is_clear() -> bool {
+    let shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    !shown.0 && shown.1.is_none_or(|at| at.elapsed() > std::time::Duration::from_millis(60))
+}
+
 /// The overlay was thrown away (after it broke while drawing) instead of closing.
 pub fn gone() {
     COVERING.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -323,6 +342,8 @@ pub struct MainOverlay {
     host: usize,
     /// Counts opens, so each one fades in afresh.
     serial: u64,
+    /// It goes without fading out.
+    at_once: bool,
     /// Counts page switches while open, so each new page fades in.
     switches: u64,
     /// The page before the switch filled the screen, so the whole panel fades in, not just the page.
@@ -351,6 +372,7 @@ impl Default for MainOverlay {
             menu_now: false,
             host: 0,
             serial: 0,
+            at_once: false,
             switches: 0,
             from_full: false,
             focus_pending: false,
@@ -443,6 +465,7 @@ impl MainOverlay {
         self.screens = screens;
         self.host = host.min(self.screens.len().saturating_sub(1));
         self.state = State::Open;
+        self.at_once = false;
         self.serial += 1;
         self.switches = 0;
         self.focus_pending = true;
@@ -460,6 +483,12 @@ impl MainOverlay {
             self.state = State::Closing;
             self.chrome.set_editing(false, false);
         }
+    }
+
+    /// Gone on the next pass, without the fade: something wants a picture of what is under it.
+    pub fn hide_at_once(&mut self) {
+        self.hide();
+        self.at_once = true;
     }
 
     /// Switches page while it is open (or picks the page it opens on next).
@@ -552,7 +581,7 @@ impl MainOverlay {
                 Ease::Out,
             ),
         };
-        if self.state == State::Closing && reveal <= 0.0 {
+        if self.state == State::Closing && (reveal <= 0.0 || self.at_once) {
             self.state = State::Closed;
             // nobody calls this again until it opens, and cards went over games and videos until then
             COVERING.store(false, std::sync::atomic::Ordering::Relaxed);

@@ -46,6 +46,8 @@ pub struct Bind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     HideOverlay,
+    /// The overlay and the palette go at once: a tool is about to take a picture of the screen.
+    ClearScreen,
     OpenSettings(String),
     Notify {
         title: String,

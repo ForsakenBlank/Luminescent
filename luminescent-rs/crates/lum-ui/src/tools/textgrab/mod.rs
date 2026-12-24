@@ -17,7 +17,7 @@ use crate::panel::{FloatingPanel, Geometry, centred_on};
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::tools::edit::cursor_screen_rect;
-use crate::tools::frozen::{self, FrozenScreens, Shot};
+use crate::tools::frozen::{self, FrozenScreens, Grabbed};
 use crate::widgets::{Button, TextArea};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 
@@ -28,7 +28,7 @@ pub type Recogniser = std::sync::Arc<dyn Fn(&Frame, bool) -> Result<String, Stri
 
 enum Cmd {
     Grab(Instant),
-    Grabbed(Result<Vec<Shot>, String>, Instant),
+    Grabbed(Result<Grabbed, String>, Instant),
     Recognised(Result<String, String>),
 }
 
@@ -66,6 +66,8 @@ pub struct TextGrabModule {
     review: bool,
     selecting: Option<Selecting>,
     grabbing: bool,
+    /// `ui.tools_hide_overlay`.
+    clears_screen: bool,
     /// Recognition is running.
     busy: bool,
     open_review: Option<Review>,
@@ -89,6 +91,7 @@ impl TextGrabModule {
             review: false,
             selecting: None,
             grabbing: false,
+            clears_screen: true,
             busy: false,
             open_review: None,
             recogniser: std::sync::Arc::new(lum_platform::ocr::recognise),
@@ -121,19 +124,24 @@ impl TextGrabModule {
         for cmd in self.inbox.take() {
             match cmd {
                 Cmd::Grab(asked) => {
-                    if self.selecting.is_some() || self.grabbing || self.busy {
+                    // the same hotkey again puts it away
+                    if self.selecting.take().is_some() || self.grabbing || self.busy {
                         continue;
                     }
                     self.grabbing = true;
                     let inbox = self.inbox.clone();
-                    frozen::grab(ctx, move |shots| inbox.push(Cmd::Grabbed(shots, asked)));
+                    let clear = self.clears_screen.then_some(&self.services);
+                    frozen::grab(ctx, clear, move |got| inbox.push(Cmd::Grabbed(got, asked)));
                 }
-                Cmd::Grabbed(shots, asked) => {
+                Cmd::Grabbed(got, asked) => {
                     self.grabbing = false;
-                    match shots {
-                        Ok(shots) => {
-                            let drags = vec![Drag::default(); shots.len()];
-                            let screens = FrozenScreens::new(frozen::TEXT_GRAB, shots, asked);
+                    match got {
+                        Ok(got) => {
+                            if let Some(text) = got.complaint() {
+                                self.notify(&text, 5000);
+                            }
+                            let drags = vec![Drag::default(); got.shots.len()];
+                            let screens = FrozenScreens::new(ctx, frozen::TEXT_GRAB, &got, asked);
                             self.selecting = Some(Selecting { screens, drags });
                         }
                         Err(e) => self.notify(&format!("Could not grab the screen: {e}"), 4000),
@@ -188,9 +196,10 @@ impl TextGrabModule {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             let tokens = Tokens::of(ui.ctx());
             let drag = &mut drags[cx.index];
-            let (hover, press, secondary, released) = ui.input(|i| {
+            let (hover, latest, press, secondary, released) = ui.input(|i| {
                 (
                     i.pointer.hover_pos().filter(|p| cx.area.contains(*p)),
+                    i.pointer.latest_pos(),
                     i.pointer.primary_pressed(),
                     i.pointer.secondary_pressed(),
                     i.pointer.primary_released(),
@@ -201,9 +210,14 @@ impl TextGrabModule {
                     cancelled = true;
                 } else if press {
                     (drag.a, drag.b) = (Some(cx.local(p)), Some(cx.local(p)));
-                } else if drag.a.is_some() {
-                    drag.b = Some(cx.local(p));
                 }
+            }
+            if drag.a.is_some()
+                && !press
+                && let Some(p) = latest
+            {
+                // also from beyond the edge, where a quick drag ends up
+                drag.b = Some(cx.local_within(p));
             }
             if released && let Some(sel) = drag.selection() {
                 *drag = Drag::default();
@@ -379,7 +393,11 @@ impl UiModule for TextGrabModule {
             return;
         }
         let ctx = cx.ctx.clone();
+        self.clears_screen = cx.settings.get_bool("ui.tools_hide_overlay", true);
         self.take_commands(&ctx);
+        if self.selecting.as_ref().is_some_and(|s| s.screens.superseded(&ctx)) {
+            self.selecting = None;
+        }
         if self.selecting.is_some() {
             self.draw_screens(&ctx);
         }

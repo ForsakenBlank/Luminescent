@@ -89,7 +89,9 @@ impl Hold {
         }
         let name = name.to_lowercase();
         let name = name.strip_prefix("left ").or_else(|| name.strip_prefix("right ")).unwrap_or(&name);
-        if self.own_keys.iter().any(|k| k == name) {
+        // Shift with the pen makes a straight line, but before drawing has started it is the start of a hotkey
+        let starts_a_hotkey = !self.active && matches!(name, "ctrl" | "shift" | "windows" | "super");
+        if !starts_a_hotkey && self.own_keys.iter().any(|k| k == name) {
             return Vec::new();
         }
         self.interrupted = true;
@@ -172,10 +174,16 @@ impl Hold {
         self.typing = true;
     }
 
-    /// The text box closed (kept or thrown away).
+    /// The text box closed (kept or thrown away). Clear on release waits for the next release: it took the text that
+    /// was just typed.
     pub fn text_closed(&mut self) -> Vec<Effect> {
         self.typing = false;
-        if std::mem::take(&mut self.off_after_text) { self.deactivate() } else { Vec::new() }
+        if !std::mem::take(&mut self.off_after_text) {
+            return Vec::new();
+        }
+        let mut out = self.deactivate();
+        out.retain(|e| *e != Effect::Clear);
+        out
     }
 }
 
@@ -243,6 +251,31 @@ mod tests {
         assert_eq!(h.interrupted("F", false), []);
         assert_eq!(h.interrupted("n", true), [StopTimer]);
         assert!(h.is_active());
+    }
+
+    #[test]
+    fn a_modifier_before_it_has_started_is_the_start_of_a_hotkey() {
+        let mut h = alt();
+        h.pressed();
+        assert_eq!(h.interrupted("shift", false), [StopTimer]);
+        assert!(h.solo_elapsed(true, false).is_empty());
+        // Ctrl+C is the colour picker's, whatever Alt+C does here
+        h.released();
+        h.pressed();
+        assert_eq!(h.interrupted("ctrl+x", false), [StopTimer]);
+    }
+
+    #[test]
+    fn clear_on_release_leaves_the_text_that_was_just_typed() {
+        let mut h = Hold::new(true, true, 120, true, Vec::new());
+        h.pressed();
+        h.solo_elapsed(true, false);
+        h.text_opened();
+        h.released();
+        assert_eq!(h.text_closed(), [Deactivate]);
+        h.pressed();
+        h.solo_elapsed(true, false);
+        assert_eq!(h.released(), [StopTimer, Deactivate, Clear]);
     }
 
     #[test]

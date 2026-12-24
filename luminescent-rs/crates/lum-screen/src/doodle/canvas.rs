@@ -19,8 +19,10 @@ pub struct Canvas {
     /// The pen stroke being drawn (already on the picture).
     live: Option<Mark>,
     dirty: Option<IRect>,
-    /// Anything drawn (after an undo this means "maybe").
+    /// Anything drawn that is not cleared.
     has_content: bool,
+    /// The same for what is painted in for good.
+    base_has_content: bool,
     /// New pen strokes are drawn as curves (stroke smoothing is on).
     curves: bool,
 }
@@ -56,6 +58,7 @@ impl Canvas {
             live: None,
             dirty: None,
             has_content: false,
+            base_has_content: false,
             curves: false,
         }
     }
@@ -209,7 +212,8 @@ impl Canvas {
         let Some(mark) = self.marks.pop() else { return false };
         self.undone.push(mark);
         self.repaint();
-        self.has_content = true;
+        // with nothing left the empty canvas can go: it kept games from the direct way to the screen
+        self.has_content = self.marks.last().map_or(self.base_has_content, |m| !matches!(m, Mark::Clear));
         true
     }
 
@@ -236,6 +240,7 @@ impl Canvas {
         }
         let oldest = self.marks.remove(0);
         oldest.draw(&mut self.base, self.scale);
+        self.base_has_content = !matches!(oldest, Mark::Clear);
     }
 
     /// Paints everything again from the base (after an undo).
@@ -255,6 +260,7 @@ impl Canvas {
         self.base.fill(Color::TRANSPARENT);
         self.pixmap.fill(Color::TRANSPARENT);
         self.has_content = false;
+        self.base_has_content = false;
         self.touch(None);
     }
 
@@ -280,6 +286,31 @@ mod tests {
 
     fn alpha(c: &Canvas, x: u32, y: u32) -> u8 {
         c.pixmap().pixel(x, y).map_or(0, |p| p.alpha())
+    }
+
+    #[test]
+    fn undoing_everything_leaves_an_empty_canvas() {
+        let mut c = Canvas::new(50, 50, 1.0);
+        let dot = |c: &mut Canvas| {
+            c.begin_pen((10.0, 10.0), 4.0, RED, false, true, None);
+            c.end();
+        };
+        dot(&mut c);
+        dot(&mut c);
+        c.undo();
+        assert!(c.has_content());
+        c.undo();
+        assert!(!c.has_content());
+        c.redo();
+        c.add(Mark::Clear);
+        assert!(!c.has_content());
+        c.undo();
+        assert!(c.has_content(), "the clear was undone");
+        // what can not be undone any more is still there
+        c.bake_oldest();
+        dot(&mut c);
+        c.undo();
+        assert!(c.has_content());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The tool strip at the top of the primary screen while drawing: the tools, a divider, the fill toggle, the
+//! The tool strip at the edge of the screen while drawing: the tools, a divider, the fill toggle, the
 //! colour, the size and ✕, laid out as Python lays them out.
 
 use super::Tool;
@@ -17,40 +17,79 @@ pub enum Part {
     Close,
 }
 
-/// The parts left to right with their rectangles, centred on a screen `screen_w` wide, below `top` (what a
-/// bar keeps at the top of the screen). `size_w` is the width of the "N PX" text plus its padding.
-pub fn parts(screen_w: i32, top: i32, size_w: i32) -> Vec<(Part, IRect)> {
-    let mut widths: Vec<(Part, i32)> = Tool::ALL.iter().map(|t| (Part::Tool(*t), BUTTON)).collect();
-    widths.extend([
+/// Which edge of the screen the strip is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Edge {
+    #[default]
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Edge {
+    pub fn from_setting(text: &str) -> Edge {
+        match text {
+            "bottom" => Edge::Bottom,
+            "left" => Edge::Left,
+            "right" => Edge::Right,
+            _ => Edge::Top,
+        }
+    }
+
+    pub fn is_upright(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right)
+    }
+}
+
+/// How far the strip stays from its edge.
+const AWAY: i32 = 18;
+
+/// The parts one after another with their rectangles, in the middle of an edge of `free`, the screen without its
+/// bars. `size_w` is the width of the "N PX" text plus its padding.
+pub fn parts(free: IRect, edge: Edge, size_w: i32) -> Vec<(Part, IRect)> {
+    let upright = edge.is_upright();
+    let mut lengths: Vec<(Part, i32)> = Tool::ALL.iter().map(|t| (Part::Tool(*t), BUTTON)).collect();
+    lengths.extend([
         (Part::Divider, 13),
         (Part::Fill, BUTTON),
         (Part::Colour, 28),
-        (Part::Size, size_w),
+        (Part::Size, if upright { 26 } else { size_w }),
         (Part::Close, BUTTON),
     ]);
-    let total: i32 = widths.iter().map(|(_, w)| w).sum::<i32>() + 8;
-    let mut x = (screen_w - total) / 2 + 4;
-    let y = top + 18 + 4;
-    widths
+    let thick = if upright { size_w.max(BUTTON) } else { BUTTON };
+    let total: i32 = lengths.iter().map(|(_, l)| l).sum::<i32>() + 8;
+    let mut along = if upright { free.y + (free.h - total) / 2 } else { free.x + (free.w - total) / 2 } + 4;
+    let across = match edge {
+        Edge::Top => free.y + AWAY + 4,
+        Edge::Bottom => free.bottom() - AWAY - 4 - thick,
+        Edge::Left => free.x + AWAY + 4,
+        Edge::Right => free.right() - AWAY - 4 - thick,
+    };
+    lengths
         .into_iter()
-        .map(|(part, w)| {
-            let r = IRect::new(x, y, w, BUTTON);
-            x += w;
+        .map(|(part, l)| {
+            let r = if upright {
+                IRect::new(across, along, thick, l)
+            } else {
+                IRect::new(along, across, l, thick)
+            };
+            along += l;
             (part, r)
         })
         .collect()
 }
 
 /// The strip's frame around its parts.
-pub fn frame(parts: &[(Part, IRect)], top: i32) -> IRect {
-    let (Some(first), Some(last)) = (parts.first(), parts.last()) else { return IRect::default() };
-    IRect::new(first.1.x - 4, top + 18, last.1.right() - first.1.x + 8, BUTTON + 8)
+pub fn frame(parts: &[(Part, IRect)]) -> IRect {
+    let (Some((_, first)), Some((_, last))) = (parts.first(), parts.last()) else { return IRect::default() };
+    IRect::new(first.x - 4, first.y - 4, last.right() - first.x + 8, last.bottom() - first.y + 8)
 }
 
 /// What is under `p`: a part that does something, `Some(None)` for the strip itself (a click there does
 /// nothing), `None` off the strip.
-pub fn hit(parts: &[(Part, IRect)], top: i32, p: crate::Point) -> Option<Option<Part>> {
-    if !frame(parts, top).contains(p) {
+pub fn hit(parts: &[(Part, IRect)], p: crate::Point) -> Option<Option<Part>> {
+    if !frame(parts).contains(p) {
         return None;
     }
     let part = parts.iter().find(|(_, r)| r.contains(p)).map(|(part, _)| *part);
@@ -64,15 +103,33 @@ mod tests {
 
     #[test]
     fn the_strip_is_centred_under_the_bar() {
-        let p = parts(1920, 40, 50);
+        let p = parts(IRect::new(0, 40, 1920, 1040), Edge::Top, 50);
         assert_eq!(p.len(), 12);
         let total = 7 * 34 + 13 + 34 + 28 + 50 + 34 + 8;
         assert_eq!(p[0].1, IRect::new((1920 - total) / 2 + 4, 62, 34, 34));
-        let f = frame(&p, 40);
+        let f = frame(&p);
         assert_eq!((f.y, f.h, f.w), (58, 42, total));
-        assert_eq!(hit(&p, 40, Point::new(p[1].1.x + 3, 70)), Some(Some(Part::Tool(Tool::Highlighter))));
-        assert_eq!(hit(&p, 40, Point::new(p[9].1.x + 3, 70)), Some(None), "the colour does nothing");
-        assert_eq!(hit(&p, 40, Point::new(5, 5)), None);
-        assert_eq!(hit(&p, 40, Point::new(p[11].1.x + 3, 70)), Some(Some(Part::Close)));
+        assert_eq!(hit(&p, Point::new(p[1].1.x + 3, 70)), Some(Some(Part::Tool(Tool::Highlighter))));
+        assert_eq!(hit(&p, Point::new(p[9].1.x + 3, 70)), Some(None), "the colour does nothing");
+        assert_eq!(hit(&p, Point::new(5, 5)), None);
+        assert_eq!(hit(&p, Point::new(p[11].1.x + 3, 70)), Some(Some(Part::Close)));
+    }
+
+    #[test]
+    fn the_strip_can_be_on_any_edge() {
+        let free = IRect::new(10, 40, 1900, 1000);
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let p = parts(free, edge, 50);
+            let f = frame(&p);
+            assert_eq!(f.clipped(&free), f, "{edge:?} stays off the bars");
+            assert_eq!(f.h > f.w, edge.is_upright());
+            let away = match edge {
+                Edge::Top => f.y - free.y,
+                Edge::Bottom => free.bottom() - f.bottom(),
+                Edge::Left => f.x - free.x,
+                Edge::Right => free.right() - f.right(),
+            };
+            assert_eq!(away, AWAY);
+        }
     }
 }

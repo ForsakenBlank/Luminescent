@@ -1119,6 +1119,108 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "ui",
+      "before": "remember_page",
+      "field": {
+        "key": "tools_hide_overlay",
+        "label": "Hide the overlay before a tool takes a picture",
+        "type": "bool",
+        "default": true,
+        "help": "The colour picker, the ruler and text grab freeze the screen. Off, they freeze it with the overlay or the command palette on it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ruler",
+      "before": "",
+      "field": {
+        "key": "inclusive",
+        "label": "Count both end pixels",
+        "type": "bool",
+        "default": true,
+        "help": "From the first pixel of a 100 px button to its last is 100, as the box shows. Off, it is the distance between the two: 99.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "start_tool",
+      "field": {
+        "key": "strip_on",
+        "label": "Show the tools on",
+        "type": "text",
+        "default": "mouse",
+        "help": "mouse: the screen the mouse is on. all: every screen. Or the name of a monitor, such as HDMI-A-2.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "start_tool",
+      "field": {
+        "key": "strip_position",
+        "label": "The tools are at the",
+        "type": "choice",
+        "default": "top",
+        "help": "Which edge of the screen they are on. They stay clear of the bars.",
+        "choices": [
+          [
+            "top",
+            "Top"
+          ],
+          [
+            "bottom",
+            "Bottom"
+          ],
+          [
+            "left",
+            "Left"
+          ],
+          [
+            "right",
+            "Right"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "show_tools",
+      "field": {
+        "key": "copy_clean",
+        "label": "Leave the tools out of screenshots",
+        "type": "bool",
+        "default": true,
+        "help": "Copy screen + drawing takes only the desktop and the drawing, without the tools, the brush and the text box.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

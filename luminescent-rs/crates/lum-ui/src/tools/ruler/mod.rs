@@ -8,21 +8,20 @@ use std::time::Instant;
 use egui::{Color32, Context, CursorIcon, Id, Key, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
-use lum_platform::desktop;
 use lum_screen::ruler::{self, Measure};
 use lum_screen::{IRect, Point};
 
 use crate::fonts::Weight;
 use crate::theme::{Tokens, alpha};
 use crate::tools::colorpicker::arrow;
-use crate::tools::frozen::{self, FrozenScreens, ScreenCx, Shot};
+use crate::tools::frozen::{self, FrozenScreens, Grabbed, ScreenCx};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 
 const TITLE: &str = "Screen Ruler";
 
 enum Cmd {
     Measure(Instant),
-    Grabbed(Result<Vec<Shot>, String>, Instant),
+    Grabbed(Result<Grabbed, String>, Instant),
 }
 
 /// One screen's pointer and drag, as each of Python's ruler windows kept its own.
@@ -31,11 +30,15 @@ struct Marks {
     pos: Option<Point>,
     start: Option<Point>,
     end: Option<Point>,
+    /// The button went down here and is not up yet.
+    dragging: bool,
+    /// What letting go copied, shown on the tag until the next press: a card would be under the frozen screen.
+    copied: Option<bool>,
 }
 
 impl Marks {
-    fn measure(&self, ratio: f64) -> Option<Measure> {
-        Some(ruler::measure(self.start?, self.end?, ratio))
+    fn measure(&self, ratio: f64, both_ends: bool) -> Option<Measure> {
+        Some(ruler::measure(self.start?, self.end?, ratio, both_ends))
     }
 }
 
@@ -57,6 +60,10 @@ pub struct RulerModule {
     running: bool,
     measuring: Option<Measuring>,
     grabbing: bool,
+    /// `ruler.inclusive`.
+    both_ends: bool,
+    /// `ui.tools_hide_overlay`.
+    clears_screen: bool,
 }
 
 impl std::fmt::Debug for RulerModule {
@@ -73,7 +80,14 @@ impl RulerModule {
             running: false,
             measuring: None,
             grabbing: false,
+            both_ends: true,
+            clears_screen: true,
         }
+    }
+
+    /// Where the pointer is on a screen (tests).
+    pub fn pointer(&self, screen: usize) -> Option<(i32, i32)> {
+        self.measuring.as_ref()?.marks.get(screen)?.pos.map(|p| (p.x, p.y))
     }
 
     pub fn is_measuring(&self) -> bool {
@@ -84,19 +98,24 @@ impl RulerModule {
         for cmd in self.inbox.take() {
             match cmd {
                 Cmd::Measure(asked) => {
-                    if self.measuring.is_some() || self.grabbing {
+                    // the same hotkey again puts it away
+                    if self.measuring.take().is_some() || self.grabbing {
                         continue;
                     }
                     self.grabbing = true;
                     let inbox = self.inbox.clone();
-                    frozen::grab(ctx, move |shots| inbox.push(Cmd::Grabbed(shots, asked)));
+                    let clear = self.clears_screen.then_some(&self.services);
+                    frozen::grab(ctx, clear, move |got| inbox.push(Cmd::Grabbed(got, asked)));
                 }
-                Cmd::Grabbed(shots, asked) => {
+                Cmd::Grabbed(got, asked) => {
                     self.grabbing = false;
-                    match shots {
-                        Ok(shots) => {
-                            let marks = vec![Marks::default(); shots.len()];
-                            let screens = FrozenScreens::new(frozen::RULER, shots, asked);
+                    match got {
+                        Ok(got) => {
+                            if let Some(text) = got.complaint() {
+                                self.notify(&text, 5000);
+                            }
+                            let marks = vec![Marks::default(); got.shots.len()];
+                            let screens = FrozenScreens::new(ctx, frozen::RULER, &got, asked);
                             self.measuring = Some(Measuring { screens, marks, last_hover: None });
                         }
                         Err(e) => self.notify(&format!("Could not grab the screen: {e}"), 4000),
@@ -110,26 +129,32 @@ impl RulerModule {
         self.services.send(Request::Notify { title: TITLE.into(), text: text.into(), ms });
     }
 
-    fn copy(&self, got: Measure, distance: bool) {
+    fn copy(&self, got: Measure, distance: bool, tell: bool) {
         let (clip, shown) = got.copy_text(distance);
         crate::tools::clip::copy(clip);
-        self.notify(&shown, 1500);
+        if tell {
+            self.notify(&shown, 1500);
+        }
     }
 
     fn draw(&mut self, ctx: &Context) {
+        let both_ends = self.both_ends;
         let Some(Measuring { screens, marks, last_hover }) = self.measuring.as_mut() else { return };
         let mut outcome = None;
         screens.show(ctx, |ui, cx, _response| {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             let m = &mut marks[cx.index];
-            if let Some(o) = handle_input(ui, cx, m, last_hover) {
+            if let Some(o) = handle_input(ui, cx, m, last_hover, both_ends) {
+                if let Outcome::Copy { distance, close: false, .. } = &o {
+                    m.copied = Some(*distance);
+                }
                 outcome = Some(o);
             }
-            paint(ui, cx, m);
+            paint(ui, cx, m, both_ends);
         });
         match outcome {
             Some(Outcome::Copy { got, distance, close }) => {
-                self.copy(got, distance);
+                self.copy(got, distance, close);
                 if close {
                     self.measuring = None;
                 }
@@ -140,10 +165,17 @@ impl RulerModule {
     }
 }
 
-fn handle_input(ui: &Ui, cx: &ScreenCx<'_>, m: &mut Marks, last_hover: &mut Option<Pos2>) -> Option<Outcome> {
-    let (hover, press, secondary, down, released, shift, ctrl) = ui.input(|i| {
+fn handle_input(
+    ui: &Ui,
+    cx: &ScreenCx<'_>,
+    m: &mut Marks,
+    last_hover: &mut Option<Pos2>,
+    both_ends: bool,
+) -> Option<Outcome> {
+    let (hover, latest, press, secondary, down, released, shift, ctrl) = ui.input(|i| {
         (
             i.pointer.hover_pos().filter(|p| cx.area.contains(*p)),
+            i.pointer.latest_pos(),
             i.pointer.primary_pressed(),
             i.pointer.secondary_pressed(),
             i.pointer.primary_down(),
@@ -157,11 +189,14 @@ fn handle_input(ui: &Ui, cx: &ScreenCx<'_>, m: &mut Marks, last_hover: &mut Opti
     {
         *last_hover = Some(p);
         m.pos = Some(cx.local(p));
-        if let (true, Some(start)) = (down, m.start) {
-            m.end = Some(ruler::locked(start, cx.local(p), shift));
-        }
+    } else if m.dragging {
+        // flung over the edge: the line ends on it
+        m.pos = latest.map(|p| cx.local_within(p)).or(m.pos);
     } else if hover.is_none() && ui.input(|i| i.pointer.has_pointer()) {
         m.pos = None;
+    }
+    if let (true, true, Some(start), Some(p)) = (m.dragging, down, m.start, m.pos) {
+        m.end = Some(ruler::locked(start, p, shift));
     }
     let here = hover.is_some();
     if here && secondary {
@@ -169,17 +204,19 @@ fn handle_input(ui: &Ui, cx: &ScreenCx<'_>, m: &mut Marks, last_hover: &mut Opti
     }
     if here && press {
         let p = m.pos?;
-        (m.start, m.end) = (Some(p), Some(p));
+        (m.start, m.end, m.dragging, m.copied) = (Some(p), Some(p), true, None);
     }
-    if here
-        && released
+    if released
+        && std::mem::take(&mut m.dragging)
         && let (Some(start), Some(p)) = (m.start, m.pos)
     {
         m.end = Some(ruler::locked(start, p, shift));
-        let got = m.measure(cx.ratio())?;
+        let got = m.measure(cx.ratio(), both_ends)?;
         if !got.is_nothing() {
             return Some(Outcome::Copy { got, distance: ctrl, close: false });
         }
+        // a click is no measurement: Enter copied 0x0
+        (m.start, m.end) = (None, None);
     }
     if !cx.has_keys {
         return None;
@@ -187,12 +224,12 @@ fn handle_input(ui: &Ui, cx: &ScreenCx<'_>, m: &mut Marks, last_hover: &mut Opti
     if ui.input(|i| i.key_pressed(Key::Escape)) {
         return Some(Outcome::Close);
     }
-    if let Some((dx, dy, shift)) = arrow(ui)
+    if let Some(step) = arrow(ui)
         && let Some(p) = m.pos
     {
-        let moved = lum_screen::colour::nudge(p, dx, dy, shift);
+        let moved = cx.nudged(p, step);
         let (x, y) = cx.desktop(moved);
-        desktop::move_cursor(x, y);
+        frozen::move_cursor(x, y);
         m.pos = Some(moved);
     }
     let enter = ui.input(|i| {
@@ -204,13 +241,13 @@ fn handle_input(ui: &Ui, cx: &ScreenCx<'_>, m: &mut Marks, last_hover: &mut Opti
         })
     });
     if let Some(distance) = enter {
-        let got = m.measure(cx.ratio())?;
+        let got = m.measure(cx.ratio(), both_ends)?;
         return Some(Outcome::Copy { got, distance, close: true });
     }
     None
 }
 
-fn paint(ui: &Ui, cx: &ScreenCx<'_>, m: &Marks) {
+fn paint(ui: &Ui, cx: &ScreenCx<'_>, m: &Marks, both_ends: bool) {
     let tokens = Tokens::of(ui.ctx());
     let pal = &tokens.p;
     let painter = ui.painter();
@@ -224,7 +261,7 @@ fn paint(ui: &Ui, cx: &ScreenCx<'_>, m: &Marks) {
         painter.extend(Shape::dashed_line(&across, stroke, 4.0, 2.0));
         painter.extend(Shape::dashed_line(&down, stroke, 4.0, 2.0));
     }
-    if let (Some(a), Some(b), Some(got)) = (m.start, m.end, m.measure(cx.ratio())) {
+    if let (Some(a), Some(b), Some(got)) = (m.start, m.end, m.measure(cx.ratio(), both_ends)) {
         let span = cx.rect(IRect::spanning(a, b));
         painter.rect(span, 0.0, alpha(accent, 40.0 / 255.0), Stroke::new(1.0, accent), StrokeKind::Inside);
         let (pa, pb) = (cx.to_ui(a), cx.to_ui(b));
@@ -233,14 +270,17 @@ fn paint(ui: &Ui, cx: &ScreenCx<'_>, m: &Marks) {
             painter.circle(pt, 4.0, accent, Stroke::new(2.0, Color32::WHITE));
         }
         let font = tokens.font(12.0, Weight::SemiBold, true);
-        let galley = painter.layout_no_wrap(got.label(), font, pal.text_primary);
+        let label = match m.copied {
+            Some(distance) => format!("✓ {}", got.copy_text(distance).1),
+            None => got.label(),
+        };
+        let galley = painter.layout_no_wrap(label.clone(), font, pal.text_primary);
         let (tw, th) = (galley.size().x.ceil() as i32 + 20, galley.size().y.ceil() as i32 + 10);
         let (w, h) = cx.size();
         let tag = cx.rect(ruler::tag_rect(b, tw, th, w, h));
         painter.rect(tag, 8.0, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
         let text_at = tag.center() - galley.size() / 2.0;
         painter.galley(text_at, galley, pal.text_primary);
-        let label = got.label();
         ui.interact(tag, Id::unique(("lum-ruler-tag", cx.index)), egui::Sense::hover())
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label.clone()));
     }
@@ -263,7 +303,8 @@ impl Module for RulerModule {
         TITLE
     }
 
-    fn start(&mut self, _cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
+    fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
+        self.both_ends = cx.settings.get_bool("ruler.inclusive", true);
         self.running = true;
         Ok(())
     }
@@ -294,7 +335,11 @@ impl UiModule for RulerModule {
             return;
         }
         let ctx = cx.ctx.clone();
+        self.clears_screen = cx.settings.get_bool("ui.tools_hide_overlay", true);
         self.take_commands(&ctx);
+        if self.measuring.as_ref().is_some_and(|m| m.screens.superseded(&ctx)) {
+            self.measuring = None;
+        }
         if self.measuring.is_some() {
             self.draw(&ctx);
         }

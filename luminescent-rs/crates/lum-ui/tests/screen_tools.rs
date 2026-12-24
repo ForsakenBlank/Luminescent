@@ -93,6 +93,18 @@ fn settle<M: UiModule>(h: &mut Harness<'_, State<M>>) {
     h.run();
 }
 
+/// Frames until `what` is so: a busy machine takes longer to hand over the pictures.
+fn wait_for<M: UiModule>(h: &mut Harness<'_, State<M>>, what: impl Fn(&M) -> bool) {
+    for _ in 0..500 {
+        h.step();
+        if what(&h.state().module) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.run();
+}
+
 fn photograph<M: UiModule>(h: &mut Harness<'_, State<M>>, name: &str) {
     h.run();
     if cfg!(target_os = "linux") {
@@ -126,7 +138,7 @@ mod colour_picker {
         let mut h = harness(make(dir, light, ColorPickerModule::new, set), render);
         h.run();
         h.state_mut().module.bind_pressed("pick");
-        settle(&mut h);
+        wait_for(&mut h, ColorPickerModule::is_picking);
         assert!(h.state().module.is_picking());
         h
     }
@@ -169,7 +181,15 @@ mod colour_picker {
         assert!(!h.state().module.is_picking());
         assert_eq!(h.state().module.recent(), std::slice::from_ref(&want));
         assert_eq!(notes(h.state()), [format!("{want} copied")]);
-        let saved = std::fs::read_to_string(dir.path().join("data/colours.json")).unwrap();
+        // it is written on a thread
+        let file = dir.path().join("data/colours.json");
+        for _ in 0..200 {
+            if file.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let saved = std::fs::read_to_string(file).unwrap();
         assert_eq!(saved, format!(r#"{{"recent": ["{want}"]}}"#));
         // the tray lists it, with the theme choices
         let tray = h.state().module.tray_menu();
@@ -205,7 +225,7 @@ mod colour_picker {
         h.run();
         assert!(!h.state().module.is_picking());
         h.state_mut().module.bind_pressed("pick");
-        settle(&mut h);
+        wait_for(&mut h, ColorPickerModule::is_picking);
         h.event(egui::Event::PointerButton {
             pos: pos2(50.0, 50.0),
             button: egui::PointerButton::Secondary,
@@ -226,7 +246,7 @@ mod colour_picker {
         let who = egui::Id::unique("a test dialog");
         assert!(eyedropper::available(&h.ctx));
         eyedropper::ask(&h.ctx, who);
-        settle(&mut h);
+        wait_for(&mut h, ColorPickerModule::is_picking);
         assert!(h.state().module.is_picking());
         h.hover_at(pos2(W + 10.0, 10.0));
         h.run();
@@ -276,7 +296,7 @@ mod ruler {
         let mut h = harness(make(dir, light, RulerModule::new, &[]), render);
         h.run();
         h.state_mut().module.bind_pressed("measure");
-        settle(&mut h);
+        wait_for(&mut h, RulerModule::is_measuring);
         assert!(h.state().module.is_measuring());
         h
     }
@@ -325,14 +345,45 @@ mod ruler {
         let mut h = opened(dir.path(), true, true);
         // on DP-2, at 2x: 200 x 100 layout pixels are 400 x 200 real ones
         drag(&mut h, pos2(W + 100.0, 120.0), pos2(W + 300.0, 220.0), egui::Modifiers::NONE);
-        let (w, hh) = (200 * k(), 100 * k());
-        assert_eq!(notes(h.state()), [format!("{w} × {hh} px copied")]);
-        let distance = f64::from(w).hypot(f64::from(hh));
-        assert!(h.query_by_label(&format!("{w} × {hh} px   ·   {distance:.1} px")).is_some());
+        // both the first and the last pixel count, as in the box
+        let (w, hh) = (201 * k(), 101 * k());
+        // it says so itself: a card would be under the frozen screen
+        assert!(notes(h.state()).is_empty());
+        let label = format!("✓ {w} × {hh} px copied");
+        assert!(h.query_by_label(&label).is_some());
         // still open after copying, as in Python; Enter copies again and closes
         assert!(h.state().module.is_measuring());
         photograph(&mut h, "ruler_measured_light");
         h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(!h.state().module.is_measuring());
+        assert_eq!(notes(h.state()), [format!("{w} × {hh} px copied")], "now a card can be seen");
+    }
+
+    #[test]
+    fn a_drag_beyond_the_edge_ends_on_it_and_arrows_stay_on_the_screens() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = opened(dir.path(), false, false);
+        drag(&mut h, pos2(W + 540.0, 100.0), pos2(W * 2.0 + 300.0, 100.0), egui::Modifiers::NONE);
+        let w = 100 * k();
+        assert!(h.query_by_label_contains(&format!("✓ {w} × {} px copied", k())).is_some());
+        // the left edge of the left screen: the point stays at 0, so one step back is 1
+        h.hover_at(pos2(1.0, 100.0));
+        h.run();
+        for _ in 0..4 {
+            h.key_press(egui::Key::ArrowLeft);
+            h.run();
+        }
+        h.key_press(egui::Key::ArrowRight);
+        h.run();
+        assert_eq!(h.state().module.pointer(0), Some((1, 100)));
+    }
+
+    #[test]
+    fn the_same_hotkey_puts_it_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = opened(dir.path(), false, false);
+        h.state_mut().module.bind_pressed("measure");
         h.run();
         assert!(!h.state().module.is_measuring());
     }
@@ -359,9 +410,9 @@ mod ruler {
         let dir = tempfile::tempdir().unwrap();
         let mut h = opened(dir.path(), false, false);
         drag(&mut h, pos2(50.0, 50.0), pos2(170.0, 60.0), egui::Modifiers::SHIFT);
-        assert_eq!(notes(h.state()), ["120 × 0 px copied"]);
-        drag(&mut h, pos2(50.0, 50.0), pos2(80.0, 90.0), egui::Modifiers::CTRL);
-        assert_eq!(notes(h.state()), ["50 px copied"]);
+        assert!(h.query_by_label_contains("✓ 121 × 1 px copied").is_some());
+        drag(&mut h, pos2(50.0, 50.0), pos2(79.0, 89.0), egui::Modifiers::CTRL);
+        assert!(h.query_by_label_contains("✓ 50 px copied").is_some());
     }
 
     #[test]
@@ -369,6 +420,10 @@ mod ruler {
         let dir = tempfile::tempdir().unwrap();
         let mut h = opened(dir.path(), false, false);
         drag(&mut h, pos2(50.0, 50.0), pos2(50.0, 50.0), egui::Modifiers::NONE);
+        assert!(h.query_by_label_contains(" px").is_none());
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(h.state().module.is_measuring(), "there is nothing to copy");
         assert!(notes(h.state()).is_empty());
         h.key_press(egui::Key::Escape);
         h.run();
@@ -401,7 +456,7 @@ mod text_grab {
         let mut h = harness(state, render);
         h.run();
         h.state_mut().module.bind_pressed("grab");
-        settle(&mut h);
+        wait_for(&mut h, TextGrabModule::is_selecting);
         assert!(h.state().module.is_selecting());
         (h, seen)
     }

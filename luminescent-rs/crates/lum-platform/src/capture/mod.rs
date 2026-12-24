@@ -20,6 +20,12 @@ mod ppm;
 #[cfg(target_os = "linux")]
 mod screencopy;
 
+/// How long a monitor may take. One that is switched off (DPMS) never answers at all.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const NO_ANSWER: &str = "the screen did not answer";
+
 /// Something that can take a picture of a monitor. The system's own is [`system`]; tests hand the tools a
 /// [`Fake`].
 pub trait Capture: Send + Sync {
@@ -53,6 +59,10 @@ impl Capture for System {
 pub struct Fake {
     /// When set, every grab fails with this.
     pub fail: Option<String>,
+    /// When set, only this monitor fails (with `fail`, or a reason of its own).
+    pub fail_only: Option<String>,
+    /// How long it takes.
+    pub delay: std::time::Duration,
 }
 
 impl Fake {
@@ -80,12 +90,14 @@ impl Fake {
 
 impl Capture for Fake {
     fn grab(&self, monitors: &[Monitor]) -> Vec<Result<Frame, String>> {
+        std::thread::sleep(self.delay);
         monitors
             .iter()
             .enumerate()
-            .map(|(i, m)| match &self.fail {
-                Some(e) => Err(e.clone()),
-                None => Ok(Fake::frame(i, m)),
+            .map(|(i, m)| match (&self.fail, &self.fail_only) {
+                (Some(e), None) => Err(e.clone()),
+                (why, Some(name)) if *name == m.name => Err(why.clone().unwrap_or_else(|| "refused".into())),
+                _ => Ok(Fake::frame(i, m)),
             })
             .collect()
     }
@@ -118,30 +130,78 @@ fn each_on_a_thread(
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{Frame, Monitor, each_on_a_thread, ppm, screencopy};
+    use super::screencopy::{self, Refused};
+    use super::{Frame, Monitor, each_on_a_thread, ppm};
 
     pub fn grab(monitors: &[Monitor]) -> Vec<Result<Frame, String>> {
         let names: Vec<&str> = monitors.iter().map(|m| m.name.as_str()).collect();
         match screencopy::grab(&names) {
-            Ok(frames) => return frames,
-            Err(e) => tracing::info!("screencopy is not available ({e}); using grim"),
+            Ok(frames) => fill_in(monitors, frames, grim),
+            Err(e) => {
+                tracing::info!("screencopy is not available ({e}); using grim");
+                each_on_a_thread(monitors, grim)
+            }
         }
-        each_on_a_thread(monitors, grim)
+    }
+
+    /// The monitors screencopy would not hand over (a format it can not read, say), taken another way. One that did
+    /// not answer in time would keep that waiting as well.
+    pub(super) fn fill_in(
+        monitors: &[Monitor],
+        frames: Vec<Result<Frame, Refused>>,
+        other: impl Fn(&Monitor) -> Result<Frame, String> + Sync,
+    ) -> Vec<Result<Frame, String>> {
+        let again: Vec<Monitor> = monitors
+            .iter()
+            .zip(&frames)
+            .filter(|(_, f)| matches!(f, Err(Refused::Would(_))))
+            .map(|(m, _)| m.clone())
+            .collect();
+        let mut second = each_on_a_thread(&again, other).into_iter();
+        frames
+            .into_iter()
+            .map(|frame| match frame {
+                Ok(frame) => Ok(frame),
+                Err(Refused::NoAnswer) => Err(super::NO_ANSWER.to_owned()),
+                Err(Refused::Would(why)) => {
+                    second.next().unwrap_or_else(|| Err(why.clone())).map_err(|e| format!("{why}; {e}"))
+                }
+            })
+            .collect()
     }
 
     /// One monitor through `grim`, as PPM (no compression to wait for).
     fn grim(m: &Monitor) -> Result<Frame, String> {
-        let out = std::process::Command::new("grim")
+        let mut child = std::process::Command::new("grim")
             .args(["-o", &m.name, "-t", "ppm", "-"])
             .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .output()
+            .spawn()
             .map_err(|e| format!("could not run grim ({e}); install grim"))?;
-        if !out.status.success() {
-            let why = String::from_utf8_lossy(&out.stderr);
+        let (mut stdout, mut stderr) = (child.stdout.take(), child.stderr.take());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let (mut picture, mut why) = (Vec::new(), String::new());
+            if let Some(out) = &mut stdout {
+                let _ = out.read_to_end(&mut picture);
+            }
+            if let Some(err) = &mut stderr {
+                let _ = err.read_to_string(&mut why);
+            }
+            let _ = tx.send((picture, why));
+        });
+        let said = rx.recv_timeout(super::DEADLINE);
+        if said.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().map_err(|e| e.to_string())?;
+        let (picture, why) = said.map_err(|_| super::NO_ANSWER.to_owned())?;
+        if !status.success() {
             return Err(format!("grim failed: {}", why.trim()));
         }
-        ppm::read(&out.stdout)
+        ppm::read(&picture)
     }
 }
 
@@ -196,8 +256,26 @@ mod tests {
         let second = shots[1].as_ref().expect("a frame");
         let px = second.get(40, 20).expect("inside");
         assert_eq!([px.r, px.g, px.b], Fake::colour_at(1, 40, 20));
-        let failing = Fake { fail: Some("no".into()) }.grab(&monitors);
+        let failing = Fake { fail: Some("no".into()), ..Fake::default() }.grab(&monitors);
         assert!(failing.iter().all(Result::is_err));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_monitor_that_was_refused_is_taken_another_way() {
+        use screencopy::Refused;
+        let monitors = [monitor("a", 10, 10, 1.0), monitor("b", 20, 10, 1.0), monitor("c", 30, 10, 1.0)];
+        let frames =
+            vec![Ok(Fake::frame(0, &monitors[0])), Err(Refused::Would("no".into())), Err(Refused::NoAnswer)];
+        let got = imp::fill_in(&monitors, frames, |m| {
+            assert_eq!(m.name, "b", "only the refused one");
+            Ok(Fake::frame(1, m))
+        });
+        let widths: Vec<_> = got.into_iter().map(|s| s.map(|f| f.width)).collect();
+        assert_eq!(widths, [Ok(10), Ok(20), Err(NO_ANSWER.to_owned())]);
+        let got =
+            imp::fill_in(&monitors[..1], vec![Err(Refused::Would("no".into()))], |_| Err("nor I".into()));
+        assert_eq!(got, [Err("no; nor I".to_owned())]);
     }
 
     #[test]

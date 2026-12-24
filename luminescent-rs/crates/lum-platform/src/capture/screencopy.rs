@@ -1,7 +1,8 @@
 //! The wlroots screencopy protocol: Hyprland copies each monitor into shared memory we hand it. Much quicker
 //! than starting `grim` per monitor, and nothing to install.
 
-use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::time::Instant;
 
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool};
@@ -11,13 +12,23 @@ use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::Z
 
 use super::Frame;
 
-#[derive(Default)]
 struct Output {
     name: String,
+    /// How the monitor is turned: its buffer is as the panel has it.
+    transform: wl_output::Transform,
 }
 
-#[derive(Default)]
+/// Why there is no picture of a monitor.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refused {
+    /// Nothing came back in time.
+    NoAnswer,
+    /// It would not, or not in a way that can be read here.
+    Would(String),
+}
+
 struct Shot {
+    transform: wl_output::Transform,
     format: Option<wl_shm::Format>,
     width: u32,
     height: u32,
@@ -25,6 +36,21 @@ struct Shot {
     y_invert: bool,
     done: bool,
     failed: bool,
+}
+
+impl Default for Shot {
+    fn default() -> Shot {
+        Shot {
+            transform: wl_output::Transform::Normal,
+            format: None,
+            width: 0,
+            height: 0,
+            stride: 0,
+            y_invert: false,
+            done: false,
+            failed: false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -35,7 +61,8 @@ struct State {
 
 /// Every monitor named in `names`, in that order. Fails as a whole when the protocol is not there, so the
 /// caller can try another way.
-pub fn grab(names: &[&str]) -> Result<Vec<Result<Frame, String>>, String> {
+pub fn grab(names: &[&str]) -> Result<Vec<Result<Frame, Refused>>, String> {
+    let deadline = Instant::now() + super::DEADLINE;
     let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
@@ -58,7 +85,7 @@ pub fn grab(names: &[&str]) -> Result<Vec<Result<Frame, String>>, String> {
             frames.push(None);
             continue;
         };
-        state.shots.push(Shot::default());
+        state.shots.push(Shot { transform: state.outputs[i].transform, ..Shot::default() });
         let frame = manager.capture_output(0, &outputs[i], &qh, state.shots.len() - 1);
         frames.push(Some((state.shots.len() - 1, frame)));
     }
@@ -78,21 +105,36 @@ pub fn grab(names: &[&str]) -> Result<Vec<Result<Frame, String>>, String> {
         }
     }
     while state.shots.iter().any(|s| !s.done && !s.failed) {
-        queue.blocking_dispatch(&mut state).map_err(|e| e.to_string())?;
+        if queue.dispatch_pending(&mut state).map_err(|e| e.to_string())? > 0 {
+            continue;
+        }
+        conn.flush().map_err(|e| e.to_string())?;
+        let Some(reading) = queue.prepare_read() else { continue };
+        let left = deadline.saturating_duration_since(Instant::now()).as_millis() as i32;
+        let mut fd =
+            libc::pollfd { fd: reading.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd of a connection that outlives the call.
+        let ready = unsafe { libc::poll(&mut fd, 1, left) };
+        if ready > 0 {
+            reading.read().map_err(|e| e.to_string())?;
+        } else if ready == 0 {
+            break;
+        }
     }
 
     let mut out = Vec::new();
     for entry in &frames {
         let Some((slot, frame)) = entry else {
-            out.push(Err("no such monitor".to_owned()));
+            out.push(Err(Refused::Would("no such monitor".to_owned())));
             continue;
         };
         frame.destroy();
         let shot = &state.shots[*slot];
         let buffer = buffers.iter().find(|(s, _)| s == slot).map(|(_, b)| b);
         out.push(match (shot.failed, buffer, shot.format) {
-            (false, Some(buffer), Some(format)) => Ok(buffer.read(shot, format)),
-            _ => Err("the compositor would not copy this monitor".to_owned()),
+            (false, _, _) if !shot.done => Err(Refused::NoAnswer),
+            (false, Some(buffer), Some(format)) => Ok(upright(buffer.read(shot, format), shot.transform)),
+            _ => Err(Refused::Would("the compositor would not copy this monitor".to_owned())),
         });
     }
     for (_, buffer) in buffers {
@@ -106,13 +148,63 @@ pub fn grab(names: &[&str]) -> Result<Vec<Result<Frame, String>>, String> {
 }
 
 fn state_index(state: &mut State) -> usize {
-    state.outputs.push(Output::default());
+    state.outputs.push(Output { name: String::new(), transform: wl_output::Transform::Normal });
     state.outputs.len() - 1
 }
 
 fn supported(format: wl_shm::Format) -> bool {
     use wl_shm::Format::*;
-    matches!(format, Argb8888 | Xrgb8888 | Abgr8888 | Xbgr8888)
+    matches!(format, Argb8888 | Xrgb8888 | Abgr8888 | Xbgr8888) || ten_bits(format)
+}
+
+/// What a monitor with `bitdepth, 10` hands over.
+fn ten_bits(format: wl_shm::Format) -> bool {
+    use wl_shm::Format::*;
+    matches!(format, Argb2101010 | Xrgb2101010 | Abgr2101010 | Xbgr2101010)
+}
+
+/// Red, green and blue of one pixel as it is in memory.
+fn rgb(px: &[u8], format: wl_shm::Format) -> [u8; 3] {
+    use wl_shm::Format::*;
+    let word = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+    let part = |shift: u32| (word >> shift) as u8;
+    match format {
+        // the upper eight of the ten bits
+        Argb2101010 | Xrgb2101010 => [part(22), part(12), part(2)],
+        Abgr2101010 | Xbgr2101010 => [part(2), part(12), part(22)],
+        // little-endian ARGB is B, G, R, A in memory; ABGR is R, G, B, A
+        Argb8888 | Xrgb8888 => [part(16), part(8), part(0)],
+        _ => [part(0), part(8), part(16)],
+    }
+}
+
+/// The picture as you see it on a monitor that is turned or mirrored.
+fn upright(frame: Frame, transform: wl_output::Transform) -> Frame {
+    use wl_output::Transform as T;
+    if matches!(transform, T::Normal) {
+        return frame;
+    }
+    let (bw, bh) = (frame.width as usize, frame.height as usize);
+    let sideways = matches!(transform, T::_90 | T::_270 | T::Flipped90 | T::Flipped270);
+    let (w, h) = if sideways { (bh, bw) } else { (bw, bh) };
+    let mut rgba = Vec::with_capacity(frame.rgba.len());
+    for y in 0..h {
+        for x in 0..w {
+            let (bx, by) = match transform {
+                T::_90 => (y, w - 1 - x),
+                T::_180 => (w - 1 - x, h - 1 - y),
+                T::_270 => (h - 1 - y, x),
+                T::Flipped => (w - 1 - x, y),
+                T::Flipped90 => (y, x),
+                T::Flipped180 => (x, h - 1 - y),
+                T::Flipped270 => (h - 1 - y, w - 1 - x),
+                _ => (x, y),
+            };
+            let at = (by * bw + bx) * 4;
+            rgba.extend_from_slice(&frame.rgba[at..at + 4]);
+        }
+    }
+    Frame { width: w as u32, height: h as u32, rgba }
 }
 
 /// A shared-memory buffer the compositor copies a monitor into.
@@ -169,14 +261,12 @@ impl Buffer {
         // SAFETY: the mapping is `len` bytes long and the compositor has finished writing it (ready).
         let bytes = unsafe { std::slice::from_raw_parts(self.map, self.len) };
         let (w, h, stride) = (shot.width as usize, shot.height as usize, shot.stride as usize);
-        let bgr = matches!(format, wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888);
         let mut rgba = Vec::with_capacity(w * h * 4);
         for row in 0..h {
             let src = if shot.y_invert { h - 1 - row } else { row };
             let line = &bytes[src * stride..src * stride + w * 4];
             for px in line.chunks_exact(4) {
-                // little-endian ARGB is B, G, R, A in memory; ABGR is R, G, B, A
-                let (r, g, b) = if bgr { (px[2], px[1], px[0]) } else { (px[0], px[1], px[2]) };
+                let [r, g, b] = rgb(px, format);
                 rgba.extend_from_slice(&[r, g, b, 255]);
             }
         }
@@ -214,10 +304,13 @@ impl Dispatch<wl_output::WlOutput, usize> for State {
         _: &Connection,
         _: &QueueHandle<State>,
     ) {
-        if let wl_output::Event::Name { name } = event
-            && let Some(output) = state.outputs.get_mut(*index)
-        {
-            output.name = name;
+        let Some(output) = state.outputs.get_mut(*index) else { return };
+        match event {
+            wl_output::Event::Name { name } => output.name = name,
+            wl_output::Event::Geometry { transform: WEnum::Value(transform), .. } => {
+                output.transform = transform;
+            }
+            _ => {}
         }
     }
 }
@@ -262,3 +355,44 @@ macro_rules! no_events {
 }
 
 no_events!(wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_buffer::WlBuffer, ZwlrScreencopyManagerV1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ten_bit_pixels_are_read() {
+        use wl_shm::Format::*;
+        let word = (1023_u32 << 20) | (512 << 10) | 4;
+        assert_eq!(rgb(&word.to_le_bytes(), Xrgb2101010), [255, 128, 1]);
+        assert_eq!(rgb(&word.to_le_bytes(), Xbgr2101010), [1, 128, 255]);
+        assert_eq!(rgb(&[1, 2, 3, 0], Xrgb8888), [3, 2, 1]);
+        assert_eq!(rgb(&[1, 2, 3, 0], Xbgr8888), [1, 2, 3]);
+        assert!(supported(Xbgr2101010) && !supported(Rgb565));
+    }
+
+    /// The picture a monitor's buffer has when `seen` is on it, by the same rules the compositor paints with.
+    #[test]
+    fn a_turned_monitor_comes_out_the_right_way_up() {
+        use wl_output::Transform as T;
+        let frame = |w: u32, h: u32, letters: &str| Frame {
+            width: w,
+            height: h,
+            rgba: letters.bytes().flat_map(|b| [b, 0, 0, 255]).collect(),
+        };
+        let text = |f: &Frame| f.rgba.chunks(4).map(|p| p[0] as char).collect::<String>();
+        // seen: abc over def, on a panel that is two wide and three high
+        for (transform, buffer) in
+            [(T::_90, "cfbead"), (T::_270, "daebfc"), (T::Flipped90, "adbecf"), (T::Flipped270, "fcebda")]
+        {
+            let got = upright(frame(2, 3, buffer), transform);
+            assert_eq!((got.width, got.height), (3, 2));
+            assert_eq!(text(&got), "abcdef", "{transform:?}");
+        }
+        for (transform, buffer) in
+            [(T::Normal, "abcdef"), (T::_180, "fedcba"), (T::Flipped, "cbafed"), (T::Flipped180, "defabc")]
+        {
+            assert_eq!(text(&upright(frame(3, 2, buffer), transform)), "abcdef", "{transform:?}");
+        }
+    }
+}

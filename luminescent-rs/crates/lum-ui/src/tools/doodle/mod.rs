@@ -23,6 +23,7 @@ use lum_screen::IRect;
 use lum_screen::doodle::compose::{self, Layer};
 use lum_screen::doodle::{Effect, History, Hold, Mark, Settings, Tool};
 
+use crate::tools::frozen;
 use crate::window::{self, Keyboard, LayerSpec, Screen};
 use crate::{Bind, FixedBind, HoldEvent, Inbox, Request, Services, UiCx, UiModule};
 use overlay::{Act, Look, Overlay};
@@ -95,6 +96,18 @@ pub struct DoodleModule {
     bg_held: bool,
     /// Everything but a circle around the mouse is dimmed while drawing is on.
     spotlight: bool,
+    /// The screen the mouse was on last: the tools are there.
+    strip_screen: usize,
+    /// A picture of the screen is on its way, and what is drawn meanwhile has to be clean.
+    picture: Option<Picture>,
+}
+
+/// Copy screen + drawing, step by step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Picture {
+    /// The tools leave the screen first: this many passes until they are gone.
+    Waiting(u8),
+    Taking,
 }
 
 impl std::fmt::Debug for DoodleModule {
@@ -131,6 +144,8 @@ impl DoodleModule {
             bg_down_at: None,
             bg_held: false,
             spotlight: false,
+            strip_screen: 0,
+            picture: None,
         }
     }
 
@@ -203,20 +218,36 @@ impl DoodleModule {
                 Some((at, mut overlay)) => {
                     new_numbers[at] = Some(i);
                     overlay.screen = screen;
-                    overlay.primary = i == 0;
                     overlay
                 }
-                None => Overlay::new(screen, i == 0),
+                None => Overlay::new(screen),
             };
             self.overlays.push(overlay);
         }
+        self.strip_screen = new_numbers.get(self.strip_screen).copied().flatten().unwrap_or(0);
         self.history.renumber(&new_numbers);
+    }
+
+    /// Which screens the tools are on now.
+    fn place_strip(&mut self) {
+        let on = self.settings.strip_on.as_str();
+        // a monitor that is not there (any more) leaves them with the mouse
+        let named = self.overlays.iter().any(|o| o.screen.name == on);
+        for (i, o) in self.overlays.iter_mut().enumerate() {
+            o.strip = match on {
+                "all" => true,
+                _ if named => o.screen.name == on,
+                _ => i == self.strip_screen,
+            };
+        }
     }
 
     fn look(&self, now: f64, performance: bool) -> Look<'_> {
         Look {
             smoothing: self.settings.smoothing_now(performance),
             active: self.hold.is_active(),
+            goes_on: self.held || !self.hold_mode(),
+            clean: self.picture.is_some() && self.settings.copy_clean,
             show_bg: self.show_bg,
             settings: &self.settings,
             tool: self.tool,
@@ -307,10 +338,17 @@ impl DoodleModule {
         }
     }
 
+    /// Clears the screens that have something on them. With nothing there it is no step to undo either: it threw away
+    /// what could be redone.
     fn clear(&mut self) {
-        self.record((0..self.overlays.len()).collect());
-        for o in &mut self.overlays {
-            o.canvas.add(Mark::Clear);
+        let drawn: Vec<usize> =
+            (0..self.overlays.len()).filter(|&i| self.overlays[i].canvas.has_content()).collect();
+        if drawn.is_empty() {
+            return;
+        }
+        self.record(drawn.clone());
+        for i in drawn {
+            self.overlays[i].canvas.add(Mark::Clear);
         }
     }
 
@@ -415,6 +453,7 @@ impl DoodleModule {
     }
 
     fn panic(&mut self, ctx: &Context) {
+        crate::tools::frozen::close_any(ctx);
         self.show_bg = false;
         self.end_blackboard_hold();
         let effects = self.hold.panic(self.held);
@@ -442,6 +481,13 @@ impl DoodleModule {
                 Cmd::Blackboard => self.blackboard_pressed(ctx),
                 Cmd::BlackboardUp(known) => self.blackboard_released(ctx.input(|i| i.time), known),
                 Cmd::Panic => self.panic(ctx),
+                Cmd::Copy if self.picture.is_some() => {}
+                Cmd::Copy if cfg!(target_os = "linux") && self.settings.copy_clean => {
+                    // the compositor's copy has our windows in it, tools and all
+                    self.ensure_overlays(ctx);
+                    self.picture = Some(Picture::Waiting(2));
+                    ctx.request_repaint();
+                }
                 Cmd::Copy => self.copy_screen(ctx),
                 Cmd::Escape => {
                     let mut effects = self.hold.escape();
@@ -456,7 +502,11 @@ impl DoodleModule {
                         self.prev_focus = addr;
                     }
                 }
-                Cmd::Copied(text) => self.notify(&text, 2500),
+                Cmd::Copied(text) => {
+                    self.picture = None;
+                    ctx.request_repaint();
+                    self.notify(&text, 2500);
+                }
             }
         }
     }
@@ -465,6 +515,7 @@ impl DoodleModule {
     /// Wayland the compositor's copy already has our windows in it, drawing and blackboard included.
     fn copy_screen(&mut self, ctx: &Context) {
         self.ensure_overlays(ctx);
+        self.picture = Some(Picture::Taking);
         let with_drawing = !cfg!(target_os = "linux");
         let screens: Vec<Screen> = self.overlays.iter().map(|o| o.screen.clone()).collect();
         let drawings: Vec<_> =
@@ -472,30 +523,50 @@ impl DoodleModule {
         let bg = (self.show_bg && with_drawing).then_some(self.settings.bg_opacity);
         let (capture, inbox, save) = (window::capture(ctx), self.inbox.clone(), self.settings.save_copies);
         let spawned = std::thread::Builder::new().name("doodle-copy".into()).spawn(move || {
-            let monitors: Vec<_> = screens.iter().map(Screen::monitor).collect();
-            let shots = capture.grab(&monitors);
-            let scale = screens.iter().map(|s| if cfg!(windows) { 1.0 } else { s.scale }).fold(1.0, f32::max);
-            let layers: Vec<Layer<'_>> = screens
+            // the last pass without the tools still has to reach the screen
+            std::thread::sleep(Duration::from_millis(40));
+            let names: Vec<String> = screens.iter().map(|s| s.name.clone()).collect();
+            let got = match frozen::take(capture, screens, Duration::from_secs(8)) {
+                Ok(got) => got,
+                Err(e) => {
+                    // the clipboard keeps what it has: it got a black picture and "copied"
+                    inbox.push(Cmd::Copied(format!("Could not grab the screen: {e}")));
+                    return;
+                }
+            };
+            let scale = got
+                .shots
                 .iter()
-                .zip(&shots)
-                .zip(&drawings)
-                .map(|((s, shot), drawing)| Layer {
+                .map(|s| if cfg!(windows) { 1.0 } else { s.screen.scale })
+                .fold(1.0, f32::max);
+            let layers: Vec<Layer<'_>> = got
+                .shots
+                .iter()
+                .map(|s| Layer {
                     rect: IRect::new(
-                        s.rect.min.x as i32,
-                        s.rect.min.y as i32,
-                        s.rect.width() as i32,
-                        s.rect.height() as i32,
+                        s.screen.rect.min.x as i32,
+                        s.screen.rect.min.y as i32,
+                        s.screen.rect.width() as i32,
+                        s.screen.rect.height() as i32,
                     ),
-                    shot: shot.as_ref().ok(),
-                    drawing: drawing.as_ref(),
+                    shot: Some(&s.frame),
+                    drawing: names
+                        .iter()
+                        .position(|n| *n == s.screen.name)
+                        .and_then(|i| drawings[i].as_ref()),
                     blackboard: bg,
                 })
                 .collect();
             let picture = compose::compose(&layers, scale);
-            inbox.push(Cmd::Copied(put_away(picture, save)));
+            let mut said = put_away(picture, save);
+            if let Some(missing) = got.complaint() {
+                said.push_str(&format!("\n{missing}"));
+            }
+            inbox.push(Cmd::Copied(said));
         });
         if let Err(e) = spawned {
-            tracing::warn!("could not start copying the screen: {e}");
+            self.picture = None;
+            self.notify(&format!("Could not start copying the screen: {e}"), 4000);
         }
     }
 
@@ -510,6 +581,7 @@ impl DoodleModule {
         if !wanted.contains(&true) {
             return;
         }
+        self.place_strip();
         let mut acts = Vec::new();
         let embedded = ctx.embed_viewports();
         let mut overlays = std::mem::take(&mut self.overlays);
@@ -574,6 +646,12 @@ impl DoodleModule {
                 let effects = self.hold.text_closed();
                 self.apply(ctx, effects);
             }
+            Act::StripHere => {
+                if self.strip_screen != i {
+                    self.strip_screen = i;
+                    ctx.request_repaint();
+                }
+            }
             Act::MaskMenuKey => {
                 if !self.masked
                     && self.hold_mode()
@@ -624,7 +702,7 @@ fn show_overlay(
 ) {
     let rect = o.screen.rect;
     let edge = window::Edge::of(&o.screen, cover);
-    o.top = edge.free.min.y;
+    o.free = edge.free;
     let id = egui::Id::unique(("lum-doodle", &o.screen.name));
     if embedded {
         egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(rect.min).constrain(false).show(
@@ -718,6 +796,7 @@ impl Module for DoodleModule {
         self.show_bg = false;
         self.end_blackboard_hold();
         self.overlays.clear();
+        self.picture = None;
         self.history.clear();
         self.solo_at = None;
         if self.size_save_at.take().is_some() {
@@ -844,6 +923,14 @@ impl UiModule for DoodleModule {
             }
         }
         self.draw(&ctx);
+        match self.picture {
+            Some(Picture::Waiting(0)) => self.copy_screen(&ctx),
+            Some(Picture::Waiting(n)) => {
+                self.picture = Some(Picture::Waiting(n - 1));
+                ctx.request_repaint();
+            }
+            _ => {}
+        }
     }
 }
 

@@ -12,6 +12,10 @@ pub struct Window {
     /// Hyprland's address, or the window handle on Windows.
     pub id: String,
     pub floating: bool,
+    /// Full screen or maximised: it has to leave that before it can be moved (Hyprland).
+    pub fullscreen: bool,
+    /// Where it is now, where the system says so with the rest (Hyprland).
+    pub rect: Option<Area>,
     /// The screen minus bars, docks and the taskbar, in desktop coordinates.
     pub area: Area,
     /// Real pixels per layout pixel on that screen (Windows sizes the gap by it).
@@ -38,20 +42,27 @@ pub fn place(window: &Window, rect: Area) {
     imp::place(window, rect)
 }
 
-/// Where the window is now (Windows: kept so "back" can put it there again).
+/// Where the window is now, kept so "back" can put it there again.
 pub fn rect(window: &Window) -> Option<Area> {
     imp::rect(window)
 }
 
-/// Undoes the snapping: back into the tiling layout (Hyprland), or back to `before` (Windows).
-pub fn put_back(window: &Window, before: Option<Area>) {
+/// How a window was before it was snapped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Before {
+    pub floating: bool,
+    pub rect: Option<Area>,
+}
+
+/// Undoes the snapping: a floating window goes back to where it was, a tiled one back into the layout.
+pub fn put_back(window: &Window, before: Before) {
     imp::put_back(window, before)
 }
 
 /// The same calls against a given Hyprland (the fake one in tests).
 #[cfg(target_os = "linux")]
 pub mod hyprland {
-    use super::{Area, Found, Window};
+    use super::{Area, Before, Found, Window};
     use lum_hypr::{Hypr, lua};
 
     pub fn active(hypr: &Hypr) -> Found {
@@ -71,11 +82,23 @@ pub mod hyprland {
         };
         let area =
             lum_screen::snap::usable_area(m.x, m.y, m.width, m.height, m.scale, m.transform, m.reserved());
-        Found::Window(Window { id: addr, floating, area, scale: m.scale })
+        let pair = |key: &str| {
+            let list = win.get(key)?.as_array()?;
+            Some((list.first()?.as_i64()? as i32, list.get(1)?.as_i64()? as i32))
+        };
+        let rect = pair("at").zip(pair("size")).map(|((x, y), (w, h))| (x, y, w, h));
+        // a number (which kind), or yes and no before 0.42
+        let fullscreen =
+            win.get("fullscreen").is_some_and(|v| v.as_bool() == Some(true) || v.as_i64() > Some(0));
+        Found::Window(Window { id: addr, floating, fullscreen, rect, area, scale: m.scale })
     }
 
     pub fn place(hypr: &Hypr, window: &Window, (x, y, w, h): Area) {
         let mut code = String::new();
+        if window.fullscreen {
+            code.push_str(&lua::leave_fullscreen(&window.id));
+            code.push(' ');
+        }
         if !window.floating {
             code.push_str(&lua::float(&window.id, true));
             code.push(' ');
@@ -86,18 +109,23 @@ pub mod hyprland {
         }
     }
 
-    pub fn put_back(hypr: &Hypr, window: &Window) {
-        if window.floating
-            && let Err(e) = hypr.lua(&lua::float(&window.id, false))
-        {
-            tracing::warn!("could not put the window back into tiling: {e}");
+    pub fn put_back(hypr: &Hypr, window: &Window, before: Before) {
+        let code = match before {
+            Before { floating: true, rect: Some((x, y, w, h)) } => {
+                format!("{} {}", lua::resize(&window.id, w, h), lua::move_other(&window.id, x, y))
+            }
+            Before { floating: false, .. } if window.floating => lua::float(&window.id, false),
+            _ => return,
+        };
+        if let Err(e) = hypr.lua(&code) {
+            tracing::warn!("could not put the window back: {e}");
         }
     }
 }
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{Area, Found, Window, hyprland};
+    use super::{Area, Before, Found, Window, hyprland};
     use lum_hypr::Hypr;
 
     pub fn active() -> Found {
@@ -113,20 +141,20 @@ mod imp {
         }
     }
 
-    pub fn rect(_window: &Window) -> Option<Area> {
-        None
+    pub fn rect(window: &Window) -> Option<Area> {
+        window.rect
     }
 
-    pub fn put_back(window: &Window, _before: Option<Area>) {
+    pub fn put_back(window: &Window, before: Before) {
         if let Some(hypr) = Hypr::from_env() {
-            hyprland::put_back(&hypr, window);
+            hyprland::put_back(&hypr, window, before);
         }
     }
 }
 
 #[cfg(windows)]
 mod imp {
-    use super::{Area, Found, Window};
+    use super::{Area, Before, Found, Window};
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -176,6 +204,8 @@ mod imp {
             Found::Window(Window {
                 id: (hwnd as isize).to_string(),
                 floating: true,
+                fullscreen: false,
+                rect: None,
                 area: (r.left, r.top, r.right - r.left, r.bottom - r.top),
                 scale,
             })
@@ -238,7 +268,8 @@ mod imp {
         move_to(hwnd, lum_screen::snap::with_borders(rect, borders(hwnd)));
     }
 
-    pub fn put_back(window: &Window, before: Option<Area>) {
+    pub fn put_back(window: &Window, before: Before) {
+        let before = before.rect;
         if let Some(rect) = before {
             move_to(hwnd_of(window), rect);
         }
@@ -247,7 +278,7 @@ mod imp {
 
 #[cfg(not(any(target_os = "linux", windows)))]
 mod imp {
-    use super::{Area, Found, Window};
+    use super::{Area, Before, Found, Window};
 
     pub fn active() -> Found {
         Found::Unsupported
@@ -259,7 +290,7 @@ mod imp {
         None
     }
 
-    pub fn put_back(_window: &Window, _before: Option<Area>) {}
+    pub fn put_back(_window: &Window, _before: Before) {}
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -283,10 +314,27 @@ mod tests {
 
     #[test]
     fn the_active_window_and_its_monitor_s_free_area() {
-        let fake = fake(r#"{"address": "0xabc", "class": "kitty", "floating": false, "monitor": 1}"#);
-        let found = hyprland::active(&fake.hypr());
-        let want = Window { id: "0xabc".into(), floating: false, area: (1920, 40, 2560, 1400), scale: 1.5 };
+        let tiled = fake(r#"{"address": "0xabc", "class": "kitty", "floating": false, "monitor": 1}"#);
+        let found = hyprland::active(&tiled.hypr());
+        let want = Window {
+            id: "0xabc".into(),
+            floating: false,
+            fullscreen: false,
+            rect: None,
+            area: (1920, 40, 2560, 1400),
+            scale: 1.5,
+        };
         assert_eq!(found, Found::Window(want));
+        let game = fake(
+            r#"{"address": "0xabc", "class": "g", "floating": true, "monitor": 1, "fullscreen": 2,
+                "at": [1930, 50], "size": [800, 600]}"#,
+        );
+        let Found::Window(w) = hyprland::active(&game.hypr()) else { panic!("a window") };
+        assert!(w.fullscreen);
+        assert_eq!(w.rect, Some((1930, 50, 800, 600)));
+        hyprland::place(&game.hypr(), &w, (8, 38, 948, 1034));
+        let sent = game.wait_for(|c| c.contains("resize")).expect("a command");
+        assert!(sent.find("fullscreen_state") < sent.find("window.resize"), "{sent}");
     }
 
     #[test]
@@ -300,7 +348,14 @@ mod tests {
     #[test]
     fn a_tiled_window_is_floated_sized_and_moved_in_one_go() {
         let fake = fake("{}");
-        let w = Window { id: "0xabc".into(), floating: false, area: (0, 30, 1920, 1050), scale: 1.0 };
+        let w = Window {
+            id: "0xabc".into(),
+            floating: false,
+            fullscreen: false,
+            rect: None,
+            area: (0, 30, 1920, 1050),
+            scale: 1.0,
+        };
         hyprland::place(&fake.hypr(), &w, (8, 38, 948, 1034));
         let sent = fake.wait_for(|c| c.contains("resize")).expect("a command");
         let float = sent.find("window.float").expect("floated first");
@@ -309,8 +364,15 @@ mod tests {
         assert!(float < resize && resize < moved, "{sent}");
         assert!(sent.contains("x = 948, y = 1034") && sent.contains("x = 8, y = 38"), "{sent}");
         fake.clear();
-        hyprland::put_back(&fake.hypr(), &Window { floating: true, ..w });
+        let snapped = Window { floating: true, ..w };
+        hyprland::put_back(&fake.hypr(), &snapped, Before { floating: false, rect: None });
         let back = fake.wait_for(|c| c.contains("window.float")).expect("unfloated");
         assert!(back.contains("disable"), "{back}");
+        fake.clear();
+        // one that floated before goes back to its place, and stays floating
+        hyprland::put_back(&fake.hypr(), &snapped, Before { floating: true, rect: Some((5, 6, 70, 80)) });
+        let back = fake.wait_for(|c| c.contains("window.move")).expect("moved");
+        assert!(back.contains("x = 5, y = 6") && back.contains("x = 70, y = 80"), "{back}");
+        assert!(!back.contains("window.float"), "{back}");
     }
 }

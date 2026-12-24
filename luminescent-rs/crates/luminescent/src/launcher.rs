@@ -1749,6 +1749,7 @@ impl App {
     /// Draws the overlay, the Themes windows and every running module's windows for this frame. A module that
     /// panics while drawing counts a fault, and one that keeps failing is switched off for the session.
     pub fn show_modules(&mut self, ctx: &egui::Context) {
+        lum_ui::overlay::set_shown(self.overlay.is_visible() || self.palette.is_open());
         if !self.fonts_ready {
             self.fonts_ready = true;
             lum_ui::widgets::font_picker::install_prefs(ctx, self.paths.data_file("fonts.json"));

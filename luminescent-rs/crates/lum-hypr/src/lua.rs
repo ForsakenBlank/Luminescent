@@ -263,6 +263,14 @@ pub fn float(addr: &str, on: bool) -> String {
     dispatch(&format!("hl.dsp.window.float({{ action = \"{action}\", window = {} }})", window(addr)))
 }
 
+/// Out of full screen or maximised, whichever it is in.
+pub fn leave_fullscreen(addr: &str) -> String {
+    dispatch(&format!(
+        "hl.dsp.window.fullscreen_state({{ internal = 0, client = 0, action = \"set\", window = {} }})",
+        window(addr)
+    ))
+}
+
 pub fn resize(addr: &str, w: i32, h: i32) -> String {
     dispatch(&format!("hl.dsp.window.resize({{ x = {w}, y = {h}, window = {} }})", window(addr)))
 }

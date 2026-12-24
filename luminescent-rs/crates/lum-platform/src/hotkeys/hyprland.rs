@@ -19,6 +19,11 @@ enum Target {
     Combo(String),
     HoldPress(String),
     HoldRelease(String),
+    /// Another modifier (or Tab) went down while this hold key is.
+    OnTop {
+        hold: String,
+        name: &'static str,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +110,16 @@ impl HyprKeys {
     }
 }
 
+/// What may go down while a lone modifier is held that means it is not held for itself: its name, its keys and the
+/// modifier it is.
+const ON_TOP: &[(&str, &[&str], Option<&str>)] = &[
+    ("ctrl", &["Control_L", "Control_R"], Some("CTRL")),
+    ("shift", &["Shift_L", "Shift_R"], Some("SHIFT")),
+    ("windows", &["Super_L", "Super_R"], Some("SUPER")),
+    ("alt", &["Alt_L", "Alt_R"], Some("ALT")),
+    ("tab", &["Tab"], None),
+];
+
 const fn opts(release: bool, non_consuming: bool, ignore_mods: bool) -> BindOptions {
     BindOptions { release, non_consuming, ignore_mods, own_mods: 0 }
 }
@@ -171,11 +186,27 @@ impl Backend for HyprKeys {
                 }
             }
         }
+        // Hyprland can not say whether another modifier is down, so it tells when one goes down on top of this one, and
+        // Tab: Alt+Tab and Ctrl+Alt+… started drawing
+        if let Some(m) = keys::hypr_modifier(key) {
+            for (name, syms, other) in ON_TOP.iter().filter(|(_, _, other)| *other != Some(m)) {
+                for ks in *syms {
+                    // depending on timing the new one counts as held already
+                    let mods = [Some(m.to_owned()), other.map(|o| format!("{m} + {o}"))];
+                    for mods in mods.into_iter().flatten() {
+                        let target = Target::OnTop { hold: key.to_owned(), name };
+                        binds.push(self.new_bind(format!("{mods} + {ks}"), opts(false, true, false), target));
+                    }
+                }
+            }
+        }
         self.bind(binds, None);
     }
 
     fn remove_hold(&mut self, key: &str) {
-        self.drop_where(|t| matches!(t, Target::HoldPress(k) | Target::HoldRelease(k) if k == key));
+        self.drop_where(|t| {
+            matches!(t, Target::HoldPress(k) | Target::HoldRelease(k) | Target::OnTop { hold: k, .. } if k == key)
+        });
         self.held.retain(|k| k != key);
         let _ = self.tx.send(Cmd::Unwatch(key.to_owned()));
     }
@@ -226,6 +257,9 @@ impl Backend for HyprKeys {
                         }
                         let _ = self.tx.send(Cmd::Watch(key.clone()));
                         self.signal(Signal::HoldDown { key });
+                    }
+                    Target::OnTop { hold, name } => {
+                        self.signal(Signal::Interrupt { hold, by: name.to_owned(), by_combo: None });
                     }
                     Target::HoldRelease(key) => {
                         self.held.retain(|k| *k != key);
@@ -311,7 +345,9 @@ impl Worker {
                         }
                         let what = match &b.target {
                             Target::Combo(combo) => combo.clone(),
-                            Target::HoldPress(k) | Target::HoldRelease(k) => k.clone(),
+                            Target::HoldPress(k) | Target::HoldRelease(k) | Target::OnTop { hold: k, .. } => {
+                                k.clone()
+                            }
                         };
                         tracing::warn!("could not bind {what:?}: {e}");
                         self.signal(Signal::Refused { combo: what, reason: e });
@@ -340,8 +376,10 @@ impl Worker {
                 failed.retain(|b| bind(b).map_err(|e| reason = e).is_err());
                 let mut combos: Vec<String> = Vec::new();
                 for (_, b) in &failed {
-                    let (Target::Combo(what) | Target::HoldPress(what) | Target::HoldRelease(what)) =
-                        &b.target;
+                    let (Target::Combo(what)
+                    | Target::HoldPress(what)
+                    | Target::HoldRelease(what)
+                    | Target::OnTop { hold: what, .. }) = &b.target;
                     if !combos.contains(what) {
                         combos.push(what.clone());
                     }
@@ -546,6 +584,27 @@ mod tests {
     }
 
     #[test]
+    fn another_modifier_or_tab_on_top_of_a_hold_key_is_told() {
+        let fake = FakeHyprland::start();
+        let mut m = manager(&fake);
+        m.register_hold("doodle", "alt", true).expect("ok");
+        let on_top = |c: &String| c.contains("LUMRS.bind") && !c.contains("+ Alt_") && !c.contains("\"Alt_");
+        let end = Instant::now() + Duration::from_secs(3);
+        while fake.sent().iter().filter(|c| on_top(c)).count() < 13 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let binds: Vec<String> = fake.sent().into_iter().filter(on_top).collect();
+        assert_eq!(binds.len(), 13, "Ctrl, Shift and Super on both sides, each held already or not, and Tab");
+        assert!(binds.iter().any(|b| b.contains("\"ALT + CTRL + Control_L|0|1\"")), "{binds:?}");
+        m.desktop_event(&bind("k1"));
+        // the eight of Alt itself come first, then Ctrl
+        m.desktop_event(&bind("k9"));
+        m.desktop_event(&bind("k21"));
+        let told = |key: &str| HotkeyEvent::Interrupted { owner: "doodle".into(), key: key.into() };
+        assert_eq!(poll_until(&mut m, 3)[1..], [told("ctrl"), told("tab")]);
+    }
+
+    #[test]
     fn a_hold_key_is_four_binds_and_a_missed_release_is_caught() {
         let fake = FakeHyprland::start();
         // Hyprland says Alt is down at first (so "up" is trusted), then up
@@ -561,7 +620,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let binds: Vec<String> = fake.sent().into_iter().filter(|c| c.contains("LUMRS.bind")).collect();
-        assert_eq!(binds.len(), 8, "four for each Alt key");
+        let own = binds.iter().filter(|b| b.contains("Alt_L") || b.contains("Alt_R")).count();
+        assert_eq!(own, 8, "four for each Alt key");
         assert!(binds[1].contains("\"ALT + Alt_L|0|1\""));
         assert!(binds[2].contains("\"ALT + Alt_L|1|1\""));
         m.desktop_event(&bind("k1"));

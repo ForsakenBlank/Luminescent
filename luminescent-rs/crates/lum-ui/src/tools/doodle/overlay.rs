@@ -77,6 +77,8 @@ pub struct TextBox {
     at: Pos2,
     pub text: String,
     focused: bool,
+    /// The box as it was drawn last, on the canvas.
+    rect: Rect,
 }
 
 /// What an overlay asks the module to do after a frame.
@@ -94,12 +96,18 @@ pub enum Act {
     /// The text box closed; the mark when there was text to keep.
     TextClosed(Option<Mark>),
     MaskMenuKey,
+    /// The mouse is on this screen, so the tools come here.
+    StripHere,
 }
 
 /// How the module is set while this frame is drawn.
 #[derive(Debug)]
 pub struct Look<'a> {
     pub active: bool,
+    /// Drawing goes on after this click: the draw key is held, or it is not a hold key.
+    pub goes_on: bool,
+    /// A picture is being taken: nothing but the drawing (and the blackboard).
+    pub clean: bool,
     pub show_bg: bool,
     pub settings: &'a Settings,
     pub tool: Tool,
@@ -113,9 +121,10 @@ pub struct Look<'a> {
 
 pub struct Overlay {
     pub screen: Screen,
-    pub primary: bool,
-    /// What a bar keeps at the top of this screen (nothing while it is covered); the strip goes below it.
-    pub top: f32,
+    /// The tools show here.
+    pub strip: bool,
+    /// The screen without its bars (all of it while they are covered), on itself; the strip goes in there.
+    pub free: Rect,
     pub canvas: Canvas,
     texture: Option<TextureHandle>,
     stroke: Option<Underway>,
@@ -134,7 +143,7 @@ impl std::fmt::Debug for Overlay {
 }
 
 impl Overlay {
-    pub fn new(screen: Screen, primary: bool) -> Overlay {
+    pub fn new(screen: Screen) -> Overlay {
         let size = screen.rect.size();
         // Windows lists screens in real pixels already; elsewhere the canvas is the layout size times the scale
         let (w, h, scale) = if cfg!(windows) {
@@ -145,8 +154,8 @@ impl Overlay {
         let canvas = Canvas::new(w, h, scale);
         Overlay {
             screen,
-            primary,
-            top: 0.0,
+            strip: false,
+            free: Rect::from_min_size(Pos2::ZERO, size),
             canvas,
             texture: None,
             stroke: None,
@@ -204,24 +213,26 @@ impl Overlay {
         }
     }
 
-    fn strip_parts(&self, ui: &Ui, area: Rect, look: &Look<'_>) -> Vec<(Part, IRect)> {
+    fn strip_parts(&self, ui: &Ui, look: &Look<'_>) -> Vec<(Part, IRect)> {
         let tokens = Tokens::of(ui.ctx());
         let galley = ui.painter().layout_no_wrap(
             format!("{} PX", look.settings.effective_size()),
             tokens.font(11.0, Weight::Regular, true),
             Color32::WHITE,
         );
-        strip::parts(area.width() as i32, self.top as i32, galley.size().x.ceil() as i32 + 16)
+        let f = self.free;
+        let free = IRect::new(f.min.x as i32, f.min.y as i32, f.width() as i32, f.height() as i32);
+        strip::parts(free, look.settings.strip_edge, galley.size().x.ceil() as i32 + 16)
     }
 
     fn strip_visible(&self, look: &Look<'_>) -> bool {
-        self.primary && look.active && look.settings.show_tools
+        self.strip && look.active && look.settings.show_tools && !look.clean
     }
 
     /// Draws the overlay into `area` and handles the mouse; what the module must do is added to `acts`.
     /// `edge`: where the bars begin, for what fills the screen.
     pub fn frame(&mut self, ui: &mut Ui, area: Rect, edge: &Edge, look: &Look<'_>, acts: &mut Vec<Act>) {
-        let parts = if self.strip_visible(look) { self.strip_parts(ui, area, look) } else { Vec::new() };
+        let parts = if self.strip_visible(look) { self.strip_parts(ui, look) } else { Vec::new() };
         if look.active {
             self.input(ui, area, look, &parts, acts);
         }
@@ -232,24 +243,30 @@ impl Overlay {
                 &painter,
                 Color32::from_black_alpha((look.settings.bg_opacity.clamp(0.0, 1.0) * 255.0) as u8),
             );
-        } else if look.active {
+        } else if look.active && !look.clean {
             // a faint tint so you can see that the screen is taking the mouse
             let a = ((look.settings.passive_opacity * 255.0) as u8).max(1);
             edge.fill(&painter, Color32::from_black_alpha(a));
         }
-        if look.active && look.spotlight {
+        if look.active && look.spotlight && !look.clean {
             paint_spotlight(ui, area, look.settings.spotlight_size as f32);
         }
         painter.image(texture, area, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         self.paint_preview(&painter, area, look);
-        if self.text.is_some() {
+        if self.text.is_some() && !look.clean {
             self.text_box(ui, area, look, acts);
         }
         if !parts.is_empty() {
             self.paint_strip(ui, area, look, &parts);
         }
-        self.paint_label(&painter, area, look);
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p));
+        if pointer.is_some() && look.active && !self.strip {
+            acts.push(Act::StripHere);
+        }
+        if look.clean {
+            return;
+        }
+        self.paint_label(&painter, area, look);
         if look.active
             && self.hover.is_none()
             && self.text.is_none()
@@ -266,6 +283,9 @@ impl Overlay {
 
     fn input(&mut self, ui: &Ui, area: Rect, look: &Look<'_>, parts: &[(Part, IRect)], acts: &mut Vec<Act>) {
         let every_sample = look.settings.every_sample;
+        let drawing = self.stroke.is_some();
+        // a stroke that is flung over the edge goes along it
+        let within = |p: Pos2| p.clamp(area.min, area.max - vec2(1.0, 1.0));
         let (hover, left, right, released, shift, wheel, moves) = ui.input(|i| {
             // every movement egui heard this pass, in order: one sample a frame turned a quick circle into a
             // polygon of a dozen corners
@@ -273,6 +293,7 @@ impl Overlay {
                 i.events
                     .iter()
                     .filter_map(|e| match e {
+                        egui::Event::PointerMoved(p) if drawing => Some(within(*p)),
                         egui::Event::PointerMoved(p) if area.contains(*p) => Some(*p),
                         _ => None,
                     })
@@ -281,7 +302,11 @@ impl Overlay {
                 Vec::new()
             };
             (
-                i.pointer.hover_pos().filter(|p| area.contains(*p)),
+                if drawing {
+                    i.pointer.latest_pos().map(within)
+                } else {
+                    i.pointer.hover_pos().filter(|p| area.contains(*p))
+                },
                 i.pointer.button_pressed(egui::PointerButton::Primary),
                 i.pointer.button_pressed(egui::PointerButton::Secondary),
                 i.pointer.any_released(),
@@ -292,7 +317,7 @@ impl Overlay {
         });
         let local = |p: Pos2| -> P { (p.x - area.min.x, p.y - area.min.y) };
         let point = |p: Pos2| Point::new((p.x - area.min.x) as i32, (p.y - area.min.y) as i32);
-        let on_strip = hover.and_then(|p| strip::hit(parts, self.top as i32, point(p)));
+        let on_strip = hover.and_then(|p| strip::hit(parts, point(p)));
         if self.stroke.is_none() {
             self.hover = on_strip.flatten();
             if self.hover.is_some() {
@@ -352,12 +377,21 @@ impl Overlay {
     }
 
     fn press(&mut self, at: P, left: bool, shift: bool, look: &Look<'_>, acts: &mut Vec<Act>) {
+        if self.text.as_ref().is_some_and(|t| t.rect.contains(pos2(at.0, at.1))) {
+            // to put the cursor somewhere else in it
+            return;
+        }
         if let Some(text) = self.text.take() {
             // a click somewhere else keeps the text being typed
             acts.push(Act::TextClosed(self.text_mark(&text, look)));
+            if !look.goes_on {
+                // the draw key was let go to type, so that is all this click is for
+                return;
+            }
         }
         if left && look.tool == Tool::Text {
-            self.text = Some(TextBox { at: pos2(at.0, at.1), text: String::new(), focused: false });
+            let at = pos2(at.0, at.1);
+            self.text = Some(TextBox { at, text: String::new(), focused: false, rect: Rect::NOTHING });
             acts.push(Act::TextOpened);
             return;
         }
@@ -422,6 +456,7 @@ impl Overlay {
         let h = lum_screen::font::line_height(px) + 8.0;
         let rect =
             Rect::from_min_size(area.min + vec2(text.at.x, text.at.y - h / 2.0), vec2(width.max(80.0), h));
+        text.rect = rect.translate(-area.min.to_vec2());
         let painter = ui.painter();
         painter.rect_filled(rect, 4.0, Color32::from_black_alpha(70));
         let outline = crate::paint::rounded_outline(rect, 4.0);
@@ -502,7 +537,7 @@ impl Overlay {
         let to_ui = |r: IRect| {
             Rect::from_min_size(area.min + vec2(r.x as f32, r.y as f32), vec2(r.w as f32, r.h as f32))
         };
-        let frame = to_ui(strip::frame(parts, self.top as i32));
+        let frame = to_ui(strip::frame(parts));
         let rad = tokens.r() + 2.0;
         painter.rect(frame, rad, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
         let small = (tokens.r() - 3.0).max(0.0);
@@ -538,10 +573,9 @@ impl Overlay {
                 }
                 Part::Divider => {
                     let c = b.center();
-                    painter.line_segment(
-                        [c - vec2(0.0, 10.0), c + vec2(0.0, 10.0)],
-                        Stroke::new(1.0, pal.border),
-                    );
+                    let half =
+                        if look.settings.strip_edge.is_upright() { vec2(10.0, 0.0) } else { vec2(0.0, 10.0) };
+                    painter.line_segment([c - half, c + half], Stroke::new(1.0, pal.border));
                     continue;
                 }
                 Part::Colour => {

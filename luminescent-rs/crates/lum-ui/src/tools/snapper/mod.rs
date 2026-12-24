@@ -2,9 +2,8 @@
 //!
 //! Hyprland tiles windows, so a snapped window is made floating first and then moved and sized to the spot
 //! (the screen minus your bars and dock, with a small gap). Pressing the same direction again steps through
-//! the sizes: left half, left third, left two thirds, back to the half. "Back into the tiling layout" undoes
-//! it. On Windows the window is moved inside its screen's work area and "back" puts it where it was before
-//! it was snapped. Every spot is also in the command palette. The geometry is `lum_screen::snap`; moving the
+//! the sizes: left half, left third, left two thirds, back to the half. "Undo" puts it back into the layout, or
+//! where it was when it floated already. On Windows the window is moved inside its screen's work area. Every spot is also in the command palette. The geometry is `lum_screen::snap`; moving the
 //! window is `lum_platform::snap`, on a worker thread because it asks the system.
 
 use std::collections::HashMap;
@@ -12,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
-use lum_platform::snap::{self as platform, Area, Found};
+use lum_platform::snap::{self as platform, Area, Before, Found};
 use lum_screen::snap::{self, Cycler, SPOT_KEYS, SPOTS};
 
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
@@ -27,11 +26,11 @@ enum Cmd {
     Tile,
 }
 
-/// What the worker threads share: which step each window is on, and (Windows) where it was before.
+/// What the worker threads share: which step each window is on, and how it was before.
 #[derive(Debug, Default)]
 struct Memory {
     cycler: Cycler,
-    before: HashMap<String, Area>,
+    before: HashMap<String, Before>,
 }
 
 /// Moves windows for the snapper. The real one asks the system; tests hand in their own.
@@ -39,7 +38,7 @@ pub trait Mover: Send + Sync {
     fn active(&self) -> Found;
     fn place(&self, window: &platform::Window, rect: Area);
     fn rect(&self, window: &platform::Window) -> Option<Area>;
-    fn put_back(&self, window: &platform::Window, before: Option<Area>);
+    fn put_back(&self, window: &platform::Window, before: Before);
 }
 
 struct System;
@@ -57,7 +56,7 @@ impl Mover for System {
         platform::rect(window)
     }
 
-    fn put_back(&self, window: &platform::Window, before: Option<Area>) {
+    fn put_back(&self, window: &platform::Window, before: Before) {
         platform::put_back(window, before);
     }
 }
@@ -77,14 +76,8 @@ impl std::fmt::Debug for SnapperModule {
     }
 }
 
-/// The undo action's label: Linux puts the window back into tiling, Windows back where it was.
-fn tile_label() -> &'static str {
-    if cfg!(windows) {
-        "Snap window: put it back where it was"
-    } else {
-        "Snap window: back into the tiling layout"
-    }
-}
+/// The undo action's label.
+const UNDO_LABEL: &str = "Snap window: undo (back where it was)";
 
 impl SnapperModule {
     pub fn new(services: &Services) -> SnapperModule {
@@ -122,17 +115,18 @@ impl SnapperModule {
                 Cmd::Snap(spot) => Some(spot),
                 Cmd::Tile => {
                     memory.cycler.forget(&window.id);
-                    let before = memory.before.remove(&window.id);
-                    mover.put_back(&window, before);
+                    // a window that was never snapped is left alone
+                    if let Some(before) = memory.before.remove(&window.id) {
+                        mover.put_back(&window, before);
+                    }
                     return;
                 }
             };
             let Some(spot) = spot else { return };
-            if cfg!(windows)
-                && !memory.before.contains_key(&window.id)
-                && let Some(rect) = mover.rect(&window)
-            {
-                memory.before.insert(window.id.clone(), rect);
+            // one that is tiled now was put back by hand since
+            if !window.floating || !memory.before.contains_key(&window.id) {
+                let before = Before { floating: window.floating, rect: mover.rect(&window) };
+                memory.before.insert(window.id.clone(), before);
             }
             // Windows lists the work area in real pixels, so the gap grows with the screen's scale
             let gap = if cfg!(windows) { (f64::from(gap) * window.scale).round() as i32 } else { gap };
@@ -174,7 +168,7 @@ impl Module for SnapperModule {
                     .action(&format!("snap_{id}"), &format!("Snap window: {label}"), move || Cmd::Snap(id))
             })
             .collect();
-        out.push(self.inbox.action("tile", tile_label(), || Cmd::Tile));
+        out.push(self.inbox.action("tile", UNDO_LABEL, || Cmd::Tile));
         out
     }
 }
@@ -191,7 +185,7 @@ impl UiModule for SnapperModule {
             Bind { setting: "bottom_left_hotkey", id: "bottom_left", label: "snap bottom-left quarter" },
             Bind { setting: "bottom_right_hotkey", id: "bottom_right", label: "snap bottom-right quarter" },
             Bind { setting: "centre_third_hotkey", id: "centre_third", label: "snap centre third" },
-            Bind { setting: "tile_hotkey", id: "tile", label: "back into tiling" },
+            Bind { setting: "tile_hotkey", id: "tile", label: "undo the snap" },
         ]
     }
 
@@ -226,8 +220,9 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         placed: Mutex<Vec<(String, Area)>>,
-        back: Mutex<Vec<(String, Option<Area>)>>,
+        back: Mutex<Vec<(String, Before)>>,
         unsupported: bool,
+        floating: std::sync::atomic::AtomicBool,
     }
 
     impl Mover for Fake {
@@ -237,7 +232,9 @@ mod tests {
             }
             Found::Window(platform::Window {
                 id: "0xabc".into(),
-                floating: false,
+                floating: self.floating.load(std::sync::atomic::Ordering::Relaxed),
+                fullscreen: false,
+                rect: None,
                 area: (0, 30, 1920, 1050),
                 scale: 1.0,
             })
@@ -245,13 +242,14 @@ mod tests {
 
         fn place(&self, window: &platform::Window, rect: Area) {
             self.placed.lock().expect("lock").push((window.id.clone(), rect));
+            self.floating.store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
         fn rect(&self, _window: &platform::Window) -> Option<Area> {
             Some((100, 100, 800, 600))
         }
 
-        fn put_back(&self, window: &platform::Window, before: Option<Area>) {
+        fn put_back(&self, window: &platform::Window, before: Before) {
             self.back.lock().expect("lock").push((window.id.clone(), before));
         }
     }
@@ -289,11 +287,14 @@ mod tests {
     fn spots_and_back_into_tiling() {
         let fake = Arc::new(Fake::default());
         let mut m = module(fake.clone());
+        press(&mut m, "tile");
+        assert!(fake.back.lock().expect("lock").is_empty(), "it was never snapped");
         press(&mut m, "top_left");
+        press(&mut m, "top_right");
         assert_eq!(fake.placed.lock().expect("lock")[0].1, (8, 38, 948, 513));
         press(&mut m, "tile");
         let back = fake.back.lock().expect("lock").clone();
-        let before = if cfg!(windows) { Some((100, 100, 800, 600)) } else { None };
+        let before = Before { floating: false, rect: Some((100, 100, 800, 600)) };
         assert_eq!(back, [("0xabc".to_owned(), before)]);
     }
 

@@ -204,6 +204,11 @@ impl App {
         for request in self.services.take() {
             match request {
                 Request::HideOverlay => self.hide_overlay(),
+                Request::ClearScreen => {
+                    self.overlay.hide_at_once();
+                    self.palette.close();
+                    self.waker.wake();
+                }
                 Request::OpenSettings(section) => self.open_settings(&section),
                 Request::Notify { title, text, ms } => self.notifier.notify(&title, &text, ms),
                 Request::Toast { title, text, ms } => self.notifier.toast(&title, &text, ms),

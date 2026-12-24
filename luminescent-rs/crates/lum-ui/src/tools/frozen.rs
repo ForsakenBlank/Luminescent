@@ -8,19 +8,21 @@
 //! (D83), which needs no rule and can not be moved by window binds. Where there are no separate windows (tests, the gallery) the screens are drawn into
 //! the one window at their desktop rectangles.
 
-use std::time::Instant;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use egui::{
     Color32, ColorImage, Context, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle,
     TextureOptions, Ui, ViewportBuilder, ViewportId, pos2, vec2,
 };
-use lum_platform::capture::Frame;
+use lum_platform::capture::{Capture, Frame};
 use lum_platform::desktop::{self, APP_ID};
 use lum_screen::{IRect, Point};
 
 use crate::fonts::Weight;
 use crate::theme::Tokens;
 use crate::window::{self, Input, Keyboard, Layer, LayerSpec, Screen};
+use crate::{Request, Services};
 
 /// The cover prefixes, one per tool, so two tools never share a window title. The app registers each with the
 /// desktop when it starts (`Desktop::start`).
@@ -49,33 +51,136 @@ pub struct Shot {
     pub frame: Frame,
 }
 
-/// Every screen, grabbed on a worker thread; `done` gets them (or why none could be grabbed) on that thread.
-pub fn grab(ctx: &Context, done: impl FnOnce(Result<Vec<Shot>, String>) + Send + 'static) {
-    let screens = window::screens_in(ctx);
-    let capture = window::capture(ctx);
-    let spawned = std::thread::Builder::new().name("screen-grab".into()).spawn(move || {
-        let monitors: Vec<_> = screens.iter().map(Screen::monitor).collect();
-        let frames = capture.grab(&monitors);
-        let mut shots = Vec::new();
-        let mut first_error = None;
-        for (screen, frame) in screens.into_iter().zip(frames) {
-            match frame {
-                Ok(frame) if !frame.is_empty() => shots.push(Shot { screen, frame }),
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::warn!("could not grab {}: {e}", screen.name);
-                    first_error.get_or_insert(e);
-                }
+/// What a grab brought back.
+#[derive(Debug, Clone)]
+pub struct Grabbed {
+    pub shots: Arc<Vec<Shot>>,
+    /// The monitors there is no picture of, and why.
+    pub missing: Vec<(String, String)>,
+    /// Where the mouse was, in desktop coordinates. Asked here and not by the tool: it is a question to the desktop.
+    pub cursor: Option<(i32, i32)>,
+}
+
+impl Grabbed {
+    /// What to say about monitors that could not be grabbed while others could.
+    pub fn complaint(&self) -> Option<String> {
+        let said: Vec<String> = self.missing.iter().map(|(name, e)| format!("{name}: {e}")).collect();
+        (!said.is_empty()).then(|| format!("Could not grab {}", said.join(", ")))
+    }
+}
+
+/// A grab that takes longer than this is given up, or the tool's hotkey would do nothing until a restart.
+const GIVE_UP: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 });
+
+/// Every screen in `screens`, waiting for them here (call it on a worker thread).
+pub fn take(capture: Arc<dyn Capture>, screens: Vec<Screen>, give_up: Duration) -> Result<Grabbed, String> {
+    let monitors: Vec<_> = screens.iter().map(Screen::monitor).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("screen-grab-wait".into())
+        .spawn(move || tx.send(capture.grab(&monitors)));
+    spawned.map_err(|e| e.to_string())?;
+    let frames = rx.recv_timeout(give_up).map_err(|e| match e {
+        std::sync::mpsc::RecvTimeoutError::Timeout => "the screen did not answer".to_owned(),
+        std::sync::mpsc::RecvTimeoutError::Disconnected => "taking the picture went wrong".to_owned(),
+    })?;
+    let (mut shots, mut missing) = (Vec::new(), Vec::new());
+    for (screen, frame) in screens.into_iter().zip(frames) {
+        match frame {
+            Ok(frame) if !frame.is_empty() => shots.push(Shot { screen, frame }),
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!("could not grab {}: {e}", screen.name);
+                missing.push((screen.name, e));
             }
         }
-        if shots.is_empty() {
-            done(Err(first_error.unwrap_or_else(|| "there is no screen to grab".to_owned())));
-        } else {
-            done(Ok(shots));
+    }
+    if shots.is_empty() {
+        let first = missing.into_iter().next().map(|(_, e)| e);
+        return Err(first.unwrap_or_else(|| "there is no screen to grab".to_owned()));
+    }
+    Ok(Grabbed { shots: Arc::new(shots), missing, cursor: desktop::cursor() })
+}
+
+/// Which tool has the screens frozen, and the picture it shows. Only one can: two of them were two full-screen
+/// windows on top of each other, both with the keyboard.
+#[derive(Debug, Clone)]
+struct Owner {
+    tool: &'static str,
+    shots: Weak<Vec<Shot>>,
+}
+
+fn owner_id() -> Id {
+    Id::unique("lum-frozen-owner")
+}
+
+/// Closes whatever frozen screens are up.
+pub fn close_any(ctx: &Context) {
+    ctx.data_mut(|d| d.insert_temp(owner_id(), Owner { tool: "", shots: Weak::new() }));
+    ctx.request_repaint();
+}
+
+/// The arrow keys move the mouse a pixel at a time, and holding one down is a question to the desktop on every repeat:
+/// a thread asks them, and only the newest of the ones that are waiting.
+pub fn move_cursor(x: i32, y: i32) {
+    static MOVES: std::sync::OnceLock<Mutex<std::sync::mpsc::Sender<(i32, i32)>>> =
+        std::sync::OnceLock::new();
+    let moves = MOVES.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(i32, i32)>();
+        let spawned = std::thread::Builder::new().name("cursor-move".into()).spawn(move || {
+            while let Ok(first) = rx.recv() {
+                let (x, y) = rx.try_iter().last().unwrap_or(first);
+                desktop::move_cursor(x, y);
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("could not start moving the mouse: {e}");
         }
+        Mutex::new(tx)
+    });
+    if let Ok(moves) = moves.lock() {
+        let _ = moves.send((x, y));
+    }
+}
+
+/// Every screen, grabbed on a worker thread; `done` gets them (or why none could be grabbed) on that thread. While
+/// another tool has them frozen its picture is used again: a new one would have that tool on it. With `clear`, the
+/// overlay and the palette are asked to go first.
+pub fn grab(
+    ctx: &Context,
+    clear: Option<&Services>,
+    done: impl FnOnce(Result<Grabbed, String>) + Send + 'static,
+) {
+    let frozen = ctx.data(|d| d.get_temp::<Owner>(owner_id())).and_then(|o| o.shots.upgrade());
+    let (screens, capture) = (window::screens_in(ctx), window::capture(ctx));
+    let wait = clear.is_some() && !crate::overlay::is_clear();
+    if let Some(services) = clear.filter(|_| wait) {
+        services.send(Request::ClearScreen);
+    }
+    // called on every way out, also when the thread can not even start
+    let done = Arc::new(Mutex::new(Some(done)));
+    let answer = {
+        let done = done.clone();
+        move |got| {
+            if let Some(done) = done.lock().ok().and_then(|mut d| d.take()) {
+                done(got);
+            }
+        }
+    };
+    let on_thread = answer.clone();
+    let spawned = std::thread::Builder::new().name("screen-grab".into()).spawn(move || {
+        if let Some(shots) = frozen {
+            on_thread(Ok(Grabbed { shots, missing: Vec::new(), cursor: desktop::cursor() }));
+            return;
+        }
+        let asked = Instant::now();
+        while wait && !crate::overlay::is_clear() && asked.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        on_thread(take(capture, screens, GIVE_UP));
     });
     if let Err(e) = spawned {
-        tracing::warn!("could not start grabbing the screen: {e}");
+        answer(Err(format!("could not start grabbing the screen: {e}")));
     }
 }
 
@@ -88,6 +193,8 @@ pub struct ScreenCx<'a> {
     pub area: Rect,
     /// The first screen in the list, where hints show before the mouse arrives.
     pub primary: bool,
+    /// Every screen that is frozen.
+    pub all: &'a [Shot],
     /// This screen gets the keys this frame (the one with the keyboard, or the mouse in tests).
     pub has_keys: bool,
     /// The frozen picture, to draw part of it again (text grab's selection, undimmed).
@@ -111,6 +218,25 @@ impl ScreenCx<'_> {
         Point::new(v.x.floor() as i32, v.y.floor() as i32)
     }
 
+    /// The same, on the edge for a position beyond it: a drag that is flung too far ends there.
+    pub fn local_within(&self, p: Pos2) -> Point {
+        let (p, (w, h)) = (self.local(p), self.size());
+        Point::new(p.x.clamp(0, w - 1), p.y.clamp(0, h - 1))
+    }
+
+    /// Where an arrow key takes the pointer: on to the next screen, but not off the desktop.
+    pub fn nudged(&self, p: Point, (dx, dy, shift): (i32, i32, bool)) -> Point {
+        let to = lum_screen::colour::nudge(p, dx, dy, shift);
+        let (x, y) = self.desktop(to);
+        let at = pos2(x as f32, y as f32);
+        let elsewhere = |s: &Shot| s.screen.name != self.shot.screen.name && s.screen.rect.contains(at);
+        if self.all.iter().any(elsewhere) {
+            return to;
+        }
+        let (w, h) = self.size();
+        Point::new(to.x.clamp(0, w - 1), to.y.clamp(0, h - 1))
+    }
+
     pub fn to_ui(&self, p: Point) -> Pos2 {
         self.area.min + vec2(p.x as f32, p.y as f32)
     }
@@ -130,7 +256,7 @@ impl ScreenCx<'_> {
 /// The frozen screens of one tool while it is open.
 pub struct FrozenScreens {
     tool: &'static str,
-    shots: Vec<Shot>,
+    shots: Arc<Vec<Shot>>,
     textures: Vec<Option<TextureHandle>>,
     /// When the hotkey was pressed, to report how long the screens took to come up.
     requested: Instant,
@@ -149,12 +275,21 @@ impl std::fmt::Debug for FrozenScreens {
 }
 
 impl FrozenScreens {
-    /// `tool` is the cover prefix the app registered for this tool ("Luminescent colour picker").
-    pub fn new(tool: &'static str, shots: Vec<Shot>, requested: Instant) -> FrozenScreens {
+    /// `tool` is the cover prefix the app registered for this tool ("Luminescent colour picker"). It has the screens
+    /// from now on; a tool that had them sees [`FrozenScreens::superseded`].
+    pub fn new(ctx: &Context, tool: &'static str, got: &Grabbed, requested: Instant) -> FrozenScreens {
+        let shots = got.shots.clone();
+        let owner = Owner { tool, shots: Arc::downgrade(&shots) };
+        ctx.data_mut(|d| d.insert_temp(owner_id(), owner));
+        let at = got.cursor.map(|(x, y)| pos2(x as f32, y as f32));
+        let start = at.and_then(|at| shots.iter().position(|s| s.screen.rect.contains(at))).unwrap_or(0);
         let textures = shots.iter().map(|_| None).collect();
-        let screens: Vec<Screen> = shots.iter().map(|s: &Shot| s.screen.clone()).collect();
-        let start = window::cursor_screen(&screens).unwrap_or(0);
         FrozenScreens { tool, shots, textures, requested, reported: false, focused: None, start }
+    }
+
+    /// Another tool has taken the screens, or all of them were asked to go.
+    pub fn superseded(&self, ctx: &Context) -> bool {
+        ctx.data(|d| d.get_temp::<Owner>(owner_id())).is_some_and(|o| o.tool != self.tool)
     }
 
     pub fn shots(&self) -> &[Shot] {
@@ -199,7 +334,8 @@ impl FrozenScreens {
                         ui.set_clip_rect(area);
                         let response = ui.interact(area, id, Sense::click_and_drag());
                         ui.painter().image(texture, area, full_uv(), Color32::WHITE);
-                        let cx = ScreenCx { index: i, shot, area, primary: i == 0, has_keys, texture };
+                        let all = &self.shots;
+                        let cx = ScreenCx { index: i, shot, area, primary: i == 0, all, has_keys, texture };
                         paint(ui, &cx, &response);
                     },
                 );
@@ -229,7 +365,8 @@ impl FrozenScreens {
                 focused = ui.input(|inp| inp.focused);
                 let response = ui.interact(area, id, Sense::click_and_drag());
                 ui.painter().image(texture, area, full_uv(), Color32::WHITE);
-                let cx = ScreenCx { index: i, shot, area, primary: i == 0, has_keys: focused, texture };
+                let all = &self.shots;
+                let cx = ScreenCx { index: i, shot, area, primary: i == 0, all, has_keys: focused, texture };
                 paint(ui, &cx, &response);
             });
             if layered {

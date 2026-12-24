@@ -435,22 +435,130 @@ fn copy_screen_with_the_drawing() {
     hold(&mut h);
     left(&mut h, &[pos2(100.0, 100.0), pos2(200.0, 100.0)]);
     h.state_mut().module.bind_pressed("copy");
-    // the screenshot, the picture and the clipboard are on a worker thread: wait for its answer
-    let mut said = Vec::new();
-    for _ in 0..500 {
-        h.step();
-        said.extend(notes(h.state()));
-        if !said.is_empty() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    h.step();
+    if cfg!(target_os = "linux") {
+        // the compositor's copy has our windows in it, so the tools go while it is taken
+        assert!(h.query_by_label("Arrow").is_none());
     }
+    let said = answer(&mut h);
+    assert!(h.query_by_label("Arrow").is_some(), "and come back");
     assert_eq!(said.len(), 1, "{said:?}");
     // the container may have no clipboard to put it on
     assert!(
         said[0].starts_with("Screenshot with your drawing copied") || said[0].starts_with("Could not copy"),
         "{said:?}"
     );
+}
+
+/// The screenshot, the picture and the clipboard are on a worker thread: what it says in the end.
+fn answer(h: &mut Harness<'_, State>) -> Vec<String> {
+    for _ in 0..500 {
+        h.step();
+        let said = notes(h.state());
+        if !said.is_empty() {
+            h.run();
+            return said;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Vec::new()
+}
+
+#[test]
+fn a_screen_that_can_not_be_copied_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[]), false);
+    window::install_capture(&h.ctx, Arc::new(Fake { fail: Some("no screencopy".into()), ..Fake::default() }));
+    h.state_mut().module.bind_pressed("copy");
+    assert_eq!(answer(&mut h), ["Could not grab the screen: no screencopy"]);
+    window::install_capture(&h.ctx, Arc::new(Fake { fail_only: Some("DP-2".into()), ..Fake::default() }));
+    h.state_mut().module.bind_pressed("copy");
+    let said = answer(&mut h);
+    assert!(said[0].ends_with("Could not grab DP-2: refused"), "{said:?}");
+}
+
+#[test]
+fn the_tools_are_where_the_mouse_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[]), false);
+    hold(&mut h);
+    let x = |h: &Harness<'_, State>| h.get_by_label("Arrow").rect().center().x;
+    h.hover_at(pos2(W + 100.0, 300.0));
+    h.run();
+    assert!(x(&h) > W);
+    h.hover_at(pos2(100.0, 300.0));
+    h.run();
+    assert!(x(&h) < W);
+    let set =
+        [("doodle.strip_on", serde_json::json!("all")), ("doodle.strip_position", serde_json::json!("left"))];
+    let mut h = harness(make(dir.path(), false, &set), true);
+    hold(&mut h);
+    h.hover_at(pos2(300.0, 300.0));
+    h.run();
+    assert_eq!(h.query_all_by_label("Arrow").count(), 2);
+    photograph(&mut h, "doodle_tools_left_dark");
+    let set = [("doodle.strip_on", serde_json::json!("DP-2"))];
+    let mut h = harness(make(dir.path(), false, &set), false);
+    hold(&mut h);
+    h.hover_at(pos2(100.0, 300.0));
+    h.run();
+    assert!(x(&h) > W);
+}
+
+#[test]
+fn a_click_that_ends_the_typing_does_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let set = [
+        ("doodle.start_tool", serde_json::json!("text")),
+        ("doodle.clear_on_release", serde_json::json!(true)),
+    ];
+    let mut h = harness(make(dir.path(), false, &set), false);
+    hold(&mut h);
+    let click = |h: &mut Harness<'_, State>, at: Pos2| {
+        h.hover_at(at);
+        h.run();
+        button(h, at, egui::PointerButton::Primary, true);
+        button(h, at, egui::PointerButton::Primary, false);
+    };
+    click(&mut h, pos2(150.0, 150.0));
+    let_go(&mut h);
+    h.get_by_role(egui::Role::TextInput).type_text("Hi");
+    h.run();
+    click(&mut h, pos2(160.0, 150.0));
+    assert!(h.query_by_role(egui::Role::TextInput).is_some(), "a click in the box is the box's");
+    click(&mut h, pos2(400.0, 300.0));
+    assert!(h.query_by_role(egui::Role::TextInput).is_none());
+    assert!(!h.state().module.is_active());
+    assert!(matches!(h.state().module.marks_on(0), [Mark::Text { text, .. }] if text == "Hi"));
+}
+
+#[test]
+fn clearing_nothing_is_no_step_and_an_empty_canvas_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[]), false);
+    hold(&mut h);
+    left(&mut h, &[pos2(100.0, 100.0), pos2(200.0, 100.0)]);
+    for id in ["clear", "clear", "undo"] {
+        h.state_mut().module.bind_pressed(id);
+        h.run();
+    }
+    assert_eq!((h.state().module.marks(), h.state().module.undo_steps()), (vec![1, 0], 1));
+    let_go(&mut h);
+    assert!(h.query_by_label("Doodle on DP-1").is_some());
+    h.state_mut().module.bind_pressed("undo");
+    h.run();
+    assert!(h.query_by_label("Doodle on DP-1").is_none(), "nothing is left to show");
+}
+
+#[test]
+fn a_stroke_flung_over_the_edge_goes_along_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[("doodle.start_tool", serde_json::json!("rect"))]), false);
+    hold(&mut h);
+    left(&mut h, &[pos2(500.0, 100.0), pos2(W + 200.0, 200.0)]);
+    let Mark::Shape { b, .. } = &h.state().module.marks_on(0)[0] else { panic!("a rectangle") };
+    assert_eq!(*b, (W - 1.0, 200.0));
+    assert_eq!(h.state().module.marks(), [1, 0]);
 }
 
 fn screens(h: &Harness<'_, State>, list: &[(&str, f32)]) {

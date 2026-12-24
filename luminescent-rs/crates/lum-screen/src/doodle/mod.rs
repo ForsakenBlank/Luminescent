@@ -119,6 +119,11 @@ pub struct Settings {
     pub remember_tool: bool,
     pub last_tool: Option<Tool>,
     pub last_fill: bool,
+    /// Where the tools show: on the screen with the mouse (`mouse`), on every one (`all`), or on the monitor of that name.
+    pub strip_on: String,
+    pub strip_edge: strip::Edge,
+    /// The tools, the cursor and the tint stay out of Copy screen + drawing.
+    pub copy_clean: bool,
 }
 
 impl Default for Settings {
@@ -169,6 +174,9 @@ impl Settings {
             remember_tool: b("remember_tool", true),
             last_tool: Tool::from_id(&s("last_tool", "pen")),
             last_fill: b("last_fill", false),
+            strip_on: s("strip_on", "mouse"),
+            strip_edge: strip::Edge::from_setting(&s("strip_position", "top")),
+            copy_clean: b("copy_clean", true),
         }
     }
 

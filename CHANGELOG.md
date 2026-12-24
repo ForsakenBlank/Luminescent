@@ -198,6 +198,15 @@
 * **Calendar and reminders:** the Calendar opens on today, "every 30 minutes" is no longer listed at 00:59, and the
   next-reminder time counts from the last one. Snooze on a test reminder only closes it.
 * Timers: "3m 2 eggs" is three minutes for "2 eggs". Today and Calendar are read in the background.
+* **One screen tool at a time.** The ruler, the colour picker and text grab opened on top of each other; now the second
+  takes over with the same picture, and the same hotkey puts a tool away. The overlay goes before the picture is
+  taken, and a screen that does not answer says so where the tool was dead until a restart.
+* **Ruler:** a 100 px button measures 100 and not 99, the tag says what was copied, and a drag flung over the edge ends
+  on it. Monitors with 10 bits a colour, and ones that are turned, can be grabbed.
+* **Screen Doodle:** the tools follow the mouse to the other monitor and can sit on any edge, copies leave them out, and
+  a failed copy no longer puts a black picture on the clipboard. Alt+Tab and Ctrl+Alt hotkeys no longer start
+  drawing, and the click that ends your typing does nothing else.
+* **Window Snapper: undo puts a window back** where it was, floating or tiled, and full-screen windows can be snapped.
 
 ## 2.0.5
 

@@ -529,10 +529,12 @@ impl HotkeyManager {
             }
             Signal::Interrupt { hold, by, by_combo } => {
                 let Some(h) = self.holds.get(&hold) else { return };
-                let same_owner =
-                    by_combo.and_then(|c| self.hotkeys.get(&c)).is_some_and(|c| c.owner == h.owner);
+                let hotkey = by_combo.and_then(|c| self.hotkeys.get(&c).map(|h| (c, h)));
+                let same_owner = hotkey.as_ref().is_some_and(|(_, c)| c.owner == h.owner);
                 if h.down && h.interruptible && !same_owner && !self.suspended {
-                    self.out.push(HotkeyEvent::Interrupted { owner: h.owner.clone(), key: by });
+                    // another tool's Ctrl+C is not the C of Alt+C: the whole hotkey says which it was
+                    let key = hotkey.map_or(by, |(combo, _)| combo);
+                    self.out.push(HotkeyEvent::Interrupted { owner: h.owner.clone(), key });
                 }
             }
             Signal::Released { combo, unknown } => {
@@ -732,7 +734,7 @@ mod tests {
             m.poll(),
             [
                 HotkeyEvent::HoldDown { owner: "doodle".into(), key: "alt".into() },
-                HotkeyEvent::Interrupted { owner: "doodle".into(), key: "n".into() },
+                HotkeyEvent::Interrupted { owner: "doodle".into(), key: "alt+n".into() },
                 HotkeyEvent::HoldUp { owner: "doodle".into(), key: "alt".into() },
             ]
         );

@@ -10,7 +10,7 @@ use std::time::Instant;
 use egui::{Color32, Context, CornerRadius, CursorIcon, Id, Key, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
-use lum_platform::desktop;
+use lum_core::store::Writer;
 use lum_platform::tray::MenuItem;
 use lum_screen::colour::{self, Format, Recent};
 use lum_screen::{IRect, Point, loupe};
@@ -19,7 +19,7 @@ use lum_theme::colour::Rgb;
 use crate::fonts::Weight;
 use crate::palette::Entry;
 use crate::theme::Tokens;
-use crate::tools::frozen::{self, FrozenScreens, ScreenCx, Shot};
+use crate::tools::frozen::{self, FrozenScreens, Grabbed, ScreenCx};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 
 const TITLE: &str = "Colour Picker";
@@ -32,7 +32,7 @@ enum Cmd {
         for_dialog: Option<Id>,
     },
     Grabbed {
-        shots: Result<Vec<Shot>, String>,
+        got: Result<Grabbed, String>,
         asked: Instant,
         for_dialog: Option<Id>,
     },
@@ -64,6 +64,10 @@ pub struct ColorPickerModule {
     picking: Option<Picking>,
     /// A grab is on its way (a second hotkey press does nothing meanwhile).
     grabbing: bool,
+    /// `ui.tools_hide_overlay`.
+    clears_screen: bool,
+    /// Writes the recent colours off this thread.
+    writer: Option<Writer>,
 }
 
 impl std::fmt::Debug for ColorPickerModule {
@@ -83,6 +87,8 @@ impl ColorPickerModule {
             upper: true,
             picking: None,
             grabbing: false,
+            clears_screen: true,
+            writer: None,
         }
     }
 
@@ -103,17 +109,24 @@ impl ColorPickerModule {
         for cmd in self.inbox.take() {
             match cmd {
                 Cmd::Pick { asked, for_dialog } => {
-                    if self.picking.is_some() || self.grabbing {
+                    if self.grabbing {
+                        continue;
+                    }
+                    if self.picking.is_some() {
+                        // the same hotkey again puts it away
+                        self.finish(ctx, Outcome::Cancelled);
                         continue;
                     }
                     self.grabbing = true;
                     let inbox = self.inbox.clone();
-                    frozen::grab(ctx, move |shots| inbox.push(Cmd::Grabbed { shots, asked, for_dialog }));
+                    // the dialog that asked is on the overlay, which stays for the answer
+                    let clear = (self.clears_screen && for_dialog.is_none()).then_some(&self.services);
+                    frozen::grab(ctx, clear, move |got| inbox.push(Cmd::Grabbed { got, asked, for_dialog }));
                 }
-                Cmd::Grabbed { shots, asked, for_dialog } => {
+                Cmd::Grabbed { got, asked, for_dialog } => {
                     self.grabbing = false;
-                    match shots {
-                        Ok(shots) => self.open(shots, asked, for_dialog),
+                    match got {
+                        Ok(got) => self.open(ctx, &got, asked, for_dialog),
                         Err(e) => {
                             if let Some(who) = for_dialog {
                                 eyedropper::answer(ctx, who, None);
@@ -126,10 +139,13 @@ impl ColorPickerModule {
         }
     }
 
-    fn open(&mut self, shots: Vec<Shot>, asked: Instant, for_dialog: Option<Id>) {
-        let screens = FrozenScreens::new(frozen::COLOUR_PICKER, shots, asked);
+    fn open(&mut self, ctx: &Context, got: &Grabbed, asked: Instant, for_dialog: Option<Id>) {
+        if let Some(text) = got.complaint() {
+            self.notify(&text, 5000);
+        }
+        let screens = FrozenScreens::new(ctx, frozen::COLOUR_PICKER, got, asked);
         // the loupe starts where the mouse already is, without waiting for it to move
-        let pointer = desktop::cursor().and_then(|(x, y)| screens.at_desktop(x, y));
+        let pointer = got.cursor.and_then(|(x, y)| screens.at_desktop(x, y));
         self.picking = Some(Picking { screens, pointer, last_hover: None, for_dialog });
     }
 
@@ -151,9 +167,8 @@ impl ColorPickerModule {
             self.copy(c);
         }
         self.recent.push(c);
-        if let Err(e) = self.recent.save() {
-            tracing::warn!("could not save the recent colours: {e}");
-        }
+        let writer = self.writer.get_or_insert_with(|| Writer::new("colours-save"));
+        writer.save(self.recent.path(), self.recent.to_json());
         // the tray's Recent colours menu
         self.services.send(Request::StatusChanged);
     }
@@ -200,13 +215,13 @@ impl ColorPickerModule {
                 outcome = Some(next);
             }
             if cx.has_keys
-                && let Some((dx, dy, shift)) = arrow(ui)
+                && let Some(step) = arrow(ui)
                 && let Some((i, p)) = *pointer
                 && i == cx.index
             {
-                let moved = colour::nudge(p, dx, dy, shift);
+                let moved = cx.nudged(p, step);
                 let (x, y) = cx.desktop(moved);
-                desktop::move_cursor(x, y);
+                frozen::move_cursor(x, y);
                 *pointer = Some((i, moved));
             }
         });
@@ -404,6 +419,8 @@ impl Module for ColorPickerModule {
 
     fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
         self.picking = None;
+        // dropping it waits until the colours are on the disk
+        self.writer = None;
         self.running = false;
     }
 
@@ -436,7 +453,11 @@ impl UiModule for ColorPickerModule {
         if let Some(who) = eyedropper::take_ask(&ctx) {
             self.inbox.push(Cmd::Pick { asked: Instant::now(), for_dialog: Some(who) });
         }
+        self.clears_screen = cx.settings.get_bool("ui.tools_hide_overlay", true);
         self.take_commands(&ctx);
+        if self.picking.as_ref().is_some_and(|p| p.screens.superseded(&ctx)) {
+            self.finish(&ctx, Outcome::Cancelled);
+        }
         if self.picking.is_some() {
             self.draw(&ctx);
         }

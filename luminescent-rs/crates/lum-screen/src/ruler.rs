@@ -44,11 +44,22 @@ pub fn locked(a: Point, b: Point, shift: bool) -> Point {
     if (b.x - a.x).abs() >= (b.y - a.y).abs() { Point::new(b.x, a.y) } else { Point::new(a.x, b.y) }
 }
 
-/// Width, height and straight distance in real pixels (`ratio` real pixels to a layout pixel).
-pub fn measure(a: Point, b: Point, ratio: f64) -> Measure {
-    let dx = f64::from((b.x - a.x).abs()) * ratio;
-    let dy = f64::from((b.y - a.y).abs()) * ratio;
-    Measure { w: crate::py_round(dx), h: crate::py_round(dy), distance: dx.hypot(dy) }
+/// Width, height and straight distance in real pixels (`ratio` real pixels to a layout pixel). `both_ends` counts the
+/// first pixel and the last, as the box that is drawn does: from one edge of a 100 px button to the other is 100.
+pub fn measure(a: Point, b: Point, ratio: f64, both_ends: bool) -> Measure {
+    let (dx, dy) = (f64::from((b.x - a.x).abs()), f64::from((b.y - a.y).abs()));
+    if !both_ends || a == b {
+        let (dx, dy) = (dx * ratio, dy * ratio);
+        return Measure { w: crate::py_round(dx), h: crate::py_round(dy), distance: dx.hypot(dy) };
+    }
+    let side = |d: f64| (d + 1.0) * ratio;
+    // a level line is as long as it is wide, whatever the thickness of its one row
+    let along = |d: f64| if d > 0.0 { side(d) } else { 0.0 };
+    Measure {
+        w: crate::py_round(side(dx)),
+        h: crate::py_round(side(dy)),
+        distance: along(dx).hypot(along(dy)),
+    }
 }
 
 /// Where the tag with the measurement goes for an end point `b`: below and to the right, moved to the other
@@ -56,7 +67,7 @@ pub fn measure(a: Point, b: Point, ratio: f64) -> Measure {
 pub fn tag_rect(b: Point, tag_w: i32, tag_h: i32, screen_w: i32, screen_h: i32) -> IRect {
     let mut tag = IRect::new(b.x + 14, b.y + 14, tag_w, tag_h);
     if tag.right() > screen_w {
-        tag.x = b.x - 14 - tag_w;
+        tag.x = (b.x - 14 - tag_w).max(0);
     }
     if tag.bottom() > screen_h {
         tag.y = b.y - 14 - tag_h;
@@ -78,16 +89,26 @@ mod tests {
 
     #[test]
     fn sizes_are_in_real_pixels() {
-        let m = measure(Point::new(0, 0), Point::new(30, 40), 1.0);
+        let m = measure(Point::new(0, 0), Point::new(30, 40), 1.0, false);
         assert_eq!((m.w, m.h), (30, 40));
         assert!((m.distance - 50.0).abs() < 1e-9);
         assert_eq!(m.label(), "30 × 40 px   ·   50.0 px");
         // on a 1.5x monitor 100 layout pixels are 150 real ones
-        let m = measure(Point::new(100, 0), Point::new(0, 0), 1.5);
+        let m = measure(Point::new(100, 0), Point::new(0, 0), 1.5, false);
         assert_eq!((m.w, m.h), (150, 0));
         assert_eq!(m.copy_text(false), ("150x0".to_owned(), "150 × 0 px copied".to_owned()));
         assert_eq!(m.copy_text(true), ("150".to_owned(), "150 px copied".to_owned()));
-        assert!(measure(Point::new(5, 5), Point::new(5, 5), 2.0).is_nothing());
+        assert!(measure(Point::new(5, 5), Point::new(5, 5), 2.0, false).is_nothing());
+    }
+
+    #[test]
+    fn both_ends_count() {
+        // the first and the last pixel of something 100 wide
+        let m = measure(Point::new(10, 5), Point::new(109, 5), 1.0, true);
+        assert_eq!((m.w, m.h, m.distance), (100, 1, 100.0));
+        let m = measure(Point::new(99, 49), Point::new(0, 0), 2.0, true);
+        assert_eq!((m.w, m.h), (200, 100));
+        assert!(measure(Point::new(5, 5), Point::new(5, 5), 2.0, true).is_nothing());
     }
 
     #[test]

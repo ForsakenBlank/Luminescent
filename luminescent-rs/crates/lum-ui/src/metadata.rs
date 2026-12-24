@@ -1,6 +1,6 @@
 //! Metadata Stripper (Python's `modules/metadata.py`): shows the metadata of a picture or video and makes a
 //! clean copy, to the clipboard or the save folder. A whole folder can be cleaned at once, into copies in the
-//! save folder or in place after a confirm. The reading and stripping are lum-metadata's, on a short-lived
+//! save folder or in place after a confirm, and several files at once are a list with what became of each. The reading and stripping are lum-metadata's, on a short-lived
 //! thread per job (as Python's worker), so the panel never waits on a big file or on ffmpeg.
 
 use std::path::{Path, PathBuf};
@@ -21,13 +21,16 @@ use crate::theme::{Tokens, Tone};
 use crate::widgets::Button;
 use crate::{Bind, Inbox, Services, UiCx, UiModule};
 
-pub const DROP_HINT: &str = "Drop an image, video or a whole folder here, or click to browse";
+pub const DROP_HINT: &str = "Drop images, videos or a whole folder here, or click to browse";
 pub const PLACEHOLDER: &str = "Metadata will appear here after loading a file…";
 pub const FOLDER_BUTTON: &str = "Strip a whole folder…";
 pub const COPY_BUTTON: &str = "Strip & copy to clipboard";
 pub const SAVE_BUTTON: &str = "Strip & save file";
 pub const AGAIN_BUTTON: &str = "← Load another file";
 pub const COPY_TEXT_BUTTON: &str = "Copy as text";
+pub const OPEN_FOLDER_BUTTON: &str = "Open folder";
+/// In the temp folder: the clean files the clipboard points at.
+const CLIPBOARD_DIR: &str = "UsefulScripts-meta";
 const PREVIEW_HEIGHT: f32 = 130.0;
 /// Between the frame of the preview and the picture.
 const PREVIEW_INSET: f32 = 8.0;
@@ -38,8 +41,12 @@ const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100
 #[derive(Debug)]
 enum Cmd {
     Toggle,
-    /// A file or folder picked or dropped.
-    Load(PathBuf),
+    /// Files or folders picked or dropped.
+    Load(Vec<PathBuf>),
+    /// The pictures and videos that were in them.
+    Listed(Vec<PathBuf>),
+    /// One of the list is through: how many fields it had and has, or why not.
+    Done(usize, Result<(usize, usize), String>),
     /// A folder picked with "Strip a whole folder…".
     Folder(PathBuf),
     Loaded(Box<Loaded>),
@@ -51,7 +58,16 @@ enum Cmd {
     Finished {
         text: String,
         error: bool,
+        /// The folder the clean copies went to.
+        folder: Option<PathBuf>,
     },
+}
+
+/// One of several files that are cleaned together.
+#[derive(Debug)]
+struct Item {
+    path: PathBuf,
+    result: Option<Result<(usize, usize), String>>,
 }
 
 #[derive(Debug)]
@@ -77,6 +93,7 @@ enum Act {
     Cancel,
     StripCopy,
     StripSave,
+    OpenFolder,
 }
 
 pub struct MetadataModule {
@@ -85,6 +102,10 @@ pub struct MetadataModule {
     live: bool,
     panel: Option<FloatingPanel>,
     file: Option<PathBuf>,
+    /// More than one file: this list in place of one file's metadata.
+    batch: Vec<Item>,
+    /// Where the last clean copy went.
+    saved: Option<PathBuf>,
     label: String,
     table: Table,
     sorted: Sorted,
@@ -115,7 +136,7 @@ fn plural(n: usize, word: &str) -> String {
 }
 
 /// The size as the panel shows it: "12.3 KB".
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     let mut size = bytes as f64;
     let mut unit = "B";
     for u in ["B", "KB", "MB", "GB"] {
@@ -154,6 +175,8 @@ impl MetadataModule {
             live,
             panel: None,
             file: None,
+            batch: Vec::new(),
+            saved: None,
             label: "No file loaded".into(),
             table: Table::new(),
             sorted: Sorted::default(),
@@ -167,7 +190,7 @@ impl MetadataModule {
             cancel: Arc::default(),
             ask: None,
             save_dir: PathBuf::new(),
-            options: Options { jpeg_quality: 95, keep_dates: true },
+            options: Options::default(),
         }
     }
 
@@ -222,11 +245,44 @@ impl MetadataModule {
 
     fn reset(&mut self) {
         self.file = None;
+        self.batch.clear();
+        self.saved = None;
         self.label = "No file loaded".into();
         self.table.clear();
         self.sorted = Sorted::default();
         self.preview = None;
         self.set_status("", false);
+    }
+
+    fn load_all(&mut self, paths: Vec<PathBuf>, width: f32) {
+        if self.busy {
+            return;
+        }
+        if let [one] = &paths[..] {
+            self.load(one.clone(), width);
+            return;
+        }
+        self.busy = true;
+        self.set_status("Counting files…", false);
+        self.spawn("metadata-count", move || {
+            let one = |p: &PathBuf| if p.is_dir() { lum_metadata::media_in(p) } else { vec![p.clone()] };
+            let mut files: Vec<PathBuf> = paths.iter().flat_map(one).collect();
+            files.retain(|p| lum_metadata::is_media(p));
+            Cmd::Listed(files)
+        });
+    }
+
+    fn listed(&mut self, files: Vec<PathBuf>, width: f32) {
+        self.busy = false;
+        match &files[..] {
+            [] => self.set_status("None of these is an image or a video.", true),
+            [one] => self.load(one.clone(), width),
+            _ => {
+                self.reset();
+                self.label = format!("{} files", files.len());
+                self.batch = files.into_iter().map(|path| Item { path, result: None }).collect();
+            }
+        }
     }
 
     fn load(&mut self, path: PathBuf, width: f32) {
@@ -326,7 +382,7 @@ impl MetadataModule {
             if let Some(target) = &target
                 && let Err(e) = std::fs::create_dir_all(target)
             {
-                return Cmd::Finished { text: format!("Error: {e}"), error: true };
+                return Cmd::Finished { text: format!("Error: {e}"), error: true, folder: None };
             }
             let (mut stopped, mut said) = (false, std::time::Instant::now());
             let (done, errors) =
@@ -349,11 +405,65 @@ impl MetadataModule {
                 let first: Vec<&str> = errors.iter().take(3).map(String::as_str).collect();
                 text.push_str(&format!(" {} failed: {}", errors.len(), first.join("; ")));
             }
-            Cmd::Finished { text, error: !errors.is_empty() }
+            Cmd::Finished { text, error: !errors.is_empty(), folder: target }
+        });
+    }
+
+    /// Cleans the list into the save folder, or into a hidden one and onto the clipboard.
+    fn strip_batch(&mut self, to_clipboard: bool) {
+        let files: Vec<PathBuf> = self.batch.iter().map(|i| i.path.clone()).collect();
+        for item in &mut self.batch {
+            item.result = None;
+        }
+        let n = files.len();
+        self.busy = true;
+        self.progress = Some((0, n));
+        self.set_status(format!("Stripping {n} files…"), false);
+        let out = if to_clipboard { std::env::temp_dir().join(CLIPBOARD_DIR) } else { self.save_dir.clone() };
+        let (options, inbox) = (self.options, self.inbox.clone());
+        self.cancel = Arc::default();
+        let cancel = self.cancel.clone();
+        self.spawn("metadata-strip", move || {
+            if let Err(e) = std::fs::create_dir_all(&out) {
+                return Cmd::Finished { text: format!("Error: {e}"), error: true, folder: None };
+            }
+            let (mut made, mut failed) = (Vec::new(), 0);
+            for (i, src) in files.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let dst = lum_metadata::free_path(&out.join(name_of(src)));
+                let result = cleaned(src, &dst, &options);
+                match &result {
+                    Ok(_) => made.push(dst),
+                    Err(_) => failed += 1,
+                }
+                inbox.push(Cmd::Done(i, result));
+                inbox.push(Cmd::Progress(i + 1, n));
+            }
+            let start = if made.len() + failed < n { "Stopped. " } else { "" };
+            let end = if failed > 0 { format!(" {failed} failed.") } else { String::new() };
+            let count = format!("{} {}", made.len(), plural(made.len(), "clean file"));
+            if to_clipboard {
+                let refs: Vec<&Path> = made.iter().map(PathBuf::as_path).collect();
+                return match lum_platform::clipboard::set_files(&refs) {
+                    Ok(()) => {
+                        let text = format!("{start}{count} copied to clipboard: paste them anywhere.{end}");
+                        Cmd::Finished { text, error: failed > 0, folder: None }
+                    }
+                    Err(e) => Cmd::Finished { text: format!("Error: {e}"), error: true, folder: None },
+                };
+            }
+            let text = format!("{start}Saved {count} to: {}.{end}", out.display());
+            Cmd::Finished { text, error: failed > 0, folder: Some(out) }
         });
     }
 
     fn strip_file(&mut self, to_clipboard: bool) {
+        if !self.batch.is_empty() {
+            self.strip_batch(to_clipboard);
+            return;
+        }
         let Some(src) = self.file.clone() else { return };
         self.busy = true;
         let options = self.options;
@@ -361,28 +471,31 @@ impl MetadataModule {
         let label = if to_clipboard { "Stripping metadata…" } else { "Stripping and saving…" };
         self.set_status(label, false);
         self.spawn("metadata-strip", move || {
+            let mut folder = None;
+            let counts = |(before, after): (usize, usize)| format!("{before} fields before, {after} left.");
             let result = if to_clipboard {
-                let dir = std::env::temp_dir().join("UsefulScripts-meta");
+                let dir = std::env::temp_dir().join(CLIPBOARD_DIR);
                 let dst = dir.join(name_of(&src));
                 std::fs::create_dir_all(&dir)
-                    .map_err(lum_metadata::Error::from)
-                    .and_then(|()| lum_metadata::strip_one(&src, &dst, &options))
                     .map_err(|e| e.to_string())
-                    .and_then(|()| lum_platform::clipboard::set_files(&[&dst]))
-                    .map(|()| "Clean file copied to clipboard: paste it anywhere.".to_owned())
+                    .and_then(|()| cleaned(&src, &dst, &options))
+                    .and_then(|n| lum_platform::clipboard::set_files(&[&dst]).map(|()| n))
+                    .map(|n| format!("Clean file copied to clipboard: paste it anywhere.\n{}", counts(n)))
             } else {
                 std::fs::create_dir_all(&save_dir)
-                    .map_err(lum_metadata::Error::from)
+                    .map_err(|e| e.to_string())
                     .and_then(|()| {
                         let dst = lum_metadata::free_path(&save_dir.join(name_of(&src)));
-                        lum_metadata::strip_one(&src, &dst, &options).map(|()| dst)
+                        cleaned(&src, &dst, &options).map(|n| (dst, n))
                     })
-                    .map(|dst| format!("Saved clean file to: {}", dst.display()))
-                    .map_err(|e| e.to_string())
+                    .map(|(dst, n)| {
+                        folder = Some(save_dir);
+                        format!("Saved clean file to: {}\n{}", dst.display(), counts(n))
+                    })
             };
             match result {
-                Ok(text) => Cmd::Finished { text, error: false },
-                Err(e) => Cmd::Finished { text: format!("Error: {e}"), error: true },
+                Ok(text) => Cmd::Finished { text, error: false, folder },
+                Err(e) => Cmd::Finished { text: format!("Error: {e}"), error: true, folder: None },
             }
         });
     }
@@ -394,12 +507,12 @@ impl MetadataModule {
                 let mut extensions: Vec<&str> =
                     lum_metadata::IMAGES.iter().chain(&lum_metadata::VIDEOS).map(|e| &e[1..]).collect();
                 extensions.sort_unstable();
-                let request = lum_platform::dialogs::Request::new("Select file")
+                let request = lum_platform::dialogs::Request::new("Select files")
                     .filter("Media files", &extensions)
                     .filter("All files", &["*"]);
-                lum_platform::dialogs::open_file(request, move |path| {
-                    if let Some(path) = path {
-                        inbox.push(Cmd::Load(path));
+                lum_platform::dialogs::open_files(request, move |paths| {
+                    if !paths.is_empty() {
+                        inbox.push(Cmd::Load(paths));
                     }
                 });
             }
@@ -427,6 +540,13 @@ impl MetadataModule {
                 self.cancel.store(true, Ordering::Relaxed);
                 self.set_status("Stopping after this file…", false);
             }
+            Act::OpenFolder => {
+                if let Some(folder) = &self.saved
+                    && let Err(e) = lum_platform::runner::open_path(&folder.to_string_lossy())
+                {
+                    self.set_status(format!("Could not open the folder: {e}"), true);
+                }
+            }
             Act::StripCopy => self.strip_file(true),
             Act::StripSave => self.strip_file(false),
         }
@@ -439,7 +559,8 @@ impl MetadataModule {
             ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
         let ui = &mut ui;
         ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
-        let loaded = self.file.is_some();
+        let many = !self.batch.is_empty();
+        let loaded = self.file.is_some() || many;
 
         if !loaded && drop_zone(ui, tokens).clicked() {
             acts.push(Act::Browse);
@@ -492,8 +613,12 @@ impl MetadataModule {
             vec2(ui.available_width(), 30.0),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.add(Text::new("Metadata").px(11.0).semibold());
-                if loaded {
+                ui.add(Text::new(if many { "Files" } else { "Metadata" }).px(11.0).semibold());
+                if self.sorted.place {
+                    ui.add(Text::new("Contains location").px(11.0).semibold().tone(Tone::Danger))
+                        .on_hover_text("Anyone who gets this file can see where it was taken.");
+                }
+                if loaded && !many {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(Button::new(COPY_TEXT_BUTTON)).clicked() {
                             acts.push(Act::CopyText);
@@ -504,7 +629,7 @@ impl MetadataModule {
         );
 
         // the table takes what the status line and the buttons leave
-        let below = 34.0 + 10.0 + if self.progress.is_some() { 30.0 + 10.0 } else { 0.0 } + 18.0 + 10.0;
+        let below = 34.0 + 10.0 + if self.progress.is_some() { 30.0 + 10.0 } else { 0.0 } + 34.0 + 10.0;
         let height = (ui.available_height() - below).max(60.0);
         let (view, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         ui.painter().rect_filled(view, tokens.r(), tokens.p.bg_frame);
@@ -521,7 +646,9 @@ impl MetadataModule {
         ScrollArea::vertical().id_salt("metadata-view").auto_shrink([false, false]).show(
             &mut view_ui,
             |ui| {
-                if self.table.is_empty() {
+                if many {
+                    batch_rows(ui, &self.batch);
+                } else if self.table.is_empty() {
                     ui.add(Text::new(PLACEHOLDER).px(12.0).tone(Tone::Muted));
                 } else {
                     fields(ui, tokens, sorted, facts_open);
@@ -546,7 +673,11 @@ impl MetadataModule {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(!self.busy, Button::ghost(FOLDER_BUTTON)).clicked() {
+                if self.saved.is_some() {
+                    if ui.add(Button::ghost(OPEN_FOLDER_BUTTON)).clicked() {
+                        acts.push(Act::OpenFolder);
+                    }
+                } else if ui.add_enabled(!self.busy, Button::ghost(FOLDER_BUTTON)).clicked() {
                     acts.push(Act::PickFolder);
                 }
             });
@@ -594,6 +725,8 @@ impl MetadataModule {
         self.options = Options {
             jpeg_quality: cx.settings.get_i64("metadata.jpeg_quality").unwrap_or(95).clamp(50, 100) as u8,
             keep_dates: cx.settings.get_bool("metadata.keep_dates", true),
+            lossless: cx.settings.get_bool("metadata.lossless", true),
+            keep_profile: cx.settings.get_bool("metadata.keep_colour_profile", true),
         };
         self.show_facts = cx.settings.get_bool("metadata.show_technical", false);
         self.save_dir = if self.live {
@@ -602,6 +735,35 @@ impl MetadataModule {
         } else {
             self.services.data_file("smoke-metadata")
         };
+    }
+}
+
+/// Makes the clean copy and says how many fields there were and how many are left.
+fn cleaned(src: &Path, dst: &Path, options: &Options) -> Result<(usize, usize), String> {
+    lum_metadata::strip_one(src, dst, options).map_err(|e| e.to_string())?;
+    let count = |p: &Path| lum_metadata::field_count(&lum_metadata::table(p));
+    Ok((count(src), count(dst)))
+}
+
+/// The files that are cleaned together, each with what became of it.
+fn batch_rows(ui: &mut Ui, batch: &[Item]) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for item in batch {
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        if !ui.is_rect_visible(row) {
+            continue;
+        }
+        let (said, tone) = match &item.result {
+            None => (String::new(), Tone::Muted),
+            Some(Ok((before, after))) => (format!("✓ {before} fields, now {after}"), Tone::Secondary),
+            Some(Err(e)) => (e.clone(), Tone::Danger),
+        };
+        let right = Layout::right_to_left(Align::Center);
+        let mut line = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(right));
+        line.add(Text::new(said).px(11.0).tone(tone));
+        line.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add(Text::new(name_of(&item.path)).px(12.0).elide());
+        });
     }
 }
 
@@ -741,15 +903,22 @@ impl UiModule for MetadataModule {
         for cmd in self.inbox.take() {
             match cmd {
                 Cmd::Toggle => self.toggle(cx.ctx),
-                Cmd::Load(path) => self.load(path, width),
+                Cmd::Load(paths) => self.load_all(paths, width),
+                Cmd::Listed(files) => self.listed(files, width),
+                Cmd::Done(i, result) => {
+                    if let Some(item) = self.batch.get_mut(i) {
+                        item.result = Some(result);
+                    }
+                }
                 Cmd::Folder(path) => self.count_folder(path),
                 Cmd::Loaded(loaded) => self.loaded(cx.ctx, *loaded),
                 Cmd::Counted(folder, n) => self.counted(folder, n),
                 Cmd::Progress(done, of) => self.progress = self.progress.map(|_| (done, of)),
                 Cmd::Copied(text) if !self.busy => self.set_status(text, false),
                 Cmd::Copied(_) => {}
-                Cmd::Finished { text, error } => {
+                Cmd::Finished { text, error, folder } => {
                     self.busy = false;
+                    self.saved = folder;
                     self.progress = None;
                     self.set_status(text, error);
                 }
@@ -762,24 +931,21 @@ impl UiModule for MetadataModule {
         }
         let tokens = Tokens::of(cx.ctx);
         let mut acts = Vec::new();
-        let mut dropped = None;
+        let mut dropped = Vec::new();
         let response = panel.show(cx.ctx, |ui| {
             self.body(ui, &tokens, &mut acts);
             self.dialogs(ui.ctx());
-            // a folder is stripped as a whole; only the first of several drops counts, as in Python
             dropped = ui.input(|i| {
-                i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| !p.as_os_str().is_empty())
+                let paths = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf());
+                paths.filter(|p| !p.as_os_str().is_empty()).collect()
             });
         });
         if response.escape && self.ask.is_none() {
             panel.close();
         }
         self.panel = Some(panel);
-        if let Some(path) = dropped
-            && self.ask.is_none()
-            && !self.busy
-        {
-            self.load(path, width);
+        if !dropped.is_empty() && self.ask.is_none() && !self.busy {
+            self.load_all(dropped, width);
         }
         for act in acts {
             self.act(act);

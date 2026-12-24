@@ -2,7 +2,7 @@
 //! readings into the same pretend sound server must give the same levels, dose, volumes and messages.
 
 use indexmap::IndexMap;
-use lum_audio::guard::{self, Guard, GuardSettings, LocalTime, Notice};
+use lum_audio::guard::{self, Guard, GuardSettings, LocalTime, Mode, Notice, Own};
 use lum_audio::output::{CubicOutput, Device, Output, Reading, Server, SinkState, Source, StreamVolume};
 use serde_json::{Value, json};
 
@@ -73,7 +73,14 @@ fn the_guard_does_what_python_does() {
     for sc in cases["guard"].as_array().expect("scenarios") {
         let name = sc["name"].as_str().expect("name");
         let settings = sc["settings"].clone();
-        let mut guard = Guard::new(GuardSettings::from_section(|k| settings.get(k).cloned()), &local.date);
+        let mut guard = Guard::new(
+            GuardSettings::from_section(|k| match k {
+                // Python said it again every 30 seconds
+                "warn_every_minutes" => Some(json!(0.5)),
+                _ => settings.get(k).cloned(),
+            }),
+            &local.date,
+        );
         let master = num(&sc["master"]).expect("master");
         let streams: Vec<(String, Vec<f64>)> = sc["streams"]
             .as_object()
@@ -82,7 +89,7 @@ fn the_guard_does_what_python_does() {
             .map(|(k, v)| (k.clone(), vec![num(v).expect("volume"); 2]))
             .collect();
         let device =
-            Device { id: "alsa_output.test".into(), name: "Test headphones".into(), hw_volume: false };
+            Device { id: "alsa_output.test".into(), name: "Test headphones".into(), ..Device::default() };
         let fake = Fake { master: vec![master; 2], streams };
         let sink = SinkState { index: 1, volumes: fake.master.clone(), muted: false, running: true };
         let mut out = CubicOutput::new(fake, device.clone(), sink);
@@ -256,4 +263,86 @@ fn today_bars_like_the_python_chart() {
             assert!(close(g.2, num(&w[2]).expect("secs"), 1e-9), "{name}");
         }
     }
+}
+
+/// A device with some music on it, and a guard that listens for `secs`.
+fn listen(guard: &mut Guard, device: &Device, clock: &mut f64, secs: f64) -> Vec<Notice> {
+    let local = LocalTime { date: "2026-11-23".into(), minute: 14 * 60 + 30 };
+    let fake = Fake { master: vec![1.0; 2], streams: Vec::new() };
+    let sink = SinkState { index: 1, volumes: vec![1.0; 2], muted: false, running: true };
+    let mut out = CubicOutput::new(fake, device.clone(), sink);
+    let mut said = Vec::new();
+    for _ in 0..(secs / 0.2) as usize {
+        *clock += 0.2;
+        let reading = Reading {
+            level: Some(-15.0),
+            secs: 0.2,
+            source: Source::Loopback,
+            volume_db: 0.0,
+            volume_pct: 100.0,
+            muted: false,
+            dip_db: 0.0,
+        };
+        said.extend(guard.tick(*clock, &local, Some(reading), &mut out));
+    }
+    said
+}
+
+fn device(id: &str, speakers: bool) -> Device {
+    Device { id: id.into(), name: "Card".into(), hw_volume: false, speakers }
+}
+
+#[test]
+fn each_jack_has_its_own_calibration_and_starts_with_the_card_s() {
+    let mut guard = Guard::new(GuardSettings::default(), "2026-11-23");
+    guard
+        .load(Some(json!({"calibrations": {"card": {"db": 97.5, "name": "Card", "kept": 1}}})), "2026-11-23");
+    assert_eq!(guard.calibration_for("card#headphones"), (97.5, true));
+    guard.set_calibration("card#headphones", "Card", Some(110.0), "2026-11-23");
+    assert_eq!(guard.calibration_for("card#headphones"), (110.0, true));
+    assert_eq!(guard.calibration_for("card#speaker"), (97.5, true));
+    // back to the default, not to what the whole card had
+    guard.set_calibration("card#headphones", "Card", None, "2026-11-23");
+    assert_eq!(guard.calibration_for("card#headphones"), (105.0, false));
+    guard.set_calibration("card", "Card", None, "2026-11-23");
+    assert_eq!(guard.calibration_for("card#speaker"), (105.0, false));
+}
+
+#[test]
+fn speakers_are_recorded_but_are_no_dose() {
+    let mut guard = Guard::new(GuardSettings { mode: Mode::Monitor, ..Default::default() }, "2026-11-23");
+    let mut clock = 1000.0;
+    assert!(listen(&mut guard, &device("card#speaker", true), &mut clock, 10.0).is_empty());
+    assert_eq!(guard.dose, 0.0);
+    assert!(guard.listen_seconds > 9.0 && guard.active.mode == Mode::Record);
+    // told that these are headphones after all, with a limit of their own
+    let own = Own { speakers: Some(false), limit_db: Some(70.0), ..Default::default() };
+    guard.set_own("card#speaker", "Card", &own);
+    let said = listen(&mut guard, &device("card#speaker", true), &mut clock, 10.0);
+    assert!(guard.dose > 0.0 && guard.active.limit_db == 70.0);
+    assert!(
+        said.iter().any(|n| matches!(n, Notice::Notify(t) if t.contains("above your 70 dB"))),
+        "{said:?}"
+    );
+    assert_eq!(guard.own("card#speaker"), own);
+    // nothing at all on another one
+    guard.set_own("tv", "TV", &Own { mode: Some(Mode::Off), ..Default::default() });
+    let before = guard.listen_seconds;
+    listen(&mut guard, &device("tv", false), &mut clock, 5.0);
+    assert_eq!(guard.listen_seconds, before);
+}
+
+#[test]
+fn a_warning_waits_as_long_as_it_is_told_to_and_can_be_put_off() {
+    let settings = GuardSettings { mode: Mode::Monitor, warn_dose: false, ..Default::default() };
+    let mut guard = Guard::new(GuardSettings { warn_every: 60.0, ..settings }, "2026-11-23");
+    let mut clock = 1000.0;
+    let card = device("card", false);
+    let warnings = |said: &[Notice]| said.iter().filter(|n| matches!(n, Notice::Notify(_))).count();
+    assert_eq!(warnings(&listen(&mut guard, &card, &mut clock, 150.0)), 3);
+    guard.snooze(clock, 200.0);
+    assert!(guard.snoozed_for(clock).is_some());
+    assert_eq!(warnings(&listen(&mut guard, &card, &mut clock, 190.0)), 0);
+    assert_eq!(warnings(&listen(&mut guard, &card, &mut clock, 20.0)), 1);
+    assert!(guard.csv().starts_with("date,average_dba,dose_percent,listened_minutes\n2026-11-23,"));
 }

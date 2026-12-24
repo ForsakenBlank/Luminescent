@@ -11,7 +11,7 @@ use image::{DynamicImage, ImageFormat, RgbImage};
 use lum_metadata::Options;
 
 fn options(jpeg_quality: u8) -> Options {
-    Options { jpeg_quality, keep_dates: true }
+    Options { jpeg_quality, lossless: false, keep_profile: false, ..Options::default() }
 }
 
 /// A little-endian TIFF block: Make, Orientation 6 and a GPS block saying "N".
@@ -271,6 +271,65 @@ fn links_permissions_and_dates_stay() {
     assert_eq!(meta.modified().unwrap(), old);
 
     let copy = dir.path().join("copy.jpg");
-    lum_metadata::strip_one(&inside, &copy, &Options { jpeg_quality: 95, keep_dates: false }).unwrap();
+    lum_metadata::strip_one(&inside, &copy, &Options { keep_dates: false, ..Options::default() }).unwrap();
     assert!(std::fs::metadata(&copy).unwrap().modified().unwrap() > old);
+}
+
+/// Everything a phone puts into a JPEG: a profile in two parts, a comment, a film behind the picture.
+fn phone_photo(path: &Path) -> Vec<u8> {
+    photo(path);
+    let plain = std::fs::read(path).unwrap();
+    let mut out = plain[..2].to_vec();
+    let mut segment = |marker: u8, body: &[u8]| {
+        out.extend_from_slice(&[0xFF, marker]);
+        out.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(body);
+    };
+    segment(0xE2, b"ICC_PROFILE\0\x01\x01the colours");
+    segment(0xE2, b"MPF\0other sizes");
+    segment(0xFE, b"made by Ada");
+    segment(0xED, b"Photoshop 3.0\0Berlin");
+    out.extend_from_slice(&plain[2..]);
+    out.extend_from_slice(b"ftypmp42 a small film with the place in it");
+    std::fs::write(path, &out).unwrap();
+    out
+}
+
+#[test]
+fn a_jpeg_loses_its_metadata_and_none_of_its_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("phone.jpg"), dir.path().join("clean.jpg"));
+    let before = phone_photo(&src);
+    lum_metadata::strip_one(&src, &dst, &Options::default()).unwrap();
+    let after = std::fs::read(&dst).unwrap();
+    assert!(after.len() < before.len());
+    for gone in [&b"PhoneCo"[..], b"MPF", b"Ada", b"Berlin", b"film"] {
+        assert!(!after.windows(gone.len()).any(|w| w == gone), "{}", String::from_utf8_lossy(gone));
+    }
+    let decoded = |bytes: &[u8]| image::load_from_memory(bytes).unwrap().to_rgb8();
+    assert_eq!(decoded(&before), decoded(&after));
+    // the profile stays, and which way up it is
+    let table = lum_metadata::table(&dst);
+    assert!(table.contains_key("Image:icc_profile"), "{table:?}");
+    assert_eq!(table["EXIF:Orientation"], "6");
+    assert!(!table.keys().any(|k| k.starts_with("GPS:")));
+    // cleaning a clean one changes nothing
+    let again = dir.path().join("again.jpg");
+    lum_metadata::strip_one(&dst, &again, &Options::default()).unwrap();
+    assert_eq!(std::fs::read(&again).unwrap(), after);
+    let bare = Options { keep_profile: false, ..Options::default() };
+    lum_metadata::strip_one(&src, &again, &bare).unwrap();
+    assert!(!lum_metadata::table(&again).contains_key("Image:icc_profile"));
+}
+
+#[test]
+fn a_profile_goes_along_when_the_picture_is_made_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("phone.jpg"), dir.path().join("clean.jpg"));
+    phone_photo(&src);
+    let anew = Options { lossless: false, ..Options::default() };
+    lum_metadata::strip_one(&src, &dst, &anew).unwrap();
+    let table = lum_metadata::table(&dst);
+    assert_eq!(table["Image:size"], "20x40");
+    assert!(table.contains_key("Image:icc_profile") && !table.contains_key("EXIF:Orientation"));
 }

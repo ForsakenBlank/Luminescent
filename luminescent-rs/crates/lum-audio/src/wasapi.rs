@@ -237,7 +237,7 @@ impl Endpoint {
                 .unwrap_or_else(|| "Default output".into());
             let mut ep = Endpoint {
                 device,
-                info: Device { id, name, hw_volume },
+                info: Device { id, name, hw_volume, speakers: false },
                 volume,
                 meter,
                 sessions,

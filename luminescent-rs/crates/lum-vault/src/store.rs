@@ -94,6 +94,29 @@ impl Index {
         p.exists().then_some(p)
     }
 
+    /// Every file at `name`, or in it when it is a folder: its folder and its name.
+    pub fn files_under(&self, path: &[String], name: &str) -> Vec<(Vec<String>, String)> {
+        match self.node(path).ok().and_then(|n| n.get(name)) {
+            Some(Value::Object(sub)) => {
+                let mut inner = path.to_vec();
+                inner.push(name.to_owned());
+                sub.keys().flat_map(|k| self.files_under(&inner, k)).collect()
+            }
+            Some(Value::String(_)) => vec![(path.to_vec(), name.to_owned())],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The files at or in `name` that have a kept decrypted copy.
+    pub fn kept_under(&self, path: &[String], name: &str) -> Vec<(Vec<String>, String)> {
+        if self.perm.is_empty() {
+            return Vec::new();
+        }
+        let mut files = self.files_under(path, name);
+        files.retain(|(p, n)| self.perm_copy(p, n).is_some());
+        files
+    }
+
     /// `(folder path, name, is a folder)` for every name in the vault that contains `query`, at most `limit`.
     pub fn find(&self, query: &str, limit: usize) -> Vec<(Vec<String>, String, bool)> {
         fn walk(
@@ -165,6 +188,41 @@ pub type Progress<'a> = &'a mut dyn FnMut(u8);
 
 fn percent(done: usize, of: usize) -> u8 {
     (done * 100 / of.max(1)) as u8
+}
+
+/// How far an operation on files has got, by their size: one film among a hundred notes is most of the work.
+struct Work<'a> {
+    done: u64,
+    of: u64,
+    progress: Progress<'a>,
+}
+
+impl Work<'_> {
+    fn add(&mut self, bytes: u64) {
+        self.done += bytes;
+        (self.progress)((self.done * 100 / self.of.max(1)).min(100) as u8);
+    }
+}
+
+/// The size of a file, or of everything in a folder; links count as nothing, as they are left alone.
+fn size_on_disk(path: &Path) -> u64 {
+    match fs::symlink_metadata(path) {
+        // empty files are work as well
+        Ok(meta) if meta.is_file() => meta.len() + 1,
+        Ok(meta) if meta.is_dir() => {
+            let inside = fs::read_dir(path).into_iter().flatten().filter_map(Result::ok);
+            inside.map(|e| size_on_disk(&e.path())).sum()
+        }
+        _ => 0,
+    }
+}
+
+/// What the vault folder says about a file without opening it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fact {
+    pub size: u64,
+    /// When it was put in or last changed, in seconds since 1970.
+    pub at: i64,
 }
 
 /// A decrypted copy that goes when the vault locks.
@@ -657,6 +715,16 @@ impl VaultStore {
             .collect()
     }
 
+    /// Size and date of every file, by its blob. The blob's own say it: it is a few bytes longer than what is in it.
+    pub fn facts(&self) -> std::collections::HashMap<String, Fact> {
+        let fact = |blob: &String| {
+            let meta = fs::metadata(self.file(blob)).ok()?;
+            let at = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+            Some(Fact { size: meta.len().saturating_sub(crypto::OVERHEAD), at })
+        };
+        self.blobs().into_iter().filter_map(|b| Some((b.clone(), fact(&b)?))).collect()
+    }
+
     fn has_blobs(&self) -> bool {
         !self.blobs().is_empty()
     }
@@ -777,7 +845,8 @@ impl VaultStore {
         for src in sources {
             self.refuse_own_folders(src)?;
         }
-        self.add_into(sources, path, move_them, progress)
+        let of = sources.iter().map(|s| size_on_disk(s)).sum();
+        self.add_into(sources, path, move_them, &mut Work { done: 0, of, progress })
     }
 
     /// The vault can not swallow the folder it is in, nor the one its decrypted files go to.
@@ -795,10 +864,10 @@ impl VaultStore {
         sources: &[PathBuf],
         path: &[String],
         move_them: bool,
-        progress: Progress<'_>,
+        work: &mut Work<'_>,
     ) -> Result<Vec<String>, VaultError> {
         let mut added = Vec::new();
-        for (i, src) in sources.iter().enumerate() {
+        for src in sources {
             let kind = fs::symlink_metadata(src)?.file_type();
             let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if kind.is_dir() {
@@ -809,7 +878,7 @@ impl VaultStore {
                     fs::read_dir(src)?.map(|e| e.map(|e| e.path())).collect::<Result<Vec<_>, _>>()?;
                 let mut inner = path.to_vec();
                 inner.push(sub.clone());
-                self.add_into(&children, &inner, move_them, &mut |_| {})?;
+                self.add_into(&children, &inner, move_them, work)?;
                 if move_them {
                     // only when it is empty: whatever was left alone in it stays
                     let _ = fs::remove_dir(src);
@@ -827,10 +896,10 @@ impl VaultStore {
                     self.save_index()?;
                     secure_delete(src, self.passes);
                 }
+                work.add(data.len() as u64 + 1);
             } else {
                 self.skipped += 1;
             }
-            progress(percent(i + 1, sources.len()));
         }
         self.save_index()?;
         Ok(added)
@@ -889,18 +958,12 @@ impl VaultStore {
         temp: bool,
         progress: Progress<'_>,
     ) -> Result<PathBuf, VaultError> {
-        fn count(node: &Folder) -> usize {
-            node.values().map(|v| v.as_object().map_or(1, count)).sum()
-        }
         let mut inner = path.to_vec();
         inner.push(name.to_owned());
-        let of = count(self.index.node(&inner)?);
+        self.index.node(&inner)?;
+        let of = self.index.files_under(path, name).iter().map(|(p, n)| self.size_of(p, n)).sum();
         let to = unique_path(&self.out.join(safe_name(name)));
-        let mut done = 0;
-        self.decrypt_tree(&inner, &to, temp, &mut || {
-            done += 1;
-            progress(percent(done, of));
-        })?;
+        self.decrypt_tree(&inner, &to, temp, &mut Work { done: 0, of, progress })?;
         // everything in it may have a kept copy already
         Ok(if to.exists() { to } else { self.out.clone() })
     }
@@ -910,7 +973,7 @@ impl VaultStore {
         path: &[String],
         to: &Path,
         temp: bool,
-        one_done: &mut dyn FnMut(),
+        work: &mut Work<'_>,
     ) -> Result<(), VaultError> {
         let items: Vec<(String, bool)> =
             self.index.node(path)?.iter().map(|(n, v)| (n.clone(), v.is_object())).collect();
@@ -924,13 +987,65 @@ impl VaultStore {
             if is_dir {
                 let mut inner = path.to_vec();
                 inner.push(name.clone());
-                self.decrypt_tree(&inner, &to.join(safe_name(&name)), temp, one_done)?;
+                self.decrypt_tree(&inner, &to.join(safe_name(&name)), temp, work)?;
             } else {
                 self.decrypt_file(path, &name, temp, Some(to))?;
-                one_done();
+                work.add(self.size_of(path, &name));
             }
         }
         Ok(())
+    }
+
+    /// How big a file is in the vault, for the progress.
+    fn size_of(&self, path: &[String], name: &str) -> u64 {
+        let blob = self.blob_of(path, name).ok();
+        blob.and_then(|b| fs::metadata(self.file(&b)).ok()).map_or(0, |m| m.len())
+    }
+
+    /// Several files, or everything in folders, decrypted into the output folder.
+    pub fn decrypt_files(
+        &mut self,
+        path: &[String],
+        names: &[String],
+        temp: bool,
+        progress: Progress<'_>,
+    ) -> Result<(), VaultError> {
+        let of = names.iter().map(|n| self.size_of(path, n)).sum();
+        let mut work = Work { done: 0, of, progress };
+        for n in names {
+            self.decrypt_file(path, n, temp, None)?;
+            work.add(self.size_of(path, n));
+        }
+        Ok(())
+    }
+
+    /// Takes the kept copies of files, and of everything in folders, back in. Folders the copies were in go too once
+    /// they are empty. Gives back the blobs that were written anew.
+    pub fn reencrypt_all(
+        &mut self,
+        path: &[String],
+        names: &[String],
+        progress: Progress<'_>,
+    ) -> Result<Vec<String>, VaultError> {
+        let files: Vec<_> = names.iter().flat_map(|n| self.index.kept_under(path, n)).collect();
+        let copies: Vec<_> = files.iter().map(|(p, n)| self.index.perm_copy(p, n)).collect();
+        let of = copies.iter().flatten().map(|c| size_on_disk(c)).sum();
+        let mut work = Work { done: 0, of, progress };
+        let mut written = Vec::new();
+        for ((p, n), copy) in files.iter().zip(copies) {
+            let size = copy.as_deref().map_or(0, size_on_disk);
+            self.reencrypt(p, n)?;
+            written.extend(self.blob_of(p, n));
+            let mut dir = copy.as_deref().and_then(Path::parent);
+            while let Some(d) = dir.filter(|d| *d != self.out && d.starts_with(&self.out)) {
+                if fs::remove_dir(d).is_err() {
+                    break;
+                }
+                dir = d.parent();
+            }
+            work.add(size);
+        }
+        Ok(written)
     }
 
     /// Takes the kept decrypted copy back into the vault and securely deletes it.

@@ -37,6 +37,82 @@ pub fn jpeg_segments(data: &[u8]) -> Vec<(u8, &[u8])> {
     out
 }
 
+/// The JPEG with its metadata taken out and its picture data copied byte for byte. What stays is what a decoder
+/// needs, the colour profile if `keep_profile`, and which way up it is: `orientation` goes into a block of its own that
+/// says nothing else. `None` when the file is damaged.
+pub fn jpeg_without_metadata(data: &[u8], keep_profile: bool, orientation: Option<u32>) -> Option<Vec<u8>> {
+    if !data.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut out = vec![0xFF, 0xD8];
+    let mut turn = orientation.filter(|o| (2..=8).contains(o)).map(orientation_block);
+    let mut at = 2;
+    let mut scanned = false;
+    loop {
+        let marker = loop {
+            if *data.get(at)? != 0xFF {
+                return None;
+            }
+            match *data.get(at + 1)? {
+                // fill bytes before a marker
+                0xFF => at += 1,
+                marker => break marker,
+            }
+        };
+        if marker == 0xD9 {
+            // the end. Phones put more behind it: a small film, a depth map, other sizes of the picture
+            out.extend_from_slice(&[0xFF, 0xD9]);
+            return scanned.then_some(out);
+        }
+        if matches!(marker, 0xD0..=0xD7 | 0x01) {
+            out.extend_from_slice(&data[at..at + 2]);
+            at += 2;
+            continue;
+        }
+        let len = usize::from(u16::from_be_bytes([*data.get(at + 2)?, *data.get(at + 3)?]));
+        let whole = data.get(at..at + 2 + len)?;
+        let payload = whole.get(4..)?;
+        let needed = match marker {
+            0xE0 => payload.starts_with(b"JFIF\0"),
+            0xE2 => keep_profile && payload.starts_with(b"ICC_PROFILE\0"),
+            // Adobe's block says how the colours are stored: without it some pictures turn out green
+            0xEE => payload.starts_with(b"Adobe"),
+            0xE1..=0xEF | 0xFE => false,
+            _ => true,
+        };
+        if marker != 0xE0
+            && let Some(turn) = turn.take()
+        {
+            out.extend_from_slice(&turn);
+        }
+        if needed {
+            out.extend_from_slice(whole);
+        }
+        at += whole.len();
+        if marker == 0xDA {
+            scanned = true;
+            // the picture itself, up to the next marker that is not part of it
+            let start = at;
+            while !(*data.get(at)? == 0xFF && !matches!(*data.get(at + 1)?, 0x00 | 0xD0..=0xD7)) {
+                at += 1;
+            }
+            out.extend_from_slice(&data[start..at]);
+        }
+    }
+}
+
+/// An EXIF segment with only the Orientation tag in it.
+fn orientation_block(orientation: u32) -> Vec<u8> {
+    let mut tiff = b"Exif\0\0II*\0\x08\0\0\0\x01\0".to_vec();
+    tiff.extend_from_slice(b"\x12\x01\x03\0\x01\0\0\0");
+    tiff.extend_from_slice(&orientation.to_le_bytes());
+    tiff.extend_from_slice(&[0; 4]);
+    let mut out = vec![0xFF, 0xE1];
+    out.extend_from_slice(&((tiff.len() + 2) as u16).to_be_bytes());
+    out.extend_from_slice(&tiff);
+    out
+}
+
 pub const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// The PNG chunks: (type, data).
@@ -62,14 +138,14 @@ pub fn png_chunks(data: &[u8]) -> Vec<([u8; 4], &[u8])> {
 }
 
 /// The chunks a PNG needs to look the same: its pixels, its colours and the frames of an animation. Anything else
-/// (text, EXIF, the time, a colour profile with its maker's name) is left out.
+/// (text, EXIF, the time) is left out.
 const PNG_KEPT: [&[u8; 4]; 15] = [
     b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"bKGD", b"sBIT", b"gAMA", b"cHRM", b"sRGB", b"cICP",
     b"acTL", b"fcTL", b"fdAT", b"mDCV",
 ];
 
 /// The PNG without its metadata, pixels and frames untouched (an animation stays one). `None` when it is damaged.
-pub fn png_without_metadata(data: &[u8]) -> Option<Vec<u8>> {
+pub fn png_without_metadata(data: &[u8], keep_profile: bool) -> Option<Vec<u8>> {
     if !data.starts_with(PNG_SIGNATURE) {
         return None;
     }
@@ -80,7 +156,8 @@ pub fn png_without_metadata(data: &[u8]) -> Option<Vec<u8>> {
         let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
         // with its length, type and checksum
         let whole = data.get(at..at.checked_add(len)?.checked_add(12)?)?;
-        if PNG_KEPT.iter().any(|kind| head[4..8] == kind[..]) {
+        let profile = keep_profile && &head[4..8] == b"iCCP";
+        if profile || PNG_KEPT.iter().any(|kind| head[4..8] == kind[..]) {
             out.extend_from_slice(whole);
         }
         if &head[4..8] == b"IEND" {
@@ -148,21 +225,22 @@ const VP8X_EXIF: u8 = 0x08;
 const VP8X_XMP: u8 = 0x04;
 pub const VP8X_ANIMATION: u8 = 0x02;
 
-/// The WebP file without its ICCP, EXIF and XMP chunks, frames untouched (an animation stays one).
-pub fn webp_without_metadata(data: &[u8]) -> Option<Vec<u8>> {
+/// The WebP file without its EXIF and XMP chunks (and its colour profile, unless `keep_profile`), frames untouched (an animation stays one).
+pub fn webp_without_metadata(data: &[u8], keep_profile: bool) -> Option<Vec<u8>> {
     let chunks = webp_chunks(data);
     if chunks.is_empty() {
         return None;
     }
     let mut body = b"WEBP".to_vec();
     for (kind, chunk) in chunks {
-        if matches!(&kind, b"ICCP" | b"EXIF" | b"XMP ") {
+        if matches!(&kind, b"EXIF" | b"XMP ") || (&kind == b"ICCP" && !keep_profile) {
             continue;
         }
         body.extend_from_slice(&kind);
         body.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
         if &kind == b"VP8X" && !chunk.is_empty() {
-            body.push(chunk[0] & !(VP8X_ICC | VP8X_EXIF | VP8X_XMP));
+            let profile = if keep_profile { 0 } else { VP8X_ICC };
+            body.push(chunk[0] & !(profile | VP8X_EXIF | VP8X_XMP));
             body.extend_from_slice(&chunk[1..]);
         } else {
             body.extend_from_slice(chunk);
@@ -327,6 +405,6 @@ mod tests {
         assert!(png_chunks(b"nope").is_empty());
         assert!(webp_chunks(b"RIFF\0\0\0\0WEBQ").is_empty());
         assert!(gif(b"GIF89a").is_none());
-        assert!(webp_without_metadata(b"nope").is_none());
+        assert!(webp_without_metadata(b"nope", false).is_none());
     }
 }

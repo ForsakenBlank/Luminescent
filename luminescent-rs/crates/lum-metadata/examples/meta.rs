@@ -24,7 +24,7 @@ fn main() -> ExitCode {
             let out = PathBuf::from(&args[1]);
             let quality = args[2].parse().unwrap_or(95);
             let paths: Vec<PathBuf> = args[3..].iter().map(PathBuf::from).collect();
-            let options = lum_metadata::Options { jpeg_quality: quality, keep_dates: true };
+            let options = lum_metadata::Options { jpeg_quality: quality, ..Default::default() };
             let (done, errors) = lum_metadata::strip_paths(&paths, &out, &options);
             println!("{}", lum_metadata::summary(done, &errors, &out));
             if errors.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }

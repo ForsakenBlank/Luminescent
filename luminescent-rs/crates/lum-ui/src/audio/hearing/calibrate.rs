@@ -238,7 +238,7 @@ mod tests {
     fn the_lines_say_what_python_said() {
         let mut s = Snapshot::default();
         assert_eq!(Calibrate::status(&s).0, "No output device.");
-        s.device = Some(Device { id: "x".into(), name: "Headphones".into(), hw_volume: false });
+        s.device = Some(Device { id: "x".into(), name: "Headphones".into(), ..Device::default() });
         s.calibration = (105.0, false);
         let (device, live) = Calibrate::status(&s);
         assert_eq!(device, "Device: Headphones (currently 105.0 dB, default)");

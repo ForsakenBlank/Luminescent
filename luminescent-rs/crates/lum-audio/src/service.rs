@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use lum_core::pyjson::Style;
 use serde_json::{Value, json};
 
-use crate::guard::{Guard, GuardSettings, LocalTime, Notice};
+use crate::guard::{Guard, GuardSettings, LocalTime, Notice, Own};
 use crate::output::{Device, NoOutput, Output, Reading, SavedDip};
 use crate::wake::{Wake, Waker};
 
@@ -73,6 +73,8 @@ pub struct History {
     pub peak: Option<f64>,
     /// (day, average, dose), oldest first, today last.
     pub week: Vec<(String, Option<f64>, f64)>,
+    /// The last thirty days, the same way.
+    pub month: Vec<(String, Option<f64>, f64)>,
 }
 
 /// What the UI shows, as of the last tick.
@@ -93,6 +95,12 @@ pub struct Snapshot {
     pub calibration_measure: (Option<f64>, f64),
     pub history: History,
     pub apps: Option<Result<Vec<App>, String>>,
+    /// The settings as they are for the output that plays now, what was chosen for it, and whether it is speakers.
+    pub active: GuardSettings,
+    pub own: Own,
+    pub speakers: bool,
+    /// Seconds until it warns again, while it was told not to.
+    pub snoozed: Option<f64>,
     pub running: bool,
 }
 
@@ -112,6 +120,12 @@ pub enum Command {
     /// Start (or restart) or end the calibration dialog's measurement.
     CalibrationMeasure(bool),
     ResetToday,
+    /// What is chosen for the output that plays now.
+    Own(Own),
+    /// No warnings for this many seconds (0: warn again).
+    Snooze(f64),
+    /// Writes every day as a table.
+    Export(PathBuf),
 }
 
 /// Where the UI hears from the thread.
@@ -355,6 +369,22 @@ impl Worker {
                     self.guard.stop_calibration_measure();
                 }
             }
+            Command::Own(own) => {
+                if let Some(d) = self.device() {
+                    self.guard.set_own(&d.id, &d.name, &own);
+                    let settings = self.guard.settings.clone();
+                    self.guard.apply_settings(settings, now, self.monitor.output());
+                    self.save(now);
+                }
+            }
+            Command::Snooze(secs) => self.guard.snooze(now, secs),
+            Command::Export(path) => {
+                let text = self.guard.csv();
+                (self.hooks.notice)(Notice::Notify(match lum_core::store::save_text(&path, &text) {
+                    Ok(()) => format!("Saved {}", path.display()),
+                    Err(e) => format!("Could not save it: {e}"),
+                }));
+            }
             Command::ResetToday => {
                 self.guard.reset_today();
                 self.save(now);
@@ -430,7 +460,8 @@ impl Worker {
             now_minute: local.minute,
             average: self.guard.today_average(),
             peak,
-            week: self.guard.week(&last_week(&local.date)),
+            week: self.guard.week(&last_days(&local.date, 7)),
+            month: self.guard.week(&last_days(&local.date, 30)),
         }
     }
 
@@ -445,6 +476,9 @@ impl Worker {
             None => ((self.guard.settings.calibration, false), None, 0.0),
         };
         let error = self.monitor.error().to_owned();
+        let own = device.as_ref().map(|d| self.guard.own(&d.id)).unwrap_or_default();
+        let speakers = device.as_ref().is_some_and(|d| self.guard.on_speakers(d));
+        let snoozed = self.guard.snoozed_for(self.now());
         if let Ok(mut s) = self.shared.lock() {
             s.display_level = self.guard.display_level;
             s.reading = self.guard.reading;
@@ -455,6 +489,8 @@ impl Worker {
             s.calibration = calibration;
             s.headset_pct = headset_pct;
             s.headset_db = headset_db;
+            s.active.clone_from(&self.guard.active);
+            (s.own, s.speakers, s.snoozed) = (own, speakers, snoozed);
             s.dipping = self.guard.dipping();
             s.calibration_measure = self.guard.calibration_measure();
             if self.history {
@@ -561,10 +597,10 @@ pub fn local_time() -> LocalTime {
     }
 }
 
-/// The seven days up to `today` (`YYYY-MM-DD`), oldest first.
-pub fn last_week(today: &str) -> Vec<String> {
+/// The `n` days up to `today` (`YYYY-MM-DD`), oldest first.
+pub fn last_days(today: &str, n: i64) -> Vec<String> {
     let Ok(day) = today.parse::<jiff::civil::Date>() else { return vec![today.to_owned()] };
-    (0..7)
+    (0..n)
         .rev()
         .filter_map(|back| day.checked_sub(jiff::Span::new().days(back)).ok())
         .map(|d| d.to_string())
@@ -633,7 +669,7 @@ mod tests {
 
     #[test]
     fn a_week_ends_today() {
-        let w = last_week("2026-03-02");
+        let w = last_days("2026-03-02", 7);
         assert_eq!(w.first().map(String::as_str), Some("2026-02-24"));
         assert_eq!(w.last().map(String::as_str), Some("2026-03-02"));
         assert_eq!(w.len(), 7);

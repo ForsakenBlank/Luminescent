@@ -11,11 +11,19 @@ use std::thread::JoinHandle;
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use zeroize::Zeroizing;
 
-use crate::store::{Index, Mode, VaultStore};
-use crate::thumbs::{self, Thumb};
+use crate::store::{Fact, Index, Mode, VaultStore};
+use crate::thumbs::{self, Look, Thumb};
 
 pub type Secret = Zeroizing<String>;
 pub type Path = Vec<String>;
+
+/// A file as the window shows it.
+#[derive(Debug, PartialEq)]
+pub struct View {
+    pub at: Path,
+    pub name: String,
+    pub what: Look,
+}
 
 /// What the vault window asks of the vault thread.
 #[derive(Debug)]
@@ -76,6 +84,11 @@ pub enum Job {
         name: String,
         to: Path,
     },
+    /// Look at a picture or a text in the window. Nothing is written to the disk.
+    View {
+        at: Path,
+        name: String,
+    },
     /// Thumbnails for these pictures in that folder; replaces any still waiting.
     Thumbs {
         at: Path,
@@ -115,6 +128,8 @@ pub enum Event {
     /// A long job finished; what follows it (opening the output folder) is up to the window.
     Done(Finished),
     Opened(PathBuf),
+    /// What [`Job::View`] asked for.
+    Viewed(Arc<View>),
     /// Something was wrong when the vault opened.
     Warning(String),
     /// How many lost files came back.
@@ -160,6 +175,8 @@ pub struct Snapshot {
     pub busy: Option<(String, u8)>,
     /// Thumbnails by blob name, in memory only and gone when the vault locks.
     pub thumbs: HashMap<String, Arc<Thumb>>,
+    /// Size and date of the files, by blob name.
+    pub facts: Arc<HashMap<String, Fact>>,
     pub out: PathBuf,
     /// Goes up each time the index changes, so the window knows to look again.
     pub revision: u64,
@@ -282,6 +299,7 @@ impl Worker {
         let (parts_left, temp_copies) = (self.store.has_parts_left(), self.store.temp_count());
         let recovery_copy = if mode == Some(Mode::Real) { self.store.recovery_copy() } else { None };
         let out = self.store.out().to_path_buf();
+        let facts = (index_changed && mode.is_some()).then(|| Arc::new(self.store.facts()));
         let mut snap = self.snapshot();
         snap.ready = true;
         snap.exists = exists;
@@ -296,6 +314,10 @@ impl Worker {
         snap.out = out;
         if mode.is_none() {
             snap.thumbs.clear();
+            snap.facts = Arc::default();
+        }
+        if let Some(facts) = facts {
+            snap.facts = facts;
         }
         if index_changed {
             snap.revision += 1;
@@ -323,7 +345,9 @@ impl Worker {
             Job::Create { .. } => "Creating the vault…",
             Job::Unlock(_) | Job::Recover(_) => "Unlocking…",
             Job::Add { .. } => "Encrypting…",
-            Job::Decrypt { .. } | Job::DecryptFolder { .. } | Job::Open { .. } => "Decrypting…",
+            Job::Decrypt { .. } | Job::DecryptFolder { .. } | Job::Open { .. } | Job::View { .. } => {
+                "Decrypting…"
+            }
             Job::Reencrypt { .. } => "Re-encrypting…",
             Job::Delete { .. } => "Deleting…",
             Job::Check => "Checking the vault…",
@@ -410,10 +434,7 @@ impl Worker {
                 Some(Event::Done(Finished::Added { left_alone: store.skipped }))
             }
             Job::Decrypt { at, names, temp } => {
-                for (i, n) in names.iter().enumerate() {
-                    store.decrypt_file(&at, n, temp, None)?;
-                    progress(((i + 1) * 100 / names.len().max(1)) as u8);
-                }
+                store.decrypt_files(&at, &names, temp, &mut progress)?;
                 Some(Event::Done(Finished::Decrypted { folder: store.out().to_path_buf(), temp }))
             }
             Job::DecryptFolder { at, name, temp } => {
@@ -422,10 +443,10 @@ impl Worker {
             }
             Job::Open { at, name } => Some(Event::Opened(store.decrypt_file(&at, &name, true, None)?)),
             Job::Reencrypt { at, names } => {
-                for (i, n) in names.iter().enumerate() {
-                    store.reencrypt(&at, n)?;
-                    progress(((i + 1) * 100 / names.len().max(1)) as u8);
-                }
+                let written = store.reencrypt_all(&at, &names, &mut progress)?;
+                // the picture may be another one now
+                let mut snap = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                snap.thumbs.retain(|blob, _| !written.contains(blob));
                 Some(Event::Done(Finished::Reencrypted))
             }
             Job::Delete { at, names } => {
@@ -447,6 +468,10 @@ impl Worker {
             Job::Move { from, name, to } => {
                 store.move_item(&from, &name, &to)?;
                 Some(Event::Done(Finished::Changed))
+            }
+            Job::View { at, name } => {
+                let what = thumbs::look(store.read_bytes(&at, &name)?);
+                Some(Event::Viewed(Arc::new(View { at, name, what })))
             }
             Job::Thumbs { at, names } => {
                 let have = self.snapshot().thumbs.keys().cloned().collect::<Vec<_>>();

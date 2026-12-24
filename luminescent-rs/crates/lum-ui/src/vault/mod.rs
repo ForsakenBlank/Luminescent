@@ -5,6 +5,7 @@
 //! The vault runs as your normal user: an elevated Luminescent refuses to open it, and a folder that can not be
 //! written to gets a clear message pointing at Settings → Ghost Vault.
 
+mod viewer;
 pub mod window;
 
 use std::path::PathBuf;
@@ -88,6 +89,9 @@ pub struct VaultModule {
     screen: Option<crate::window::Screen>,
     lock_minutes: i64,
     thumbnails: bool,
+    /// `vault.view` and `vault.sort`.
+    as_list: bool,
+    sort: window::Sort,
     folder: PathBuf,
     out: PathBuf,
     passes: u32,
@@ -156,6 +160,8 @@ impl VaultModule {
             screen: None,
             lock_minutes: 5,
             thumbnails: true,
+            as_list: false,
+            sort: window::Sort::Name,
             folder: PathBuf::new(),
             out: PathBuf::new(),
             passes: 3,
@@ -312,6 +318,7 @@ impl VaultModule {
     fn open_window(&mut self, ctx: &Context, mode: lum_vault::Mode) {
         let screen = self.screen.clone().unwrap_or_else(|| crate::window::fallback_screen(ctx));
         let mut window = VaultWindow::new(mode, screen.work, self.lock_minutes, self.thumbnails);
+        window.arrange(self.as_list, self.sort);
         if let Some(copy) = self.vault.as_ref().and_then(|v| v.snapshot().recovery_copy.clone()) {
             window.warn_of_recovery_copy(&copy);
         }
@@ -588,6 +595,7 @@ impl VaultModule {
                     }
                 }
                 Event::Failed(e) => window.show_message("Vault", &format!("Operation failed:\n{e}"), true),
+                Event::Viewed(view) => window.viewed(ctx, view),
                 Event::PasswordChanged => window.show_message("Vault", "Password changed.", false),
                 Event::DecoySet => window.show_message("Vault", "Decoy password set.", false),
                 Event::RecoveryKey { key, saved_to } => window.show_recovery_key(&key, &saved_to),
@@ -622,6 +630,13 @@ impl VaultModule {
                     });
                 }
                 Act::OpenFolder(path) => open_path(&path),
+                Act::Arrange { as_list, sort } => {
+                    (self.as_list, self.sort) = (as_list, sort);
+                    let view = if as_list { "list" } else { "grid" };
+                    for (key, value) in [("vault.view", view), ("vault.sort", sort.key())] {
+                        self.services.send(Request::SetSetting { key: key.into(), value: value.into() });
+                    }
+                }
                 Act::WarnOfLock => {
                     let text = if self.options.save_edits {
                         "Save what you opened from it: your changes go back into the vault, and the copies are wiped."
@@ -721,6 +736,8 @@ impl VaultModule {
         let s = &cx.settings;
         self.lock_minutes = s.get_i64("vault.lock_minutes").unwrap_or(5);
         self.thumbnails = s.get_bool("vault.thumbnails", true);
+        self.as_list = s.get_str("vault.view") == Some("list");
+        self.sort = window::Sort::from_key(s.get_str("vault.sort").unwrap_or_default());
         self.passes = s.get_i64("vault.secure_delete_passes").unwrap_or(3).clamp(1, 10) as u32;
         self.options = Options {
             save_edits: s.get_bool("vault.save_edits_on_lock", true),

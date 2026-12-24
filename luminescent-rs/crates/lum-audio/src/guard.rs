@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use crate::dsp::{AUDIBLE_DB, energy_db, fmt_duration, safe_seconds};
-use crate::output::{Output, Reading};
+use crate::output::{Device, Output, Reading};
 
 const WINDOW_S: f64 = 1.0;
 /// The limiter waits for this much data before acting.
@@ -39,6 +39,8 @@ pub enum Mode {
     Monitor,
     /// Only record the levels: no warnings, nothing turned down.
     Record,
+    /// Nothing is recorded either: for an output of its own (speakers in another room).
+    Off,
 }
 
 impl Mode {
@@ -47,6 +49,7 @@ impl Mode {
             Mode::Limit => "limit",
             Mode::Monitor => "monitor",
             Mode::Record => "log",
+            Mode::Off => "off",
         }
     }
 
@@ -54,6 +57,7 @@ impl Mode {
         match key {
             "monitor" => Mode::Monitor,
             "log" => Mode::Record,
+            "off" => Mode::Off,
             _ => Mode::Limit,
         }
     }
@@ -71,6 +75,20 @@ pub struct GuardSettings {
     /// The headset's own volume is a straight percentage of loudness (otherwise like the PC's volume).
     pub headset_linear: bool,
     pub meter_includes_volume: bool,
+    /// What happens on outputs that are speakers; `None` is the same as on headphones.
+    pub speakers_mode: Option<Mode>,
+    /// Seconds before a warning is said again while it stays loud.
+    pub warn_every: f64,
+}
+
+/// What was chosen for one output, over the settings for all of them. Kept with its calibration in hearing.json.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Own {
+    /// `None`: what the system says it is.
+    pub speakers: Option<bool>,
+    pub mode: Option<Mode>,
+    pub limit_db: Option<f64>,
+    pub max_volume: Option<f64>,
 }
 
 impl Default for GuardSettings {
@@ -84,6 +102,8 @@ impl Default for GuardSettings {
             warn_dose: true,
             headset_linear: false,
             meter_includes_volume: false,
+            speakers_mode: Some(Mode::Record),
+            warn_every: 300.0,
         }
     }
 }
@@ -105,6 +125,12 @@ impl GuardSettings {
                 .and_then(|v| v.as_str().map(|s| s == "linear"))
                 .unwrap_or(false),
             meter_includes_volume: flag("meter_includes_volume", d.meter_includes_volume),
+            speakers_mode: match get("speakers_mode").as_ref().and_then(Value::as_str) {
+                Some("follow") => None,
+                Some(key) => Some(Mode::from_key(key)),
+                None => d.speakers_mode,
+            },
+            warn_every: num("warn_every_minutes", 5.0).max(0.1) * 60.0,
         }
     }
 }
@@ -137,6 +163,10 @@ struct Slice {
 #[derive(Debug)]
 pub struct Guard {
     pub settings: GuardSettings,
+    /// The settings as they are for the output that plays now.
+    pub active: GuardSettings,
+    /// No warnings before this.
+    quiet_until: f64,
     /// dB(A) over the last second at the current volume.
     pub display_level: Option<f64>,
     pub reading: Option<Reading>,
@@ -167,7 +197,9 @@ pub struct Guard {
 impl Guard {
     pub fn new(settings: GuardSettings, today: &str) -> Guard {
         Guard {
+            active: settings.clone(),
             settings,
+            quiet_until: -1e9,
             display_level: None,
             reading: None,
             dose: 0.0,
@@ -218,6 +250,8 @@ impl Guard {
             self.over_since = None;
             return notices;
         };
+        self.active = self.settings_for(&device);
+        let on_speakers = self.on_speakers(&device);
         let includes_volume = self.settings.meter_includes_volume && !device.hw_volume;
         let key = (device.id.clone(), includes_volume);
         if self.window_key.as_ref() != Some(&key) {
@@ -241,8 +275,13 @@ impl Guard {
             c.2 += rd.secs;
         }
 
-        if let Some(est) = est.filter(|e| *e >= AUDIBLE_DB) {
-            self.dose += rd.secs / safe_seconds(est);
+        // what speakers play is not what arrives at the ear, so by default it only shows in the levels
+        let counts = !on_speakers || !matches!(self.active.mode, Mode::Record | Mode::Off);
+        let recorded = self.active.mode != Mode::Off;
+        if let Some(est) = est.filter(|e| *e >= AUDIBLE_DB && recorded) {
+            if counts {
+                self.dose += rd.secs / safe_seconds(est);
+            }
             self.listen_seconds += rd.secs;
             let bucket = self.minutes.entry(local.minute).or_insert([0.0, 0.0]);
             bucket[0] += 10f64.powf(est / 10.0) * rd.secs;
@@ -267,7 +306,9 @@ impl Guard {
         let heard = heard.map(|h| h + rd.volume_db + cal);
         self.enforce(now, &device.id, &mut rd, heard, out, &mut notices);
         self.reading = Some(rd);
-        self.dose_warnings(&mut notices);
+        if !self.quiet(now) {
+            self.dose_warnings(&mut notices);
+        }
         notices
     }
 
@@ -294,7 +335,7 @@ impl Guard {
         out: &mut dyn Output,
         notices: &mut Vec<Notice>,
     ) -> Result<(), String> {
-        let s = self.settings.clone();
+        let s = self.active.clone();
         let limit = s.limit_db;
         let level = self.display_level;
         let limiting = s.mode == Mode::Limit;
@@ -311,7 +352,7 @@ impl Guard {
             rd.volume_db = out.volume_db();
         }
         self.expected_vol = Some(rd.volume_db);
-        if s.mode == Mode::Record {
+        if matches!(s.mode, Mode::Record | Mode::Off) {
             // recording only: never warn, cap or turn anything down
             self.over_since = None;
             return Ok(());
@@ -343,7 +384,7 @@ impl Guard {
             self.last_cut = now;
             tracing::debug!("limited: {level:.1} dB -> volume {target:.1} dB");
             self.over_since = None;
-            if now - self.last_warn > if dipping { DIP_NOTIFY_S } else { 30.0 } {
+            if now - self.last_warn > if dipping { DIP_NOTIFY_S } else { s.warn_every } && !self.quiet(now) {
                 self.last_warn = now;
                 notices.push(Notice::Notify(if dipping {
                     format!(
@@ -353,7 +394,7 @@ impl Guard {
                     format!("Volume turned down to stay under {limit:.0} dB.")
                 }));
             }
-        } else if now - over_since >= 3.0 && now - self.last_warn > 30.0 {
+        } else if now - over_since >= 3.0 && now - self.last_warn > s.warn_every && !self.quiet(now) {
             self.last_warn = now;
             notices.push(Notice::Event { name: "hearing.over_limit", text: format!("{level:.0}") });
             notices.push(Notice::Notify(format!(
@@ -396,7 +437,7 @@ impl Guard {
     }
 
     fn dose_warnings(&mut self, notices: &mut Vec<Notice>) {
-        if !self.settings.warn_dose || self.settings.mode == Mode::Record {
+        if !self.active.warn_dose || matches!(self.active.mode, Mode::Record | Mode::Off) {
             return;
         }
         for level in [50, 80, 100] {
@@ -410,11 +451,27 @@ impl Guard {
         }
     }
 
+    fn quiet(&self, now: f64) -> bool {
+        now < self.quiet_until
+    }
+
+    /// No warnings for this many seconds; 0 warns again. The limiter goes on.
+    pub fn snooze(&mut self, now: f64, secs: f64) {
+        self.quiet_until = now + secs;
+    }
+
+    /// Seconds until it warns again, while it is told not to.
+    pub fn snoozed_for(&self, now: f64) -> Option<f64> {
+        self.quiet(now).then_some(self.quiet_until - now)
+    }
+
     /// The settings changed: dips only exist while they come back up by themselves.
     pub fn apply_settings(&mut self, settings: GuardSettings, now: f64, out: Option<&mut dyn Output>) {
         self.settings = settings;
+        let device = out.as_ref().and_then(|o| o.device().cloned());
+        self.active = device.map_or_else(|| self.settings.clone(), |d| self.settings_for(&d));
         if let Some(out) = out
-            && (self.settings.mode != Mode::Limit || !self.settings.restore_volume)
+            && (self.active.mode != Mode::Limit || !self.active.restore_volume)
         {
             if let Err(e) = out.reset_dip(now) {
                 tracing::warn!("could not restore the app volumes: {e}");
@@ -593,8 +650,8 @@ impl Guard {
         self.minutes.iter().filter_map(|(m, [e, s])| Some((*m, energy_db(*e, *s)?))).collect()
     }
 
-    /// (day, average dB(A) while something played, dose) for the last seven days, oldest first. `dates` are
-    /// those seven days as `YYYY-MM-DD`, today last.
+    /// (day, average dB(A) while something played, dose) for the last days, oldest first. `dates` are
+    /// those days as `YYYY-MM-DD`, today last.
     pub fn week(&self, dates: &[String]) -> Vec<(String, Option<f64>, f64)> {
         let days = self.data.get("days").and_then(Value::as_object);
         dates
@@ -612,7 +669,81 @@ impl Guard {
     }
 
     fn calibration_entry(&self, device: &str) -> Option<&Map<String, Value>> {
-        self.data.get("calibrations")?.get(device)?.as_object()
+        let all = self.data.get("calibrations")?;
+        let entry = |id: &str| all.get(id)?.as_object();
+        entry(device).or_else(|| entry(Device::before_ports(device)?))
+    }
+
+    /// The output's own entry to change, made from what was saved for its sink when it has none yet.
+    fn entry_mut(&mut self, device: &str, name: &str) -> &mut Map<String, Value> {
+        let start = self.calibration_entry(device).cloned().unwrap_or_default();
+        let entry = self.calibrations_mut().entry(device).or_insert(Value::Null);
+        if !entry.is_object() {
+            *entry = Value::Object(start);
+        }
+        let entry = entry.as_object_mut().expect("just made an object");
+        entry.insert("name".into(), json!(name));
+        entry
+    }
+
+    /// What was chosen for this output alone.
+    pub fn own(&self, device: &str) -> Own {
+        let Some(entry) = self.calibration_entry(device) else { return Own::default() };
+        let text = |k: &str| entry.get(k).and_then(Value::as_str);
+        Own {
+            speakers: text("type").map(|t| t == "speakers"),
+            mode: text("mode").filter(|m| *m != "follow").map(Mode::from_key),
+            limit_db: entry.get("limit").and_then(number),
+            max_volume: entry.get("max_volume").and_then(number),
+        }
+    }
+
+    pub fn set_own(&mut self, device: &str, name: &str, own: &Own) {
+        let entry = self.entry_mut(device, name);
+        let mut put = |key: &str, value: Option<Value>| match value {
+            Some(v) => {
+                entry.insert(key.to_owned(), v);
+            }
+            None => {
+                entry.shift_remove(key);
+            }
+        };
+        put("type", own.speakers.map(|s| json!(if s { "speakers" } else { "headphones" })));
+        put("mode", own.mode.map(|m| json!(m.key())));
+        put("limit", own.limit_db.map(|v| json!(v)));
+        put("max_volume", own.max_volume.map(|v| json!(v)));
+        self.dirty = true;
+    }
+
+    pub fn on_speakers(&self, device: &Device) -> bool {
+        self.own(&device.id).speakers.unwrap_or(device.speakers)
+    }
+
+    /// The settings with what was chosen for this output, and for speakers, over them.
+    pub fn settings_for(&self, device: &Device) -> GuardSettings {
+        let mut s = self.settings.clone();
+        let own = self.own(&device.id);
+        let speakers = own.speakers.unwrap_or(device.speakers);
+        s.mode = own.mode.or(s.speakers_mode.filter(|_| speakers)).unwrap_or(s.mode);
+        s.limit_db = own.limit_db.unwrap_or(s.limit_db);
+        s.max_volume = own.max_volume.unwrap_or(s.max_volume);
+        s
+    }
+
+    /// Every day there is, oldest first, as a table for a spreadsheet.
+    pub fn csv(&mut self) -> String {
+        self.flush_day();
+        let mut out = String::from("date,average_dba,dose_percent,listened_minutes\n");
+        let days = self.data.get("days").and_then(Value::as_object);
+        let mut rows: Vec<(&String, &Value)> = days.into_iter().flatten().collect();
+        rows.sort_by_key(|(day, _)| day.as_str());
+        for (day, entry) in rows {
+            let (avg, dose) = past_day(entry);
+            let avg = avg.map(|a| format!("{a:.1}")).unwrap_or_default();
+            let minutes = entry.get("listen").and_then(py_float).unwrap_or(0.0) / 60.0;
+            out += &format!("{day},{avg},{:.1},{minutes:.1}\n", dose * 100.0);
+        }
+        out
     }
 
     /// (calibration dB, true when it was measured for this device rather than the default).
@@ -644,11 +775,7 @@ impl Guard {
     }
 
     pub fn set_headset(&mut self, device: &str, name: &str, pct: Option<f64>) {
-        let cals = self.calibrations_mut();
-        if !cals.get(device).is_some_and(Value::is_object) {
-            cals.insert(device.to_owned(), json!({"name": name}));
-        }
-        let entry = cals[device].as_object_mut().expect("just made an object");
+        let entry = self.entry_mut(device, name);
         match pct.filter(|p| *p > 0.0) {
             Some(p) => {
                 entry.insert("headset".into(), json!(p));
@@ -666,15 +793,15 @@ impl Guard {
     pub fn set_calibration(&mut self, device: &str, name: &str, value: Option<f64>, today: &str) -> String {
         match value {
             None => {
-                let headset = self.calibration_entry(device).and_then(|c| c.get("headset").cloned());
-                let cals = self.calibrations_mut();
-                match headset {
-                    Some(h) => {
-                        cals.insert(device.to_owned(), json!({"name": name, "headset": h}));
-                    }
-                    None => {
-                        cals.shift_remove(device);
-                    }
+                let entry = self.entry_mut(device, name);
+                entry.shift_remove("db");
+                entry.shift_remove("date");
+                let nothing_left = entry.len() == 1;
+                // what the sink had before its jacks were told apart must not come back in its place
+                let covers =
+                    Device::before_ports(device).is_some_and(|d| self.calibration_entry(d).is_some());
+                if nothing_left && !covers {
+                    self.calibrations_mut().shift_remove(device);
                 }
                 self.dirty = true;
                 format!("{name} uses the default calibration again.")
@@ -682,11 +809,9 @@ impl Guard {
             Some(v) => {
                 // measured with the headset at its current volume: stored as if it were at 100 %
                 let value = round_to(v - self.headset_db(device), 1);
-                let mut entry = self.calibration_entry(device).cloned().unwrap_or_default();
+                let entry = self.entry_mut(device, name);
                 entry.insert("db".into(), json!(value));
-                entry.insert("name".into(), json!(name));
                 entry.insert("date".into(), json!(today));
-                self.calibrations_mut().insert(device.to_owned(), Value::Object(entry));
                 self.dirty = true;
                 format!("{name}: {value:.1} dB at 100 % volume with a full-scale tone.")
             }

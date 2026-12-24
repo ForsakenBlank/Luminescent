@@ -1,5 +1,5 @@
 //! Hearing Guard (Python's `HearingModule` and `HearingPanel`): the estimated level at your ear, how long it is
-//! safe, today's dose, today's and the week's levels, each program's level and volume, and the limiter's mode.
+//! safe, today's dose, today's, the week's and the month's levels, each program's level and volume, and the limiter's mode.
 //! The listening runs on lum-audio's own thread; this draws its snapshot, in a floating panel, the overlay's
 //! page and dashboard boxes, each with a [`View`] of its own (D75).
 
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Layout, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use lum_audio::dsp::{AUDIBLE_DB, fmt_duration, safe_seconds, short_duration};
-use lum_audio::guard::{GuardSettings, Mode, Notice, today_bars};
+use lum_audio::guard::{GuardSettings, Mode, Notice, Own, today_bars};
 use lum_audio::service::{Command, Files, Hearing, Hooks, NoMonitor, Snapshot};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
@@ -19,16 +19,28 @@ use serde_json::json;
 
 use self::calibrate::Calibrate;
 use self::charts::{AMBER, GREEN, RED};
+use crate::dialog::{AskDialog, DialogWindow, Outcome};
 use crate::fonts::Weight;
 use crate::overlay::PageFrame;
 use crate::panel::{FloatingPanel, Geometry};
 use crate::text::{Text, label};
 use crate::theme::{Tokens, Tone};
+use crate::tools::{dialog_id, dialog_window};
 use crate::widgets::{Button, IconButton, Slider, SpinBox, menu, segmented};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 
 const TITLE: &str = "Hearing Guard";
-const TABS: [&str; 3] = ["TODAY", "WEEK", "APPS"];
+const TABS: [&str; 4] = ["TODAY", "WEEK", "MONTH", "APPS"];
+const APPS: usize = 3;
+/// What an output of its own can do: like the others (the settings, or On speakers), or one of these.
+const OWN_MODES: [(Option<Mode>, &str); 5] = [
+    (None, "As set"),
+    (Some(Mode::Limit), "Limit"),
+    (Some(Mode::Monitor), "Warn"),
+    (Some(Mode::Record), "Record"),
+    (Some(Mode::Off), "Off"),
+];
+const SNOOZE_S: f64 = 3600.0;
 const MODES: [(Mode, &str); 3] =
     [(Mode::Limit, "Limit"), (Mode::Monitor, "Monitor"), (Mode::Record, "Record")];
 const HEADSET_TIP: &str = "Headphones with their own volume (a wheel, buttons or an app that shows a %) make \
@@ -43,6 +55,7 @@ const SIDE: f32 = 18.0;
 #[derive(Debug)]
 enum Cmd {
     Toggle,
+    Export(std::path::PathBuf),
 }
 
 /// What a view's controls asked for this frame.
@@ -52,6 +65,9 @@ enum Act {
     Headset(Option<f64>),
     Calibrate,
     ResetToday,
+    Snooze(f64),
+    Export,
+    Own(Own),
     Settings,
     AppVolume(String, f64),
 }
@@ -87,6 +103,8 @@ pub struct HearingModule {
     page_pass: u64,
     wants: Wants,
     calibrate: Option<Calibrate>,
+    /// "Reset today?"
+    ask: Option<DialogWindow>,
     snapshot: Snapshot,
 }
 
@@ -117,6 +135,7 @@ impl HearingModule {
             page_pass: 0,
             wants: Wants::default(),
             calibrate: None,
+            ask: None,
             snapshot: Snapshot::default(),
         }
     }
@@ -182,8 +201,8 @@ impl HearingModule {
             |tab: fn(usize) -> bool| (panel && tab(self.panel_view.tab)) || (page && tab(self.page_view.tab));
         let wants = Wants {
             watch: panel || page || self.calibrate.is_some(),
-            history: shows(|t| t < 2),
-            apps: shows(|t| t == 2),
+            history: shows(|t| t < APPS),
+            apps: shows(|t| t == APPS),
         };
         if wants == self.wants {
             return;
@@ -210,7 +229,26 @@ impl HearingModule {
             }
             Act::Headset(pct) => self.send(Command::Headset(pct)),
             Act::Calibrate => self.open_calibration(),
-            Act::ResetToday => self.send(Command::ResetToday),
+            Act::ResetToday => {
+                let text = "Today's levels and the dose so far go away. The other days stay.";
+                let id = dialog_id("hearing-reset");
+                let dialog = AskDialog::confirm(id, "Reset today?", text, "Reset", "Cancel", true);
+                self.ask = Some(dialog_window(dialog));
+            }
+            Act::Snooze(secs) => self.send(Command::Snooze(secs)),
+            Act::Own(own) => self.send(Command::Own(own)),
+            Act::Export => {
+                let inbox = self.inbox.clone();
+                let request = lum_platform::dialogs::Request::new("Export the hearing history")
+                    .folder(Some(lum_core::paths::user_home()))
+                    .file_name("hearing.csv")
+                    .filter("CSV table", &["csv"]);
+                lum_platform::dialogs::save_file(request, move |path| {
+                    if let Some(path) = path {
+                        inbox.push(Cmd::Export(path));
+                    }
+                });
+            }
             Act::Settings => self.services.send(Request::OpenSettings("hearing".into())),
             Act::AppVolume(key, value) => self.send(Command::AppVolume(key, value)),
         }
@@ -236,11 +274,26 @@ impl HearingModule {
     }
 
     /// The ⋯ menu's entries.
-    fn more_menu(ui: &mut Ui, acts: &mut Vec<Act>) {
+    fn more_menu(ui: &mut Ui, snoozed: Option<f64>, acts: &mut Vec<Act>) {
         if menu::item(ui, "Calibrate…").clicked() {
             acts.push(Act::Calibrate);
         }
-        if menu::item(ui, "Reset today").clicked() {
+        match snoozed {
+            Some(left) => {
+                if menu::item(ui, &format!("Warn again (quiet for {})", fmt_duration(left))).clicked() {
+                    acts.push(Act::Snooze(0.0));
+                }
+            }
+            None => {
+                if menu::item(ui, "No warnings for an hour").clicked() {
+                    acts.push(Act::Snooze(SNOOZE_S));
+                }
+            }
+        }
+        if menu::item(ui, "Export as a table (CSV)…").clicked() {
+            acts.push(Act::Export);
+        }
+        if menu::item(ui, "Reset today…").clicked() {
             acts.push(Act::ResetToday);
         }
         menu::separator(ui);
@@ -323,8 +376,46 @@ impl Body<'_> {
         acts
     }
 
+    /// The limit for the output that plays now.
     fn limit(&self) -> f64 {
-        self.settings.limit_db
+        self.s.active.limit_db
+    }
+
+    /// Headphones or speakers, and what is different for this output alone.
+    fn output(&self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let mut own = self.s.own.clone();
+        let line = |ui: &mut Ui, text: &str| ui.add(label(text).px(11.5).tone(Tone::Muted));
+        line(ui, "These are");
+        if let Some(n) = segmented(ui, &["Headphones", "Speakers"], usize::from(self.s.speakers)) {
+            own.speakers = Some(n == 1);
+        }
+        line(ui, "What to do with it");
+        let at = OWN_MODES.iter().position(|(m, _)| *m == own.mode).unwrap_or(0);
+        if let Some(n) = segmented(ui, &OWN_MODES.map(|(_, name)| name), at) {
+            own.mode = OWN_MODES[n].0;
+        }
+        let number = |ui: &mut Ui, text: &str, suffix: &str, most: f64, value: &mut Option<f64>| {
+            ui.horizontal(|ui| {
+                let mut v = value.unwrap_or(0.0);
+                let spin = SpinBox::new(&mut v, 0.0..=most)
+                    .step(if most > 110.0 { 5.0 } else { 1.0 })
+                    .suffix(suffix)
+                    .special("as set")
+                    .width(104.0)
+                    .name(text);
+                if ui.add(spin).changed() {
+                    // nobody means a limit of 3 dB: the first step up from "as set" is a useful value
+                    *value = (v > 0.0).then_some(if value.is_none() { v.max(most * 0.75) } else { v });
+                }
+                ui.add(label(text).px(12.0).tone(Tone::Secondary));
+            });
+        };
+        number(ui, "Limit", " dB", 110.0, &mut own.limit_db);
+        number(ui, "Never louder than", " %", 150.0, &mut own.max_volume);
+        if own != self.s.own {
+            acts.push(Act::Own(own));
+        }
     }
 
     /// The level to show: `None` while quiet.
@@ -395,6 +486,13 @@ impl Body<'_> {
             if !device.is_empty() {
                 ui.add(label(device).px(11.0).tone(Tone::Help).wrap());
             }
+            if self.s.device.is_some() {
+                let kind = if self.s.speakers { "This output: speakers" } else { "This output: headphones" };
+                let button = ui.add(Button::ghost(format!("{kind}…")));
+                egui::Popup::menu(&button)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.output(ui, acts));
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.add(label("Headset's own volume").px(11.5).tone(Tone::Muted)).on_hover_text(HEADSET_TIP);
@@ -459,8 +557,9 @@ impl Body<'_> {
                         .collect();
                 parts.join(" · ")
             }
-            1 => {
-                let heard: Vec<f64> = h.week.iter().map(|d| d.2).filter(|d| *d > 0.0).collect();
+            1 | 2 => {
+                let days = if self.view.tab == 1 { &h.week } else { &h.month };
+                let heard: Vec<f64> = days.iter().map(|d| d.2).filter(|d| *d > 0.0).collect();
                 if heard.is_empty() {
                     return "NOTHING YET".into();
                 }
@@ -513,9 +612,10 @@ impl Body<'_> {
                         response.on_hover_text_at_pointer(charts::today_tip(&bars, i));
                     }
                 }
-                1 => {
+                1 | 2 => {
                     let (rect, response) = ui.allocate_exact_size(vec2(w, height), Sense::hover());
-                    let days = &self.s.history.week;
+                    let h = &self.s.history;
+                    let days = if self.view.tab == 1 { &h.week } else { &h.month };
                     let hover =
                         response.hover_pos().and_then(|at| charts::week_hover(rect, days.len(), at.x));
                     charts::week(ui.painter(), rect, days, hover, tokens);
@@ -651,14 +751,16 @@ impl Body<'_> {
         if let Some(i) = segmented(&mut child, &labels, current) {
             acts.push(Act::Mode(MODES[i].0));
         }
-        let text = if self.settings.mode == Mode::Record {
-            "RECORDING ONLY".to_owned()
-        } else {
-            format!("LIMIT {limit:.0} dB")
+        let text = match self.s.active.mode {
+            Mode::Off => "OFF HERE".to_owned(),
+            Mode::Record if self.settings.mode != Mode::Record => "RECORDING HERE".to_owned(),
+            Mode::Record => "RECORDING ONLY".to_owned(),
+            _ if self.s.snoozed.is_some() => "NO WARNINGS".to_owned(),
+            _ => format!("LIMIT {limit:.0} dB"),
         };
         child
             .add(Text::new(text).px(11.0).mono().tone(Tone::Muted))
-            .on_hover_text(format!("Limit {limit:.0} dB · volume cap {:.0} %", self.settings.max_volume));
+            .on_hover_text(format!("Limit {limit:.0} dB · volume cap {:.0} %", self.s.active.max_volume));
         child.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.add(Button::ghost("Calibrate…")).clicked() {
                 acts.push(Act::Calibrate);
@@ -710,6 +812,7 @@ impl Module for HearingModule {
         }
         self.panel.close();
         self.calibrate = None;
+        self.ask = None;
         self.snapshot = Snapshot::default();
     }
 
@@ -755,15 +858,18 @@ impl UiModule for HearingModule {
     }
 
     fn show(&mut self, cx: &mut UiCx<'_>) {
-        for Cmd::Toggle in self.inbox.take() {
-            self.toggle();
+        for cmd in self.inbox.take() {
+            match cmd {
+                Cmd::Toggle => self.toggle(),
+                Cmd::Export(path) => self.send(Command::Export(path)),
+            }
         }
         if self.service.is_none() {
             return;
         }
         let pass = crate::window::root_pass(cx.ctx);
         self.update_wants(pass);
-        if !(self.panel.is_open() || self.calibrate.is_some()) {
+        if !(self.panel.is_open() || self.calibrate.is_some() || self.ask.is_some()) {
             return;
         }
         if let Some(service) = &self.service {
@@ -774,12 +880,13 @@ impl UiModule for HearingModule {
         let mut menu_acts = Vec::new();
         if self.panel.is_open() {
             let mut panel = self.panel.clone();
+            let snoozed = self.snapshot.snoozed;
             let (s, settings, view) = (&self.snapshot, &self.settings, &mut self.panel_view);
             let response = panel.show_with(
                 cx.ctx,
                 |ui| {
                     let more = ui.add(IconButton::new("⋯").ghost().tooltip("More"));
-                    egui::Popup::menu(&more).show(|ui| HearingModule::more_menu(ui, &mut menu_acts));
+                    egui::Popup::menu(&more).show(|ui| HearingModule::more_menu(ui, snoozed, &mut menu_acts));
                 },
                 |ui| {
                     let rect = ui.max_rect();
@@ -796,6 +903,14 @@ impl UiModule for HearingModule {
             self.act(act);
         }
         self.calibration(cx.ctx);
+        if let Some(ask) = self.ask.as_mut() {
+            match ask.show(cx.ctx) {
+                Outcome::Open => return,
+                Outcome::Accepted(_) => self.send(Command::ResetToday),
+                _ => {}
+            }
+            self.ask = None;
+        }
     }
 
     fn page(&mut self, ui: &mut Ui, rect: Rect, cx: &mut UiCx<'_>) -> PageFrame {
@@ -821,7 +936,7 @@ impl UiModule for HearingModule {
         );
         let (s, settings, view) = (&self.snapshot, &self.settings, &mut self.page_view);
         let acts = Body { s, settings, view, tokens: &tokens }.show(ui, card.shrink(1.0));
-        let busy = self.calibrate.is_some();
+        let busy = self.calibrate.is_some() || self.ask.is_some();
         for act in acts {
             self.act(act);
         }
@@ -895,13 +1010,13 @@ mod tests {
             Body { s: &s, settings: &settings, view: &mut view, tokens: &tokens }.stats(),
             "AVG DOSE 100 % · 1 DAY OVER"
         );
-        view.tab = 2;
+        view.tab = 3;
         assert_eq!(
             Body { s: &s, settings: &settings, view: &mut view, tokens: &tokens }.stats(),
             "LOUDEST FIRST"
         );
         assert!(body_texts(&s, 0).iter().any(|t| t == "AVG 72 · PEAK 88"));
-        s.device = Some(Device { id: "x".into(), name: "Headphones".into(), hw_volume: false });
+        s.device = Some(Device { id: "x".into(), name: "Headphones".into(), ..Device::default() });
         s.reading = Some(Reading {
             level: Some(-20.0),
             secs: 0.2,
@@ -912,9 +1027,48 @@ mod tests {
             dip_db: -4.0,
         });
         s.display_level = Some(91.0);
-        for tab in 0..3 {
+        for tab in 0..4 {
             let texts = body_texts(&s, tab);
             assert!(texts.iter().any(|t| t.contains("91")), "tab {tab}: {texts:?}");
         }
+    }
+
+    /// The month's chart and what can be chosen for one output.
+    #[test]
+    fn the_month_and_the_output_s_own_settings() {
+        use egui_kittest::kittest::Queryable;
+        let month = (1..=30).map(|d| (format!("2026-11-{d:02}"), Some(70.0), f64::from(d % 7) / 5.0));
+        let history = History { month: month.collect(), ..History::default() };
+        let device = Device { id: "x".into(), name: "Card · Speakers".into(), ..Device::default() };
+        let s = Snapshot { history, device: Some(device), speakers: true, ..Snapshot::default() };
+        let acts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let got = acts.clone();
+        let mut view = View { tab: 2, ..View::default() };
+        let mut ready = false;
+        let builder = egui_kittest::Harness::builder().with_size(vec2(440.0, 820.0));
+        let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+        let mut h = builder.build_ui(move |ui| {
+            if !std::mem::replace(&mut ready, true) {
+                crate::fonts::install(ui.ctx());
+                crate::Motion::off().install(ui.ctx());
+                Tokens::dark().install(ui.ctx());
+            }
+            let tokens = Tokens::of(ui.ctx());
+            let (settings, rect) = (GuardSettings::default(), ui.max_rect());
+            ui.painter().rect_filled(rect, 0.0, tokens.p.bg_base);
+            let body = Body { s: &s, settings: &settings, view: &mut view, tokens: &tokens };
+            got.borrow_mut().extend(body.show(ui, rect));
+        });
+        h.run();
+        h.get_by_label("This output: speakers…").click();
+        h.run();
+        if cfg!(target_os = "linux") {
+            let options = egui_kittest::SnapshotOptions::new().threshold(1.5).max_failed_pixels(600);
+            h.snapshot_options("hearing_output_dark", &options);
+        }
+        h.get_by_label("Headphones").click();
+        h.run();
+        let own = Own { speakers: Some(false), ..Own::default() };
+        assert_eq!(*acts.borrow(), [Act::Own(own)]);
     }
 }

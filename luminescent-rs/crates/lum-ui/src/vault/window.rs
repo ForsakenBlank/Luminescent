@@ -12,7 +12,8 @@ use egui::{
     Ui, pos2, vec2,
 };
 use lum_platform::power;
-use lum_vault::service::{Job, Snapshot};
+use lum_vault::service::{Job, Snapshot, View};
+use lum_vault::store::Fact;
 use lum_vault::thumbs::{PICTURES, Thumb};
 use lum_vault::{Index, Mode};
 use serde_json::Value;
@@ -23,6 +24,7 @@ use crate::panel::{FloatingPanel, Geometry};
 use crate::password::{Answer, PasswordDialog, RecoveryKeyDialog, Secret};
 use crate::text::{Text, label};
 use crate::theme::{Tokens, Tone};
+use crate::vault::viewer::{self, Viewer};
 use crate::widgets::{Button, IconButton, TextInput, menu};
 
 /// Files the vault opens with their app (decrypted to a temporary copy first).
@@ -32,8 +34,17 @@ pub const OPENABLE: [&str; 25] = [
     ".json",
 ];
 
+/// Files the window shows itself, without a copy on the disk.
+const TEXTS: [&str; 14] = [
+    ".txt", ".md", ".json", ".csv", ".py", ".js", ".html", ".log", ".toml", ".yaml", ".yml", ".ini", ".sh",
+    ".xml",
+];
+
 const CARD_HEIGHT: f32 = 52.0;
+const ROW_HEIGHT: f32 = 34.0;
 const THUMB: f32 = 40.0;
+/// How many search results are listed.
+const FOUND: usize = 300;
 const COLUMNS: usize = 4;
 
 pub fn extension(name: &str) -> String {
@@ -42,6 +53,62 @@ pub fn extension(name: &str) -> String {
 
 pub fn openable(name: &str) -> bool {
     OPENABLE.contains(&extension(name).as_str())
+}
+
+pub fn viewable(name: &str) -> bool {
+    let ext = extension(name);
+    PICTURES.contains(&ext.as_str()) || TEXTS.contains(&ext.as_str())
+}
+
+/// What the files are sorted by; folders come first in any case.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Name,
+    Date,
+    Size,
+    Kind,
+}
+
+impl Sort {
+    const ALL: [(Sort, &str); 4] = [
+        (Sort::Name, "Name"),
+        (Sort::Date, "Newest first"),
+        (Sort::Size, "Largest first"),
+        (Sort::Kind, "Kind"),
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Sort::Name => "name",
+            Sort::Date => "date",
+            Sort::Size => "size",
+            Sort::Kind => "kind",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Sort {
+        Sort::ALL.iter().map(|(s, _)| *s).find(|s| s.key() == key).unwrap_or_default()
+    }
+}
+
+/// "12.3 MB", and "3 items" for a folder.
+fn size_of(val: &Value, facts: &HashMap<String, Fact>) -> String {
+    match val {
+        Value::Object(sub) if sub.len() == 1 => "1 item".to_owned(),
+        Value::Object(sub) => format!("{} items", sub.len()),
+        Value::String(blob) => {
+            facts.get(blob).map(|f| crate::metadata::size_text(f.size)).unwrap_or_default()
+        }
+        _ => String::new(),
+    }
+}
+
+/// "24 Dec 2026", where you are.
+fn date_of(val: &Value, facts: &HashMap<String, Fact>) -> String {
+    let at = val.as_str().and_then(|b| facts.get(b)).and_then(|f| jiff::Timestamp::from_second(f.at).ok());
+    at.map(|at| jiff::tz::TimeZone::system().to_datetime(at).strftime("%-d %b %Y").to_string())
+        .unwrap_or_default()
 }
 
 /// The card's icon, as Python's `ICONS` (without the emoji presentation selectors, which the fonts lack).
@@ -77,6 +144,11 @@ pub enum Act {
     Browse,
     OpenFolder(PathBuf),
     OpenSettings,
+    /// How the files are shown from now on.
+    Arrange {
+        as_list: bool,
+        sort: Sort,
+    },
     /// Lock and close (Esc, ✕, the dim, Lock now, the timer).
     Close,
 }
@@ -125,7 +197,22 @@ pub struct VaultWindow {
     pub close_pending: bool,
     /// A line for the progress row once a job is done ("Temporary copies are wiped when the vault locks.").
     pub note: String,
-    textures: HashMap<String, TextureHandle>,
+    /// With the thumbnail each was made from: a file that was encrypted anew has another one under the same name.
+    textures: HashMap<String, (Arc<Thumb>, TextureHandle)>,
+    as_list: bool,
+    sort: Sort,
+    /// Where the arrow keys are, and where a range with Shift starts.
+    cursor: Option<String>,
+    anchor: Option<String>,
+    /// The cursor moved: bring it into view.
+    follow: bool,
+    /// The names in the order they are drawn, from the last frame.
+    order: Vec<String>,
+    /// Cards beside each other.
+    columns: usize,
+    viewer: Option<Viewer>,
+    /// The search box has the keyboard.
+    searching: bool,
     /// The folder and index revision thumbnails were last asked for.
     thumbs_asked: Option<(Vec<String>, u64)>,
 }
@@ -139,6 +226,8 @@ impl std::fmt::Debug for VaultWindow {
 /// What a card was asked to do this frame.
 enum CardAct {
     Click(String, bool),
+    /// With Shift: everything up to here.
+    Range(String),
     Double(String),
     Menu(String, MenuAct),
     MoveInto(String, Option<String>),
@@ -151,6 +240,7 @@ enum CardAct {
 
 enum MenuAct {
     Toggle,
+    View,
     Rename,
     DecryptFolder(bool),
     Unpack,
@@ -186,7 +276,29 @@ impl VaultWindow {
             close_pending: false,
             note: String::new(),
             textures: HashMap::new(),
+            as_list: false,
+            sort: Sort::Name,
+            cursor: None,
+            anchor: None,
+            follow: false,
+            order: Vec::new(),
+            columns: COLUMNS,
+            viewer: None,
+            searching: false,
             thumbs_asked: None,
+        }
+    }
+
+    pub fn arrange(&mut self, as_list: bool, sort: Sort) {
+        (self.as_list, self.sort) = (as_list, sort);
+    }
+
+    /// A file came back to be looked at.
+    pub fn viewed(&mut self, ctx: &egui::Context, view: Arc<View>) {
+        if view.at == self.path {
+            self.cursor = Some(view.name.clone());
+            self.selected = BTreeSet::from([view.name.clone()]);
+            self.viewer = Some(Viewer::new(ctx, view));
         }
     }
 
@@ -249,6 +361,7 @@ impl VaultWindow {
     /// The window let go of the key: thumbnails go with it.
     pub fn forget_pictures(&mut self) {
         self.textures.clear();
+        self.viewer = None;
     }
 
     fn node<'a>(&self, index: &'a Index) -> Option<&'a lum_vault::store::Folder> {
@@ -268,6 +381,7 @@ impl VaultWindow {
         self.path = path;
         self.selected.clear();
         self.picked = None;
+        (self.cursor, self.anchor) = (None, None);
         self.entered = Some(self.now);
     }
 
@@ -362,12 +476,12 @@ impl VaultWindow {
     fn load_textures(&mut self, ctx: &egui::Context, thumbs: &HashMap<String, Arc<Thumb>>) {
         self.textures.retain(|blob, _| thumbs.contains_key(blob));
         for (blob, thumb) in thumbs {
-            if !self.textures.contains_key(blob) {
+            if !self.textures.get(blob).is_some_and(|(of, _)| Arc::ptr_eq(of, thumb)) {
                 let side = thumb.side as usize;
                 let image = egui::ColorImage::from_rgba_unmultiplied([side, side], &thumb.rgba);
                 let texture =
                     ctx.load_texture(format!("vault-thumb-{blob}"), image, egui::TextureOptions::LINEAR);
-                self.textures.insert(blob.clone(), texture);
+                self.textures.insert(blob.clone(), (thumb.clone(), texture));
             }
         }
     }
@@ -400,7 +514,10 @@ impl VaultWindow {
                 .max_rect(crumb_rect.shrink2(vec2(10.0, 4.0)))
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        self.breadcrumb(&mut crumb_ui, tokens);
+        self.breadcrumb(&mut crumb_ui, tokens, acts);
+        if self.dialog.is_none() && self.viewer.is_none() {
+            self.keys(ui, snap, cards);
+        }
 
         let mut grid_ui =
             ui.new_child(egui::UiBuilder::new().max_rect(grid_rect).layout(Layout::top_down(Align::Min)));
@@ -411,6 +528,13 @@ impl VaultWindow {
                 self.drop_zone(ui, tokens, acts);
             }
         });
+        let viewer = self.viewer.as_ref().filter(|_| self.dialog.is_none());
+        let looked = viewer.and_then(|v| v.show(ui, grid_rect, tokens));
+        match looked {
+            Some(viewer::Act::Close) => self.viewer = None,
+            Some(viewer::Act::Step(by)) => self.view_next(by, acts),
+            None => {}
+        }
         // files dropped from the file manager anywhere on the window
         let dropped: Vec<PathBuf> = ui.input(|i| {
             i.raw
@@ -478,7 +602,7 @@ impl VaultWindow {
         }
     }
 
-    fn breadcrumb(&mut self, ui: &mut Ui, tokens: &Tokens) {
+    fn breadcrumb(&mut self, ui: &mut Ui, tokens: &Tokens, acts: &mut Vec<Act>) {
         let mut jump = None;
         ui.spacing_mut().item_spacing.x = 4.0;
         let crumb = |ui: &mut Ui, text: &str, last: bool| {
@@ -498,17 +622,44 @@ impl VaultWindow {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let before = self.search.clone();
-            ui.add(
+            let search = ui.add(
                 TextInput::new(&mut self.search)
                     .search()
                     .hint("Search the vault")
                     .width(220.0)
                     .id(ui.scope_id().with("vault-search")),
             );
+            let find = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::F);
+            if ui.input_mut(|i| i.consume_shortcut(&find)) {
+                search.request_focus();
+            }
+            self.searching = search.has_focus();
             if before != self.search {
                 self.touch();
                 self.selected.clear();
                 self.picked = None;
+                self.viewer = None;
+            }
+            let view = if self.as_list { "List" } else { "Cards" };
+            let button = ui.add(Button::ghost(format!("{view} ▾")));
+            let (mut as_list, mut sort) = (self.as_list, self.sort);
+            egui::Popup::menu(&button).show(|ui| {
+                for (list, name) in [(false, "Cards"), (true, "List with size and date")] {
+                    if menu::check_item(ui, name, &mut (as_list == list)).clicked() {
+                        as_list = list;
+                    }
+                }
+                menu::separator(ui);
+                for (by, name) in Sort::ALL {
+                    if menu::check_item(ui, name, &mut (sort == by)).clicked() {
+                        sort = by;
+                    }
+                }
+            });
+            if (as_list, sort) != (self.as_list, self.sort) {
+                self.arrange(as_list, sort);
+                self.touch();
+                acts.push(Act::Arrange { as_list, sort });
             }
         });
         if let Some(path) = jump {
@@ -517,24 +668,137 @@ impl VaultWindow {
         }
     }
 
+    /// The names in the folder as they are shown.
+    fn sorted<'a>(
+        &self,
+        folder: &'a lum_vault::store::Folder,
+        snap: &Snapshot,
+    ) -> Vec<(&'a String, &'a Value)> {
+        let fact = |v: &Value| v.as_str().and_then(|b| snap.facts.get(b)).copied();
+        let mut items: Vec<(&String, &Value)> = folder.iter().collect();
+        items.sort_by_cached_key(|(name, val)| {
+            let by = match self.sort {
+                Sort::Name => (0, String::new()),
+                Sort::Date => (-fact(val).map_or(0, |f| f.at), String::new()),
+                Sort::Size => (-fact(val).map_or(0, |f| f.size as i64), String::new()),
+                Sort::Kind => (0, extension(name)),
+            };
+            (!val.is_object(), by, name.to_lowercase())
+        });
+        items
+    }
+
+    /// Working the files with the keyboard. Not while something is typed.
+    fn keys(&mut self, ui: &Ui, snap: &Snapshot, acts: &mut Vec<CardAct>) {
+        use egui::{Key, Modifiers};
+        if self.searching {
+            return;
+        }
+        let pressed = |modifiers: Modifiers, key: Key| ui.input_mut(|i| i.consume_key(modifiers, key));
+        // Shift first: a key asked for without it also answers with it
+        let moves = [
+            (Key::ArrowLeft, -1),
+            (Key::ArrowRight, 1),
+            (Key::ArrowUp, -(self.columns as isize)),
+            (Key::ArrowDown, self.columns as isize),
+        ];
+        let step = |m: Modifiers| moves.iter().find(|(k, _)| pressed(m, *k)).map(|(_, by)| *by);
+        if !self.search.trim().is_empty() {
+            if let Some(by) = step(Modifiers::NONE) {
+                let found = snap.index.find(self.search.trim(), FOUND);
+                let at = self
+                    .picked
+                    .as_ref()
+                    .and_then(|p| found.iter().position(|f| (&f.0, &f.1) == (&p.0, &p.1)));
+                if let Some(n) = stepped(at, by, found.len()) {
+                    self.picked = Some((found[n].0.clone(), found[n].1.clone()));
+                    self.follow = true;
+                }
+            }
+            return;
+        }
+        let at = |name: &Option<String>| name.as_ref().and_then(|n| self.order.iter().position(|o| o == n));
+        let (extend, plain) = (step(Modifiers::SHIFT), step(Modifiers::NONE));
+        if let Some(by) = extend.or(plain)
+            && let Some(n) = stepped(at(&self.cursor), by, self.order.len())
+        {
+            let name = self.order[n].clone();
+            if extend.is_some() {
+                self.select_to(&name);
+            } else {
+                self.selected = BTreeSet::from([name.clone()]);
+                self.anchor = Some(name.clone());
+            }
+            self.cursor = Some(name);
+            self.follow = true;
+            self.touch();
+        }
+        if pressed(Modifiers::COMMAND, Key::A) {
+            self.selected = self.order.iter().cloned().collect();
+        }
+        if pressed(Modifiers::NONE, Key::Backspace) && !self.path.is_empty() {
+            acts.push(CardAct::Up);
+        }
+        if pressed(Modifiers::NONE, Key::Delete) && !self.selected.is_empty() {
+            self.ask_delete(self.selected.iter().cloned().collect());
+        }
+        let only = if self.selected.len() == 1 { self.selected.first().cloned() } else { None };
+        let Some(name) = only else { return };
+        if pressed(Modifiers::NONE, Key::Enter) {
+            acts.push(CardAct::Double(name));
+        } else if pressed(Modifiers::NONE, Key::F2) {
+            acts.push(CardAct::Menu(name, MenuAct::Rename));
+        } else if viewable(&name) && pressed(Modifiers::NONE, Key::Space) {
+            acts.push(CardAct::Menu(name, MenuAct::View));
+        }
+    }
+
+    /// Selects everything from where the range starts to `name`.
+    fn select_to(&mut self, name: &str) {
+        let at = |n: &str| self.order.iter().position(|o| o == n);
+        let start = self.anchor.as_deref().or(self.cursor.as_deref()).and_then(at);
+        let Some(to) = at(name) else { return };
+        let from = start.unwrap_or(to);
+        self.anchor = Some(self.order[from].clone());
+        self.selected = self.order[from.min(to)..=from.max(to)].iter().cloned().collect();
+    }
+
+    /// The next picture or text in the folder.
+    fn view_next(&mut self, by: isize, acts: &mut Vec<Act>) {
+        let shown: Vec<&String> = self.order.iter().filter(|n| viewable(n)).collect();
+        let now = self.viewer.as_ref().map(|v| v.view.name.clone());
+        let at = shown.iter().position(|n| Some(*n) == now.as_ref());
+        if let Some(n) = stepped(at, by, shown.len())
+            && Some(shown[n]) != now.as_ref()
+        {
+            acts.push(Act::Job(Job::View { at: self.path.clone(), name: shown[n].clone() }));
+        }
+        self.touch();
+    }
+
     fn grid(&mut self, ui: &mut Ui, snap: &Snapshot, tokens: &Tokens, acts: &mut Vec<CardAct>) {
         let width = (ui.available_width() - 24.0).max(200.0);
-        let card_w = (width - 8.0 * (COLUMNS as f32 - 1.0)) / COLUMNS as f32;
+        let as_list = self.as_list;
+        let columns = if as_list { 1 } else { COLUMNS };
+        self.columns = columns;
+        let (height, gap) = if as_list { (ROW_HEIGHT, 3.0) } else { (CARD_HEIGHT, 8.0) };
+        let card_w = (width - gap * (columns as f32 - 1.0)) / columns as f32;
+        let follow = std::mem::take(&mut self.follow);
         let origin = ui.cursor().min + vec2(12.0, 0.0);
         let mut placed = 0usize;
         let mut place = |ui: &mut Ui| {
-            let (row, col) = (placed / COLUMNS, placed % COLUMNS);
+            let (row, col) = (placed / columns, placed % columns);
             placed += 1;
             let rect = Rect::from_min_size(
-                origin + vec2(col as f32 * (card_w + 8.0), row as f32 * (CARD_HEIGHT + 8.0)),
-                vec2(card_w, CARD_HEIGHT),
+                origin + vec2(col as f32 * (card_w + gap), row as f32 * (height + gap)),
+                vec2(card_w, height),
             );
             ui.allocate_rect(rect, Sense::hover());
             rect
         };
         let query = self.search.trim().to_owned();
         if !query.is_empty() {
-            let found = snap.index.find(&query, 300);
+            let found = snap.index.find(&query, FOUND);
             if let Some((path, name)) = self.picked.clone()
                 && self.dialog.is_none()
                 && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -552,7 +816,13 @@ impl VaultWindow {
                     selected: self.picked.as_ref().is_some_and(|(p, n)| p == path && n == name),
                     where_: Some(&where_),
                     thumb: None,
+                    size: String::new(),
+                    date: String::new(),
+                    as_list,
                 };
+                if follow && card.selected {
+                    ui.scroll_to_rect(rect, None);
+                }
                 let r = card.draw(ui, rect, tokens);
                 if r.double_clicked() {
                     acts.push(CardAct::Reveal(path.clone(), name.clone(), true));
@@ -598,6 +868,9 @@ impl VaultWindow {
                 selected: false,
                 where_: None,
                 thumb: None,
+                size: String::new(),
+                date: String::new(),
+                as_list,
             };
             let r = card.draw(ui, rect, tokens);
             if let Some(dragged) = r.dnd_release_payload::<String>() {
@@ -606,12 +879,12 @@ impl VaultWindow {
                 acts.push(CardAct::Up);
             }
         }
-        let mut items: Vec<(&String, &Value)> = folder.iter().collect();
-        items.sort_by_key(|(name, val)| (!val.is_object(), name.to_lowercase()));
+        let items = self.sorted(folder, snap);
+        self.order = items.iter().map(|(name, _)| (*name).clone()).collect();
         for (name, val) in items {
             let is_dir = val.is_object();
             let kept = (!is_dir).then(|| snap.index.perm_copy(&self.path, name).is_some());
-            let thumb = val.as_str().and_then(|blob| self.textures.get(blob));
+            let thumb = val.as_str().and_then(|blob| self.textures.get(blob)).map(|(_, texture)| texture);
             let rect = place(ui);
             let card = Card {
                 name,
@@ -621,7 +894,13 @@ impl VaultWindow {
                 selected: self.selected.contains(name),
                 where_: None,
                 thumb,
+                size: size_of(val, &snap.facts),
+                date: date_of(val, &snap.facts),
+                as_list,
             };
+            if follow && self.cursor.as_ref() == Some(name) {
+                ui.scroll_to_rect(rect, None);
+            }
             let r = card.draw(ui, rect, tokens);
             r.dnd_set_drag_payload(name.clone());
             if is_dir
@@ -634,10 +913,13 @@ impl VaultWindow {
                 // the end of the double click that opened this folder
             } else if r.double_clicked() {
                 acts.push(CardAct::Double(name.clone()));
+            } else if r.clicked() && ui.input(|i| i.modifiers.shift) {
+                acts.push(CardAct::Range(name.clone()));
             } else if r.clicked() {
                 acts.push(CardAct::Click(name.clone(), ui.input(|i| i.modifiers.command)));
             }
-            r.context_menu(|ui| self.card_menu(ui, name, is_dir, kept == Some(true), false, acts));
+            let kept = kept == Some(true) || (is_dir && !snap.index.kept_under(&self.path, name).is_empty());
+            r.context_menu(|ui| self.card_menu(ui, name, is_dir, kept, false, acts));
         }
         if folder.is_empty() {
             ui.horizontal(|ui| {
@@ -673,6 +955,9 @@ impl VaultWindow {
             if menu::item(ui, "💾 Decrypt folder (keep)").clicked() {
                 act(MenuAct::DecryptFolder(false));
             }
+            if kept && menu::item(ui, "🔒 Re-encrypt kept copies").clicked() {
+                act(MenuAct::Reencrypt);
+            }
             menu::separator(ui);
             if menu::item(ui, "📤 Unpack files here, remove folder").clicked() {
                 act(MenuAct::Unpack);
@@ -681,6 +966,9 @@ impl VaultWindow {
                 act(MenuAct::Delete);
             }
         } else {
+            if viewable(name) && menu::item(ui, "🖼 Look at it here").clicked() {
+                act(MenuAct::View);
+            }
             if openable(name) && menu::item(ui, "▶ Open").clicked() {
                 act(MenuAct::Open);
             }
@@ -743,7 +1031,7 @@ impl VaultWindow {
         let index = &snap.index;
         let files = self.selected_files(index);
         let has_sel = !self.selected.is_empty();
-        let has_kept = files.iter().any(|n| index.perm_copy(&self.path, n).is_some());
+        let has_kept = self.selected.iter().any(|n| !index.kept_under(&self.path, n).is_empty());
         if ui.add(Button::new("📁 New folder")).clicked() {
             self.touch();
             if self.busy(snap) {
@@ -766,7 +1054,7 @@ impl VaultWindow {
             if has_kept
                 && ui
                     .add(Button::new("🔒 Re-encrypt"))
-                    .on_hover_text("Pull the kept copy back in and wipe it from disk")
+                    .on_hover_text("Pull the kept copies back in and wipe them from disk")
                     .clicked()
             {
                 self.touch();
@@ -844,9 +1132,16 @@ impl VaultWindow {
                     let mut inner = self.path.clone();
                     inner.push(name);
                     self.jump(inner);
-                } else if !self.selected.remove(&name) {
-                    self.selected.insert(name);
+                } else {
+                    (self.cursor, self.anchor) = (Some(name.clone()), Some(name.clone()));
+                    if !self.selected.remove(&name) {
+                        self.selected.insert(name);
+                    }
                 }
+            }
+            CardAct::Range(name) => {
+                self.select_to(&name);
+                self.cursor = Some(name);
             }
             CardAct::Double(name) => {
                 if self.is_dir(index, &name) {
@@ -892,6 +1187,7 @@ impl VaultWindow {
                         self.selected.insert(name);
                     }
                 }
+                MenuAct::View => acts.push(Act::Job(Job::View { at: self.path.clone(), name })),
                 MenuAct::Rename => {
                     if !self.busy(snap) {
                         let ask = AskDialog::ask_text(
@@ -922,6 +1218,12 @@ impl VaultWindow {
             },
         }
     }
+}
+
+/// Where a step of `by` ends up among `all`; the first one when nothing was there yet.
+fn stepped(at: Option<usize>, by: isize, all: usize) -> Option<usize> {
+    let last = all.checked_sub(1)?;
+    Some(at.map_or(0, |at| at.saturating_add_signed(by).min(last)))
 }
 
 fn options_menu(ui: &mut Ui, snap: &Snapshot, picked: &mut Vec<Opt>) {
@@ -1154,6 +1456,9 @@ struct Card<'a> {
     /// Search results say which folder they are in.
     where_: Option<&'a str>,
     thumb: Option<&'a TextureHandle>,
+    size: String,
+    date: String,
+    as_list: bool,
 }
 
 impl Card<'_> {
@@ -1174,8 +1479,9 @@ impl Card<'_> {
         let p = ui.painter();
         p.rect_filled(rect, tokens.r(), fill);
         p.rect_stroke(rect, tokens.r(), Stroke::new(1.0, border), StrokeKind::Inside);
+        let side = if self.as_list { rect.height() - 8.0 } else { THUMB };
         let icon_rect =
-            Rect::from_min_size(pos2(rect.min.x + 10.0, rect.center().y - THUMB / 2.0), vec2(THUMB, THUMB));
+            Rect::from_min_size(pos2(rect.min.x + 10.0, rect.center().y - side / 2.0), vec2(side, side));
         match self.thumb {
             Some(texture) => {
                 p.image(
@@ -1196,7 +1502,15 @@ impl Card<'_> {
                 );
             }
         }
-        let right = if self.kept.is_some() { rect.max.x - 30.0 } else { rect.max.x - 8.0 };
+        let mut right = if self.kept.is_some() { rect.max.x - 30.0 } else { rect.max.x - 8.0 };
+        let small = tokens.font(10.5, Weight::Regular, false);
+        if self.as_list && self.where_.is_none() && !self.up {
+            for (text, x) in [(&self.date, 40.0), (&self.size, 140.0)] {
+                let at = pos2(rect.max.x - x, rect.center().y);
+                p.text(at, Align2::RIGHT_CENTER, text, small.clone(), tokens.p.text_muted);
+            }
+            right = rect.max.x - 230.0;
+        }
         let text_left = icon_rect.max.x + 8.0;
         let max_w = (right - text_left).max(10.0);
         let name_job = Text::new(label.as_str()).px(13.0).elide().job(tokens);
@@ -1205,9 +1519,11 @@ impl Card<'_> {
         name_job.wrap.max_rows = 1;
         name_job.wrap.break_anywhere = true;
         let name_galley = p.layout_job(name_job);
-        match self.where_ {
-            Some(where_) => {
-                let mut job = Text::new(format!("in {where_}")).px(10.0).tone(Tone::Muted).job(tokens);
+        let under = self.where_.map(|w| format!("in {w}")).filter(|_| !self.as_list);
+        let under = under.or_else(|| (!self.as_list && !self.size.is_empty()).then(|| self.size.clone()));
+        match under {
+            Some(under) => {
+                let mut job = Text::new(under).px(10.0).tone(Tone::Muted).job(tokens);
                 job.wrap.max_width = max_w;
                 job.wrap.max_rows = 1;
                 let where_galley = p.layout_job(job);
@@ -1238,8 +1554,8 @@ impl Card<'_> {
         }
         let tip = match (self.where_, self.kept) {
             (Some(w), _) => format!("{w}/{}", self.name),
-            (None, Some(true)) => format!("{}\nA decrypted copy exists on disk", self.name),
-            (None, Some(false)) => format!("{}\nEncrypted", self.name),
+            (None, Some(true)) => format!("{}\n{}\nA decrypted copy exists on disk", self.name, self.date),
+            (None, Some(false)) => format!("{}\n{}\nEncrypted", self.name, self.date),
             (None, None) => self.name.to_owned(),
         };
         r.on_hover_text(tip)

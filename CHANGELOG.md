@@ -397,6 +397,18 @@
 * **Window Snapper reaches the other screen.** After the last size of left or right the window goes on to the screen on
   that side, one key moves it over as it is, and a picker shows all places to click one. Your own places and
   Hyprland's gaps are in **Settings → Window Snapper**.
+* **Hearing Guard tells speakers from headphones.** Each jack of a sound card is an output of its own, with its own
+  calibration. **This output** in the panel marks one as speakers and gives it its own limit or mode; speakers are
+  recorded but no longer count as a dose for your ears.
+* **Hearing Guard nags less.** You choose how long it waits before it warns again (**Settings → Hearing Guard**), and the
+  ⋯ menu gives you an hour without warnings. New there: the last 30 days, a table (CSV) of your history, and a question
+  before today is reset.
+* **Metadata Stripper no longer touches the picture.** JPEGs lose their metadata without being compressed again and
+  keep their colour profile. Several files can be dropped at once, a photo that says where it was taken is marked in
+  red, and **Open folder** shows the clean copies.
+* **Ghost Vault by keyboard**: arrows, Enter, Backspace, F2, Delete, Ctrl+A and Shift for a range. Space shows a picture
+  or a text in the vault's own window, with nothing written to the disk. Files can be a list with size and date, sorted
+  as you like, and a folder you decrypted goes back in as a whole.
 
 ## 2.0.5
 

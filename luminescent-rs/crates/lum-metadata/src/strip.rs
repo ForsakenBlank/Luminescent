@@ -1,13 +1,14 @@
-//! Making metadata-free copies. Pictures are rebuilt from their pixels as the Python app did (turned the right
-//! way up first, JPEG at the chosen quality); GIFs and WebPs that need no turning keep their frames and only
-//! lose the blocks that hold metadata, so animations stay animations without being encoded again.
+//! Making metadata-free copies. Only the blocks that hold metadata are taken out, so the pixels stay as they are and
+//! animations stay animations. What can not be done that way is rebuilt from its pixels as the Python app did (turned
+//! the right way up first, JPEG at the chosen quality), and so are JPEGs when that is asked for.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::PngEncoder;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
 
 use crate::{Error, container, extension, is_media, is_video, read, video};
 
@@ -29,9 +30,18 @@ pub struct Options {
     pub jpeg_quality: u8,
     /// A clean file has the date the original was last changed.
     pub keep_dates: bool,
+    /// JPEGs lose their metadata without being encoded again.
+    pub lossless: bool,
+    pub keep_profile: bool,
 }
 
-fn strip_image(src: &Path, dst: &Path, jpeg_quality: u8) -> Result<(), Error> {
+impl Default for Options {
+    fn default() -> Options {
+        Options { jpeg_quality: 95, keep_dates: true, lossless: true, keep_profile: true }
+    }
+}
+
+fn strip_image(src: &Path, dst: &Path, options: &Options) -> Result<(), Error> {
     let data = std::fs::read(src)?;
     let target = target_format(src);
     let source = image::guess_format(&data).ok();
@@ -40,13 +50,22 @@ fn strip_image(src: &Path, dst: &Path, jpeg_quality: u8) -> Result<(), Error> {
         std::fs::write(dst, clean)?;
         return Ok(());
     }
+    if target == ImageFormat::Jpeg && source == Some(ImageFormat::Jpeg) && options.lossless {
+        let turned = read::exif_of(ImageFormat::Jpeg, &data).and_then(|e| read::orientation(&e));
+        // one that is damaged may still have pixels to save, below
+        if let Some(clean) = container::jpeg_without_metadata(&data, options.keep_profile, turned) {
+            std::fs::write(dst, clean)?;
+            return Ok(());
+        }
+    }
     if target == ImageFormat::WebP && source == Some(ImageFormat::WebP) {
         // an animation keeps its frames as they are, as in Python, which turns only still pictures
         let turned = read::exif_of(ImageFormat::WebP, &data)
             .and_then(|e| read::orientation(&e))
             .is_some_and(|o| o != 1);
         if !turned || read::webp_is_animated(&data) {
-            let clean = container::webp_without_metadata(&data).ok_or(Error::Damaged)?;
+            let clean =
+                container::webp_without_metadata(&data, options.keep_profile).ok_or(Error::Damaged)?;
             std::fs::write(dst, clean)?;
             return Ok(());
         }
@@ -57,7 +76,7 @@ fn strip_image(src: &Path, dst: &Path, jpeg_quality: u8) -> Result<(), Error> {
             .is_some_and(|o| o != 1);
         let animated = container::png_chunks(&data).iter().any(|(kind, _)| kind == b"acTL");
         if !turned || animated {
-            let clean = container::png_without_metadata(&data).ok_or(Error::Damaged)?;
+            let clean = container::png_without_metadata(&data, options.keep_profile).ok_or(Error::Damaged)?;
             std::fs::write(dst, clean)?;
             return Ok(());
         }
@@ -69,14 +88,21 @@ fn strip_image(src: &Path, dst: &Path, jpeg_quality: u8) -> Result<(), Error> {
     // Phone photos are usually stored sideways plus an EXIF "rotate me" tag. Bake the rotation into the
     // pixels first, or the stripped copy (no tag any more) shows up sideways.
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let profile = decoder.icc_profile().ok().flatten().filter(|_| options.keep_profile);
     let mut picture = DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(orientation);
-    std::fs::write(dst, encode(picture, target, jpeg_quality)?)?;
+    std::fs::write(dst, encode(picture, target, options.jpeg_quality, profile)?)?;
     Ok(())
 }
 
-/// The pixels alone in `format`: the encoders write no EXIF, ICC, XMP or comments.
-fn encode(picture: DynamicImage, format: ImageFormat, jpeg_quality: u8) -> Result<Vec<u8>, Error> {
+/// The pixels alone in `format`, with the colour profile where the format takes one: the encoders write no EXIF, XMP or
+/// comments.
+fn encode(
+    picture: DynamicImage,
+    format: ImageFormat,
+    jpeg_quality: u8,
+    profile: Option<Vec<u8>>,
+) -> Result<Vec<u8>, Error> {
     let mut out = Cursor::new(Vec::new());
     let alpha = picture.color().has_alpha();
     match format {
@@ -85,8 +111,9 @@ fn encode(picture: DynamicImage, format: ImageFormat, jpeg_quality: u8) -> Resul
                 DynamicImage::ImageLuma8(_) | DynamicImage::ImageRgb8(_) => picture,
                 other => DynamicImage::ImageRgb8(other.to_rgb8()),
             };
-            picture
-                .write_with_encoder(JpegEncoder::new_with_quality(&mut out, jpeg_quality.clamp(1, 100)))?;
+            let mut encoder = JpegEncoder::new_with_quality(&mut out, jpeg_quality.clamp(1, 100));
+            set_profile(&mut encoder, profile);
+            picture.write_with_encoder(encoder)?;
         }
         ImageFormat::Png | ImageFormat::Tiff => {
             let picture = match picture {
@@ -98,7 +125,13 @@ fn encode(picture: DynamicImage, format: ImageFormat, jpeg_quality: u8) -> Resul
                 }
                 other => other,
             };
-            picture.write_to(&mut out, format)?;
+            if format == ImageFormat::Png {
+                let mut encoder = PngEncoder::new(&mut out);
+                set_profile(&mut encoder, profile);
+                picture.write_with_encoder(encoder)?;
+            } else {
+                picture.write_to(&mut out, format)?;
+            }
         }
         _ => {
             let picture = if alpha {
@@ -112,6 +145,14 @@ fn encode(picture: DynamicImage, format: ImageFormat, jpeg_quality: u8) -> Resul
     Ok(out.into_inner())
 }
 
+fn set_profile(encoder: &mut impl ImageEncoder, profile: Option<Vec<u8>>) {
+    if let Some(profile) = profile
+        && let Err(e) = encoder.set_icc_profile(profile)
+    {
+        tracing::info!("the colour profile was left out: {e}");
+    }
+}
+
 /// Makes a clean copy of `src` as `dst`. It is written under a hidden name first and gets its own only when it is
 /// whole, so a full disk or a stopped ffmpeg never leaves half a file that looks like a finished one.
 pub fn strip_one(src: &Path, dst: &Path, options: &Options) -> Result<(), Error> {
@@ -120,7 +161,7 @@ pub fn strip_one(src: &Path, dst: &Path, options: &Options) -> Result<(), Error>
         if is_video(src) {
             video::strip_video(src, &tmp)?;
         } else {
-            strip_image(src, &tmp, options.jpeg_quality)?;
+            strip_image(src, &tmp, options)?;
         }
         let before = std::fs::metadata(src)?;
         let file = std::fs::File::options().write(true).open(&tmp)?;

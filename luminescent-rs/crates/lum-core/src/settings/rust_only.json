@@ -4314,6 +4314,155 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "hearing",
+      "before": "",
+      "field": {
+        "key": "speakers_mode",
+        "label": "On speakers",
+        "type": "choice",
+        "default": "log",
+        "help": "For outputs you mark as speakers in the panel (This output). They are not at your ear, so they only count towards the daily dose when they are treated like headphones.",
+        "choices": [
+          [
+            "log",
+            "Only record the levels"
+          ],
+          [
+            "off",
+            "Nothing at all"
+          ],
+          [
+            "monitor",
+            "Only warn"
+          ],
+          [
+            "limit",
+            "Turn loud sound down"
+          ],
+          [
+            "follow",
+            "The same as headphones"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "hearing",
+      "before": "",
+      "field": {
+        "key": "warn_every_minutes",
+        "label": "Say it again after (minutes)",
+        "type": "int",
+        "default": 5,
+        "help": "How long to wait before the next warning while it stays loud.",
+        "choices": [],
+        "min": 1,
+        "max": 120,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "metadata",
+      "before": "jpeg_quality",
+      "field": {
+        "key": "lossless",
+        "label": "Keep the pixels exactly as they are",
+        "type": "bool",
+        "default": true,
+        "help": "Only the metadata is taken out and the picture itself is copied. Off makes JPEGs anew, at the quality below.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "metadata",
+      "before": "jpeg_quality",
+      "field": {
+        "key": "keep_colour_profile",
+        "label": "Keep the colour profile",
+        "type": "bool",
+        "default": true,
+        "help": "It says how the colours are meant and nothing about you. Without it, photos from newer phones look pale or too bright.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "vault",
+      "before": "",
+      "field": {
+        "key": "view",
+        "label": "Show the files as",
+        "type": "choice",
+        "default": "grid",
+        "help": "Changed in the vault window as well, and remembered.",
+        "choices": [
+          [
+            "grid",
+            "Cards"
+          ],
+          [
+            "list",
+            "A list with size and date"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "vault",
+      "before": "",
+      "field": {
+        "key": "sort",
+        "label": "Sort the files by",
+        "type": "choice",
+        "default": "name",
+        "help": "Folders always come first.",
+        "choices": [
+          [
+            "name",
+            "Name"
+          ],
+          [
+            "date",
+            "Newest first"
+          ],
+          [
+            "size",
+            "Largest first"
+          ],
+          [
+            "kind",
+            "Kind"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

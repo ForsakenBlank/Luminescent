@@ -37,7 +37,19 @@ pub struct Device {
     /// The volume is applied in the hardware, after anything software can record, so the recording is
     /// certainly before the volume (Windows tells; PipeWire's monitor is before the volume too).
     pub hw_volume: bool,
+    /// The system says these are speakers and not something at your ear.
+    pub speakers: bool,
 }
+
+impl Device {
+    /// What this output was called before its jack was part of the id, for what was saved under that.
+    pub fn before_ports(id: &str) -> Option<&str> {
+        id.split_once(PORT).map(|(sink, _)| sink)
+    }
+}
+
+/// Between the sink and its port in an id.
+pub const PORT: char = '#';
 
 /// What the guard needs to change on the output. Every call may wait on the sound server.
 pub trait Output {

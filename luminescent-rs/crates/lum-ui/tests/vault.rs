@@ -256,3 +256,83 @@ fn going_to_sleep_locks_the_vault_and_a_lock_screen_only_when_asked() {
     h.step();
     assert!(h.state().module.is_open(), "switched off");
 }
+
+fn key(h: &mut Harness<'_, State>, modifiers: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(3);
+}
+
+#[test]
+fn the_vault_is_worked_with_the_keyboard() {
+    use egui::{Key, Modifiers};
+    const NONE: Modifiers = Modifiers::NONE;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path()), true);
+    create_with_a_file(dir.path(), &mut h);
+    let folder = dir.path().join("holiday");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("list.txt"), "sun cream").unwrap();
+    image::RgbImage::from_fn(300, 200, |x, y| image::Rgb([x as u8, y as u8, 160]))
+        .save(folder.join("beach.png"))
+        .unwrap();
+    std::fs::write(folder.join("big.bin"), vec![0u8; 3000]).unwrap();
+    h.input_mut().dropped_files.push(Arc::new(Dropped(folder)));
+    h.step();
+    wait_for(&mut h, "Copy");
+    click(&mut h, "Copy");
+    wait_for(&mut h, "holiday");
+    h.run_steps(5);
+
+    // down onto the folder, and into it
+    key(&mut h, NONE, Key::ArrowDown);
+    key(&mut h, NONE, Key::Enter);
+    wait_for(&mut h, "beach.png");
+    h.run_steps(30);
+    for _ in 0..2 {
+        key(&mut h, NONE, Key::ArrowRight);
+    }
+    key(&mut h, Modifiers::SHIFT, Key::ArrowRight);
+    assert!(h.query_by_label("2 selected").is_some(), "big.bin and list.txt");
+    key(&mut h, Modifiers::COMMAND, Key::A);
+    assert!(h.query_by_label("3 selected").is_some());
+    // one is looked at without a copy on the disk, and the arrows go on to the next
+    key(&mut h, NONE, Key::ArrowRight);
+    key(&mut h, NONE, Key::Space);
+    wait_for(&mut h, "sun cream");
+    key(&mut h, NONE, Key::ArrowLeft);
+    let start = Instant::now();
+    while h.query_by_role_and_label(egui::Role::Image, "beach.png").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(std::fs::read_dir(dir.path().join("data/smoke-vault-out")).unwrap().count(), 0);
+    let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(300);
+    if cfg!(target_os = "linux") {
+        h.snapshot_options("vault_viewer_dark", &options);
+    }
+    key(&mut h, NONE, Key::Escape);
+    assert!(h.state().module.is_open(), "Esc went back to the files");
+
+    // the list, largest first, is remembered
+    click(&mut h, "Cards ▾");
+    click(&mut h, "List with size and date");
+    click(&mut h, "List ▾");
+    click(&mut h, "Largest first");
+    h.run_steps(3);
+    let y = |h: &Harness<'_, State>, name: &str| h.get_by_label(name).rect().min.y;
+    assert!(y(&h, "big.bin") < y(&h, "beach.png") && y(&h, "beach.png") < y(&h, "list.txt"));
+
+    key(&mut h, NONE, Key::F2);
+    assert!(h.query_all_by_label("New name:").count() > 0);
+    key(&mut h, NONE, Key::Escape);
+    if cfg!(target_os = "linux") {
+        h.snapshot_options("vault_list_dark", &options);
+    }
+    key(&mut h, NONE, Key::Delete);
+    assert!(h.query_all_by_label_contains("Securely delete 1 item(s)").count() > 0);
+    key(&mut h, NONE, Key::Escape);
+    key(&mut h, NONE, Key::Backspace);
+    wait_for(&mut h, "holiday");
+    assert!(h.state().module.is_open());
+}

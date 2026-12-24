@@ -46,7 +46,7 @@ fn create_add_and_take_out() {
         .add_files(&[src.join("a.txt"), src.join("folder")], &[], false, &mut |p| seen.push(p))
         .expect("added");
     assert_eq!(added, s(&["a.txt", "folder"]));
-    assert_eq!(seen, vec![50, 100]);
+    assert_eq!(seen, vec![33, 66, 100], "three files of the same size");
     assert!(src.join("a.txt").exists(), "copying leaves the originals alone");
     // the same name again gets a number
     store.add_files(&[src.join("a.txt")], &[], false, &mut |_| {}).expect("added");
@@ -493,4 +493,33 @@ fn a_vault_without_its_key_file_is_not_made_anew() {
     assert_eq!(note_in(&store), "first");
     store.lock();
     assert_eq!(store.unlock("again").expect("read"), Some(Mode::Real));
+}
+
+#[test]
+fn a_folder_goes_back_in_as_a_whole_and_says_how_big_its_files_are() {
+    let dir = tempfile::tempdir().expect("temp");
+    let trip = dir.path().join("trip");
+    std::fs::create_dir_all(trip.join("day 2")).expect("made");
+    std::fs::write(trip.join("a.txt"), "aaaa").expect("written");
+    std::fs::write(trip.join("day 2/b.txt"), vec![b'b'; 96]).expect("written");
+    let out = dir.path().join("out");
+    let mut store = VaultStore::new(dir.path().join("vault"), &out, 0);
+    store.create("pw", None).expect("made");
+    let mut seen = Vec::new();
+    store.add_files(&[trip], &[], false, &mut |p| seen.push(p)).expect("added");
+    assert_eq!(seen.last(), Some(&100));
+    assert!(seen.iter().any(|p| *p < 10 || (90..100).contains(p)), "by size, not by number: {seen:?}");
+    let mut sizes: Vec<u64> = store.facts().values().map(|f| f.size).collect();
+    sizes.sort();
+    assert_eq!(sizes, [4, 96]);
+
+    let to = store.decrypt_folder(&[], "trip", false, &mut |_| {}).expect("decrypted");
+    std::fs::write(to.join("day 2/b.txt"), "changed").expect("written");
+    std::fs::write(out.join("mine.txt"), "x").expect("written");
+    assert_eq!(store.index().kept_under(&[], "trip").len(), 2);
+    let written = store.reencrypt_all(&[], &s(&["trip"]), &mut |_| {}).expect("taken back");
+    assert_eq!(written.len(), 2);
+    assert!(!to.exists() && out.join("mine.txt").exists());
+    assert!(store.index().perm.is_empty());
+    assert_eq!(&**store.read_bytes(&s(&["trip", "day 2"]), "b.txt").expect("read"), b"changed");
 }

@@ -15,6 +15,8 @@ pub struct Sorted {
     /// What says something about you, places first.
     pub personal: Vec<Row>,
     pub facts: Vec<Row>,
+    /// It says where it was taken.
+    pub place: bool,
 }
 
 impl Sorted {
@@ -203,9 +205,10 @@ pub fn sort(table: &Table) -> Sorted {
             None => facts.push(row),
         }
     }
+    let place = personal.iter().any(|(group, _)| *group == Group::Place);
     // stable: the alphabet within a group
     personal.sort_by_key(|(group, _)| *group);
-    Sorted { personal: personal.into_iter().map(|(_, row)| row).collect(), facts }
+    Sorted { personal: personal.into_iter().map(|(_, row)| row).collect(), facts, place }
 }
 
 #[cfg(test)]
@@ -242,6 +245,7 @@ mod tests {
             ["GPS latitude", "Camera serial number", "Camera make", "Taken", "Software"]
         );
         assert_eq!(sorted.personal[0].value, "52° 30' 15.2\" N");
+        assert!(sorted.place);
         assert!(labels(&sorted.facts).contains(&"Exposure time"));
         assert!(labels(&sorted.facts).contains(&"Jfif unit"));
         assert_eq!(sorted.summary(), "5 of 13 fields say something about you.");
@@ -256,6 +260,7 @@ mod tests {
             ("Image:xmp", "<900 bytes>"),
         ]));
         assert_eq!(labels(&sorted.personal), ["Creation time", "Parameters", "XMP block"]);
+        assert!(!sorted.place);
     }
 
     #[test]

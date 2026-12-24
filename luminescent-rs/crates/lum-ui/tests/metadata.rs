@@ -164,6 +164,7 @@ fn a_photo_shows_its_metadata_and_saves_a_clean_copy() {
     let mut h = harness(make(dir.path()), false);
     open_with_photo(dir.path(), &mut h);
     assert!(h.query_by_label("Camera make").is_some() && h.query_by_label("PhoneCo").is_some());
+    assert!(h.query_by_label("Contains location").is_some());
     assert!(h.query_by_label("52° 30' 15.5\" N").is_some());
     // what the file is like is folded away until asked for
     assert!(h.query_by_label("40x20").is_none());
@@ -175,8 +176,11 @@ fn a_photo_shows_its_metadata_and_saves_a_clean_copy() {
     h.get_by_label(SAVE_BUTTON).click();
     h.step();
     let status = wait_for_status(&mut h, "Saved clean file to: ");
-    let saved = PathBuf::from(status.trim_start_matches("Saved clean file to: "));
+    let saved = PathBuf::from(status.lines().next().unwrap().trim_start_matches("Saved clean file to: "));
     assert_eq!(saved, dir.path().join("data/smoke-metadata/photo.jpg"));
+    assert!(status.contains("14 fields before, 7 left."), "{status}");
+    h.step();
+    assert!(h.query_by_label("Open folder").is_some());
     assert!(!lum_metadata::table(&saved).contains_key("EXIF:Make"));
     assert!(!dir.path().join("never").exists(), "the configured folder is never used with live off");
 
@@ -228,6 +232,41 @@ fn a_folder_is_copied_and_then_replaced_after_the_confirm() {
     std::fs::create_dir_all(&empty).unwrap();
     drop_path(&mut h, &empty);
     wait_for_status(&mut h, "No images or videos in Empty.");
+}
+
+#[test]
+fn several_files_are_cleaned_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path()), true);
+    h.state_mut().module.bind_pressed("toggle");
+    h.step();
+    h.step();
+    let names = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "notes.txt", "broken.png"];
+    for name in names {
+        let path = dir.path().join(name);
+        if name.ends_with("jpg") {
+            photo(&path)
+        } else {
+            std::fs::write(&path, "x").unwrap()
+        }
+        h.input_mut().dropped_files.push(Arc::new(Dropped(path)));
+    }
+    h.step();
+    wait_for(&mut h, "5 files");
+    if cfg!(target_os = "linux") {
+        let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(300);
+        h.snapshot_options("metadata_files_dark", &options);
+    }
+    h.get_by_label(SAVE_BUTTON).click();
+    h.step();
+    wait_for_status(&mut h, "Saved 4 clean files to: ");
+    h.step();
+    h.step();
+    assert_eq!(h.query_all_by_label("✓ 14 fields, now 7").count(), 4);
+    let out = dir.path().join("data/smoke-metadata");
+    for name in &names[..4] {
+        assert!(!lum_metadata::table(&out.join(name)).contains_key("EXIF:Make"));
+    }
 }
 
 #[test]

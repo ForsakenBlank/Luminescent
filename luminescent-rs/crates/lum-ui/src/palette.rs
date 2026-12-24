@@ -14,6 +14,7 @@ use egui::{
     UiBuilder, ViewportBuilder, ViewportId, pos2, vec2,
 };
 use lum_core::pyjson::{self, Style};
+use lum_core::settings::Settings;
 use lum_core::store::{self, Writer};
 use lum_platform::desktop::APP_ID;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -23,19 +24,20 @@ use serde_json::{Value, json};
 use crate::anim::{self, Ease, Kind};
 use crate::fonts::Weight;
 use crate::paint;
-use crate::text::Text;
+use crate::text::{Text, caps};
 use crate::theme::{Role, Tokens, Tone, alpha};
+use crate::widgets::{IconShape, key_cap, key_cap_size};
 
 pub const MAX_SHOWN: usize = 60;
 const ROW_H: f32 = 40.0;
-const GROUP_W: f32 = 104.0;
+/// A heading in the list of an empty search.
+const TITLE_H: f32 = 28.0;
 /// The see-through margin around the box for the painted glow.
 const GLOW: f32 = 36.0;
-const WIDTH: f32 = 600.0;
 const HEAD_H: f32 = 56.0;
 const FOOT_H: f32 = 34.0;
-const LIST_H: f32 = ROW_H * 9.0 + 12.0;
-const BOX_H: f32 = 1.0 + HEAD_H + LIST_H + 12.0 + FOOT_H + 1.0;
+/// Everything of the box but the list.
+const AROUND_H: f32 = 1.0 + HEAD_H + 12.0 + FOOT_H + 1.0;
 const RECENT_KEPT: usize = 20;
 const TITLE: &str = "Luminescent palette";
 
@@ -114,6 +116,57 @@ impl Entry {
     }
 }
 
+/// Settings → Overlay & Interface: where the palette is and how large it can get.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    pub width: f32,
+    /// How many rows there is room for before it scrolls.
+    pub rows: usize,
+    /// In the middle of the screen, not in its upper part.
+    pub centred: bool,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look { width: 600.0, rows: 9, centred: false }
+    }
+}
+
+impl Look {
+    pub fn from_settings(settings: &Settings) -> Look {
+        Look {
+            width: settings.get_f64("ui.palette_width").unwrap_or(600.0).clamp(480.0, 800.0) as f32,
+            rows: settings.get_f64("ui.palette_rows").unwrap_or(9.0).clamp(4.0, 14.0) as usize,
+            centred: settings.get_str("ui.palette_place") == Some("centre"),
+        }
+    }
+
+    fn list_h(&self) -> f32 {
+        ROW_H * self.rows as f32 + 12.0
+    }
+
+    fn size(&self) -> egui::Vec2 {
+        vec2(self.width, AROUND_H + self.list_h())
+    }
+}
+
+/// The picture in front of a row: that of the page or the module it belongs to.
+fn icon_of(entry: &Entry) -> IconShape {
+    let mut parts = entry.id.split(':');
+    let _ = parts.next();
+    let of = parts.next().unwrap_or_default();
+    match entry.kind.as_str() {
+        "page" => IconShape::of_page(of),
+        "settings" | "action" => IconShape::of_section(of),
+        "theme" | "colour" => IconShape::Themes,
+        "note" => IconShape::Notes,
+        "calc" | "pin" => IconShape::Calculator,
+        "reminder" => IconShape::Alarm,
+        "item" => IconShape::Dashboard,
+        _ => IconShape::Sparkle,
+    }
+}
+
 struct Indexed {
     entry: Entry,
     haystack: Utf32String,
@@ -151,6 +204,19 @@ impl Search {
         self.entries.is_empty()
     }
 
+    /// Which letters of `label` the query found, for painting them bold.
+    fn letters(&mut self, query: &str, label: &str) -> Vec<u32> {
+        if query.trim().is_empty() {
+            return Vec::new();
+        }
+        let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+        let mut found = Vec::new();
+        pattern.indices(Utf32String::from(label).slice(..), &mut self.matcher, &mut found);
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// The entries for `query`, best first, and how many matched in all. An empty query lists the recent ones
     /// first, then the rest in the order given. Recently run entries also get a lift when they match.
     pub fn results(&mut self, query: &str, recent: &[String]) -> (Vec<Entry>, usize) {
@@ -161,7 +227,10 @@ impl Search {
                 .map(|e| e.entry.clone())
                 .collect();
             let total = self.entries.len();
-            for e in &self.entries {
+            // the pages have a heading of their own, so they come together
+            let pages = self.entries.iter().filter(|e| e.entry.kind == "page");
+            let others = self.entries.iter().filter(|e| e.entry.kind != "page");
+            for e in pages.chain(others) {
                 if out.len() >= MAX_SHOWN {
                     break;
                 }
@@ -194,6 +263,13 @@ pub struct Palette {
     search: Search,
     recent: Vec<String>,
     results: Vec<Entry>,
+    /// The letters found in each of them.
+    letters: Vec<Vec<u32>>,
+    /// Headings of an empty search, each before the result with this number.
+    titles: Vec<(usize, &'static str)>,
+    /// How tall the box is now, on its way to fit the results.
+    height: f32,
+    pub look: Look,
     total: usize,
     selected: usize,
     /// The query the results were made for.
@@ -239,6 +315,10 @@ impl Palette {
             search: Search::default(),
             recent,
             results: Vec::new(),
+            letters: Vec::new(),
+            titles: Vec::new(),
+            height: 0.0,
+            look: Look::default(),
             total: 0,
             selected: 0,
             shown_for: None,
@@ -301,6 +381,24 @@ impl Palette {
         let extra_count = results.len();
         results.extend(found);
         results.truncate(MAX_SHOWN);
+        self.letters = results.iter().map(|e| self.search.letters(&self.text, &e.label)).collect();
+        self.titles.clear();
+        if self.text.trim().is_empty() {
+            let mut last = "";
+            for (i, entry) in results.iter().enumerate() {
+                let title = if self.recent.contains(&entry.id) {
+                    "Recent"
+                } else if entry.kind == "page" {
+                    "Pages"
+                } else {
+                    "Everything else"
+                };
+                if title != last {
+                    self.titles.push((i, title));
+                    last = title;
+                }
+            }
+        }
         self.results = results;
         self.total = total + extra_count;
         self.selected = 0;
@@ -320,11 +418,15 @@ impl Palette {
             self.mouse_at = None;
             self.list_mouse = None;
         }
-        let size = vec2(WIDTH + 2.0 * GLOW, BOX_H + 2.0 * GLOW);
+        let size = self.look.size() + vec2(2.0 * GLOW, 2.0 * GLOW);
         let screen = self.screen.unwrap_or_else(|| crate::window::fallback_screen(ctx).rect);
         let at = pos2(
             (screen.center().x - size.x / 2.0).round(),
-            (screen.min.y + screen.height() * 0.18 - GLOW).round(),
+            if self.look.centred {
+                (screen.center().y - size.y / 2.0).round()
+            } else {
+                (screen.min.y + screen.height() * 0.18 - GLOW).round()
+            },
         );
         let mut chosen = None;
         let mut close = false;
@@ -384,7 +486,10 @@ impl Palette {
                 if inside.is_some() {
                     self.watch_mouse(ui);
                     let whole = ui.interact(ui.max_rect(), base_id().with("beside"), Sense::click());
-                    ui.interact(rect.shrink(GLOW), base_id().with("box"), Sense::click());
+                    // as large as it was drawn last: under a short list there is nothing of it to click
+                    let mut drawn = rect.shrink(GLOW);
+                    drawn.set_height(self.height.min(drawn.height()));
+                    ui.interact(drawn, base_id().with("box"), Sense::click());
                     beside |= whole.clicked();
                 }
                 let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
@@ -460,8 +565,11 @@ impl Palette {
     fn draw(&mut self, ui: &mut Ui, extra: &dyn Fn(&str) -> Vec<Entry>) -> (Option<Entry>, bool) {
         let tokens = Tokens::of(ui.ctx());
         let p = &tokens.p;
-        let outer = ui.max_rect();
-        let bx = outer.shrink(GLOW);
+        let whole = ui.max_rect().shrink(GLOW);
+        let list_h = self.content_h().min(self.look.list_h());
+        let key = base_id().with(("height", self.serial));
+        self.height = anim::value(ui.ctx(), key, AROUND_H + list_h, Kind::Panels, 120.0, Ease::Out).round();
+        let bx = Rect::from_min_size(whole.min, vec2(whole.width(), self.height));
         let fade = anim::value_from(
             ui.ctx(),
             base_id().with(("in", self.serial)),
@@ -487,7 +595,9 @@ impl Palette {
 
         let (escape, step, tab, enter) = ui.input_mut(|i| {
             let mut step = 0i64;
-            for (key, by) in [(Key::ArrowDown, 1), (Key::ArrowUp, -1), (Key::PageDown, 8), (Key::PageUp, -8)]
+            let page = self.look.rows as i64 - 1;
+            for (key, by) in
+                [(Key::ArrowDown, 1), (Key::ArrowUp, -1), (Key::PageDown, page), (Key::PageUp, -page)]
             {
                 while i.consume_key(Modifiers::NONE, key) {
                     step += by;
@@ -570,7 +680,7 @@ impl Palette {
 
         // the list
         let list =
-            Rect::from_min_size(pos2(bx.min.x + 7.0, head.max.y + 6.0), vec2(bx.width() - 14.0, LIST_H));
+            Rect::from_min_max(pos2(bx.min.x + 7.0, head.max.y + 6.0), bx.max - vec2(7.0, FOOT_H + 7.0));
         let mut chosen = None;
         let mut list_ui = ui.new_child(UiBuilder::new().max_rect(list).layout(Layout::top_down(Align::Min)));
         let mouse = ui.input(|i| i.pointer.latest_pos());
@@ -585,22 +695,39 @@ impl Palette {
             said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
             list_ui.painter().galley(said.rect.min, galley, p.text_muted);
         }
+        list_ui.set_clip_rect(list_ui.clip_rect().intersect(list.expand2(vec2(2.0, 0.0))));
         let scroll_to = std::mem::take(&mut self.scroll_to_selected).then_some(self.selected);
+        let content_h = self.content_h();
         egui::ScrollArea::vertical()
             .id_salt(base_id().with("list"))
             .auto_shrink([false, false])
-            .max_height(LIST_H)
-            .show_rows(&mut list_ui, ROW_H, self.results.len(), |ui, range| {
+            .max_height(list.height())
+            .show_viewport(&mut list_ui, |ui, seen| {
+                let from = ui.min_rect().min;
+                let width = ui.available_width();
+                ui.set_min_height(content_h);
                 if let Some(at) = scroll_to {
-                    // from its number: only the rows in sight are drawn, and it may be far from them
-                    let step = ROW_H + ui.spacing().item_spacing.y;
-                    let from = ui.cursor().min;
-                    let y = from.y + (at as f32 - range.start as f32) * step;
-                    ui.scroll_to_rect(Rect::from_min_size(pos2(from.x, y), vec2(1.0, ROW_H)), None);
+                    let row = Rect::from_min_size(from + vec2(0.0, self.row_y(at)), vec2(1.0, ROW_H));
+                    // the heading of the first row comes into view with it
+                    let above = if self.titles.iter().any(|(i, _)| *i == at) { TITLE_H } else { 0.0 };
+                    ui.scroll_to_rect(row.with_min_y(row.min.y - above), None);
                 }
-                for i in range {
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                for (i, title) in &self.titles {
+                    let y = self.row_y(*i) - TITLE_H;
+                    if y + TITLE_H >= seen.min.y && y <= seen.max.y {
+                        let job = caps(title).px(10.0).spacing(0.12).tone(Tone::Muted).job(&tokens);
+                        let galley = ui.painter().layout_job(job);
+                        let at = from + vec2(14.0, y + TITLE_H - galley.size().y - 4.0);
+                        ui.painter().galley(at, galley, tokens.p.text_muted);
+                    }
+                }
+                for i in 0..self.results.len() {
+                    let y = self.row_y(i);
+                    if y + ROW_H < seen.min.y || y > seen.max.y {
+                        continue;
+                    }
+                    let rect = Rect::from_min_size(from + vec2(0.0, y), vec2(width, ROW_H));
+                    let response = ui.interact(rect, base_id().with(("row", i)), Sense::click());
                     if response.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         if mouse_moved && self.selected != i {
@@ -611,7 +738,8 @@ impl Palette {
                             ui.painter().rect_filled(rect, (tokens.r() - 4.0).max(0.0), p.bg_card_hover);
                         }
                     }
-                    paint_row(ui, &tokens, rect, &self.results[i], i == self.selected);
+                    let letters = self.letters.get(i).map_or(&[][..], Vec::as_slice);
+                    paint_row(ui, &tokens, rect, &self.results[i], letters, i == self.selected);
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::ListItem, true, &self.results[i].label)
                     });
@@ -646,6 +774,16 @@ impl Palette {
         (chosen, false)
     }
 
+    /// Where a result is in the list, below the headings before it.
+    fn row_y(&self, i: usize) -> f32 {
+        ROW_H * i as f32 + TITLE_H * self.titles.iter().filter(|(at, _)| *at <= i).count() as f32
+    }
+
+    /// How tall all the results are; with none, the room for saying so.
+    fn content_h(&self) -> f32 {
+        if self.results.is_empty() { ROW_H * 2.0 } else { self.row_y(self.results.len() - 1) + ROW_H + 6.0 }
+    }
+
     /// Puts the text cursor at the end of what is in the box (it was typed on the overlay, or Tab filled it).
     fn fresh_cursor(&self, ctx: &Context) {
         let id = base_id().with("input");
@@ -656,7 +794,7 @@ impl Palette {
     }
 }
 
-fn paint_row(ui: &Ui, tokens: &Tokens, rect: Rect, entry: &Entry, selected: bool) {
+fn paint_row(ui: &Ui, tokens: &Tokens, rect: Rect, entry: &Entry, letters: &[u32], selected: bool) {
     let p = &tokens.p;
     let painter = ui.painter();
     if selected {
@@ -664,32 +802,60 @@ fn paint_row(ui: &Ui, tokens: &Tokens, rect: Rect, entry: &Entry, selected: bool
         let bar = Rect::from_min_size(pos2(rect.min.x, rect.min.y + 10.0), vec2(2.0, rect.height() - 20.0));
         paint::fill(painter, bar, 1.0, tokens, Role::Primary, 1.0);
     }
-    let (group, keys) = entry.columns();
-    let x = rect.min.x + 14.0;
-    let elided = |text: Text, width: f32| {
-        let mut job = text.job(tokens);
+    let y = rect.center().y;
+    let icon = Rect::from_center_size(pos2(rect.min.x + 24.0, y), vec2(18.0, 18.0));
+    icon_of(entry).paint_line(painter, icon, if selected { p.primary_text } else { p.text_secondary });
+    let elided = |mut job: egui::text::LayoutJob, width: f32| {
         job.wrap.max_width = width;
         job.wrap.max_rows = 1;
         job.wrap.break_anywhere = true;
         painter.layout_job(job)
     };
-    let group =
-        elided(Text::new(group).px(10.5).medium().mono().spacing(0.08).tone(Tone::Muted), GROUP_W - 6.0);
-    painter.galley(pos2(x, rect.center().y - group.size().y / 2.0), group, p.text_muted);
-    let mut right = 0.0;
-    if !keys.is_empty() {
-        let keys = elided(Text::new(keys).px(11.0).mono().tone(Tone::Muted), 170.0);
-        right = keys.size().x + 4.0;
-        painter.galley(
-            pos2(rect.max.x - 14.0 - keys.size().x, rect.center().y - keys.size().y / 2.0),
-            keys,
-            p.text_muted,
-        );
+    let (group, keys) = entry.columns();
+    let mut right = rect.max.x - 12.0;
+    let pressed = matches!(entry.kind.as_str(), "action" | "item" | "page" | "settings" | "luminescent");
+    if pressed && !keys.is_empty() {
+        for key in keys.split('+').rev() {
+            right -= key_cap_size(ui, key).x;
+            let size = key_cap_size(ui, key);
+            key_cap(ui, pos2(right, y - size.y / 2.0), key);
+            right -= 4.0;
+        }
+        right -= 6.0;
+    } else if !keys.is_empty() {
+        let keys = elided(Text::new(keys).px(11.0).mono().tone(Tone::Muted).job(tokens), 170.0);
+        right -= keys.size().x;
+        painter.galley(pos2(right, y - keys.size().y / 2.0), keys, p.text_muted);
+        right -= 10.0;
     }
-    let lx = x + GROUP_W + 12.0;
-    let avail = (rect.max.x - 14.0 - right - 16.0 - lx).max(10.0);
-    let label = elided(Text::new(&entry.label).px(13.5), avail);
-    painter.galley(pos2(lx, rect.center().y - label.size().y / 2.0), label, p.text_primary);
+    // the name goes first when there is not room for both
+    let left = rect.min.x + 46.0;
+    let plain = Text::new(&entry.label).px(13.5).format(tokens);
+    let mut found = plain.clone();
+    found.font_id = tokens.font(13.5, Weight::SemiBold, false);
+    found.color = p.primary_text;
+    let mut job = egui::text::LayoutJob::default();
+    for (i, c) in entry.label.chars().enumerate() {
+        let hit = letters.binary_search(&(i as u32)).is_ok();
+        job.append(c.encode_utf8(&mut [0; 4]), 0.0, if hit { found.clone() } else { plain.clone() });
+    }
+    let wanted = painter.layout_job(job.clone()).size().x;
+    if !group.is_empty() {
+        let text = Text::new(group).px(9.5).medium().mono().spacing(0.06).tone(Tone::Muted);
+        let room = (right - left - wanted - 30.0).min(220.0);
+        if room > 40.0 {
+            let galley = elided(text.job(tokens), room);
+            let chip = Rect::from_min_size(
+                pos2(right - galley.size().x - 14.0, y - 9.0),
+                vec2(galley.size().x + 14.0, 18.0),
+            );
+            painter.rect_filled(chip, p.chip(5.0), alpha(p.text_primary, 0.06));
+            painter.galley(pos2(chip.min.x + 7.0, y - galley.size().y / 2.0), galley, p.text_muted);
+            right = chip.min.x - 12.0;
+        }
+    }
+    let label = elided(job, (right - left).max(10.0));
+    painter.galley(pos2(left, y - label.size().y / 2.0), label, p.text_primary);
 }
 
 #[cfg(test)]
@@ -700,7 +866,8 @@ mod tests {
     fn the_palette_as_a_layer_takes_the_keys() {
         use crate::window::{Keyboard, Place, Screen};
         let screen = Screen::new("DP-1", Rect::from_min_size(pos2(0.0, 0.0), vec2(2560.0, 1440.0)));
-        let rect = Rect::from_min_size(pos2(944.0, 223.0), vec2(WIDTH + 2.0 * GLOW, BOX_H + 2.0 * GLOW));
+        let rect =
+            Rect::from_min_size(pos2(944.0, 223.0), Look::default().size() + vec2(2.0 * GLOW, 2.0 * GLOW));
         let spec = layer_spec(&screen, rect);
         assert_eq!((spec.layer, spec.zone, spec.keyboard), (LAYER, -1, Keyboard::Exclusive));
         assert_eq!(spec.place, Place::At(rect));
@@ -738,6 +905,16 @@ mod tests {
         assert_eq!(total, 6);
         assert_eq!(found[0].id, "theme:dark");
         assert_eq!(found.len(), 6);
+    }
+
+    #[test]
+    fn the_found_letters_of_a_name() {
+        let mut search = Search::new(index());
+        assert_eq!(search.letters("dash", "Open Dashboard"), [5, 6, 7, 8]);
+        assert!(search.letters("", "Open Dashboard").is_empty());
+        let e = index();
+        assert_eq!(icon_of(&e[0]), IconShape::Dashboard);
+        assert_eq!(icon_of(&e[2]), IconShape::of_section("timer"));
     }
 
     #[test]

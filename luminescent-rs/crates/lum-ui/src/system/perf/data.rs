@@ -221,6 +221,52 @@ pub fn defaults() -> Value {
     })
 }
 
+/// Ready-made layouts of the Overview: name, columns, widgets.
+pub fn layouts() -> [(&'static str, i64, Value); 3] {
+    [
+        (
+            "Gaming",
+            3,
+            json!([
+                {"type": "gpu", "span": 1, "source": "main", "height": "large"},
+                {"type": "cpu", "span": 1, "height": "large"}, {"type": "vram", "span": 1, "source": "main"},
+                {"type": "temps", "span": 1}, {"type": "memory", "span": 1}, {"type": "network", "span": 1},
+            ]),
+        ),
+        (
+            "Compact",
+            4,
+            json!([
+                {"type": "cpu", "span": 1, "height": "small"},
+                {"type": "gpu", "span": 1, "source": "main", "height": "small"},
+                {"type": "memory", "span": 1, "height": "small"}, {"type": "network", "span": 1, "height": "small"},
+                {"type": "apps", "span": 4, "sort": "cpu", "count": 10},
+            ]),
+        ),
+        (
+            "Everything",
+            3,
+            json!([
+                {"type": "cpu", "span": 1}, {"type": "gpu", "span": 1, "source": "main"},
+                {"type": "memory", "span": 1}, {"type": "apps", "span": 2, "sort": "cpu", "count": 10},
+                {"type": "vram", "span": 1, "source": "main"}, {"type": "network", "span": 1},
+                {"type": "disk", "span": 1}, {"type": "temps", "span": 1}, {"type": "battery", "span": 1},
+                {"type": "system", "span": 2},
+            ]),
+        ),
+    ]
+}
+
+/// The widgets with fresh ids.
+pub fn numbered(mut widgets: Value) -> Value {
+    if let Some(list) = widgets.as_array_mut() {
+        for (i, w) in list.iter_mut().enumerate() {
+            w["id"] = json!(format!("w{i}"));
+        }
+    }
+    widgets
+}
+
 /// Python's `_merge`: dicts merge key by key, anything else replaces.
 pub fn merge(base: &mut Value, saved: &Value) {
     let (Some(base), Some(saved)) = (base.as_object_mut(), saved.as_object()) else { return };

@@ -442,6 +442,12 @@
 * **A clock your way**: 12 or 24 hours, seconds, five ways to write the date. With ✎, right-click an element for its colour, how
   solid it is and how it lines up; drag it to the other screen; Ctrl+Z takes changes back. New elements: the next
   reminder or event, and the battery.
+* **The command palette** has an icon for every row, bold letters where your search matched, key caps and whole group names. It is
+  only as tall as what it finds, an empty search has headings, and its width, rows and place are in **Settings → Overlay
+  & Interface**.
+* **Performance → Overview**: hold the mouse on a graph for its value and how long ago that was, drag a card by its header, and
+  drag its right edge while arranging. Cards of a row are as tall as each other. Layouts for gaming, compact and everything, and your
+  own can be kept. An idle network or disk no longer looks busy, and shows what the top of its graph stands for.
 
 ## 2.0.5
 

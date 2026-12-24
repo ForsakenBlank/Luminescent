@@ -709,3 +709,39 @@ fn the_system_monitor_page_is_a_grid_of_the_rows_you_chose() {
     assert_eq!(h.state().sysmon.texts().len(), 6);
     photograph(&mut h, "sysmon_page_dark");
 }
+
+#[test]
+fn the_mouse_reads_a_graph_and_a_header_moves_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, None);
+    state.page = Some("performance");
+    let mut h = harness(state, [1280.0, 900.0], true);
+    h.step();
+    feed(&mut h, 90);
+    let first = |h: &Harness<'_, State>| h.get_by_role_and_label(egui::Role::Group, "PROCESSOR").rect();
+    let card = first(&h);
+    // the graph is in the lower half of the card
+    h.hover_at(egui::pos2(card.max.x - 60.0, card.min.y + 100.0));
+    h.step();
+    h.step();
+    photograph(&mut h, "perf_graph_value_dark");
+    let from = card.min + egui::vec2(60.0, 20.0);
+    let to = h.get_by_role_and_label(egui::Role::Group, "MEMORY").rect().center();
+    h.hover_at(from);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(button(from, true));
+    h.step();
+    for i in 1..=4 {
+        h.hover_at(from + (to - from) * (i as f32 / 4.0));
+        h.step();
+    }
+    h.event(button(to, false));
+    h.step();
+    h.step();
+    assert!(first(&h).min.x > card.max.x, "it went to the other side");
+}

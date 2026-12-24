@@ -1044,6 +1044,7 @@ impl PerformanceModule {
                     apps: &apps,
                     interval: data::interval(&self.data),
                     tokens,
+                    view: overview::View::of(&self.data),
                 };
                 let view = if embedded { &mut self.page_view } else { &mut self.panel_view };
                 let acts = overview::page(ui, content, &self.data, &env, &mut view.overview, &mut self.icons);

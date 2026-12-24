@@ -22,6 +22,12 @@ pub const ANCHORS: &[(&str, &str)] = &[
 ];
 const LAYOUTS: &[(&str, &str)] = &[("column", "One under the other"), ("row", "In a row")];
 
+const FILLS: &[(&str, &str)] = &[
+    ("stretch", "The graphs fill the row"),
+    ("pack", "Packed, the next one moves up"),
+    ("as_is", "As they are"),
+];
+
 const ACCENTS: &[(&str, &str)] = &[
     ("", "The theme's accent"),
     ("#FFFFFF", "White"),
@@ -103,7 +109,23 @@ fn body(ui: &mut Ui, data: &Value, acts: &mut Vec<Act>) {
             acts.push(Act::Put("cpu_mode", json!(CPU_MODES[at].0)));
         }
         ui.end_row();
+        let fill = data["card_fill"].as_str().unwrap_or("stretch");
+        let mut at = index_of(FILLS, &fill);
+        let labels: Vec<&str> = FILLS.iter().map(|i| i.1).collect();
+        ui.add(Text::new("Cards of different height").px(13.0));
+        if ui.add(Combo::new(ui.scope_id().with("perf-fill"), &mut at, &labels).width(300.0)).changed() {
+            acts.push(Act::Put("card_fill", json!(FILLS[at].0)));
+        }
+        ui.end_row();
     });
+    for (key, text) in
+        [("graph_hover", "Values where the mouse is on a graph"), ("graph_grid", "Lines across the graphs")]
+    {
+        let mut on = data[key].as_bool().unwrap_or(true);
+        if ui.add(Checkbox::new(&mut on, text)).changed() {
+            acts.push(Act::Put(key, json!(on)));
+        }
+    }
     ui.add(
         Text::new("It only measures while a Performance page or the HUD is on screen, or while alerts, rules or automatic Game mode need it.")
             .px(12.0)

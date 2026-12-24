@@ -25,8 +25,46 @@ pub enum Act {
     Remove(usize),
     Save(usize, Value),
     Add(&'static str, String),
+    /// From one place to another.
+    Put(usize, usize),
     Columns(usize),
+    /// A ready-made or a saved layout: its columns and widgets.
+    Layout(usize, Value),
+    KeepLayout(String),
+    ForgetLayout(String),
     Reset,
+}
+
+/// Performance → Options: how the cards and their graphs are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct View {
+    pub fill: Fill,
+    pub grid: bool,
+    pub hover: bool,
+}
+
+/// What happens with the room under a card that is shorter than its neighbour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fill {
+    /// Its graph gets it.
+    Stretch,
+    /// The next card moves up into it.
+    Pack,
+    AsIs,
+}
+
+impl View {
+    pub fn of(data: &Value) -> View {
+        View {
+            fill: match data["card_fill"].as_str() {
+                Some("pack") => Fill::Pack,
+                Some("as_is") => Fill::AsIs,
+                _ => Fill::Stretch,
+            },
+            grid: data["graph_grid"].as_bool().unwrap_or(true),
+            hover: data["graph_hover"].as_bool().unwrap_or(true),
+        }
+    }
 }
 
 /// What the page draws from.
@@ -36,11 +74,16 @@ pub struct Env<'a> {
     pub apps: &'a [App],
     pub interval: f64,
     pub tokens: &'a Tokens,
+    pub view: View,
 }
 
 /// The page's own state.
 #[derive(Debug, Default)]
 pub struct State {
+    /// The card being dragged by its header.
+    drag: Option<usize>,
+    /// The question for the name of a layout.
+    ask: Option<crate::dialog::AskDialog>,
     pub arranging: bool,
     pub editor: Option<Editor>,
 }
@@ -55,16 +98,70 @@ pub fn wants_processes(data: &Value) -> bool {
 #[derive(Debug, Clone)]
 enum Part {
     Name(String),
-    Row { label: String, value: String, colour: Option<Color32> },
-    Graph { series: Vec<(Vec<f32>, Color32)>, top: Option<f32>, height: f32, style: Style, n: usize },
-    Meter { frac: f64, colour: Color32, height: f32 },
+    Row {
+        label: String,
+        value: String,
+        colour: Option<Color32>,
+    },
+    Graph {
+        series: Vec<(Vec<f32>, Color32)>,
+        /// 100 for a share of something; nothing for what has no most.
+        top: Option<f32>,
+        height: f32,
+        style: Style,
+        n: usize,
+        secs: f64,
+        unit: Unit,
+        view: View,
+    },
+    Meter {
+        frac: f64,
+        colour: Color32,
+        height: f32,
+    },
     Cores(Vec<f64>),
-    Ring { value: Option<f64>, text: String, sub: String, rows: Vec<Part> },
+    Ring {
+        value: Option<f64>,
+        text: String,
+        sub: String,
+        rows: Vec<Part>,
+    },
     Heading(String),
     AppHead(Vec<String>),
-    App { app: Box<App>, vals: Vec<String>, frac: f64, icon: bool, compact: bool },
-    Drive { mount: String, text: String, frac: f64, colour: Color32 },
+    App {
+        app: Box<App>,
+        vals: Vec<String>,
+        frac: f64,
+        icon: bool,
+        compact: bool,
+    },
+    Drive {
+        mount: String,
+        text: String,
+        frac: f64,
+        colour: Color32,
+    },
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Percent,
+    Degrees,
+    Rate,
+}
+
+impl Unit {
+    fn text(self, v: f32) -> String {
+        match self {
+            Unit::Percent => format!("{v:.0} %"),
+            Unit::Degrees => format!("{v:.0} °C"),
+            Unit::Rate => human_rate(Some(f64::from(v))),
+        }
+    }
+}
+
+/// What a disk or network graph reaches to at least, in bytes a second.
+const RATE_LEAST: f32 = 100_000.0;
 
 impl Part {
     fn height(&self) -> f32 {
@@ -102,6 +199,19 @@ const GAP: f32 = 5.0;
 const HEADER: f32 = 24.0;
 
 impl Card {
+    /// Gives the room its neighbours need and it does not to its graphs.
+    fn stretch(&mut self, to: f32) {
+        let more = to - self.height();
+        let graphs = self.parts.iter().filter(|p| matches!(p, Part::Graph { .. })).count();
+        if more > 0.0 && graphs > 0 {
+            for part in &mut self.parts {
+                if let Part::Graph { height, .. } = part {
+                    *height += more / graphs as f32;
+                }
+            }
+        }
+    }
+
     fn height(&self) -> f32 {
         let parts: f32 = self.parts.iter().map(|p| p.height() + GAP).sum();
         10.0 + HEADER + 6.0 + parts + 12.0 - if self.parts.is_empty() { 0.0 } else { GAP }
@@ -192,11 +302,25 @@ impl<'a> Builder<'a> {
     }
 
     fn graph(&mut self, keys: &[(&str, Color32)], top: Option<f32>) {
+        let unit = match top {
+            None => Unit::Rate,
+            Some(_) if keys.iter().any(|(k, _)| *k == "hottest") => Unit::Degrees,
+            Some(_) => Unit::Percent,
+        };
         let n = self.n();
         let secs = self.cfg["history"].as_f64().unwrap_or(60.0).max(1.0);
         let series = keys.iter().map(|(k, c)| (self.env.history.series(k, secs, n), *c)).collect();
         let style = Style::from_key(self.cfg["style"].as_str().unwrap_or("area"));
-        self.parts.push(Part::Graph { series, top, height: self.graph_height(), style, n });
+        self.parts.push(Part::Graph {
+            series,
+            top,
+            height: self.graph_height(),
+            style,
+            n,
+            secs,
+            unit,
+            view: self.env.view,
+        });
     }
 
     /// Rows go next to the ring when the widget shows one.
@@ -637,7 +761,7 @@ fn kv(ui: &Ui, rect: Rect, label: &str, value: &str, colour: Option<Color32>, to
 }
 
 /// The room one value of an app takes, and the least its icon and name keep.
-const COLUMN: f32 = 68.0;
+const COLUMN: f32 = 80.0;
 const NAME_LEAST: f32 = 120.0;
 
 fn columns_that_fit(columns: usize, width: f32) -> usize {
@@ -654,9 +778,21 @@ fn draw_part(ui: &mut Ui, rect: Rect, part: &Part, colour: Color32, tokens: &Tok
             child.add(Text::new(text.clone()).px(11.0).tone(Tone::Muted).elide());
         }
         Part::Row { label, value, colour } => kv(ui, rect, label, value, *colour, tokens),
-        Part::Graph { series, top, style, n, .. } => {
+        Part::Graph { series, top, style, n, secs, unit, view, .. } => {
             let refs: Vec<(&[f32], Color32)> = series.iter().map(|(s, c)| (s.as_slice(), *c)).collect();
-            graph::graph(ui.painter(), rect, &refs, *n, *top, *style, tokens);
+            let most = top.unwrap_or_else(|| graph::top_of(&refs, *n, RATE_LEAST));
+            graph::graph(ui.painter(), rect, &refs, *n, Some(most), *style, view.grid, tokens);
+            if top.is_none() {
+                let font = tokens.font(9.0, Weight::Regular, true);
+                let galley = ui.painter().layout_no_wrap(unit.text(most), font, tokens.p.text_secondary);
+                let at = rect.right_top() + vec2(-galley.size().x - 3.0, 2.0);
+                let behind = Rect::from_min_size(at, galley.size()).expand2(vec2(3.0, 1.0));
+                ui.painter().rect_filled(behind, 3.0, alpha(tokens.p.bg_card, 0.8));
+                ui.painter().galley(at, galley, tokens.p.text_secondary);
+            }
+            if view.hover {
+                read_graph(ui, rect, &refs, *n, *secs, *unit, most, tokens);
+            }
         }
         Part::Meter { frac, colour, .. } => graph::meter(ui.painter(), rect, *frac, *colour, tokens),
         Part::Cores(values) => graph::core_bars(ui.painter(), rect, values, colour, tokens),
@@ -770,13 +906,62 @@ fn draw_part(ui: &mut Ui, rect: Rect, part: &Part, colour: Color32, tokens: &Tok
     }
 }
 
+/// What a graph said where the mouse is: a line, a dot on every series and the values with how long ago that was.
+#[allow(clippy::too_many_arguments)]
+fn read_graph(
+    ui: &Ui,
+    rect: Rect,
+    series: &[(&[f32], Color32)],
+    n: usize,
+    secs: f64,
+    unit: Unit,
+    top: f32,
+    tokens: &Tokens,
+) {
+    let Some(mouse) = ui.input(|i| i.pointer.hover_pos()).filter(|_| ui.rect_contains_pointer(rect)) else {
+        return;
+    };
+    let steps = (n.max(2) - 1) as f32;
+    let back = ((rect.right() - mouse.x) / rect.width() * steps).round().clamp(0.0, steps);
+    let x = rect.right() - back / steps * rect.width();
+    let painter = ui.painter();
+    painter.vline(x, rect.y_range(), egui::Stroke::new(1.0, tokens.p.text_muted));
+    let mut words = Vec::new();
+    for (values, colour) in series {
+        let value = values.len().checked_sub(back as usize + 1).map(|i| values[i]).filter(|v| !v.is_nan());
+        let Some(value) = value else { continue };
+        let y = rect.bottom() - (value.max(0.0) / top).min(1.0) * rect.height();
+        painter.circle_filled(pos2(x, y), 3.0, *colour);
+        words.push(unit.text(value));
+    }
+    if words.is_empty() {
+        return;
+    }
+    let ago = f64::from(back / steps) * secs;
+    let when = match ago {
+        ago if ago < 1.0 => "now".to_owned(),
+        ago if ago < 60.0 => format!("{ago:.0} s ago"),
+        ago => format!("{} ago", duration(ago)),
+    };
+    let text = format!("{}   {when}", words.join(" / "));
+    let galley = painter.layout_no_wrap(text, tokens.font(10.0, Weight::Medium, true), tokens.p.text_primary);
+    let size = galley.size() + vec2(12.0, 6.0);
+    let left = if x + 8.0 + size.x > rect.right() { x - 8.0 - size.x } else { x + 8.0 };
+    let label = Rect::from_min_size(pos2(left.max(rect.left()), rect.top() + 2.0), size);
+    painter.rect_filled(label, tokens.p.chip(4.0), alpha(tokens.p.bg_base, 0.92));
+    painter.rect_stroke(label, tokens.p.chip(4.0), tokens.p.line(), StrokeKind::Inside);
+    painter.galley(label.min + vec2(6.0, 3.0), galley, tokens.p.text_primary);
+}
+
 /// The card frame, its header and its parts. Gives back what its buttons and menu asked for.
+#[allow(clippy::too_many_arguments)]
 fn draw_card(
     ui: &mut Ui,
     rect: Rect,
     index: usize,
     card: &Card,
     arranging: bool,
+    drag: &mut Option<usize>,
     tokens: &Tokens,
     icons: &mut Icons,
 ) -> Option<Act> {
@@ -788,6 +973,14 @@ fn draw_card(
     let inner = Rect::from_min_max(rect.min + vec2(14.0, 10.0), rect.max - vec2(10.0, 12.0));
     let head = Rect::from_min_size(inner.min, vec2(inner.width(), HEADER));
     let mut act = None;
+    let grip = ui.interact(head, id.with("grip"), Sense::click_and_drag());
+    if grip.drag_started() {
+        *drag = Some(index);
+    }
+    if grip.hovered() || *drag == Some(index) {
+        let held = *drag == Some(index);
+        ui.ctx().set_cursor_icon(if held { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+    }
     let dot = pos2(head.left() + 4.0, head.center().y);
     ui.painter().circle_filled(dot, 4.0, card.colour);
     let mut right =
@@ -829,10 +1022,10 @@ fn draw_card(
         tokens,
         icons,
     );
-    if response.double_clicked() {
+    if response.double_clicked() || grip.double_clicked() {
         act = Some(Act::Edit(index));
     }
-    response.context_menu(|ui| {
+    response.union(grip).context_menu(|ui| {
         if let Some(a) = card_menu(ui, index) {
             act = Some(a);
         }
@@ -884,6 +1077,73 @@ fn add_menu(ui: &mut Ui, gpus: &[lum_perf::Gpu]) -> Option<Act> {
     act
 }
 
+/// Where a card goes: its first column, how many it takes, and from where to where.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Place {
+    column: usize,
+    span: usize,
+    top: f32,
+    height: f32,
+}
+
+/// The cards row by row, as QGridLayout did, or each as far up as it can go. Gives back the height of it all too.
+fn place_cards(spans: &[usize], heights: &[f32], cols: usize, gap: f32, fill: Fill) -> (Vec<Place>, f32) {
+    let mut places: Vec<Place> = Vec::new();
+    if fill == Fill::Pack {
+        let mut tops = vec![0.0f32; cols];
+        for (span, height) in spans.iter().zip(heights) {
+            let top_at = |c: usize| tops[c..c + span].iter().copied().fold(0.0, f32::max);
+            let column = (0..=cols - span).min_by(|a, b| top_at(*a).total_cmp(&top_at(*b))).unwrap_or(0);
+            let top = top_at(column);
+            places.push(Place { column, span: *span, top, height: *height });
+            tops[column..column + span].fill(top + height + gap);
+        }
+        return (places, tops.into_iter().fold(0.0, f32::max) - gap);
+    }
+    let (mut top, mut column, mut from) = (0.0, 0, 0);
+    let mut end_row = |places: &mut Vec<Place>, from: usize| {
+        let tallest = heights[from..places.len()].iter().copied().fold(0.0, f32::max);
+        for place in &mut places[from..] {
+            place.top = top;
+            if fill == Fill::Stretch {
+                place.height = tallest;
+            }
+        }
+        top += tallest + gap;
+    };
+    for (span, height) in spans.iter().zip(heights) {
+        if column + span > cols {
+            end_row(&mut places, from);
+            (from, column) = (places.len(), 0);
+        }
+        places.push(Place { column, span: *span, top: 0.0, height: *height });
+        column += span;
+    }
+    if from < places.len() {
+        end_row(&mut places, from);
+    }
+    (places, (top - gap).max(0.0))
+}
+
+/// The right edge of a card, dragged to make it a column wider or narrower.
+fn width_grip(ui: &mut Ui, rect: Rect, index: usize, column: f32) -> Option<i64> {
+    let strip = Rect::from_min_max(pos2(rect.right() - 6.0, rect.top()), rect.max);
+    let id = ui.scope_id().with(("perf-card-width", index));
+    let response = ui.interact(strip, id, Sense::drag());
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let mouse = response.interact_pointer_pos().filter(|_| response.dragged())?;
+    let past = mouse.x - rect.right();
+    if past > column * 0.5 {
+        Some(1)
+    } else if past < -column * 0.5 && rect.width() > column {
+        Some(-1)
+    } else {
+        None
+    }
+}
+
 /// Draws the page into `rect`. Gives back what changed.
 pub fn page(
     ui: &mut Ui,
@@ -923,6 +1183,35 @@ pub fn page(
                 }
             }
             menu::separator(ui);
+            for (name, columns, widgets) in data::layouts() {
+                if menu::item(ui, name).clicked() {
+                    acts.push(Act::Layout(columns as usize, widgets));
+                }
+            }
+            let kept = data["layouts"].as_object();
+            if let Some(kept) = kept.filter(|k| !k.is_empty()) {
+                menu::separator(ui);
+                menu::heading(ui, "YOURS");
+                for (name, layout) in kept {
+                    if menu::item(ui, name).clicked() {
+                        let columns = layout["columns"].as_u64().unwrap_or(3) as usize;
+                        acts.push(Act::Layout(columns, layout["widgets"].clone()));
+                    }
+                }
+                menu::submenu(ui, "Forget one", |ui| {
+                    for name in kept.keys() {
+                        if menu::danger(ui, name).clicked() {
+                            acts.push(Act::ForgetLayout(name.clone()));
+                        }
+                    }
+                });
+            }
+            menu::separator(ui);
+            if menu::item(ui, "Keep this layout as…").clicked() {
+                let id = egui::Id::unique("perf-keep-layout");
+                let ask = crate::dialog::AskDialog::ask_text(id, "Keep this layout", "Name:", "My layout");
+                state.ask = Some(ask);
+            }
             if menu::item(ui, "Back to the standard widgets").clicked() {
                 acts.push(Act::Reset);
             }
@@ -943,52 +1232,72 @@ pub fn page(
     });
     let body = Rect::from_min_max(pos2(inner.left(), bar_rect.bottom() + 8.0), rect.max);
     let widgets: Vec<&Value> = data["widgets"].as_array().into_iter().flatten().collect();
-    let cards: Vec<Card> = widgets.iter().map(|cfg| Builder::new(cfg, env).build()).collect();
+    let mut cards: Vec<Card> = widgets.iter().map(|cfg| Builder::new(cfg, env).build()).collect();
+    if let Some(ask) = &mut state.ask {
+        match ask.show(ui.ctx()) {
+            crate::dialog::Outcome::Open => {}
+            crate::dialog::Outcome::Cancelled => state.ask = None,
+            crate::dialog::Outcome::Accepted(_) => {
+                let name = ask.text().trim().to_owned();
+                state.ask = None;
+                if !name.is_empty() {
+                    acts.push(Act::KeepLayout(name));
+                }
+            }
+        }
+    }
     let cols = data::columns(data);
     let gap = 10.0;
     let width = inner.width();
     let col_w = (width - gap * (cols - 1) as f32) / cols as f32;
-    // place the cards on the grid row by row, as QGridLayout did
-    let mut places: Vec<(usize, usize, usize)> = Vec::new();
-    let (mut r, mut c) = (0usize, 0usize);
-    for cfg in &widgets {
-        let span = (cfg["span"].as_i64().unwrap_or(1).max(1) as usize).min(cols);
-        if c + span > cols {
-            r += 1;
-            c = 0;
-        }
-        places.push((r, c, span));
-        c += span;
-        if c >= cols {
-            r += 1;
-            c = 0;
-        }
-    }
-    let rows = places.iter().map(|p| p.0 + 1).max().unwrap_or(0);
-    let mut row_h = vec![0.0f32; rows];
-    for (card, (r, _, _)) in cards.iter().zip(&places) {
-        row_h[*r] = row_h[*r].max(card.height());
+    let spans: Vec<usize> =
+        widgets.iter().map(|w| (w["span"].as_i64().unwrap_or(1).max(1) as usize).min(cols)).collect();
+    let heights: Vec<f32> = cards.iter().map(Card::height).collect();
+    let (places, total) = place_cards(&spans, &heights, cols, gap, env.view.fill);
+    for (card, place) in cards.iter_mut().zip(&places) {
+        card.stretch(place.height);
     }
     let mut scroll_ui = ui.new_child(UiBuilder::new().max_rect(body));
     egui::ScrollArea::vertical().id_salt("perf-overview").auto_shrink([false, false]).show(
         &mut scroll_ui,
         |ui| {
-            let total: f32 = row_h.iter().sum::<f32>() + gap * rows.saturating_sub(1) as f32 + 16.0;
-            let (area, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
-            let mut tops = Vec::with_capacity(rows);
-            let mut y = area.top();
-            for h in &row_h {
-                tops.push(y);
-                y += h + gap;
-            }
-            for (i, (card, (r, c, span))) in cards.iter().zip(&places).enumerate() {
-                let x = area.left() + *c as f32 * (col_w + gap);
-                let w = col_w * *span as f32 + gap * (*span - 1) as f32;
-                let rect = Rect::from_min_size(pos2(x, tops[*r]), vec2(w, card.height()));
-                if ui.is_rect_visible(rect)
-                    && let Some(a) = draw_card(ui, rect, i, card, state.arranging, tokens, icons)
+            let (area, _) = ui.allocate_exact_size(vec2(width, total + 16.0), Sense::hover());
+            let rects: Vec<Rect> = places
+                .iter()
+                .map(|place| {
+                    let x = area.left() + place.column as f32 * (col_w + gap);
+                    let w = col_w * place.span as f32 + gap * (place.span - 1) as f32;
+                    Rect::from_min_size(pos2(x, area.top() + place.top), vec2(w, place.height))
+                })
+                .collect();
+            for (i, (card, rect)) in cards.iter().zip(&rects).enumerate() {
+                if ui.is_rect_visible(*rect)
+                    && let Some(a) =
+                        draw_card(ui, *rect, i, card, state.arranging, &mut state.drag, tokens, icons)
                 {
                     acts.push(a);
+                }
+                if state.arranging
+                    && let Some(by) = width_grip(ui, *rect, i, col_w + gap)
+                {
+                    acts.push(Act::Resize(i, by));
+                }
+            }
+            let Some(from) = state.drag else { return };
+            let mouse = ui.input(|i| i.pointer.latest_pos());
+            let to = mouse.and_then(|m| rects.iter().position(|r| r.expand(gap / 2.0).contains(m)));
+            let accent = tokens.p.primary;
+            if let Some(rect) = rects.get(from) {
+                ui.painter().rect_filled(*rect, tokens.r(), alpha(tokens.p.bg_base, 0.5));
+            }
+            if let Some(to) = to.filter(|to| *to != from) {
+                let line = egui::Stroke::new(2.0, accent);
+                ui.painter().rect_stroke(rects[to], tokens.r(), line, StrokeKind::Inside);
+            }
+            if !ui.input(|i| i.pointer.any_down()) {
+                state.drag = None;
+                if let Some(to) = to.filter(|to| *to != from) {
+                    acts.push(Act::Put(from, to));
                 }
             }
         },
@@ -1221,6 +1530,24 @@ impl Editor {
 pub fn apply(data: &mut Value, act: &Act) -> bool {
     let cols = data::columns(data) as i64;
     let new_id = data::new_widget_id(data);
+    match act {
+        Act::Layout(columns, widgets) => {
+            data["columns"] = json!(columns);
+            data["widgets"] = data::numbered(widgets.clone());
+            return true;
+        }
+        Act::KeepLayout(name) => {
+            if !data["layouts"].is_object() {
+                data["layouts"] = json!({});
+            }
+            data["layouts"][name] = json!({"columns": cols, "widgets": data["widgets"]});
+            return true;
+        }
+        Act::ForgetLayout(name) => {
+            return data["layouts"].as_object_mut().is_some_and(|l| l.remove(name).is_some());
+        }
+        _ => {}
+    }
     let Some(list) = data["widgets"].as_array_mut() else { return false };
     let len = list.len();
     match act {
@@ -1228,6 +1555,10 @@ pub fn apply(data: &mut Value, act: &Act) -> bool {
             let j = (*i as i64 + by).clamp(0, len as i64 - 1) as usize;
             let w = list.remove(*i);
             list.insert(j, w);
+        }
+        Act::Put(from, to) if *from < len && *to < len => {
+            let w = list.remove(*from);
+            list.insert(*to, w);
         }
         Act::Remove(i) if *i < len => {
             list.remove(*i);
@@ -1255,13 +1586,7 @@ pub fn apply(data: &mut Value, act: &Act) -> bool {
         }
         Act::Columns(n) => data["columns"] = json!(n),
         Act::Reset => {
-            let mut widgets = data::default_widgets();
-            if let Some(ws) = widgets.as_array_mut() {
-                for (i, w) in ws.iter_mut().enumerate() {
-                    w["id"] = json!(format!("w{i}"));
-                }
-            }
-            data["widgets"] = widgets;
+            data["widgets"] = data::numbered(data::default_widgets());
         }
         _ => return false,
     }
@@ -1278,6 +1603,40 @@ mod tests {
         assert_eq!(columns_that_fit(4, 300.0), 2);
         assert_eq!(columns_that_fit(4, 600.0), 4);
         assert_eq!(columns_that_fit(0, 600.0), 0);
+    }
+
+    #[test]
+    fn cards_of_a_row_are_as_tall_as_the_tallest_or_packed() {
+        let (spans, heights) = ([1, 1, 2, 1], [100.0, 60.0, 50.0, 30.0]);
+        let (rows, total) = place_cards(&spans, &heights, 3, 10.0, Fill::Stretch);
+        assert_eq!(
+            rows.iter().map(|p| (p.column, p.top, p.height)).collect::<Vec<_>>(),
+            [(0, 0.0, 100.0), (1, 0.0, 100.0), (0, 110.0, 50.0), (2, 110.0, 50.0)]
+        );
+        assert_eq!(total, 160.0);
+        let (packed, total) = place_cards(&spans, &heights, 3, 10.0, Fill::Pack);
+        assert_eq!((packed[2].column, packed[2].top), (1, 70.0), "under the shorter one");
+        assert_eq!(total, 140.0);
+        let (as_is, _) = place_cards(&spans, &heights, 3, 10.0, Fill::AsIs);
+        assert_eq!(as_is[1].height, 60.0);
+    }
+
+    #[test]
+    fn layouts_are_kept_and_put_back() {
+        let mut d = data::defaults();
+        assert!(apply(&mut d, &Act::KeepLayout("Mine".into())));
+        let (_, columns, widgets) = data::layouts()[0].clone();
+        assert!(apply(&mut d, &Act::Layout(columns as usize, widgets)));
+        assert_eq!(
+            (d["widgets"][0]["type"].as_str(), d["widgets"][0]["id"].as_str()),
+            (Some("gpu"), Some("w0"))
+        );
+        assert!(apply(&mut d, &Act::Put(0, 2)));
+        assert_eq!(d["widgets"][2]["type"], "gpu");
+        let mine = d["layouts"]["Mine"].clone();
+        assert!(apply(&mut d, &Act::Layout(3, mine["widgets"].clone())));
+        assert_eq!(d["widgets"].as_array().map(Vec::len), Some(8));
+        assert!(apply(&mut d, &Act::ForgetLayout("Mine".into())) && d["layouts"] == json!({}));
     }
 
     #[test]

@@ -74,6 +74,7 @@ impl Style {
 /// History as a filled line, a line or bars; more than one series is drawn on top of each other. The newest
 /// value sits at the right edge and `n` values fill the width. `top`: the value at the top (`None`: a little over
 /// the largest value shown). NaN is "not measured": the line breaks there.
+#[allow(clippy::too_many_arguments)]
 pub fn graph(
     painter: &Painter,
     rect: Rect,
@@ -81,11 +82,12 @@ pub fn graph(
     n: usize,
     top: Option<f32>,
     style: Style,
+    lines: bool,
     tokens: &Tokens,
 ) {
     let r = Rect::from_min_max(rect.min + vec2(0.5, 1.0), rect.max - vec2(0.5, 1.0));
     let grid = alpha(tokens.p.border, 110.0 / 255.0);
-    for f in [0.25, 0.5, 0.75] {
+    for f in [0.25, 0.5, 0.75].into_iter().filter(|_| lines) {
         let y = r.top() + r.height() * f;
         painter.extend(Shape::dashed_line(
             &[pos2(r.left(), y), pos2(r.right(), y)],
@@ -96,10 +98,7 @@ pub fn graph(
     }
     painter.line_segment([r.left_bottom(), r.right_bottom()], tokens.p.line());
     let n = n.max(2);
-    let top = top.unwrap_or_else(|| {
-        let most = series.iter().flat_map(|(s, _)| s.iter().rev().take(n)).fold(0.0f32, |a, b| a.max(*b)); // NaN never wins
-        most.max(1.0) * 1.1
-    });
+    let top = top.unwrap_or_else(|| top_of(series, n, 1.0));
     let step = r.width() / (n - 1) as f32;
     for (values, colour) in series {
         let values = &values[values.len().saturating_sub(n)..];
@@ -114,6 +113,14 @@ pub fn graph(
             draw_piece(painter, r, points, *colour, step, style);
         }
     }
+}
+
+/// The value at the top of a graph with no fixed one: a little over the largest, and never under `least`, so that a
+/// few bytes of idle noise do not look like heavy traffic.
+pub fn top_of(series: &[(&[f32], Color32)], n: usize, least: f32) -> f32 {
+    let shown = series.iter().flat_map(|(s, _)| s.iter().rev().take(n.max(2)));
+    // NaN never wins
+    shown.fold(0.0f32, |a, b| a.max(*b)).max(least) * 1.1
 }
 
 /// The points of a line, in pieces where something was not measured (NaN).

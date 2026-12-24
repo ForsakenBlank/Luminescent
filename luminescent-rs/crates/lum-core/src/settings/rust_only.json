@@ -148,8 +148,17 @@
         "overlay_screen",
         "overlay_monitors",
         "click_outside_closes",
-        "palette_click_outside",
         "tools_hide_overlay"
+      ]
+    },
+    {
+      "section": "ui",
+      "title": "Command palette",
+      "keys": [
+        "palette_width",
+        "palette_rows",
+        "palette_place",
+        "palette_click_outside"
       ]
     },
     {
@@ -5925,6 +5934,66 @@
         "default": false,
         "help": "On the overlay. It draws every second while the overlay is open.",
         "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "palette_click_outside",
+      "field": {
+        "key": "palette_width",
+        "label": "Width of the command palette",
+        "type": "int",
+        "default": 600,
+        "help": "In pixels.",
+        "choices": [],
+        "min": 480,
+        "max": 800,
+        "step": 20,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "palette_click_outside",
+      "field": {
+        "key": "palette_rows",
+        "label": "Rows of the command palette",
+        "type": "int",
+        "default": 9,
+        "help": "It gets smaller when it finds fewer.",
+        "choices": [],
+        "min": 4,
+        "max": 14,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "palette_click_outside",
+      "field": {
+        "key": "palette_place",
+        "label": "The command palette is",
+        "type": "choice",
+        "default": "top",
+        "help": "On the screen it opens on.",
+        "choices": [
+          [
+            "top",
+            "In the upper part"
+          ],
+          [
+            "centre",
+            "In the middle"
+          ]
+        ],
         "min": 0,
         "max": 9999,
         "step": 1,

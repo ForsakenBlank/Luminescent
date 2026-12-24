@@ -879,6 +879,7 @@ impl App {
         self.overlay_config = OverlayConfig::from_settings(&self.settings, self.safe_mode);
         self.toast_look = self.toast_style();
         self.alerts.keys_after = self.settings.get_f64("general.alert_keys_delay").unwrap_or(800.0) / 1000.0;
+        self.palette.look = lum_ui::palette::Look::from_settings(&self.settings);
         self.palette.click_outside = self.settings.get_bool("ui.palette_click_outside", true);
         self.notifier.shown = self.settings.get_bool("general.tray_messages", true);
         self.notifier.caelestia_toasts = self.settings.get_bool("caelestia.toasts", false)

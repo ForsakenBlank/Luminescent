@@ -232,6 +232,9 @@ pub struct Listed {
     pub label: String,
 }
 
+/// The hotkey that pauses and resumes all the others, by its id. It is the one that still works while they are paused.
+pub const PAUSE_ID: &str = "pause hotkeys";
+
 /// Wakes the UI thread when a backend has something to report.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -241,6 +244,8 @@ pub struct HotkeyManager {
     hotkeys: BTreeMap<String, Hotkey>,
     holds: BTreeMap<String, Hold>,
     suspended: bool,
+    /// Only [`PAUSE_ID`] reaches the system; the others are only written down.
+    paused: bool,
     dry: bool,
     os: Os,
     latency: Latency,
@@ -294,6 +299,7 @@ impl HotkeyManager {
             hotkeys: BTreeMap::new(),
             holds: BTreeMap::new(),
             suspended: false,
+            paused: false,
             dry,
             os: Os::current(),
             latency: Latency::default(),
@@ -340,7 +346,7 @@ impl HotkeyManager {
             combo.clone(),
             Hotkey { owner: owner.to_owned(), id: id.to_owned(), label: label.to_owned() },
         );
-        if !self.dry {
+        if !self.dry && (!self.paused || id == PAUSE_ID) {
             self.backend.add(&combo, opts, !(opts.non_consuming || opts.always));
         }
         tracing::info!(
@@ -378,7 +384,7 @@ impl HotkeyManager {
             key.clone(),
             Hold { owner: owner.to_owned(), interruptible, down: false, since: Instant::now() },
         );
-        if !self.dry {
+        if !self.dry && !self.paused {
             self.backend.add_hold(&key);
         }
         tracing::info!("{owner}: hold {}", pretty(&key, self.os));
@@ -450,6 +456,28 @@ impl HotkeyManager {
         if !on {
             self.release_holds();
         }
+    }
+
+    /// Takes every hotkey but the pausing one out of the system, so the keys reach the apps. To resume, register them
+    /// all again.
+    pub fn set_paused(&mut self, on: bool) {
+        if on == self.paused {
+            return;
+        }
+        self.paused = on;
+        if on {
+            self.release_holds();
+            for combo in self.hotkeys.iter().filter(|(_, h)| h.id != PAUSE_ID).map(|(c, _)| c) {
+                self.backend.remove(combo);
+            }
+            for key in self.holds.keys() {
+                self.backend.remove_hold(key);
+            }
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
     }
 
     /// Lets go of every hold key and forgets every key thought to be held (tray → Reset stuck keys).
@@ -724,6 +752,28 @@ mod tests {
         m.set_suspended(true);
         tx.send(pressed("ctrl+shift+space")).expect("send");
         assert!(m.poll().is_empty(), "nothing fires while suspended");
+    }
+
+    #[test]
+    fn while_paused_only_the_pausing_key_is_in_the_system() {
+        let (mut m, _tx, log) = manager();
+        let add = |m: &mut HotkeyManager, combo: &str, id: &str| {
+            m.register("launcher", combo, id, "", Options::default()).expect("ok");
+        };
+        add(&mut m, "ctrl+b", "overlay");
+        add(&mut m, "ctrl+f12", PAUSE_ID);
+        m.register_hold("doodle", "alt", true).expect("ok");
+        log.lock().expect("lock").clear();
+        m.set_paused(true);
+        assert_eq!(*log.lock().expect("lock"), ["remove ctrl+b", "unhold alt"]);
+        log.lock().expect("lock").clear();
+        add(&mut m, "ctrl+m", "notes");
+        m.register_hold("timers", "f8", false).expect("ok");
+        assert!(log.lock().expect("lock").is_empty(), "what comes meanwhile waits too");
+        assert_eq!(m.owner_of("ctrl+m"), Some("launcher"), "and is known");
+        m.set_paused(false);
+        add(&mut m, "ctrl+b", "overlay");
+        assert!(log.lock().expect("lock").iter().any(|l| l.starts_with("add ctrl+b")));
     }
 
     #[test]

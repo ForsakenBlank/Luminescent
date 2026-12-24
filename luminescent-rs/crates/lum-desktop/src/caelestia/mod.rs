@@ -6,6 +6,7 @@ pub mod glass;
 pub mod look;
 pub mod patches;
 pub mod scheme;
+pub mod shell;
 
 use std::fs;
 use std::io;

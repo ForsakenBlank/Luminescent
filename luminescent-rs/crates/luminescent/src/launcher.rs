@@ -119,6 +119,8 @@ struct AppNotifier {
     shown: bool,
     /// Settings → General → Notification style is "Luminescent" (cards) rather than the desktop's.
     cards_style: bool,
+    /// Settings → Caelestia & Glass → notices as Caelestia's toasts.
+    caelestia_toasts: bool,
     cards: Mutex<Vec<CardAsk>>,
     waker: Waker,
 }
@@ -173,7 +175,16 @@ impl Notifier for AppNotifier {
         if !self.running || !self.shown {
             return;
         }
-        if self.cards_style {
+        if self.caelestia_toasts {
+            // its command takes a moment, and where it does not answer the desktop shows it
+            let (title, message) = (title.to_owned(), message.to_owned());
+            std::thread::spawn(move || {
+                let tools = lum_desktop::Tools::system();
+                if lum_desktop::caelestia::shell::toast(&tools, &title, &message).is_err() {
+                    lum_platform::notify::show(&title, &message, ms, None);
+                }
+            });
+        } else if self.cards_style {
             self.card(title, message, ms);
         } else {
             lum_platform::notify::show(title, message, ms, None);
@@ -460,6 +471,8 @@ pub struct App {
     last_repair: Option<Instant>,
     /// "Run 12 times, last Tue 14:30" for each dashboard item, made as the overlay opens.
     run_stats: std::collections::HashMap<String, String>,
+    /// Game mode paused the hotkeys, so they come back when it ends.
+    keys_paused_by_game: bool,
     /// The Settings page was on screen on the last frame.
     on_settings: bool,
     pub palette: lum_ui::palette::Palette,
@@ -619,6 +632,7 @@ impl App {
             open_times: Vec::new(),
             last_repair: None,
             run_stats: Default::default(),
+            keys_paused_by_game: false,
             on_settings: false,
             palette: lum_ui::palette::Palette::new(paths.data_file("palette.json")),
             cheatsheet: lum_ui::cheatsheet::CheatSheet::default(),
@@ -822,6 +836,9 @@ impl App {
         self.alerts.keys_after = self.settings.get_f64("general.alert_keys_delay").unwrap_or(800.0) / 1000.0;
         self.palette.click_outside = self.settings.get_bool("ui.palette_click_outside", true);
         self.notifier.shown = self.settings.get_bool("general.tray_messages", true);
+        self.notifier.caelestia_toasts = self.settings.get_bool("caelestia.toasts", false)
+            && self.settings.get_bool("caelestia.enabled", true)
+            && cfg!(target_os = "linux");
         self.notifier.cards_style =
             self.settings.get_str("general.notify_style").unwrap_or("luminescent") == "luminescent";
         self.themes.set_keep_shades(self.settings.get_bool("appearance.keep_shades", true));
@@ -886,6 +903,7 @@ impl App {
             ("ui.theme_cycle_hotkey", "next theme"),
             ("ui.theme_prev_hotkey", "previous theme"),
             ("general.keep_awake_hotkey", "keep awake"),
+            ("general.pause_hotkeys_hotkey", hotkeys::PAUSE_ID),
             ("ui.panel_screen_hotkey", "move panel to the other screen"),
         ]
         .into_iter()
@@ -956,12 +974,60 @@ impl App {
         [c.r, c.g, c.b]
     }
 
+    /// The theme's accent, greyed while the hotkeys are paused.
+    fn tray_colour(&self) -> [u8; 3] {
+        let accent = self.accent();
+        if !self.hotkeys.is_paused() {
+            return accent;
+        }
+        let grey = accent.iter().map(|c| u32::from(*c)).sum::<u32>() / 3;
+        accent.map(|c| ((u32::from(c) + 3 * grey) / 4 * 7 / 10) as u8)
+    }
+
+    /// Every hotkey but the one for this goes, or comes back. It is not remembered: a start is always with them.
+    pub(crate) fn pause_hotkeys(&mut self, on: bool) {
+        if on == self.hotkeys.is_paused() {
+            return;
+        }
+        self.keys_paused_by_game = false;
+        self.hotkeys.set_paused(on);
+        let text = if on {
+            match self.settings.get_str("general.pause_hotkeys_hotkey").unwrap_or_default() {
+                "" => "The tray menu brings them back.".to_owned(),
+                combo => {
+                    let key = hotkeys::pretty(combo, hotkeys::Os::current());
+                    format!("{key} or the tray menu brings them back.")
+                }
+            }
+        } else {
+            self.register_all_hotkeys();
+            "They work again.".to_owned()
+        };
+        let title = if on { "Hotkeys paused" } else { "Hotkeys resumed" };
+        self.notifier.notify(title, &text, 3000);
+        if let Some(tray) = &self.tray {
+            tray.set_icons(tray::sparkle_icons(self.tray_colour()));
+        }
+        self.refresh_tray();
+    }
+
+    /// Game mode takes the hotkeys with it when the settings say so. Ones paused by hand stay paused after it.
+    pub(crate) fn game_mode_changed(&mut self, on: bool) {
+        let wanted = on && self.settings.get_bool("general.pause_hotkeys_in_game", false);
+        if wanted && !self.hotkeys.is_paused() {
+            self.pause_hotkeys(true);
+            self.keys_paused_by_game = true;
+        } else if !on && self.keys_paused_by_game {
+            self.pause_hotkeys(false);
+        }
+    }
+
     /// Makes the active theme's look the one on screen: new tokens for egui (the UI thread installs them before
     /// the next frame is drawn, so everything changes in one frame) and the tray icon in the new accent.
     pub fn restyle(&mut self) {
         self.restyle = Some(self.tokens());
         if let Some(tray) = &self.tray {
-            tray.set_icons(tray::sparkle_icons(self.accent()));
+            tray.set_icons(tray::sparkle_icons(self.tray_colour()));
         }
         self.waker.wake();
     }
@@ -1053,6 +1119,9 @@ impl App {
         if self.keep_awake.as_ref().is_some_and(KeepAwake::is_on) {
             lines.push("Keep awake is on".to_owned());
         }
+        if self.hotkeys.is_paused() {
+            lines.push("Hotkeys are paused".to_owned());
+        }
         lines.extend(self.tooltip_lines());
         tray::tooltip_text(&lines)
     }
@@ -1104,6 +1173,14 @@ impl App {
         }
         if has("reset") {
             menu.push(MenuItem::action("reset", "⌨  Reset stuck keys"));
+        }
+        // never without the way back
+        if has("reset") || self.hotkeys.is_paused() {
+            menu.push(MenuItem::Check {
+                id: "pause-keys".into(),
+                text: format!("⏸  Pause hotkeys{}", hint("general.pause_hotkeys_hotkey")),
+                checked: self.hotkeys.is_paused(),
+            });
         }
         if has("settings") || shown.is_empty() {
             menu.push(MenuItem::action("settings", "⚙  Settings…"));
@@ -1254,6 +1331,7 @@ impl App {
             "Previous theme" => self.next_theme(-1),
             "Back to the theme before (undo a theme switch)" => self.last_theme(),
             "Reset stuck keys" => self.reset_keys(),
+            "Pause or resume every hotkey" => self.pause_hotkeys(!self.hotkeys.is_paused()),
             "Check for updates" => self.check_updates(true),
             "Update Luminescent now" => self.install_update(),
             "Keep awake on / off" => self.toggle_keep_awake(),
@@ -1448,6 +1526,7 @@ impl App {
                 "palette" => self.open_palette(""),
                 "keepawake" => self.toggle_keep_awake(),
                 "reset" => self.reset_keys(),
+                "pause-keys" => self.pause_hotkeys(!self.hotkeys.is_paused()),
                 "log" => self.open_log(),
                 "settings" => self.open_settings(""),
                 "restart" => self.restart_app(false),
@@ -1588,6 +1667,7 @@ impl App {
                         "quit all" => self.confirm_quit(),
                         "settings" => self.open_settings(""),
                         "keep awake" => self.toggle_keep_awake(),
+                        hotkeys::PAUSE_ID => self.pause_hotkeys(!self.hotkeys.is_paused()),
                         "command palette" => self.open_palette(""),
                         "cheat sheet" => self.cheat_sheet(&combo, false),
                         "next theme" => self.next_theme(1),
@@ -2023,6 +2103,9 @@ impl App {
             && !lum_core::version::same(&release.tag, skipped)
         {
             out.push(("↑".to_owned(), format!("{} is out", release.tag)));
+        }
+        if self.hotkeys.is_paused() {
+            out.push(("⏸".to_owned(), "Hotkeys are paused".to_owned()));
         }
         if !timers_apart {
             out.extend(self.status_lines().into_iter().take(4).map(|line| ("⏱".to_owned(), line)));
@@ -2527,6 +2610,7 @@ const LUMINESCENT_ENTRIES: &[&str] = &[
     "Previous theme",
     "Back to the theme before (undo a theme switch)",
     "Reset stuck keys",
+    "Pause or resume every hotkey",
     "Check for updates",
     "Update Luminescent now",
     "Keep awake on / off",

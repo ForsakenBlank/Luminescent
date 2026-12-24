@@ -285,6 +285,14 @@ impl App {
             Output::AskOwnTerminal { name, what } => self.ask_own_terminal(&name, &what),
             // the Colours page notices the new file on its next pass; this makes sure there is one
             Output::SchemeChanged => self.waker.wake(),
+            Output::ShellChanged => {
+                // Caelestia takes a moment to read the file and move
+                let waker = self.waker.clone();
+                lum_ui::window::refresh_screens_after(std::time::Duration::from_secs(2), move || {
+                    waker.wake()
+                });
+                self.refresh_edge(self.notifier.running);
+            }
             Output::Setting { key, value } => {
                 self.settings.set(&key, value);
                 if let Err(e) = self.settings.save_quiet() {

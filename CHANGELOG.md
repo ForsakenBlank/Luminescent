@@ -316,6 +316,13 @@
 * **"Coming up" on the overlay:** the next few reminders, Atlas events and tasks, in order. Add it with ✎, then + Add.
 * **A welcome tour** on a new setup: three cards with the main keys and a button for your first item. "Show the welcome
   tour" in the command palette brings it back.
+* **Pause every hotkey** with one key (Settings → General) or from the tray: in a game or a remote desktop all keys go to
+  the app until you press it again. Game mode can do it by itself. The tray icon goes grey meanwhile.
+* **Themes can move Caelestia's bar.** Theme editor → Caelestia look has the bar's edge, whether it hides, its clock,
+  tray and workspaces, how fast things move, and the visualiser. Compact, Airy and Hidden bar fill in a few at once.
+* **Caelestia's own things as tools:** its dashboard, launcher, sidebar, power menu, settings, game mode, keep awake,
+  screenshot and a random wallpaper are in the command palette, for hotkeys and in Automation. Luminescent's notices can
+  come up as Caelestia toasts (Settings → Caelestia & Glass).
 
 ## 2.0.5
 

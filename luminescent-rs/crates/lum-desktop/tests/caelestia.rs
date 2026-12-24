@@ -309,6 +309,9 @@ fn every_number_and_switch_has_caelestias_own_default() {
             Kind::Int { lo, hi } => {
                 assert!(default.and_then(|v| v.as_i64()).is_some_and(|v| v >= lo && v <= hi), "{}", row.key);
             }
+            Kind::Choice(words) => {
+                assert!(words.iter().any(|(w, _)| default.as_ref().is_some_and(|v| v == w)), "{}", row.key);
+            }
             Kind::Font | Kind::Image => {}
         }
     }

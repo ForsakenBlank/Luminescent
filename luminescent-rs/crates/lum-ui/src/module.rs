@@ -125,6 +125,8 @@ pub enum Request {
     RunAction(String),
     /// Ignore every hotkey while a new one is being recorded, so the keys reach the recorder.
     SuspendKeys(bool),
+    /// Game mode went on or off (`general.pause_hotkeys_in_game`).
+    GameMode(bool),
     /// Keys this module has only while it is in use (Doodle's tools while you draw), in place of the ones it had. A key
     /// something else has is left out without a word.
     ToolKeys {

@@ -23,7 +23,7 @@ use super::ThemeEditor;
 use crate::text::label;
 use crate::theme::Tone;
 use crate::themes::page::{FileAsk, FileJob};
-use crate::widgets::{Checkbox, Slider, SpinBox, TextInput, tip};
+use crate::widgets::{Checkbox, Combo, Slider, SpinBox, TextInput, tip};
 
 mod borders;
 mod cael;
@@ -134,6 +134,7 @@ pub(super) enum Kind {
     },
     Font,
     Image,
+    Choice(&'static [(&'static str, &'static str)]),
 }
 
 impl From<lum_desktop::caelestia::look::Kind> for Kind {
@@ -145,6 +146,7 @@ impl From<lum_desktop::caelestia::look::Kind> for Kind {
             K::Int { lo, hi } => Kind::Int { lo, hi },
             K::Font => Kind::Font,
             K::Image => Kind::Image,
+            K::Choice(words) => Kind::Choice(words),
         }
     }
 }
@@ -191,6 +193,7 @@ pub(super) fn set_row<'c>(
             Kind::Real { .. } | Kind::Percent { .. } => 230.0,
             Kind::Int { .. } => 110.0,
             Kind::Font => 230.0,
+            Kind::Choice(_) => 160.0,
             Kind::Image => (ui.available_width() * 0.55).clamp(200.0, 360.0),
         };
         let room = (ui.available_width() - control_width - 10.0).max(120.0);
@@ -227,6 +230,10 @@ fn start_value(kind: Kind, shown: Option<&Value>) -> Value {
         Kind::Real { lo, hi, .. } => json!(round3(number(shown).unwrap_or(lo).clamp(lo, hi))),
         Kind::Percent { lo } => json!(round3(number(shown).unwrap_or(1.0).clamp(lo, 1.0))),
         Kind::Int { lo, hi } => json!((number(shown).unwrap_or(lo as f64) as i64).clamp(lo, hi)),
+        Kind::Choice(words) => {
+            let known = shown.and_then(Value::as_str).filter(|s| words.iter().any(|(w, _)| w == s));
+            json!(known.or(words.first().map(|(w, _)| *w)).unwrap_or_default())
+        }
         Kind::Font | Kind::Image => match shown.and_then(Value::as_str).filter(|s| !s.is_empty()) {
             Some(s) => json!(s),
             // an empty picture or font is no setting at all, so the row stays ticked with a blank to fill
@@ -281,6 +288,14 @@ fn control(
                     .name(name);
             let changed = picker.show(ui).changed();
             changed.then(|| json!(text.trim()))
+        }
+        Kind::Choice(words) => {
+            let now = shown.and_then(Value::as_str).unwrap_or_default();
+            let mut index = words.iter().position(|(w, _)| *w == now).unwrap_or(0);
+            let labels: Vec<&str> = words.iter().map(|(_, label)| *label).collect();
+            let combo = Combo::new(egui::Id::unique(("lum-cael-choice", field)), &mut index, &labels);
+            let changed = ui.add(combo.width(160.0)).changed();
+            changed.then(|| json!(words[index].0))
         }
         Kind::Image => {
             let mut text = shown.and_then(Value::as_str).unwrap_or_default().to_owned();

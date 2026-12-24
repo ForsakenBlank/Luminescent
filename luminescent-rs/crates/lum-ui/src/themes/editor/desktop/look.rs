@@ -2,7 +2,7 @@
 //! windows are).
 
 use egui::{Id, Ui};
-use lum_desktop::caelestia::look::{self, EXTRAS, MirrorState, OPTIONS};
+use lum_desktop::caelestia::look::{self, EXTRAS, MirrorState, OPTIONS, PRESETS};
 use serde_json::{Value, json};
 
 use super::super::pages::{card, head};
@@ -51,6 +51,17 @@ impl ThemeEditor {
             );
             return;
         }
+        card(ui, "QUICK START", "", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for preset in PRESETS {
+                    if tip(ui.add(Button::new(preset.name)), preset.about).clicked() {
+                        let values = preset.values();
+                        self.edit_part(&["caelestia", "shell"], |d| d.extend(values));
+                    }
+                }
+            });
+            note(ui, "Ticks a few of the settings below. The others stay as they are.");
+        });
         let shell = self.part(&["caelestia", "shell"]);
         for group in OPTIONS {
             let mut changes: Vec<(&str, Value)> = Vec::new();

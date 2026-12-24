@@ -11,8 +11,8 @@ use std::sync::mpsc::Receiver;
 use egui::{Id, Response, Sense, Stroke, StrokeKind, Ui, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
-use lum_desktop::Places;
-use lum_desktop::caelestia::{self, Watch};
+use lum_desktop::caelestia::{self, Watch, shell};
+use lum_desktop::{Places, Tools};
 
 use crate::module::{CaelestiaAsk, ThemeNotes};
 use crate::panel::{FloatingPanel, Geometry, centred_on};
@@ -36,6 +36,8 @@ enum Tab {
 enum Cmd {
     Toggle,
     Lock,
+    /// One of [`shell::TOOLS`], by its place in the list.
+    Tool(usize),
     /// The class of the window that was clicked, `None` when none was in time.
     Picked(Option<String>),
     /// The classes of the windows that are open.
@@ -186,11 +188,26 @@ impl CaelestiaModule {
         self.services.send(Request::Caelestia(CaelestiaAsk::LockScreen));
     }
 
+    /// Asks Caelestia for one of its own things, on a thread: its command is a Python program that takes a moment.
+    fn use_tool(&self, index: usize) {
+        let Some(tool) = shell::TOOLS.get(index).filter(|_| self.live) else { return };
+        if tool.shows {
+            self.services.send(Request::HideOverlay);
+        }
+        let services = self.services.clone();
+        std::thread::spawn(move || {
+            if let Err(text) = shell::run(&Tools::system(), tool) {
+                services.send(Request::Notify { title: TITLE.into(), text, ms: 5000 });
+            }
+        });
+    }
+
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Toggle if self.panel.is_open() => self.panel.close(),
             Cmd::Toggle => self.open(),
             Cmd::Lock => self.lock(),
+            Cmd::Tool(index) => self.use_tool(index),
             Cmd::Picked(class) => self.glass.picked(class, &self.services),
             Cmd::Classes(list) => self.glass.classes = list,
             Cmd::Files(done) => self.files.done(done, &self.services, &self.inbox),
@@ -278,10 +295,14 @@ impl Module for CaelestiaModule {
     }
 
     fn actions(&self) -> Vec<Action> {
-        vec![
+        let own = [
             self.inbox.action("open", "Caelestia shell settings and glass", || Cmd::Toggle),
             self.inbox.action("lock", "Lock the screen (Caelestia's lock screen)", || Cmd::Lock),
-        ]
+        ];
+        let tools = shell::TOOLS.iter().enumerate();
+        own.into_iter()
+            .chain(tools.map(|(i, tool)| self.inbox.action(tool.id, tool.label, move || Cmd::Tool(i))))
+            .collect()
     }
 }
 

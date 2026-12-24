@@ -3014,6 +3014,57 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "general",
+      "before": "keep_awake_notice",
+      "field": {
+        "key": "pause_hotkeys_hotkey",
+        "label": "Pause every hotkey",
+        "type": "hotkey",
+        "default": "",
+        "help": "In a game or a remote desktop: all of Luminescent's keys go to the app until you press this again. It is the only one that still works meanwhile. The tray menu has it too.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "keep_awake_notice",
+      "field": {
+        "key": "pause_hotkeys_in_game",
+        "label": "Pause hotkeys in Game mode",
+        "type": "bool",
+        "default": false,
+        "help": "While Game mode is on (Performance → Game mode), Luminescent's hotkeys go to the game.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "caelestia",
+      "before": "extras",
+      "field": {
+        "key": "toasts",
+        "label": "Notices as Caelestia toasts",
+        "type": "bool",
+        "default": false,
+        "help": "What Luminescent tells you in passing comes up in Caelestia's own toast at the bottom of the screen. Reminders, timers and progress stay as Settings → General says.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

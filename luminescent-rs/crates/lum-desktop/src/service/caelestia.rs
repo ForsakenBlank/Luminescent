@@ -241,6 +241,7 @@ impl Worker {
                 changes.len(),
                 theme_name(job)
             );
+            (self.out)(Output::ShellChanged);
         }
         self.look.write_state(cael.and_then(|c| c.get("extras")), &self.state_more(Some(&job.theme)))
     }

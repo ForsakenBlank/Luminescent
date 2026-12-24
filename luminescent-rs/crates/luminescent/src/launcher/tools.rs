@@ -258,6 +258,7 @@ impl App {
                     }
                 }
                 Request::SuspendKeys(on) => self.hotkeys.set_suspended(on),
+                Request::GameMode(on) => self.game_mode_changed(on),
                 Request::ToolKeys { owner, binds } => self.tool_keys(owner, binds),
                 Request::WatchRelease { owner, combo: Some(combo) } => {
                     self.release_watcher = Some(owner);

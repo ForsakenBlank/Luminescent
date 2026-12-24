@@ -413,6 +413,7 @@ impl PerformanceModule {
         }
         self.game_on = on;
         self.game_auto = false;
+        self.services.send(Request::GameMode(on));
         let hud = self.data["game"]["hud"].as_bool().unwrap_or(false);
         if on {
             let choices = lum_perf::game::Choices::from_json(&self.data["game"]);

@@ -109,6 +109,8 @@ pub enum Output {
     },
     /// Caelestia's scheme.json changed: its Colours page shows the new ones.
     SchemeChanged,
+    /// Caelestia's settings were changed for a theme: its bar and border may be somewhere else now.
+    ShellChanged,
     /// What the desktop has now, asked for by [`ThemeDesktop::read_now`] for the theme editor.
     Now(Box<crate::DesktopNow>),
 }

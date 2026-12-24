@@ -31,10 +31,19 @@ const SYSTEM_QS: &str = "/etc/xdg/quickshell/caelestia";
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Bool,
-    Real { lo: f64, hi: f64, step: f64 },
-    Int { lo: i64, hi: i64 },
+    Real {
+        lo: f64,
+        hi: f64,
+        step: f64,
+    },
+    Int {
+        lo: i64,
+        hi: i64,
+    },
     Font,
     Image,
+    /// One of these words, each with what it is called.
+    Choice(&'static [(&'static str, &'static str)]),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +88,35 @@ pub const OPTIONS: &[Group] = &[
             row("appearance.font.scale", "Text size", real(0.7, 1.6, 0.05)),
             row("border.thickness", "Screen border thickness", Kind::Int { lo: 0, hi: 40 }),
             row("border.rounding", "Screen border rounding", Kind::Int { lo: 0, hi: 80 }),
+            row("border.smoothing", "How softly panels grow out of the border", Kind::Int { lo: 0, hi: 60 }),
+        ],
+    },
+    Group {
+        title: "BAR",
+        rows: &[
+            row("bar.position", "Where it is", Kind::Choice(EDGES)),
+            row("bar.persistent", "Always there (off: only while it is needed)", Kind::Bool),
+            row("bar.showOnHover", "Comes out when the mouse is at its edge", Kind::Bool),
+            row("bar.clock.showDate", "Date in the clock", Kind::Bool),
+            row("bar.clock.showSeconds", "Seconds in the clock", Kind::Bool),
+            row("bar.clock.background", "Clock on a background", Kind::Bool),
+            row("bar.tray.compact", "Tray icons folded away", Kind::Bool),
+            row("bar.tray.background", "Tray on a background", Kind::Bool),
+            row("bar.tray.recolour", "Tray icons in the theme's colours", Kind::Bool),
+            row("bar.workspaces.showWindows", "Icons of the windows on each workspace", Kind::Bool),
+            row("bar.workspaces.occupiedBg", "Workspaces with windows on a background", Kind::Bool),
+            row("bar.workspaces.activeTrail", "The active workspace leaves a trail", Kind::Bool),
+        ],
+    },
+    Group {
+        title: "MOVEMENT",
+        rows: &[
+            row(
+                "appearance.anim.durations.scale",
+                "How long animations take (higher is slower)",
+                real(0.2, 3.0, 0.1),
+            ),
+            row("appearance.deformScale", "How much panels stretch as they move", real(0.0, 3.0, 0.1)),
         ],
     },
     Group {
@@ -134,7 +172,64 @@ pub const OPTIONS: &[Group] = &[
             row("background.desktopClock.enabled", "Clock on the desktop", Kind::Bool),
             row("background.desktopClock.scale", "Its size", real(0.5, 3.0, 0.1)),
             row("background.visualiser.enabled", "Audio visualiser on the desktop", Kind::Bool),
+            row("background.visualiser.blur", "Blur behind the visualiser", Kind::Bool),
+            row("background.visualiser.rounding", "Rounding of its bars", real(0.0, 3.0, 0.1)),
+            row("background.visualiser.spacing", "Room between its bars", real(0.0, 5.0, 0.1)),
         ],
+    },
+];
+
+const EDGES: &[(&str, &str)] =
+    &[("left", "On the left"), ("top", "At the top"), ("right", "On the right"), ("bottom", "At the bottom")];
+
+/// A few settings that go together: name, what it does, and the values as JSON.
+pub struct Preset {
+    pub name: &'static str,
+    pub about: &'static str,
+    values: &'static [(&'static str, &'static str)],
+}
+
+impl Preset {
+    pub fn values(&self) -> Map<String, Value> {
+        self.values
+            .iter()
+            .filter_map(|(k, v)| Some(((*k).to_owned(), serde_json::from_str(v).ok()?)))
+            .collect()
+    }
+}
+
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        name: "Compact",
+        about: "Small gaps, a thin border and a bar with only what is needed",
+        values: &[
+            ("appearance.spacing.scale", "0.8"),
+            ("appearance.padding.scale", "0.8"),
+            ("border.thickness", "6"),
+            ("border.rounding", "18"),
+            ("bar.clock.showDate", "false"),
+            ("bar.clock.showSeconds", "false"),
+            ("bar.tray.compact", "true"),
+            ("bar.workspaces.showWindows", "false"),
+        ],
+    },
+    Preset {
+        name: "Airy",
+        about: "Room around everything and rounder corners",
+        values: &[
+            ("appearance.spacing.scale", "1.2"),
+            ("appearance.padding.scale", "1.2"),
+            ("appearance.rounding.scale", "1.2"),
+            ("border.thickness", "14"),
+            ("border.rounding", "34"),
+            ("border.smoothing", "28"),
+            ("bar.clock.showDate", "true"),
+        ],
+    },
+    Preset {
+        name: "Hidden bar",
+        about: "The bar comes out when the mouse is at its edge, and windows get its room",
+        values: &[("bar.persistent", "false"), ("bar.showOnHover", "true"), ("border.thickness", "4")],
     },
 ];
 
@@ -152,13 +247,23 @@ pub fn default_of(key: &str) -> Option<Value> {
         | "appearance.spacing.scale"
         | "appearance.padding.scale"
         | "appearance.font.scale"
+        | "appearance.anim.durations.scale"
+        | "appearance.deformScale"
+        | "background.visualiser.rounding"
+        | "background.visualiser.spacing"
         | "background.desktopClock.scale" => json!(1.0),
+        "border.smoothing" => json!(20),
+        "bar.position" => json!("left"),
         "border.thickness" => json!(10),
         "border.rounding" => json!(25),
         "appearance.font.clock" => json!("Rubik"),
         "general.mediaGifSpeedAdjustment" => json!(300.0),
         "general.sessionGifSpeed" => json!(0.7),
-        "lock.recolourLogo"
+        "bar.persistent"
+        | "bar.showOnHover"
+        | "bar.workspaces.showWindows"
+        | "bar.workspaces.activeTrail"
+        | "lock.recolourLogo"
         | "dashboard.showMedia"
         | "dashboard.showPerformance"
         | "dashboard.showWeather" => {
@@ -262,6 +367,9 @@ pub fn clean(values: Option<&Value>) -> Map<String, Value> {
             }
             (Some(Kind::Font | Kind::Image), Value::String(s)) if !s.trim().is_empty() => {
                 out.insert(k.clone(), json!(s.trim()));
+            }
+            (Some(Kind::Choice(words)), Value::String(s)) if words.iter().any(|(w, _)| w == s) => {
+                out.insert(k.clone(), v.clone());
             }
             _ => {}
         }
@@ -746,6 +854,17 @@ mod tests {
         let (changes, kept) = plan_shell(&now, &obj(json!({"lock.hideNotifs": true})), &before);
         assert_eq!(Value::Object(changes), json!({"appearance.rounding.scale": 1.0}));
         assert_eq!(Value::Object(kept), json!({"lock.hideNotifs": null}));
+    }
+
+    #[test]
+    fn a_bar_goes_only_where_there_is_an_edge_and_presets_are_made_of_known_keys() {
+        assert_eq!(clean(Some(&json!({"bar.position": "top"}))), obj(json!({"bar.position": "top"})));
+        assert!(clean(Some(&json!({"bar.position": "middle"}))).is_empty());
+        for preset in PRESETS {
+            let values = preset.values();
+            assert_eq!(values.len(), preset.values.len(), "{}", preset.name);
+            assert_eq!(clean(Some(&Value::Object(values.clone()))), values, "{}", preset.name);
+        }
     }
 
     #[test]

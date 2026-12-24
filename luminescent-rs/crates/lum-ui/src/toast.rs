@@ -23,7 +23,7 @@ use crate::anim::{self, Ease, Kind};
 use crate::fonts::Weight;
 use crate::paint;
 use crate::text::Text;
-use crate::theme::{DANGER, Gradient, GradientKind, Role, Tokens, WARNING, alpha};
+use crate::theme::{Gradient, GradientKind, Role, Tokens, alpha};
 use crate::widgets::IconButton;
 use crate::window::{Keyboard, Layer, LayerSpec, Screen};
 
@@ -133,10 +133,10 @@ pub fn level_of(title: &str) -> Level {
 }
 
 impl Level {
-    fn colour(self) -> Option<Color32> {
+    fn colour(self, tokens: &Tokens) -> Option<Color32> {
         match self {
-            Level::Error => Some(DANGER),
-            Level::Warning => Some(WARNING),
+            Level::Error => Some(tokens.p.danger),
+            Level::Warning => Some(tokens.p.warning),
             Level::Info => None,
         }
     }
@@ -548,7 +548,7 @@ fn draw_card(ui: &mut Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f
     let laid = lay_out(ui, card, tokens, look, screen_h);
     let rect = Rect::from_min_size(ui.max_rect().min, laid.size);
     ui.multiply_opacity(fade);
-    let accent = card.level.colour().unwrap_or(tokens.p.primary);
+    let accent = card.level.colour(tokens).unwrap_or(tokens.p.primary);
     paint_card(ui.painter(), rect, tokens, &look.style, accent, look.opacity);
     let response = ui.interact(rect, base_id().with(("hit", card.serial)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Alert, true, &card.title));

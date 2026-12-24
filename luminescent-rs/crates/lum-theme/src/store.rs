@@ -545,6 +545,18 @@ impl ThemeStore {
     }
 
     /// Swaps two themes' places (the order they show in on the Themes page and in Next theme).
+    /// Puts a theme into a folder, before the theme `before` or after the last one there.
+    pub fn place_theme(&mut self, id: &str, folder: &str, before: Option<&str>) {
+        let Some(from) = self.themes.iter().position(|t| t.id() == id).filter(|_| before != Some(id)) else {
+            return;
+        };
+        let mut t = self.themes.remove(from);
+        t.set("folder", json!(folder));
+        let at = before.and_then(|b| self.themes.iter().position(|t| t.id() == b));
+        self.themes.insert(at.unwrap_or(self.themes.len()), t);
+        self.changed();
+    }
+
     pub fn swap_themes(&mut self, a: &str, b: &str) {
         let find = |id: &str| self.themes.iter().position(|t| t.id() == id);
         if let (Some(i), Some(j)) = (find(a), find(b)) {
@@ -897,6 +909,7 @@ impl Importer {
             "radius",
             "glow",
             "image_opacity",
+            "status",
             "modules",
             "toasts",
             "caelestia",

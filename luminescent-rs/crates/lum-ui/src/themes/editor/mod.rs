@@ -93,6 +93,8 @@ pub struct EditorOut {
     /// Hotkeys must not fire while a key is being recorded (`Some(true)`), and may again afterwards.
     pub suspend_keys: Option<bool>,
     pub asks: Vec<EditorAsk>,
+    /// "Save and use": switch to this theme.
+    pub apply: Option<String>,
 }
 
 #[derive(Debug)]
@@ -151,6 +153,8 @@ pub struct ThemeEditor {
     cael_flash: Option<(String, f64)>,
     /// How solid Caelestia's panels are with this theme, for the quick tools' picture.
     cael_solid_now: f32,
+    /// `appearance.contrast_warnings`: say when a text is hard to read.
+    contrast: bool,
     /// Closed by Save or by giving up.
     pub finished: bool,
     /// The theme to open once this one is closed.
@@ -169,7 +173,7 @@ fn merged(base: &Value, edited: Map<String, Value>, now: &Map<String, Value>) ->
             (new, old) if new == old => {}
             // colour by colour, gradient by gradient
             (Some(Value::Object(new)), Some(old @ Value::Object(_)))
-                if matches!(key.as_str(), "colours" | "gradients" | "modules") =>
+                if matches!(key.as_str(), "colours" | "gradients" | "modules" | "status") =>
             {
                 let there = now.get(key).and_then(Value::as_object).unwrap_or(&empty);
                 out.insert(key.clone(), Value::Object(merged(old, new.clone(), there)));
@@ -244,6 +248,7 @@ impl ThemeEditor {
             cael_jump: None,
             cael_flash: None,
             cael_solid_now: 1.0,
+            contrast: true,
             finished: false,
             next: None,
         };
@@ -285,6 +290,11 @@ impl ThemeEditor {
                 None => Page::Section(other.to_owned()),
             },
         };
+    }
+
+    /// The picture tool, open on this picture.
+    pub fn start_from_picture(&mut self, picture: PathBuf) {
+        self.open_tool_with(Tool::Picture, Some(picture), self.panel.geometry.rect());
     }
 
     /// Opens quick tool number `index` of the Colours page (for `--smoke`); the picture tool reads `picture`.
@@ -507,6 +517,11 @@ impl ThemeEditor {
                     tool.picked(key, value.first());
                 }
             }
+            (Some("status"), Some(key), _) => {
+                let v = value.map_or(Value::Null, |v| json!(v.first().hex()));
+                let key = key.to_owned();
+                self.edit_part(&["status"], |d| desktop_put(d, &key, v));
+            }
             (Some("cael"), Some(key), _) => self.set_cael(key, value.map(|v| v.first())),
             (Some("term"), Some(key), _) => self.set_term_colour(key, value.map(|v| v.first())),
             (Some("border"), Some(key), _) => {
@@ -668,6 +683,16 @@ impl ThemeEditor {
     /// Brings the window to the front.
     pub fn raise(&mut self) {
         self.panel.open();
+    }
+
+    /// What picking an accent does, for tests, which have no colour dialog to click in.
+    pub fn set_accent_for_test(&mut self, hex: &str) {
+        self.set_by_target("role:primary", picked_from_value(&json!(hex)));
+    }
+
+    /// The theme as the last pause in the editing left it.
+    pub fn as_it_is(&self) -> Theme {
+        Theme(self.stepped.as_object().cloned().unwrap_or_default())
     }
 
     pub fn is_recording(&self) -> bool {
@@ -843,7 +868,7 @@ impl ThemeEditor {
             self.preview(ui, env);
         });
         self.splitters(ui, main, side.max.x, preview.min.x, &tokens);
-        self.footer(ui, footer, store, &tokens);
+        self.footer(ui, footer, store, &tokens, env, out);
         // here and not after the panel: outside it `ctx` is the hidden main window, where nobody sees a question
         // and no key arrives
         if self.free(picker) && !self.recording && crate::dialog::enter_saves(ui.ctx()) {
@@ -886,7 +911,15 @@ impl ThemeEditor {
         }
     }
 
-    fn footer(&mut self, ui: &mut Ui, rect: Rect, store: &mut ThemeStore, tokens: &Tokens) {
+    fn footer(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        store: &mut ThemeStore,
+        tokens: &Tokens,
+        env: &Env<'_>,
+        out: &mut EditorOut,
+    ) {
         let round = (tokens.r() - 1.0).max(0.0) as u8;
         let low = egui::CornerRadius { nw: 0, ne: 0, sw: round, se: round };
         ui.painter().rect_filled(rect, low, tokens.p.bg_header);
@@ -923,10 +956,21 @@ impl ThemeEditor {
                         self.redo();
                     }
                 });
+                let mut live = env.live;
+                let switch = ui.add(crate::widgets::Checkbox::new(&mut live, "Try it live"));
+                if tip(switch, "Luminescent itself takes these colours while you work. Nothing is saved, and Cancel puts everything back.").changed() {
+                    self.asks.push(EditorAsk::Setting("appearance.editor_live".into(), json!(live)));
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if ui.add(Button::primary("Save")).clicked() {
                         self.save(store);
+                    }
+                    if store.active_id() != self.id
+                        && tip(ui.add(Button::new("Save and use")), "Saves it and switches to it").clicked()
+                    {
+                        self.save(store);
+                        out.apply = Some(self.id.clone());
                     }
                     if ui.add(Button::ghost("Cancel")).clicked() {
                         let ctx = ui.ctx().clone();

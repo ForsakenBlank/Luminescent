@@ -15,6 +15,7 @@ use crate::fonts::{self, Weight};
 pub const DANGER: Color32 = Color32::from_rgb(0xE8, 0x64, 0x5E);
 pub const WARNING: Color32 = Color32::from_rgb(0xE0, 0xAE, 0x3F);
 pub const OK: Color32 = Color32::from_rgb(0x3F, 0xBF, 0x74);
+const ALARM: Color32 = Color32::from_rgb(0xF2, 0xB7, 0x05);
 
 pub use lum_theme::{GradientKind, Role};
 
@@ -110,6 +111,10 @@ impl From<&lum_theme::Palette> for Palette {
             text_muted: c(Role::TextMuted),
             folder_color: c(Role::FolderColor),
             folder_border: c(Role::FolderBorder),
+            danger: p.status[0].map_or(DANGER, colour),
+            warning: p.status[1].map_or(WARNING, colour),
+            alarm: p.status[1].map_or(ALARM, colour),
+            ok: p.status[2].map_or(OK, colour),
             radius: p.radius.clamp(0, 40) as u8,
             font_family: p.font_family.clone(),
             glow: p.glow,
@@ -140,6 +145,12 @@ pub struct Palette {
     pub text_muted: Color32,
     pub folder_color: Color32,
     pub folder_border: Color32,
+    /// What went wrong, and buttons that delete.
+    pub danger: Color32,
+    pub warning: Color32,
+    /// The same for the big warnings in the middle of the screen, brighter unless the theme picks one.
+    pub alarm: Color32,
+    pub ok: Color32,
     pub radius: u8,
     pub font_family: String,
     /// The accent glow around the overlay (off in performance mode).
@@ -232,6 +243,10 @@ impl Palette {
             text_muted: c(Role::TextMuted),
             folder_color: c(Role::FolderColor),
             folder_border: c(Role::FolderBorder),
+            danger: mix(self.danger, to.danger, t),
+            warning: mix(self.warning, to.warning, t),
+            alarm: mix(self.alarm, to.alarm, t),
+            ok: mix(self.ok, to.ok, t),
             radius: radius.round() as u8,
             font_family: to.font_family.clone(),
             glow: to.glow,
@@ -506,7 +521,7 @@ impl Tokens {
             },
             Tone::Accent => self.p.primary_text,
             Tone::Accent2 => self.p.primary,
-            Tone::Danger => DANGER,
+            Tone::Danger => self.p.danger,
         }
     }
 
@@ -588,8 +603,8 @@ impl Tokens {
             extreme_bg_color: p.bg_frame,
             text_edit_bg_color: Some(p.bg_frame),
             code_bg_color: p.bg_frame,
-            warn_fg_color: WARNING,
-            error_fg_color: DANGER,
+            warn_fg_color: p.warning,
+            error_fg_color: p.danger,
             window_corner_radius: CornerRadius::from(self.r() + 4.0),
             window_shadow: shadow,
             window_fill: p.bg_base,

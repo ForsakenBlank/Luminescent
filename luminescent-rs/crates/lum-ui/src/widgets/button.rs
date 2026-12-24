@@ -7,7 +7,7 @@ use super::focus;
 use super::icons::IconShape;
 use crate::fonts::Weight;
 use crate::paint;
-use crate::theme::{DANGER, Role, Tokens, alpha};
+use crate::theme::{Role, Tokens, alpha};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Variant {
@@ -151,7 +151,7 @@ fn look(
                 if variant == Variant::Outline { p.border } else { clear },
                 alpha(p.text_muted, 0.7),
             ),
-            Variant::Danger => (Fill::None, clear, alpha(DANGER, 0.4)),
+            Variant::Danger => (Fill::None, clear, alpha(p.danger, 0.4)),
             Variant::Normal | Variant::Pill => (Fill::Role(Role::BgFrame, 1.0), p.border, p.text_muted),
         };
     }
@@ -168,8 +168,8 @@ fn look(
         Variant::Ghost => (Fill::None, clear, p.text_secondary),
         Variant::Outline if hovered => (Fill::Role(Role::BgCardHover, 1.0), p.border, p.text_primary),
         Variant::Outline => (Fill::None, p.border, p.text_primary),
-        Variant::Danger if hovered => (Fill::Colour(alpha(DANGER, 0.12)), clear, DANGER),
-        Variant::Danger => (Fill::None, clear, DANGER),
+        Variant::Danger if hovered => (Fill::Colour(alpha(p.danger, 0.12)), clear, p.danger),
+        Variant::Danger => (Fill::None, clear, p.danger),
         Variant::Normal | Variant::Pill if checked => {
             (Fill::Role(Role::PrimaryMuted, 1.0), p.primary, p.text_primary)
         }

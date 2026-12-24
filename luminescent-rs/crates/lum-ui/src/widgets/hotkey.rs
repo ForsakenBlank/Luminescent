@@ -1,18 +1,15 @@
 //! The hotkey field from Settings (`HotkeyEdit`): the combo as key caps, a Record button and a clear ✕. Only
 //! the look for now; recording keys and checking clashes arrive with the hotkey manager in phase 3.
 
-use egui::{Color32, Event, Key, Modifiers, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Event, Key, Modifiers, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use lum_platform::hotkeys::{self, keys};
 
 use crate::fonts::Weight;
 use crate::paint;
 use crate::text::Text;
-use crate::theme::{DANGER, Role, Tokens, Tone};
+use crate::theme::{Role, Tokens, Tone};
 use crate::widgets::button::IconButton;
 use crate::window;
-
-/// The red of the Record dot and of a combo that does not work (`_REC_RED`).
-pub const REC_RED: Color32 = DANGER;
 
 /// What the field shows. `combo` is the stored form, such as `ctrl+shift+space`.
 #[derive(Debug, Clone, Copy)]
@@ -91,7 +88,7 @@ impl<'a> HotkeyField<'a> {
             let radius = tokens.rs();
             paint::fill(painter, rect, radius, tokens, Role::BgFrame, 1.0);
             let border = if self.warning.is_some() {
-                REC_RED
+                p.danger
             } else if self.recording {
                 p.primary
             } else if response.hovered() {
@@ -154,7 +151,7 @@ pub fn record_button(ui: &mut Ui, recording: bool) -> Response {
         } else if response.hovered() {
             paint::fill(painter, rect, radius, tokens, Role::BgCardHover, 1.0);
         }
-        painter.circle_filled(pos2(rect.min.x + 15.5, rect.center().y), 3.5, REC_RED);
+        painter.circle_filled(pos2(rect.min.x + 15.5, rect.center().y), 3.5, tokens.p.danger);
         let colour = if recording {
             p.primary_text
         } else if response.hovered() {

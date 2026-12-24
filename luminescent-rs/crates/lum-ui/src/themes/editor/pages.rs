@@ -2,7 +2,7 @@
 
 use egui::{Align, Color32, Frame, Id, Margin, Ui, vec2};
 use lum_platform::hotkeys::keys;
-use lum_theme::{Gradient, Rgb, Role, ThemeStore, palette};
+use lum_theme::{Gradient, Rgb, Role, ThemeStore, palette, readable};
 use serde_json::Value;
 
 use super::tools::{TOOLS, Tool};
@@ -90,11 +90,11 @@ impl ThemeEditor {
                     ui.spacing_mut().item_spacing.y = 12.0;
                     match self.page.clone() {
                         Page::General => self.general(ui, store, env, out),
-                        Page::Colours => self.colours(ui, store, picker, out),
+                        Page::Colours => self.colours(ui, store, picker, env, out),
                         Page::Applied => self.applied(ui, env, out),
                         Page::Bar => self.bar_page(ui, out),
                         Page::Desktop(key) => self.desktop_page(ui, key, store, picker, env, out),
-                        Page::Section(key) => self.section_page(ui, picker, &key),
+                        Page::Section(key) => self.section_page(ui, picker, env, &key),
                     }
                 });
             },
@@ -233,8 +233,10 @@ impl ThemeEditor {
         ui: &mut Ui,
         store: &mut ThemeStore,
         picker: &mut crate::picker::ColourDialog,
+        env: &Env<'_>,
         out: &mut EditorOut,
     ) {
+        self.contrast = env.contrast;
         head(
             ui,
             "Colours",
@@ -268,6 +270,41 @@ impl ThemeEditor {
                 }
             });
         }
+        self.status_card(ui, picker);
+    }
+
+    /// The colours that mean something, for the whole theme.
+    fn status_card(&mut self, ui: &mut Ui, picker: &mut crate::picker::ColourDialog) {
+        let own = self.t.palette().status;
+        let usual = crate::theme::Palette::from(&lum_theme::Palette::dark());
+        let usual = [usual.danger, usual.warning, usual.ok];
+        let text = "Red, amber and green for what goes wrong and what goes well. Give the theme its own where one of them is too close to its accent.";
+        card(ui, "STATUS", text, |ui| {
+            for (i, (key, name, about)) in palette::STATUS.into_iter().enumerate() {
+                let target = format!("editor:status:{key}");
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let room = (ui.available_width() - 170.0 - 26.0 - 20.0).max(80.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(room);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(label(name).px(12.5));
+                        ui.add(hint(about).px(10.5).wrap());
+                    });
+                    let [r, g, b, _] = usual[i].to_array();
+                    let shown = Picked::Colour(own[i].unwrap_or(Rgb::new(r, g, b)));
+                    if swatch(ui, Some(&shown), "", 170.0, name).clicked() {
+                        self.pick_optional(picker, target, name, shown, own[i].is_some());
+                    }
+                    ui.add_enabled_ui(own[i].is_some(), |ui| {
+                        let back = IconButton::close().size(26.0).font_px(11.0).ghost();
+                        if ui.add(back.tooltip("Back to the usual colour")).clicked() {
+                            self.set_by_target(&format!("status:{key}"), None);
+                        }
+                    });
+                });
+            }
+        });
     }
 
     fn tool_bar(&mut self, ui: &mut Ui, out: &mut EditorOut) {
@@ -402,6 +439,14 @@ impl ThemeEditor {
         let mut open: Option<Picked> = None;
         let mut gradient = false;
         let mut starred = None;
+        let mut fixed = None;
+        let reads = self.contrast.then(|| {
+            let palette = match scope {
+                Scope::Global => self.t.palette(),
+                Scope::Section(key) => self.t.palette().with_section(&self.section(key)),
+            };
+            readable::check(&palette, role).map(|check| (palette, check))
+        });
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             if let Some(on) = fav {
@@ -420,7 +465,31 @@ impl ThemeEditor {
             ui.vertical(|ui| {
                 ui.set_width(room);
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.add(label(role.label()).px(12.5));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add(label(role.label()).px(12.5));
+                    let Some((palette, check)) = reads.flatten() else { return };
+                    let number = format!("{:.1}", check.ratio);
+                    if check.reads() {
+                        let said = ui.add(crate::text::mono(number).px(10.5).tone(Tone::Help));
+                        tip(said, format!("It stands out {:.1} to 1 {}.", check.ratio, check.on));
+                        return;
+                    }
+                    let said = ui.add(crate::text::mono(format!("⚠ {number}")).px(10.5).tone(Tone::Danger));
+                    let text = format!(
+                        "Hard to read {}: {:.1} to 1, and {} is the least for this text.",
+                        check.on, check.ratio, check.least
+                    );
+                    tip(said, text);
+                    let fix = crate::text::Text::new("Fix").px(11.0).medium().tone(Tone::Accent);
+                    let fix = ui.add(fix.sense(egui::Sense::click()));
+                    if fix.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if tip(fix, "Makes it lighter or darker until it can be read").clicked() {
+                        fixed = Some(readable::fixed(&palette, role));
+                    }
+                });
                 let help = super::preview::role_help(role);
                 if !help.is_empty() {
                     ui.add(hint(help).px(10.5).wrap());
@@ -472,6 +541,9 @@ impl ThemeEditor {
         }
         if clear {
             self.write(scope, role, None);
+        }
+        if let Some(value) = fixed {
+            self.write(scope, role, Some(&super::values::picked_of(value)));
         }
         if let Some(start) = open {
             self.pick(picker, target, &title, start, true, value);
@@ -549,7 +621,14 @@ impl ThemeEditor {
 
     // ── a module, notifications or warnings ────────────────────────────────
 
-    fn section_page(&mut self, ui: &mut Ui, picker: &mut crate::picker::ColourDialog, key: &str) {
+    fn section_page(
+        &mut self,
+        ui: &mut Ui,
+        picker: &mut crate::picker::ColourDialog,
+        env: &Env<'_>,
+        key: &str,
+    ) {
+        self.contrast = env.contrast;
         let title = self.section_title(key);
         let about = super::EXTRA
             .iter()
@@ -615,6 +694,9 @@ impl ThemeEditor {
                     self.colour_row(ui, picker, *role, &scope, None, false);
                 }
             });
+        }
+        if key == "alerts" {
+            self.status_card(ui, picker);
         }
         card(ui, "SHAPE", "", |ui| {
             let current = self.section(key).radius;

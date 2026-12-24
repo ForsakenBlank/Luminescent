@@ -37,7 +37,7 @@ use crate::fonts::Weight;
 use crate::module::{CustomBind, HotkeyRow, MY_KEYS, Reply};
 use crate::panel::{FloatingPanel, Geometry};
 use crate::text::Text;
-use crate::theme::{DANGER, Role, Tokens, Tone};
+use crate::theme::{Role, Tokens, Tone};
 use crate::widgets::{Button, Combo, EmptyState, IconButton, IconShape, TextInput, list, menu, tip};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule, paint};
 
@@ -1361,7 +1361,7 @@ impl KeybindsModule {
                     if let Some(role) = role {
                         paint::fill(ui.painter(), rect, tokens.rs(), tokens, role, 1.0);
                     }
-                    let colour = if row.conflict { DANGER } else { tokens.p.text_primary };
+                    let colour = if row.conflict { tokens.p.danger } else { tokens.p.text_primary };
                     let mut x = rect.min.x;
                     for (col, w) in widths.iter().enumerate() {
                         let cell = Rect::from_min_size(pos2(x, rect.min.y), vec2(*w, ROW));

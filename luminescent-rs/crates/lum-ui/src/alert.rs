@@ -15,7 +15,7 @@ use crate::anim::{self, Ease, Kind};
 use crate::fonts::Weight;
 use crate::paint;
 use crate::text::Text;
-use crate::theme::{DANGER, OK, Role, Tokens, Tone};
+use crate::theme::{Role, Tokens, Tone};
 use crate::widgets::IconShape;
 use crate::window::{Input, Keyboard, Layer, LayerSpec, Screen};
 
@@ -36,13 +36,11 @@ pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
     LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::OnDemand).input(Input::Whole)
 }
 
-const AMBER: Color32 = Color32::from_rgb(0xF2, 0xB7, 0x05);
-
 fn colour(level: &str, tokens: &Tokens) -> Color32 {
     match level {
-        "warning" => AMBER,
-        "danger" => DANGER,
-        "ok" => OK,
+        "warning" => tokens.p.alarm,
+        "danger" => tokens.p.danger,
+        "ok" => tokens.p.ok,
         _ => tokens.p.primary,
     }
 }
@@ -338,6 +336,10 @@ mod tests {
         assert_eq!(alerts.open.len(), 2);
         assert_eq!(alerts.open[1].message, "95 °C");
         assert_eq!(icon("danger"), IconShape::Stop);
-        assert_eq!(colour("ok", &Tokens::dark()), OK);
+        let mut own = lum_theme::Palette::dark();
+        assert_eq!(colour("ok", &Tokens::dark()), crate::theme::OK);
+        own.status[1] = Some(lum_theme::Rgb::from_u32(0x2F6BFF));
+        let blue = Tokens::new(crate::theme::Palette::from(&own), 1.0);
+        assert_eq!(colour("warning", &blue), Color32::from_rgb(0x2F, 0x6B, 0xFF), "the theme's own");
     }
 }

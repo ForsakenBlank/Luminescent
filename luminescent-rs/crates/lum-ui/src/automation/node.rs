@@ -234,7 +234,7 @@ pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, 
     let status = &look.status.text;
     if !status.is_empty() {
         let font = tokens.font(10.5, Weight::Medium, true);
-        let tone = if status.starts_with('⚠') { theme::DANGER } else { p.text_muted };
+        let tone = if status.starts_with('⚠') { p.danger } else { p.text_muted };
         let text = elide(painter, status, &font, w - 24.0);
         let g = painter.layout_no_wrap(text, font, tone);
         let y = origin.y + layout.size.y - FOOT + (FOOT - 4.0 - g.size().y) / 2.0;

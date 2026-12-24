@@ -330,6 +330,12 @@
 * **The Dashboard's toolbar can be on any edge**, or hide until the mouse is there (right-click the Dashboard → Toolbar).
   Tidy up keeps the boxes clear of it.
 * **A dashboard as a file:** Dashboards menu → Export or Import (.lumdash), to share one or take it to another computer.
+* **Try a theme while you edit it.** "Try it live" in the theme editor shows Luminescent itself in the colours you are
+  working on; Cancel puts everything back. "Save and use" does both at once.
+* **Red, amber and green are part of a theme now** (theme editor → Colours → Status): errors, warnings and what went well.
+* **The theme editor says when a text is hard to read**, with the number and a Fix button.
+* **Themes page:** search, drag a card between two others to put it there, drop one anywhere in a folder, make a theme
+  "From a picture…", and export a whole folder.
 
 ## 2.0.5
 

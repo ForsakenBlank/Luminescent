@@ -50,7 +50,7 @@ fn entry(ui: &mut Ui, e: &Entry<'_>) -> (Response, egui::layers::ShapeIdx) {
     let enabled = ui.is_enabled();
     let colour = match (enabled, e.look) {
         (false, _) => p.text_muted,
-        (true, Look::Danger) => crate::theme::DANGER,
+        (true, Look::Danger) => p.danger,
         (true, Look::Plain) => p.text_primary,
     };
     let mut job = LayoutJob::single_section(
@@ -83,9 +83,7 @@ fn entry(ui: &mut Ui, e: &Entry<'_>) -> (Response, egui::layers::ShapeIdx) {
         let painter = ui.painter();
         if (response.hovered() || response.has_focus()) && enabled {
             let lit = match e.look {
-                Look::Danger => {
-                    Shape::rect_filled(rect, tokens.rs(), crate::theme::alpha(crate::theme::DANGER, 0.14))
-                }
+                Look::Danger => Shape::rect_filled(rect, tokens.rs(), crate::theme::alpha(p.danger, 0.14)),
                 Look::Plain => {
                     paint::fill_shape(ui.ctx(), rect, tokens.rs(), &tokens, Role::BgCardHover, 1.0)
                 }

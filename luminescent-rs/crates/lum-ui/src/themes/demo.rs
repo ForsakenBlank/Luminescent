@@ -31,6 +31,9 @@ pub struct Demo {
     edit_next: bool,
     /// How many times the tokens were installed.
     pub restyles: u32,
+    /// "Try it live" is on, and the look the editor asked for with it.
+    pub live: bool,
+    pub shown_in: Option<lum_theme::Theme>,
 }
 
 impl Demo {
@@ -82,7 +85,7 @@ impl Demo {
         }
         let settings = Settings::load(&paths);
         let ui = ThemesUi::new(paths.data_file("picker.json"), paths.data_file("colours.json"));
-        Demo { ui, store, settings, fonts: false, edit_next: false, restyles: 0 }
+        Demo { ui, store, settings, fonts: false, edit_next: false, restyles: 0, live: false, shown_in: None }
     }
 
     /// Opens the theme editor on the active theme.
@@ -137,8 +140,19 @@ impl Demo {
     }
 
     pub fn windows(&mut self, ctx: &egui::Context) {
-        let Demo { ui: themes, store, .. } = self;
-        with_env(|env| drop(themes.show_windows(ctx, store, env)));
+        let Demo { ui: themes, store, live, shown_in, .. } = self;
+        with_env(|env| {
+            let env = Env {
+                live: *live,
+                profiles: env.profiles.clone(),
+                toast_style: env.toast_style.clone(),
+                desktop: env.desktop.clone(),
+                ..*env
+            };
+            if let Some(theme) = themes.show_windows(ctx, store, &env).live {
+                *shown_in = theme;
+            }
+        });
     }
 }
 
@@ -153,6 +167,9 @@ fn with_env(f: impl FnOnce(&Env<'_>)) {
         hyprland: true,
         caelestia: true,
         markers: true,
+        live: false,
+        contrast: true,
+        reorder: true,
         desktop: crate::themes::DesktopSettings { caelestia_running: true, ..Default::default() },
         now: Some(&demo_now()),
     };

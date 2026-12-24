@@ -360,7 +360,7 @@ pub fn paint_toast(c: &Canvas<'_>, area: Rect, title: &str, text: &str, style: &
 /// The big warning in the middle of the screen.
 pub fn paint_alert(c: &Canvas<'_>, area: Rect) {
     let p = c.p().clone();
-    let amber = Color32::from_rgb(0xF2, 0xB7, 0x05);
+    let amber = p.alarm;
     c.fill(area, f32::from(p.radius) + 4.0, Role::BgBase);
     c.painter.rect_stroke(
         area.shrink(1.0),

@@ -3150,6 +3150,57 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "appearance",
+      "before": "editor_markers",
+      "field": {
+        "key": "editor_live",
+        "label": "Try a theme while editing it",
+        "type": "bool",
+        "default": false,
+        "help": "The theme editor's “Try it live”: Luminescent itself takes the colours you are working on. Nothing is saved, and closing the editor puts everything back.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "editor_markers",
+      "field": {
+        "key": "contrast_warnings",
+        "label": "Say when a text is hard to read",
+        "type": "bool",
+        "default": true,
+        "help": "The theme editor shows how much each text stands out from what is behind it, with a Fix button where that is too little.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "editor_markers",
+      "field": {
+        "key": "drag_reorder",
+        "label": "Put theme cards in order by dragging",
+        "type": "bool",
+        "default": true,
+        "help": "Drop a card between two others on the Themes page. Off: dropping one only changes its folder.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

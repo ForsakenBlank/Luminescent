@@ -14,7 +14,7 @@ use crate::anim::{self, Ease, Kind};
 use crate::fonts::Weight;
 use crate::paint;
 use crate::text::{Text, caps};
-use crate::theme::{DANGER, Role, Tokens, alpha};
+use crate::theme::{Role, Tokens, alpha};
 use crate::widgets::Combo;
 use crate::widgets::button::{Button, IconButton, Variant};
 use crate::widgets::input::TextInput;
@@ -348,7 +348,7 @@ impl AskDialog {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 if let Some(glyph) = self.icon.glyph() {
                     let colour = if matches!(self.icon, Icon::Warning | Icon::Critical) {
-                        DANGER
+                        tokens.p.danger
                     } else {
                         tokens.p.primary
                     };

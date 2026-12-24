@@ -460,6 +460,8 @@ pub struct App {
     made_way_for: Option<String>,
     /// New tokens a theme switch made, for the UI thread to install into egui's context.
     restyle: Option<Tokens>,
+    /// The theme being edited, while Luminescent is shown in it ("Try it live"). Nothing of it is saved.
+    live_theme: Option<lum_theme::Theme>,
     pub overlay: MainOverlay,
     /// What the overlay takes from the settings, made again when they change.
     pub overlay_config: OverlayConfig,
@@ -626,6 +628,7 @@ impl App {
             floated: Vec::new(),
             made_way_for: None,
             restyle: None,
+            live_theme: None,
             overlay: MainOverlay::default(),
             overlay_config: OverlayConfig::from_settings(&settings, safe_mode),
             open_asked: None,
@@ -941,7 +944,10 @@ impl App {
 
     /// The tokens of the active theme, with Text size, Hover effects and Performance mode from the settings.
     pub fn tokens(&self) -> Tokens {
-        let (palette, sections) = self.themes.active_look();
+        let (palette, sections) = match &self.live_theme {
+            Some(theme) => (theme.palette(), theme.sections()),
+            None => self.themes.active_look(),
+        };
         let mut tokens = Tokens::of_theme(&palette, &sections, &self.settings);
         tokens.nav = self.themes_own_bar();
         tokens
@@ -951,7 +957,7 @@ impl App {
     pub(crate) fn themes_own_bar(
         &self,
     ) -> Option<std::sync::Arc<serde_json::Map<String, serde_json::Value>>> {
-        let theme = self.themes.active();
+        let theme = self.live_theme.as_ref().unwrap_or_else(|| self.themes.active());
         let nav = theme.0.get("nav")?.as_object().filter(|nav| !nav.is_empty())?;
         Some(std::sync::Arc::new(nav.clone()))
     }
@@ -2436,9 +2442,12 @@ impl App {
     fn themes_out(&mut self, out: lum_ui::themes::Out) {
         for ask in out.files {
             let mailbox = self.mailbox.clone();
-            let job = ask.job;
-            let done = move |path| mailbox.send(AppMsg::ThemeFile(job, path));
-            if ask.save {
+            let job = ask.job.clone();
+            let answered = job.clone();
+            let done = move |path| mailbox.send(AppMsg::ThemeFile(answered, path));
+            if matches!(job, lum_ui::themes::page::FileJob::ExportFolder(_)) {
+                lum_platform::dialogs::pick_folder(ask.request, done);
+            } else if ask.save {
                 lum_platform::dialogs::save_file(ask.request, done);
             } else {
                 lum_platform::dialogs::open_file(ask.request, done);
@@ -2452,6 +2461,10 @@ impl App {
         }
         for ask in out.asks {
             self.editor_ask(ask);
+        }
+        if let Some(live) = out.live {
+            self.live_theme = live;
+            self.restyle();
         }
     }
 
@@ -2641,6 +2654,9 @@ struct EnvData {
     toast_style: String,
     hyprland: bool,
     markers: bool,
+    live: bool,
+    contrast: bool,
+    reorder: bool,
     desktop: lum_ui::themes::DesktopSettings,
 }
 
@@ -2651,6 +2667,9 @@ impl EnvData {
             toast_style: settings.get_str("general.toast_style").unwrap_or("glow").to_owned(),
             hyprland: lum_platform::desktop::places_windows_by_rule(),
             markers: settings.get_bool("appearance.editor_markers", true),
+            live: settings.get_bool("appearance.editor_live", false),
+            contrast: settings.get_bool("appearance.contrast_warnings", true),
+            reorder: settings.get_bool("appearance.drag_reorder", true),
             desktop: desktop::editor_settings(settings),
         }
     }
@@ -2684,6 +2703,9 @@ impl EnvData {
             // Caelestia is a Linux shell; Windows has no pages for it
             caelestia: !cfg!(windows),
             markers: self.markers,
+            live: self.live,
+            contrast: self.contrast,
+            reorder: self.reorder,
             desktop: self.desktop.clone(),
             now,
         };

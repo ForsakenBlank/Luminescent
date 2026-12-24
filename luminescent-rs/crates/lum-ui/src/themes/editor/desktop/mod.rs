@@ -58,6 +58,9 @@ pub(super) fn sub<'a>(m: &'a Map<String, Value>, path: &[&str]) -> Option<&'a Ma
 
 /// Empty groups out of a theme before it is saved, so a theme that sets nothing carries nothing (`tidy`).
 pub fn tidy(t: &mut Map<String, Value>) {
+    if t.get("status").is_some_and(is_empty) {
+        t.shift_remove("status");
+    }
     if let Some(c) = t.get_mut("caelestia").and_then(Value::as_object_mut) {
         for k in ["shell", "extras", "colours"] {
             if c.get(k).is_some_and(is_empty) {

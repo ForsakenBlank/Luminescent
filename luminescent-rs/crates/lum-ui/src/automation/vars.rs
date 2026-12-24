@@ -168,7 +168,7 @@ impl VarsPanel {
                     ui.painter().rect_stroke(
                         a.rect,
                         tokens.rs(),
-                        egui::Stroke::new(1.0, crate::theme::DANGER),
+                        egui::Stroke::new(1.0, tokens.p.danger),
                         egui::StrokeKind::Inside,
                     );
                 }

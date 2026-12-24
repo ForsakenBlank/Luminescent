@@ -5,7 +5,7 @@ use egui::{Frame, Margin, Response, Shape, Stroke, StrokeKind, TextEdit, Ui, Wid
 
 use crate::fonts::Weight;
 use crate::paint;
-use crate::theme::{DANGER, Role, Tokens};
+use crate::theme::{Role, Tokens};
 
 /// Paints the well behind a text edit once we know whether it has the focus.
 fn frame_behind(ui: &mut Ui, edit: impl FnOnce(&mut Ui) -> Response, invalid: bool) -> Response {
@@ -13,7 +13,7 @@ fn frame_behind(ui: &mut Ui, edit: impl FnOnce(&mut Ui) -> Response, invalid: bo
     let background = ui.painter().add(Shape::Noop);
     let response = edit(ui);
     let border = if invalid {
-        DANGER
+        tokens.p.danger
     } else if response.has_focus() {
         tokens.p.primary
     } else {

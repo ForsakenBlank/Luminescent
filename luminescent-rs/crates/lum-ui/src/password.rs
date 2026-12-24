@@ -9,7 +9,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::dialog::{self, Outcome};
 use crate::text::{Text, label};
-use crate::theme::{DANGER, Tone};
+use crate::theme::Tone;
 use crate::widgets::{Button, Checkbox, TextInput};
 
 pub type Secret = Zeroizing<String>;
@@ -160,7 +160,7 @@ impl PasswordDialog {
             });
             match &busy {
                 Some(text) => ui.add(Text::new(text.as_str()).px(11.0).tone(Tone::Secondary)),
-                None => ui.add(Text::new(error.as_str()).px(11.0).colour(DANGER)),
+                None => ui.add(Text::new(error.as_str()).px(11.0).tone(Tone::Danger)),
             };
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(busy.is_none(), |ui| {

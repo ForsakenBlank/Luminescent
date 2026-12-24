@@ -38,6 +38,85 @@ fn page_gradient() {
     photograph(&mut harness(Look::Gradient, &dir), "themes_page_gradient");
 }
 
+mod cards {
+    use egui_kittest::kittest::Queryable;
+    use lum_theme::ThemeStore;
+
+    use super::*;
+
+    fn order(store: &ThemeStore) -> Vec<String> {
+        store.groups().into_iter().flat_map(|g| g.themes).collect()
+    }
+
+    fn drag(h: &mut Harness<'_, Demo>, from: egui::Pos2, to: egui::Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.hover_at(from);
+        h.event(button(from, true));
+        h.step();
+        for t in [0.3, 0.7, 1.0] {
+            h.hover_at(from + (to - from) * t);
+            h.step();
+        }
+        h.event(button(to, false));
+        h.run_steps(8);
+    }
+
+    #[test]
+    fn a_card_dropped_between_two_others_stays_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(Look::Dark, &dir);
+        for name in ["One", "Two", "Three"] {
+            h.state_mut().store.new_theme(name, None, "");
+        }
+        h.run();
+        let at = |h: &Harness<'_, Demo>, name: &str| h.get_by_label(name).rect();
+        let (three, one) = (at(&h, "Three").center(), at(&h, "One"));
+        drag(&mut h, three, egui::pos2(one.min.x + 20.0, one.center().y));
+        let names: Vec<String> = order(&h.state().store)
+            .iter()
+            .filter_map(|id| h.state().store.get(id).map(|t| t.name().to_owned()))
+            .filter(|n| ["One", "Two", "Three"].contains(&n.as_str()))
+            .collect();
+        assert_eq!(names, ["Three", "One", "Two"]);
+    }
+
+    #[test]
+    fn a_card_can_be_dropped_anywhere_in_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(Look::Dark, &dir);
+        let folder = h.state_mut().store.add_folder("Work", "#3DBE96").id;
+        h.state_mut().store.set_group_order(&[folder.clone(), "mine".to_owned()]);
+        let inside = h.state_mut().store.new_theme("Inside", None, &folder).id().to_owned();
+        let moved = h.state_mut().store.new_theme("Moved", None, "").id().to_owned();
+        h.run();
+        let (from, to) = (h.get_by_label("Moved").rect().center(), h.get_by_label("Inside").rect());
+        drag(&mut h, from, egui::pos2(to.max.x - 10.0, to.center().y));
+        let store = &h.state().store;
+        assert_eq!(store.get(&moved).unwrap().folder(), folder);
+        let group = store.groups().into_iter().find(|g| g.key == folder).unwrap();
+        assert_eq!(group.themes, [inside, moved]);
+    }
+
+    #[test]
+    fn typing_in_the_search_box_leaves_only_what_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(Look::Dark, &dir);
+        h.state_mut().store.new_theme("Deep sea", None, "");
+        h.run();
+        h.get_by_label("Find a theme").focus();
+        h.run();
+        h.get_by_label("Find a theme").type_text("sea");
+        photograph(&mut h, "themes_search_dark");
+        h.get_by_label("Deep sea");
+        assert!(h.query_by_label("Light").is_none());
+    }
+}
+
 mod picker {
     use egui::{Rect, pos2, vec2};
     use egui_kittest::{Harness, SnapshotOptions};
@@ -174,6 +253,59 @@ mod editor {
             photograph(&mut harness, &format!("editor_colours_{name}"));
             results.extend_harness(&mut harness);
         }
+    }
+
+    #[test]
+    fn a_text_that_is_hard_to_read_is_said_and_fixed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut demo = Demo::new(dir.path(), Look::Dark);
+        let mut theme = demo.store.active().clone();
+        theme.colours_mut().insert("text_muted".into(), serde_json::json!("#2A2A30"));
+        demo.store.update_theme(theme);
+        // its row is at the top then
+        demo.store.set_favourite("lum:text_muted", true);
+        demo.edit_active();
+        let builder = Harness::builder().with_size([1360.0, 900.0]).with_pixels_per_point(1.0);
+        let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+        let mut h = builder.build_ui_state(|ui, demo: &mut Demo| demo.ui(ui), demo);
+        h.run();
+        h.state_mut().ui.editor().unwrap().show_page("colours");
+        photograph(&mut h, "editor_hard_to_read_dark");
+        h.get_all_by_label("Fix").next().unwrap().click();
+        h.run();
+        h.run();
+        assert_eq!(h.query_all_by_label("Fix").count(), 0);
+        let muted = h.state_mut().ui.editor().unwrap().live_palette().text_muted;
+        let card = lum_ui::theme::Palette::dark().bg_card;
+        assert!(lum_ui::theme::contrast_of(muted, card) >= 3.0);
+    }
+
+    #[test]
+    fn try_it_live_shows_the_edit_and_gives_the_old_look_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = editing(Look::Dark, &dir);
+        h.state_mut().live = true;
+        h.run();
+        let before = h.state().store.active().palette();
+        h.state_mut().ui.editor().unwrap().set_accent_for_test("#FF0000");
+        h.run();
+        h.run();
+        let shown = h.state().shown_in.clone().expect("Luminescent is shown in it").palette();
+        assert_eq!(shown.get(lum_theme::Role::Primary).hex(), "#FF0000");
+        assert_eq!(h.state().store.active().palette(), before, "nothing is saved");
+        h.state_mut().live = false;
+        h.run();
+        assert!(h.state().shown_in.is_none());
+    }
+
+    #[test]
+    fn the_warnings_page_has_the_status_colours() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = editing(Look::Light, &dir);
+        h.run();
+        h.state_mut().ui.editor().unwrap().show_page("alerts");
+        h.run();
+        assert!(h.query_all_by_label("Danger").count() > 0);
     }
 
     #[test]

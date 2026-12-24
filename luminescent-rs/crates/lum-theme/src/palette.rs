@@ -165,9 +165,18 @@ pub fn old_preset(id: &str) -> Option<Vec<(Role, Rgb)>> {
     Some(table.iter().map(|&(r, c)| (r, Rgb::from_u32(c))).collect())
 }
 
+/// Colours that mean something whatever the accent is, in a theme's `status`: key, label, what has it.
+pub const STATUS: [(&str, &str, &str); 3] = [
+    ("danger", "Danger", "Errors, Delete buttons and what does not work."),
+    ("warning", "Warning", "Warnings, in the corner and in the middle of the screen."),
+    ("ok", "Fine", "What went well or is running."),
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Palette {
     colours: [Rgb; 16],
+    /// The theme's own [`STATUS`] colours, in that order. Without one the usual red, amber and green are used.
+    pub status: [Option<Rgb>; 3],
     /// Corner radius of panels and big cards.
     pub radius: i64,
     pub font_family: String,
@@ -193,6 +202,7 @@ impl Palette {
         let table = if light { &LIGHT } else { &DARK };
         Palette {
             colours: table.map(Rgb::from_u32),
+            status: [None; 3],
             radius: 10,
             font_family: DEFAULT_FONT.to_owned(),
             glow: true,
@@ -234,6 +244,9 @@ impl Palette {
         }
         for (role, colour) in colours {
             p.set(role, colour);
+        }
+        if let Some(own) = values.get("status").and_then(Value::as_object) {
+            p.status = STATUS.map(|(key, _, _)| own.get(key).and_then(Value::as_str).and_then(Rgb::parse));
         }
         if let Some(f) = text("font_family") {
             p.font_family = f.to_owned();

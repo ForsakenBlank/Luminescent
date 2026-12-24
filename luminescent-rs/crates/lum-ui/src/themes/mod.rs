@@ -54,6 +54,12 @@ pub struct Env<'a> {
     pub caelestia: bool,
     /// `appearance.editor_markers`
     pub markers: bool,
+    /// `appearance.editor_live`: Luminescent takes the edited theme's look while it is edited.
+    pub live: bool,
+    /// `appearance.contrast_warnings`
+    pub contrast: bool,
+    /// `appearance.drag_reorder`: a theme card can be dropped between two others.
+    pub reorder: bool,
     /// The settings the desktop pages show as what there is now, and their defaults for every theme.
     pub desktop: DesktopSettings,
     /// What the desktop has now, once the desktop thread has read it.
@@ -132,12 +138,15 @@ pub struct Out {
     /// Hotkeys must not fire while the editor records a key (`Some(true)`), and may again afterwards.
     pub suspend_keys: Option<bool>,
     pub asks: Vec<EditorAsk>,
+    /// Show Luminescent in this theme for now, or (`Some(None)`) in the active one again.
+    pub live: Option<Option<lum_theme::Theme>>,
 }
 
 impl Out {
     /// Adds what a later frame asked for; every field is named so none is dropped.
     pub fn merge(&mut self, later: Out) {
-        let Out { files, notify, suspend_keys, asks } = later;
+        let Out { files, notify, suspend_keys, asks, live } = later;
+        self.live = live.or(self.live.take());
         self.files.extend(files);
         self.notify.extend(notify);
         self.suspend_keys = suspend_keys.or(self.suspend_keys);
@@ -160,6 +169,10 @@ pub struct ThemesUi {
     near: egui::Rect,
     /// An editor that was recording a key went: hotkeys may fire again.
     resume_keys: bool,
+    /// The edited theme Luminescent is shown in.
+    live: Option<lum_theme::Theme>,
+    /// A theme to be made from this picture, once there is a frame to open its editor in.
+    from_picture: Option<PathBuf>,
 }
 
 impl ThemesUi {
@@ -171,12 +184,18 @@ impl ThemesUi {
             editor: None,
             near: egui::Rect::from_min_size(egui::pos2(160.0, 90.0), egui::vec2(1040.0, 720.0)),
             resume_keys: false,
+            live: None,
+            from_picture: None,
         }
     }
 
     /// The editor or the colour dialog is open, so there is something to draw even with the overlay hidden.
     pub fn has_windows(&self) -> bool {
-        self.editor.is_some() || self.picker.is_open() || self.page.is_working()
+        self.editor.is_some()
+            || self.picker.is_open()
+            || self.page.is_working()
+            || self.live.is_some()
+            || self.from_picture.is_some()
     }
 
     /// Something of the page's own uses the keyboard right now (a dialog, the colour dialog, the editor), so Esc
@@ -231,6 +250,7 @@ impl ThemesUi {
             picker: &mut self.picker,
             near: on_desktop,
             profile_name: env.profile_name,
+            reorder: env.reorder,
         };
         if let Some(id) = out.take(self.page.ui(ui, &mut cx)) {
             self.edit(ui.ctx(), store, &id);
@@ -241,11 +261,23 @@ impl ThemesUi {
     /// Draws the editor and the colour dialog, when they are open.
     pub fn show_windows(&mut self, ctx: &Context, store: &mut ThemeStore, env: &Env<'_>) -> Out {
         let mut out = Out::default();
+        if let Some(picture) = self.from_picture.take() {
+            let name = picture.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let id = store.new_theme(&name, None, "").id().to_owned();
+            self.edit(ctx, store, &id);
+            if let Some(editor) = self.editor.as_mut().filter(|e| e.theme_id() == id) {
+                editor.show_page("colours");
+                editor.start_from_picture(picture);
+            }
+        }
         if let Some(editor) = &mut self.editor {
             let result = editor.show(ctx, store, &mut self.picker, env);
             out.files.extend(result.files);
             out.suspend_keys = result.suspend_keys.or(out.suspend_keys);
             out.asks.extend(result.asks);
+            if let Some(id) = result.apply {
+                store.apply(&id);
+            }
             if editor.finished {
                 let next = editor.next.take();
                 self.editor = None;
@@ -256,6 +288,11 @@ impl ThemesUi {
                 self.picker.set_palette(Some(editor.live_palette()));
             }
         }
+        let live = self.editor.as_ref().filter(|e| env.live && !e.finished).map(ThemeEditor::as_it_is);
+        if live != self.live {
+            self.live = live.clone();
+            out.live = Some(live);
+        }
         if std::mem::take(&mut self.resume_keys) {
             out.suspend_keys = out.suspend_keys.or(Some(false));
         }
@@ -263,7 +300,13 @@ impl ThemesUi {
         if self.page.is_working() {
             // also with the page closed meanwhile, or nobody hears that the file was saved
             let mut page_out = PageOut::default();
-            let mut cx = PageCx { store, picker: &mut self.picker, near, profile_name: env.profile_name };
+            let mut cx = PageCx {
+                store,
+                picker: &mut self.picker,
+                near,
+                profile_name: env.profile_name,
+                reorder: env.reorder,
+            };
             self.page.files_done(&mut cx, &mut page_out);
             out.take(page_out);
         }
@@ -277,7 +320,13 @@ impl ThemesUi {
         if self.editor.as_mut().is_some_and(|editor| editor.picked(event)) {
             return;
         }
-        let mut cx = PageCx { store, picker: &mut self.picker, near, profile_name: env.profile_name };
+        let mut cx = PageCx {
+            store,
+            picker: &mut self.picker,
+            near,
+            profile_name: env.profile_name,
+            reorder: env.reorder,
+        };
         self.page.picked(event, &mut cx);
     }
 
@@ -291,11 +340,21 @@ impl ThemesUi {
     ) -> Out {
         let out = Out::default();
         let near = self.near;
+        if *job == FileJob::FromPicture {
+            self.from_picture = path;
+            return out;
+        }
         if let (FileJob::Browse(field), Some(editor)) = (job, &mut self.editor) {
             editor.file_chosen(field, path, near);
             return out;
         }
-        let mut cx = PageCx { store, picker: &mut self.picker, near, profile_name: env.profile_name };
+        let mut cx = PageCx {
+            store,
+            picker: &mut self.picker,
+            near,
+            profile_name: env.profile_name,
+            reorder: env.reorder,
+        };
         self.page.file_chosen(job, path, &mut cx);
         out
     }

@@ -17,6 +17,8 @@ use egui::{
     TextureOptions, TextureWrapMode, Vec2, pos2, vec2,
 };
 
+use lum_theme::style::Dots;
+
 use crate::theme::{Gradient, GradientKind, Role, Tokens, alpha as with_alpha};
 
 /// Fills `rect` with a colour role: its gradient when the theme has one, else its colour. Like
@@ -657,9 +659,6 @@ fn halo_image(colour: Color32, strength: f32) -> ColorImage {
     ColorImage::new([tw, th], pixels)
 }
 
-/// Spacing of the backdrop's dot grid, as `DOT_STEP`.
-pub const DOT_STEP: f32 = 20.0;
-
 /// The overlay's dot grid over `rect`: one repeating texture instead of thousands of little circles.
 pub fn dot_grid(painter: &Painter, rect: Rect, tokens: &Tokens) {
     dot_grid_within(painter, rect, None, tokens);
@@ -667,25 +666,30 @@ pub fn dot_grid(painter: &Painter, rect: Rect, tokens: &Tokens) {
 
 /// [`dot_grid`], cut to a rounded rect when `within` gives one.
 pub fn dot_grid_within(painter: &Painter, rect: Rect, within: Option<(Rect, f32)>, tokens: &Tokens) {
-    let dot = with_alpha(tokens.p.text_primary, if tokens.p.is_light() { 0.12 } else { 0.085 });
+    let style = &tokens.p.style;
+    let strength = style.dot_opacity * if tokens.p.is_light() { 0.12 } else { 0.085 };
+    if style.dots == Dots::None || strength <= 0.0 {
+        return;
+    }
+    let dot = with_alpha(tokens.p.text_primary, strength.min(1.0));
+    // whole pixels, or the lines of the pattern are soft in some places and sharp in others
+    let step = style.dot_step.round();
+    let look = (dot, style.dots, step);
     let id = Id::unique("lum-dot-tile");
-    let cached = painter.ctx().data(|d| d.get_temp::<(Color32, TextureHandle)>(id));
+    let cached = painter.ctx().data(|d| d.get_temp::<((Color32, Dots, f32), TextureHandle)>(id));
     let texture = match cached {
-        Some((colour, texture)) if colour == dot => texture,
+        Some((of, texture)) if of == look => texture,
         _ => {
             let texture = painter.ctx().load_texture(
                 "lum-dots",
-                dot_tile(dot),
+                dot_tile(dot, style.dots, step),
                 TextureOptions { wrap_mode: TextureWrapMode::Repeat, ..TextureOptions::LINEAR },
             );
-            painter.ctx().data_mut(|d| d.insert_temp(id, (dot, texture.clone())));
+            painter.ctx().data_mut(|d| d.insert_temp(id, (look, texture.clone())));
             texture
         }
     };
-    let uv = Rect::from_min_max(
-        (rect.min.to_vec2() / DOT_STEP).to_pos2(),
-        (rect.max.to_vec2() / DOT_STEP).to_pos2(),
-    );
+    let uv = Rect::from_min_max((rect.min.to_vec2() / step).to_pos2(), (rect.max.to_vec2() / step).to_pos2());
     match within {
         Some((clip, round)) => image_rounded(painter, texture.id(), rect, uv, Color32::WHITE, clip, round),
         None => {
@@ -717,17 +721,34 @@ pub fn image_rounded(
     painter.add(egui::epaint::RectShape::filled(shown, round, tint).with_texture(texture, cut));
 }
 
-/// One cell of the grid at four texels a point, with a dot of radius 1.1 in the middle.
-fn dot_tile(colour: Color32) -> ColorImage {
+/// One cell of the grid at four texels a point: a dot of radius 1.1 in the middle, a small cross, or two edges that
+/// make lines.
+fn dot_tile(colour: Color32, dots: Dots, step: f32) -> ColorImage {
     const SCALE: f32 = 4.0;
-    let size = (DOT_STEP * SCALE) as usize;
+    let size = (step * SCALE) as usize;
     let [r, g, b, a] = colour.to_srgba_unmultiplied();
-    let centre = DOT_STEP / 2.0;
+    let centre = step / 2.0;
     let pixels = (0..size * size)
         .map(|i| {
             let (x, y) = ((i % size) as f32 + 0.5, (i / size) as f32 + 0.5);
-            let d = vec2(x / SCALE - centre, y / SCALE - centre).length();
-            let cover = (1.1 - d + 0.5).clamp(0.0, 1.0);
+            let from = vec2(x / SCALE - centre, y / SCALE - centre).abs();
+            let cover = match dots {
+                Dots::Lines => {
+                    if from.min_elem() < 0.5 {
+                        0.6
+                    } else {
+                        0.0
+                    }
+                }
+                Dots::Cross => {
+                    if from.min_elem() < 0.5 && from.max_elem() < 3.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                _ => (1.1 - from.length() + 0.5).clamp(0.0, 1.0),
+            };
             Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * cover).round() as u8)
         })
         .collect();

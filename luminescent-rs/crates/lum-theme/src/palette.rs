@@ -182,6 +182,8 @@ pub struct Palette {
     pub font_family: String,
     /// The accent glow around the overlay (off in performance mode).
     pub glow: bool,
+    /// Its shapes and motion.
+    pub style: crate::style::Style,
     /// Drawn behind the overlay content.
     pub background_image: String,
     pub image_opacity: f64,
@@ -206,6 +208,7 @@ impl Palette {
             radius: 10,
             font_family: DEFAULT_FONT.to_owned(),
             glow: true,
+            style: crate::style::Style::default(),
             background_image: String::new(),
             image_opacity: 0.35,
             gradients: Vec::new(),
@@ -254,6 +257,7 @@ impl Palette {
         if let Some(g) = values.get("glow").filter(|v| !v.is_null()) {
             p.glow = truthy(g);
         }
+        p.style = crate::style::Style::from_value(values.get("style"));
         if let Some(path) = text("background_image") {
             p.background_image = path.to_owned();
         }

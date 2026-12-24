@@ -93,6 +93,15 @@ impl Look {
         Look::from_values(settings.all())
     }
 
+    /// With the card style a theme brings.
+    #[must_use]
+    pub fn in_style(mut self, theme: &lum_theme::style::Style) -> Look {
+        if STYLES.iter().any(|(k, _)| *k == theme.toast_style) {
+            self.style.clone_from(&theme.toast_style);
+        }
+        self
+    }
+
     /// The look for these values, saved or not (the Settings page's "Show a notification" tries unsaved ones).
     pub fn from_values(values: &Map<String, Value>) -> Look {
         let get = |key: &str| values.get("general").and_then(|s| s.get(key));
@@ -188,7 +197,7 @@ pub fn paint_card(
         }
         _ => {}
     }
-    let edge = if style == "outline" { Stroke::new(1.5, accent) } else { Stroke::new(1.0, tokens.p.border) };
+    let edge = if style == "outline" { Stroke::new(1.5, accent) } else { tokens.p.line() };
     painter.rect_stroke(shape, rad, edge, StrokeKind::Inside);
 }
 

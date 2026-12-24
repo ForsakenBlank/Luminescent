@@ -86,9 +86,9 @@ fn pick_id() -> Id {
 /// The square that shows a colour; a click opens the colour picker on it.
 pub(crate) fn colour_chip(ui: &mut Ui, hex: &str, target: &str, name: &str, tokens: &Tokens) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(28.0, 24.0), Sense::click());
-    ui.painter().rect_filled(rect, 5.0, colours::colour32(hex));
+    ui.painter().rect_filled(rect, tokens.p.chip(5.0), colours::colour32(hex));
     let edge = if response.hovered() { tokens.p.primary } else { tokens.p.border };
-    ui.painter().rect_stroke(rect, 5.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, tokens.p.chip(5.0), Stroke::new(1.0, edge), StrokeKind::Inside);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Pick {name}")));
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

@@ -840,7 +840,7 @@ impl NotesModule {
             let first = notes.first_pinned().or((!notes.notes.is_empty()).then_some(0));
             self.page.current = first.map(|i| notes.notes[i].id.clone());
         }
-        let area = Rect::from_min_max(rect.min + vec2(24.0, 12.0), rect.max - vec2(24.0, 24.0));
+        let area = Rect::from_min_max(rect.min + vec2(24.0, 16.0), rect.max - vec2(24.0, 24.0));
         let mut events = Vec::new();
         let undo = notes.undo(Instant::now()).map(|(name, _)| name.to_owned());
         let (list_rect, note_rect) = if wide(rect) {
@@ -867,12 +867,7 @@ impl NotesModule {
         }
         if let Some(note_rect) = note_rect {
             ui.painter().rect_filled(note_rect, tokens.r(), tokens.p.bg_card);
-            ui.painter().rect_stroke(
-                note_rect,
-                tokens.r(),
-                egui::Stroke::new(1.0, tokens.p.border),
-                egui::StrokeKind::Inside,
-            );
+            ui.painter().rect_stroke(note_rect, tokens.r(), tokens.p.line(), egui::StrokeKind::Inside);
             self.draw_page_note(ui, note_rect, env, &mut events);
         }
         self.handle(events, true);

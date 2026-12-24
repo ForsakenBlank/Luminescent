@@ -425,7 +425,7 @@ fn paint_tag(ui: &Ui, cx: &ScreenCx<'_>, at: Point, label: &str, n: usize) {
     let (tw, th) = (galley.size().x.ceil() as i32 + 20, galley.size().y.ceil() as i32 + 10);
     let (w, h) = cx.size();
     let tag = cx.rect(ruler::tag_rect(at, tw, th, w, h));
-    painter.rect(tag, 8.0, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    painter.rect(tag, tokens.p.chip(8.0), pal.bg_base, pal.line(), StrokeKind::Inside);
     let text_at = tag.center() - galley.size() / 2.0;
     painter.galley(text_at, galley, pal.text_primary);
     ui.interact(tag, Id::unique(("lum-ruler-tag", cx.index, n)), egui::Sense::hover())

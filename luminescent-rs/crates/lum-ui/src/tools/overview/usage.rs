@@ -1,7 +1,7 @@
 //! The Usage page: what you use most. Dashboard items, hotkeys and tools, each with how often and when last, and
 //! a bar for each of the last 30 days. Reset forgets the counts (the Today log stays).
 
-use egui::{Align2, Id, Key, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{Align2, Id, Key, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use lum_core::overview::{self, Row};
 use lum_platform::hotkeys;
 
@@ -58,12 +58,17 @@ impl UsagePage {
         let p = &tokens.p;
         let narrow = rect.width() < NARROW;
         let pad = if narrow { 12.0 } else { 24.0 };
-        let area = Rect::from_min_max(rect.min + vec2(pad, 12.0), rect.max - vec2(pad, 18.0));
+        let area = Rect::from_min_max(rect.min + vec2(pad, 16.0), rect.max - vec2(pad, 18.0));
         let stats = env.usage.stats().clone();
 
-        let title = draw::line(ui, "Usage", 15.0, Weight::SemiBold, false, p.text_primary, 200.0);
+        let size = if narrow { crate::theme::scale::SECTION } else { crate::theme::scale::TITLE };
+        let title = draw::line(ui, "Usage", size, Weight::SemiBold, false, p.text_primary, 200.0);
         let title_w = title.size().x;
-        ui.painter().galley(pos2(area.min.x, area.min.y + 7.0), title, p.text_primary);
+        ui.painter().galley(
+            pos2(area.min.x, area.min.y + if narrow { 7.0 } else { 3.0 }),
+            title,
+            p.text_primary,
+        );
         let days = stats.get("days").and_then(serde_json::Value::as_object).cloned().unwrap_or_default();
         let total = overview::total_line(&days);
         if !total.is_empty() && !narrow {
@@ -255,7 +260,7 @@ fn paint_chart(
 ) -> Option<jiff::civil::Date> {
     let p = &tokens.p;
     let plot = Rect::from_min_max(rect.min + vec2(0.0, 4.0), rect.max - vec2(0.0, 16.0));
-    ui.painter().hline(plot.x_range(), plot.max.y + 0.5, Stroke::new(1.0, p.border));
+    ui.painter().hline(plot.x_range(), plot.max.y + 0.5, p.line());
     let top = days.iter().map(|(_, n)| *n).max().unwrap_or(1).max(1);
     let n = days.len().max(1) as f32;
     let gap = if days.len() > 60 { 2.0 } else { 4.0 };

@@ -287,7 +287,7 @@ impl App {
     pub(super) fn restore_toast_look(&mut self) {
         if self.toast_preview && self.toasts.is_empty() {
             self.toast_preview = false;
-            self.toast_look = lum_ui::toast::Look::from_settings(&self.settings);
+            self.toast_look = self.toast_style();
         }
     }
 

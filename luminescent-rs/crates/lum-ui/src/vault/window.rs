@@ -508,7 +508,7 @@ impl VaultWindow {
         let round = (tokens.r() - 1.0).max(0.0);
         let corners = crate::paint::Corners::inside(crumb_rect, full, round);
         crate::paint::fill(ui.painter(), crumb_rect, corners, tokens, crate::theme::Role::BgFrame, 1.0);
-        ui.painter().hline(crumb_rect.x_range(), crumb_rect.max.y - 0.5, Stroke::new(1.0, tokens.p.border));
+        ui.painter().hline(crumb_rect.x_range(), crumb_rect.max.y - 0.5, tokens.p.line());
         let mut crumb_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(crumb_rect.shrink2(vec2(10.0, 4.0)))
@@ -550,7 +550,7 @@ impl VaultWindow {
 
         let corners = crate::paint::Corners::inside(bar_rect, full, round);
         crate::paint::fill(ui.painter(), bar_rect, corners, tokens, crate::theme::Role::BgHeader, 1.0);
-        ui.painter().hline(bar_rect.x_range(), bar_rect.min.y + 0.5, Stroke::new(1.0, tokens.p.border));
+        ui.painter().hline(bar_rect.x_range(), bar_rect.min.y + 0.5, tokens.p.line());
         let mut bar_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(bar_rect.shrink2(vec2(14.0, 10.0)))

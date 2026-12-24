@@ -625,7 +625,12 @@ impl NavBar {
         let response = ui.interact(layout.dock, base.with("move"), Sense::click_and_drag());
         response.context_menu(|ui| bar_menu(ui, &bar.style, None, shown, acts));
         let dash = Stroke::new(1.0, tokens.p.primary);
-        ui.painter().rect_stroke(layout.dock.expand(3.0), 6.0, dash, egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(
+            layout.dock.expand(3.0),
+            tokens.p.chip(6.0),
+            dash,
+            egui::StrokeKind::Outside,
+        );
         let response = response.on_hover_text("Drag it to another edge · right-click for more");
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);

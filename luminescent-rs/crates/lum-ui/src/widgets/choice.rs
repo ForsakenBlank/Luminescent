@@ -109,7 +109,7 @@ impl Widget for Checkbox<'_> {
             );
             let painter = ui.painter();
             if *self.on {
-                paint::fill(painter, indicator, 4.0, &tokens, Role::Primary, 1.0);
+                paint::fill(painter, indicator, tokens.p.chip(4.0), &tokens, Role::Primary, 1.0);
                 let at = |x: f32, y: f32| indicator.min + vec2(x, y) * box_size;
                 painter.add(Shape::line(
                     vec![at(0.27, 0.52), at(0.44, 0.69), at(0.75, 0.34)],
@@ -117,7 +117,12 @@ impl Widget for Checkbox<'_> {
                 ));
             } else {
                 let border = if response.hovered() && ui.is_enabled() { p.primary } else { p.text_muted };
-                painter.rect_stroke(indicator, 4.0, Stroke::new(2.0, border), StrokeKind::Inside);
+                painter.rect_stroke(
+                    indicator,
+                    tokens.p.chip(4.0),
+                    Stroke::new(2.0, border),
+                    StrokeKind::Inside,
+                );
             }
             focus::ring(ui, &response, indicator, 4.0, &tokens);
             if let Some(galley) = galley {
@@ -165,9 +170,9 @@ impl Widget for Switch<'_> {
             let t = anim::small(ui.ctx(), response.id, if *self.on { 1.0 } else { 0.0 });
             let track_rect = Rect::from_min_size(pos2(rect.min.x, rect.center().y - track.y / 2.0), track);
             let painter = ui.painter();
-            painter.rect_filled(track_rect, 8.0, p.bg_frame);
+            painter.rect_filled(track_rect, tokens.p.pill(8.0), p.bg_frame);
             if t > 0.0 {
-                painter.rect_filled(track_rect, 8.0, p.primary.gamma_multiply(t));
+                painter.rect_filled(track_rect, tokens.p.pill(8.0), p.primary.gamma_multiply(t));
             }
             if t < 1.0 {
                 let border = if response.hovered() && ui.is_enabled() { p.text_muted } else { p.border };
@@ -276,7 +281,7 @@ impl Widget for Slider<'_> {
             let cy = rect.center().y;
             let groove = Rect::from_min_max(pos2(x0 - 2.0, cy - 3.0), pos2(x1 + 2.0, cy + 3.0));
             let painter = ui.painter();
-            painter.rect(groove, 3.0, p.bg_frame, Stroke::new(1.0, p.border), StrokeKind::Inside);
+            painter.rect(groove, 3.0, p.bg_frame, p.line(), StrokeKind::Inside);
             let x = x0 + f * (x1 - x0);
             let filled = Rect::from_min_max(groove.min, pos2(x, groove.max.y));
             if filled.width() > 0.0 {
@@ -408,7 +413,8 @@ impl SpinBox<'_> {
 impl Widget for SpinBox<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let tokens = Tokens::of(ui.ctx());
-        let (rect, mut response) = ui.allocate_exact_size(vec2(self.width, 30.0), Sense::hover());
+        let (rect, mut response) =
+            ui.allocate_exact_size(vec2(self.width, tokens.control_h(30.0)), Sense::hover());
         // the well goes under the text, which is laid out first
         let background = ui.painter().add(Shape::Noop);
         let id = response.id;
@@ -428,9 +434,10 @@ impl Widget for SpinBox<'_> {
             self.format(*self.value)
         };
         let colour = if ui.is_enabled() { tokens.p.text_primary } else { tokens.p.text_muted };
+        let above = ((field_rect.height() - tokens.fs(12.0) * 1.3) / 2.0).floor().max(0.0) as i8;
         let edit = TextEdit::singleline(&mut text)
             .id(edit_id)
-            .frame(Frame::NONE.inner_margin(Margin { left: 10, right: 4, top: 7, bottom: 7 }))
+            .frame(Frame::NONE.inner_margin(Margin { left: 10, right: 4, top: above, bottom: above }))
             .font(tokens.font(12.0, Weight::Regular, true))
             .text_color(colour)
             .desired_width(field_rect.width() - 14.0);
@@ -477,8 +484,8 @@ impl Widget for SpinBox<'_> {
                 }
             }
             shapes.push(Shape::rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside));
-            shapes.push(Shape::vline(arrows.min.x, arrows.y_range(), Stroke::new(1.0, p.border)));
-            shapes.push(Shape::hline(arrows.x_range(), arrows.center().y, Stroke::new(1.0, p.border)));
+            shapes.push(Shape::vline(arrows.min.x, arrows.y_range(), p.line()));
+            shapes.push(Shape::hline(arrows.x_range(), arrows.center().y, p.line()));
             ui.painter().set(background, Shape::Vec(shapes));
             chevron(ui.painter(), up_rect.center(), vec2(7.0, 4.0), true, p.text_muted);
             chevron(ui.painter(), down_rect.center(), vec2(7.0, 4.0), false, p.text_muted);
@@ -515,7 +522,7 @@ impl<'a, S: AsRef<str>> Combo<'a, S> {
 impl<S: AsRef<str>> Widget for Combo<'_, S> {
     fn ui(self, ui: &mut Ui) -> Response {
         let tokens = Tokens::of(ui.ctx());
-        let rect = ui.allocate_space(vec2(self.width, 30.0)).1;
+        let rect = ui.allocate_space(vec2(self.width, tokens.control_h(30.0))).1;
         let mut response = ui.interact(rect, self.id, Sense::click());
         let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
         if ui.is_rect_visible(rect) {
@@ -625,7 +632,7 @@ impl ColourButton {
 impl Widget for ColourButton {
     fn ui(self, ui: &mut Ui) -> Response {
         let tokens = Tokens::of(ui.ctx());
-        let (rect, response) = ui.allocate_exact_size(vec2(130.0, 32.0), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(vec2(130.0, tokens.control_h(32.0)), Sense::click());
         if ui.is_rect_visible(rect) {
             let p = &tokens.p;
             let radius = tokens.rs();
@@ -634,7 +641,7 @@ impl Widget for ColourButton {
             let border = if response.hovered() && ui.is_enabled() { p.text_muted } else { p.border };
             painter.rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
             let chip = Rect::from_min_size(pos2(rect.min.x + 6.0, rect.center().y - 10.0), Vec2::splat(20.0));
-            painter.rect_filled(chip, 4.0, self.colour);
+            painter.rect_filled(chip, tokens.p.chip(4.0), self.colour);
             let [r, g, b, _] = self.colour.to_srgba_unmultiplied();
             let hex = format!("#{r:02X}{g:02X}{b:02X}");
             painter.text(

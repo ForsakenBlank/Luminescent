@@ -412,6 +412,18 @@
 * **One set of drawn icons** in place of emoji and symbols of all sizes: in menus, buttons, side lists and labels, all as
   wide as each other, so names line up. **Settings → Appearance → Icons** has lines, filled or none, and how thick the
   lines are.
+* **Shapes are yours to choose.** **Settings → Appearance** has the space between things (compact, normal, roomy), the
+  shape of buttons, the lines round things and a shadow under pages. Large text no longer gets cut off in boxes.
+* **Themes can change shapes and motion, not only colours.** The theme editor's new **Style** page sets corners, line
+  thickness, shadow, glow, the pattern behind the overlay, animations, a font for code and the notification cards, with
+  five styles to start from. Themes you have look as before.
+* Changes in **Settings → Animations** no longer wait for a restart.
+* **One kind of side list** in Settings, Performance, System Settings and the theme editor, with an icon for every page. The
+  arrow keys move through it, the mark slides to the page you choose, and on narrow pages only the icons stay. Its
+  width, its mark and icons only are in **Settings → Appearance**.
+* **Every page has its name in the same place and size**, with its buttons beside it and its sentence below.
+* **Settings → Appearance** was missing three options: trying a theme while editing it, saying when a text is hard to read,
+  and putting theme cards in order by dragging.
 
 ## 2.0.5
 

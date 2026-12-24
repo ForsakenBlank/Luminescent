@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use egui::{Align, Key, Layout, Modifiers, Rect, Sense, Stroke, TextEdit, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Key, Layout, Modifiers, Rect, Sense, TextEdit, Ui, UiBuilder, pos2, vec2};
 use jiff::civil::{Date, DateTime};
 use lum_calc::{Base, Book, Entry};
 
@@ -304,7 +304,7 @@ impl View {
 
     fn tape(&mut self, ui: &mut Ui, rect: Rect, book: &mut Book, tokens: &Tokens, events: &mut Vec<Event>) {
         let inner = Rect::from_min_max(rect.min + vec2(14.0, 10.0), rect.max - vec2(14.0, 3.0));
-        ui.painter().hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, tokens.p.border));
+        ui.painter().hline(rect.x_range(), rect.max.y - 0.5, tokens.p.line());
         let mut tape = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
         tape.set_clip_rect(inner.intersect(ui.clip_rect()));
         tape.spacing_mut().item_spacing.y = ROW_GAP;
@@ -531,7 +531,7 @@ fn header_row(ui: &mut Ui, text: &str, colour: Option<egui::Color32>, tokens: &T
     let y = rect.center().y;
     ui.painter().galley(pos2(rect.min.x, y - galley.size().y / 2.0), galley.clone(), colour);
     let x = rect.min.x + galley.size().x + 8.0;
-    ui.painter().hline(x..=rect.max.x, y, Stroke::new(1.0, tokens.p.border));
+    ui.painter().hline(x..=rect.max.x, y, tokens.p.line());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -602,7 +602,7 @@ fn key_button(ui: &mut Ui, name: &str, rect: Rect, key: &str, tokens: &Tokens) -
         (p.bg_card, p.text_primary, p.bg_card_hover)
     };
     let fill = if response.hovered() { hover } else { fill };
-    ui.painter().rect_filled(rect, 6.0, fill);
+    ui.painter().rect_filled(rect, tokens.p.chip(6.0), fill);
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,

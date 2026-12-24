@@ -33,7 +33,7 @@ pub(super) fn role_help(role: Role) -> &'static str {
 fn height_of(page: &Page, w: f32) -> f32 {
     match page {
         Page::Colours => (w * 0.6).min(230.0) + 14.0 + 250.0,
-        Page::General | Page::Applied | Page::Bar => (w * 0.6).min(260.0) + 16.0 + 250.0,
+        Page::General | Page::Applied | Page::Style | Page::Bar => (w * 0.6).min(260.0) + 16.0 + 250.0,
         Page::Desktop(_) => 0.0,
         Page::Section(key) if key == "toasts" => 168.0,
         Page::Section(key) if key == "alerts" => 170.0,
@@ -67,7 +67,7 @@ impl ThemeEditor {
                         let lit = self.hover.or(self.flash.map(|f| f.0));
                         paint_luminescent(&Canvas::new(&painter, &base), at, width, lit, &mut reg);
                     }
-                    Page::General | Page::Applied | Page::Bar => {
+                    Page::General | Page::Applied | Page::Style | Page::Bar => {
                         let mut canvas = Canvas::new(&painter, &base);
                         canvas.picture = self
                             .pictures

@@ -188,7 +188,7 @@ fn spark(
     tokens: &Tokens,
 ) {
     let r = Rect::from_min_max(rect.min + vec2(0.0, 1.0), rect.max - vec2(0.0, 1.0));
-    painter.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, tokens.p.border));
+    painter.line_segment([r.left_bottom(), r.right_bottom()], tokens.p.line());
     let from = values.len().saturating_sub(history);
     if values.len() - from < 2 {
         return;
@@ -528,7 +528,7 @@ impl SysmonModule {
             let at = vec2((n % columns) as f32 * (width + GAP), (n / columns) as f32 * (height + GAP));
             let card = Rect::from_min_size(inner.min + at, vec2(width, height));
             ui.painter().rect_filled(card, tokens.r(), tokens.p.bg_card);
-            let line = Stroke::new(1.0, tokens.p.border);
+            let line = tokens.p.line();
             ui.painter().rect_stroke(card, tokens.r(), line, egui::StrokeKind::Inside);
             self.draw_row(ui, card.shrink2(vec2(16.0, 12.0)), i, tokens);
         }

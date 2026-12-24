@@ -88,10 +88,15 @@ pub fn paint(painter: &Painter, tokens: &Tokens, frame: &Frame) {
     let p = &tokens.p;
     let colour = frame.colour.unwrap_or(p.text_muted);
     let r = frame.rect;
-    painter.rect_filled(r, 12.0, colour.gamma_multiply(0.07));
+    painter.rect_filled(r, tokens.p.chip(12.0), colour.gamma_multiply(0.07));
     let head = egui::CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 };
     painter.rect_filled(frame.head(), head, colour.gamma_multiply(0.18));
-    painter.rect_stroke(r, 12.0, Stroke::new(1.2, colour.gamma_multiply(0.6)), StrokeKind::Inside);
+    painter.rect_stroke(
+        r,
+        tokens.p.chip(12.0),
+        Stroke::new(1.2, colour.gamma_multiply(0.6)),
+        StrokeKind::Inside,
+    );
     let font = tokens.font(13.0, Weight::SemiBold, false);
     let title = super::node::elide(painter, &frame.title, &font, r.width() - 28.0);
     let galley = painter.layout_no_wrap(title, font, p.text_primary);

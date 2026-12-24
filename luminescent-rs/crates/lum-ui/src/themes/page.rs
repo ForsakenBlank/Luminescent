@@ -185,13 +185,13 @@ impl ThemesPage {
 
     fn toolbar(&mut self, ui: &mut Ui, cx: &PageCx<'_>, acts: &mut Vec<Act>) {
         ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 52.0),
+            vec2(ui.available_width(), 64.0),
             Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.add_space(24.0);
                 ui.spacing_mut().item_spacing.x = 12.0;
                 if !crate::panel::is_named(ui) {
-                    ui.add(Text::new("Themes").px(15.0).semibold());
+                    ui.add(crate::widgets::page_title("Themes"));
                 }
                 let active = cx.store.active().name().to_uppercase();
                 ui.add(
@@ -559,7 +559,7 @@ impl ThemesPage {
         let painter = ui.painter();
         let role = if response.hovered() { Role::BgCardHover } else { Role::BgCard };
         paint::fill(painter, rect, radius, tokens, role, 1.0);
-        let border = if active { Stroke::new(2.0, p.primary) } else { Stroke::new(1.0, p.border) };
+        let border = if active { Stroke::new(2.0, p.primary) } else { p.line() };
         painter.rect_stroke(rect, radius, border, StrokeKind::Inside);
 
         widgets::focus::ring(ui, &response, rect, radius, tokens);
@@ -582,7 +582,7 @@ impl ThemesPage {
         painter.galley(pos2(row.min.x, row.center().y - galley.size().y / 2.0), galley, p.text_primary);
         if active {
             let badge = Rect::from_center_size(pos2(row.max.x - 9.0, row.center().y), vec2(18.0, 18.0));
-            paint::fill(painter, badge, 9.0, tokens, Role::Primary, 1.0);
+            paint::fill(painter, badge, tokens.p.pill(9.0), tokens, Role::Primary, 1.0);
             painter.text(
                 badge.center(),
                 Align2::CENTER_CENTER,

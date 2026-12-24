@@ -161,7 +161,7 @@ fn name_list(
         hint(ui, help);
         let frame = egui::Frame::new()
             .fill(tokens.p.bg_frame)
-            .stroke(egui::Stroke::new(1.0, tokens.p.border))
+            .stroke(tokens.p.line())
             .corner_radius(tokens.rs())
             .inner_margin(4);
         frame.show(ui, |ui| {

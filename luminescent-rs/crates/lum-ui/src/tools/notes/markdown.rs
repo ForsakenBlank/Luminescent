@@ -407,7 +407,7 @@ fn draw_block(ui: &mut Ui, block: &Block, look: &Look<'_>, clicked: &mut Clicked
         }
         Block::Rule => {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
-            ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, p.border));
+            ui.painter().hline(rect.x_range(), rect.center().y, p.line());
         }
         Block::Table { head, rows } => {
             egui::Grid::new(ui.next_auto_id()).spacing(vec2(16.0, 6.0)).show(ui, |ui| {

@@ -866,8 +866,8 @@ impl AutomationUi {
             (ui.painter_at(map), response)
         });
         let (painter, response) = shown.inner;
-        painter.rect_filled(map, 8.0, tokens.p.bg_card.gamma_multiply(0.92));
-        painter.rect_stroke(map, 8.0, egui::Stroke::new(1.0, tokens.p.border), egui::StrokeKind::Inside);
+        painter.rect_filled(map, tokens.p.chip(8.0), tokens.p.bg_card.gamma_multiply(0.92));
+        painter.rect_stroke(map, tokens.p.chip(8.0), tokens.p.line(), egui::StrokeKind::Inside);
         for (origin, l) in layouts.values() {
             let r = Rect::from_min_size(*origin, l.layout.size);
             painter.rect_filled(Rect::from_min_max(to_map(r.min), to_map(r.max)), 2.0, tokens.p.text_muted);
@@ -1580,7 +1580,11 @@ impl AutomationUi {
             && let Some(p) = pointer
         {
             let band = Rect::from_two_pos(*start, p);
-            painter.rect_filled(band, 4.0, tokens.p.primary.gamma_multiply(0.12));
+            painter.rect_filled(
+                band,
+                crate::theme::Tokens::of(ui.ctx()).p.chip(4.0),
+                tokens.p.primary.gamma_multiply(0.12),
+            );
             painter.rect_stroke(
                 band,
                 4.0,
@@ -1910,7 +1914,7 @@ impl AutomationUi {
             .show(ui.ctx(), |ui| {
                 egui::Frame::new()
                     .fill(tokens.p.bg_card.gamma_multiply(0.96))
-                    .stroke(egui::Stroke::new(1.0, tokens.p.border))
+                    .stroke(tokens.p.line())
                     .corner_radius(14.0)
                     .inner_margin(5.0)
                     .show(ui, |ui| {

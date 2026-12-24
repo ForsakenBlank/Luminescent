@@ -1,7 +1,7 @@
 //! The bar at the top of a screen tool that says what the mouse and the keys do: key caps with a few words each, on
 //! a pill that can be read over any picture. One look for the colour picker, the ruler, Text Grab and Doodle.
 
-use egui::{Context, Id, Rect, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{Context, Id, Rect, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use lum_core::settings::Settings;
 
 use crate::fonts::Weight;
@@ -79,7 +79,7 @@ pub fn show(ui: &mut Ui, area: Rect, top: f32, parts: &[(&str, &str)]) {
     let mut faded = ui.new_child(UiBuilder::new().max_rect(area));
     faded.multiply_opacity(left);
     let ui = &faded;
-    ui.painter().rect(bar, HEIGHT / 2.0, p.bg_base, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    ui.painter().rect(bar, HEIGHT / 2.0, p.bg_base, p.line(), StrokeKind::Inside);
     let mut x = bar.min.x + 14.0;
     for ((keys, _), (cap, does)) in parts.iter().zip(texts) {
         key_cap(ui, pos2(x, bar.center().y - cap.y / 2.0), keys);

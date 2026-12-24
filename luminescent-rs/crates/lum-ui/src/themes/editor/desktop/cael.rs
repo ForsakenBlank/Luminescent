@@ -335,7 +335,11 @@ impl ThemeEditor {
         }
         let tokens = Tokens::of(ui.ctx());
         if self.cael_flash.as_ref().is_some_and(|(k, _)| k == key) {
-            ui.painter().rect_filled(rect.expand2(vec2(4.0, 2.0)), 8.0, alpha(tokens.p.primary, 0.12));
+            ui.painter().rect_filled(
+                rect.expand2(vec2(4.0, 2.0)),
+                crate::theme::Tokens::of(ui.ctx()).p.chip(8.0),
+                alpha(tokens.p.primary, 0.12),
+            );
         }
         if self.cael_jump.as_deref() == Some(key) {
             ui.scroll_to_rect(rect.expand(40.0), Some(Align::Center));

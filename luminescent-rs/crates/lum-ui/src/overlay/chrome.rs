@@ -281,8 +281,8 @@ fn paint_laid(ui: &Ui, tokens: &Tokens, laid: Laid, at: Pos2) {
             Part::Text(galley) => painter.galley(min, galley, tokens.p.text_primary),
             Part::Chip(size, icon, words) => {
                 let rect = Rect::from_min_size(min, size);
-                paint::fill(painter, rect, 13.0, tokens, Role::BgBase, 0.88);
-                painter.rect_stroke(rect, 13.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+                paint::fill(painter, rect, tokens.p.pill(13.0), tokens, Role::BgBase, 0.88);
+                painter.rect_stroke(rect, tokens.p.pill(13.0), tokens.p.line(), StrokeKind::Inside);
                 let mid = rect.center().y;
                 let icon_at = pos2(rect.min.x + 10.0, mid - icon.size().y / 2.0);
                 let words_at = pos2(icon_at.x + icon.size().x + 8.0, mid - words.size().y / 2.0);
@@ -551,7 +551,7 @@ impl ChromeLayer {
             bar = Rect::from_center_size(bar.center(), vec2(width, size.y));
         }
         paint::fill(ui.painter(), bar, 22.0, &tokens, Role::BgBase, 1.0);
-        ui.painter().rect_stroke(bar, 22.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+        ui.painter().rect_stroke(bar, 22.0, tokens.p.line(), StrokeKind::Inside);
         ui.interact(bar, id.with("bar"), Sense::click());
         let inner = Rect::from_min_max(bar.min + vec2(14.0, 5.0), bar.max - vec2(5.0, 5.0));
         let mut row =
@@ -757,9 +757,9 @@ fn item_menu(ui: &mut Ui, map: &Map<String, Value>, place: &Place<'_>) -> Option
 
 fn paint_edit_frame(ui: &Ui, tokens: &Tokens, frame: Rect, frozen: bool) {
     let painter = ui.painter();
-    painter.rect_filled(frame, 8.0, alpha(tokens.p.bg_base, 0.55));
+    painter.rect_filled(frame, tokens.p.chip(8.0), alpha(tokens.p.bg_base, 0.55));
     if frozen {
-        painter.rect_stroke(frame, 8.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+        painter.rect_stroke(frame, tokens.p.chip(8.0), tokens.p.line(), StrokeKind::Inside);
     } else {
         let mut outline = paint::rounded_outline(frame.shrink(0.5), 8.0);
         if let Some(first) = outline.first().copied() {

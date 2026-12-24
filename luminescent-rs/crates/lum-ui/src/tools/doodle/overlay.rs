@@ -664,7 +664,7 @@ impl Overlay {
         };
         let frame = to_ui(strip::frame(parts));
         let rad = tokens.r() + 2.0;
-        painter.rect(frame, rad, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+        painter.rect(frame, rad, pal.bg_base, pal.line(), StrokeKind::Inside);
         let small = (tokens.r() - 3.0).max(0.0);
         let mut pointed = None;
         for (part, r) in parts {
@@ -701,7 +701,7 @@ impl Overlay {
                     let c = b.center();
                     let half =
                         if look.settings.strip_edge.is_upright() { vec2(10.0, 0.0) } else { vec2(0.0, 10.0) };
-                    painter.line_segment([c - half, c + half], Stroke::new(1.0, pal.border));
+                    painter.line_segment([c - half, c + half], pal.line());
                     continue;
                 }
                 Part::Colour => {
@@ -793,7 +793,7 @@ impl Overlay {
         };
         let at = at.max(area.min + vec2(4.0, 4.0)).min(area.max - size - vec2(4.0, 4.0));
         let tip = Rect::from_min_size(at, size);
-        ui.painter().rect(tip, 7.0, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+        ui.painter().rect(tip, 7.0, pal.bg_base, pal.line(), StrokeKind::Inside);
         let y = tip.center().y - words.size().y / 2.0;
         ui.painter().galley(pos2(tip.min.x + 10.0, y), words, pal.text_primary);
         if let Some(key) = key {
@@ -899,7 +899,7 @@ impl Overlay {
         let tokens = Tokens::of(ui.ctx());
         let pal = &tokens.p;
         let painter = ui.painter();
-        let edge = Stroke::new(1.0, pal.border);
+        let edge = pal.line();
         painter.rect(frame.expand(4.0), tokens.r(), pal.bg_base, edge, StrokeKind::Inside);
         let pointer = ui.input(|i| i.pointer.hover_pos());
         for (i, cell) in cells.iter().map(to_ui).enumerate() {
@@ -908,7 +908,7 @@ impl Overlay {
             let (name, chosen) = match self.pop {
                 Some(Pop::Colours) => {
                     let fill = look.colours[i];
-                    painter.circle(c, 9.0, colour(fill), Stroke::new(1.0, pal.border));
+                    painter.circle(c, 9.0, colour(fill), pal.line());
                     (format!("Draw in {}", fill.hex()), fill == look.settings.colour)
                 }
                 _ => {

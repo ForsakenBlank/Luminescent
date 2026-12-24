@@ -391,6 +391,33 @@ impl IconShape {
         }
     }
 
+    /// The icon of a section of Settings.
+    pub fn of_section(key: &str) -> IconShape {
+        match key {
+            "general" => IconShape::Settings,
+            "ui" => IconShape::Layers,
+            "animations" => IconShape::Sparkle,
+            "appearance" => IconShape::Themes,
+            "nav" => IconShape::Window,
+            "snippets" => IconShape::Clipboard,
+            "doodle" => IconShape::Edit,
+            "timer" => IconShape::Timers,
+            "colorpicker" => IconShape::Crosshair,
+            "textgrab" => IconShape::Letters,
+            "promptlog" => IconShape::Code,
+            "keybinds" => IconShape::Keyboard,
+            "vault" => IconShape::Lock,
+            "metadata" => IconShape::Broom,
+            "reminders" => IconShape::Alarm,
+            "snapper" => IconShape::Grid,
+            "ruler" => IconShape::Ruler,
+            "qr" => IconShape::Qr,
+            "atlas_sync" => IconShape::Globe,
+            "caelestia" => IconShape::Glass,
+            other => IconShape::of_page(other),
+        }
+    }
+
     /// The icon that stands for a symbol in a label ("🗑  Delete"), so that they are all drawn by the same hand.
     pub fn of_symbol(symbol: &str) -> Option<IconShape> {
         let mut chars = symbol.chars().filter(|c| *c != '\u{fe0f}');
@@ -613,8 +640,10 @@ pub const ALL: [IconShape; 96] = [
 ];
 
 /// The symbols that stand in labels, and the icon each is drawn as.
-pub const SYMBOLS: [(IconShape, &str); 81] = [
+pub const SYMBOLS: [(IconShape, &str); 83] = [
     (IconShape::Copy, "⧉⎘"),
+    (IconShape::Themes, "🎨"),
+    (IconShape::Window, "🗔"),
     (IconShape::Clock, "◷"),
     (IconShape::Eye, "👁"),
     (IconShape::Clipboard, "📋"),

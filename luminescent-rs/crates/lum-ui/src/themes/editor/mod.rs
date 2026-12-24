@@ -13,12 +13,12 @@ use serde_json::{Map, Value, json};
 use crate::dialog::{AskDialog, Outcome};
 use crate::panel::{FloatingPanel, Geometry};
 use crate::picker::{ColourDialog, Picked, PickerEvent, PickerKind};
-use crate::text::caps;
 use crate::theme::{Palette, Tokens, Tone};
 use crate::themes::page::{FileAsk, FileJob};
 use crate::themes::previews::Reg;
 use crate::themes::{EditorAsk, Env, MODULES};
-use crate::widgets::{Button, IconButton, tip};
+use crate::widgets::sidebar::{Row, SideBar};
+use crate::widgets::{Button, IconButton, IconShape, tip};
 use desktop::put as desktop_put;
 use tools::{BulkDialog, Tool};
 use values::{Fields, picked_from_value, value_of};
@@ -27,6 +27,7 @@ mod desktop;
 mod nav;
 mod pages;
 mod preview;
+mod style;
 pub mod tools;
 mod values;
 
@@ -42,6 +43,8 @@ enum Page {
     General,
     Colours,
     Applied,
+    /// Shapes, lines, shadows and motion.
+    Style,
     /// The navigation bar the theme brings.
     Bar,
     /// A page of the desktop around Luminescent (`caelestia_colours`, `caelestia_look`, `glass`, `borders`,
@@ -270,8 +273,13 @@ impl ThemeEditor {
 
     /// Every page by key, in the order of the left column.
     pub fn page_keys() -> Vec<String> {
-        let mut keys =
-            vec!["general".to_owned(), "colours".to_owned(), "applied".to_owned(), "nav".to_owned()];
+        let mut keys = vec![
+            "general".to_owned(),
+            "colours".to_owned(),
+            "applied".to_owned(),
+            "style".to_owned(),
+            "nav".to_owned(),
+        ];
         keys.extend(DESKTOP.iter().map(|d| d.0.to_owned()));
         keys.extend(EXTRA.iter().map(|e| e.0.to_owned()));
         keys.extend(MODULES.iter().map(|m| m.0.to_owned()));
@@ -284,6 +292,7 @@ impl ThemeEditor {
             "general" => Page::General,
             "colours" => Page::Colours,
             "applied" => Page::Applied,
+            "style" => Page::Style,
             "nav" => Page::Bar,
             other => match DESKTOP.iter().find(|d| d.0 == other) {
                 Some(d) => Page::Desktop(d.0),
@@ -923,7 +932,7 @@ impl ThemeEditor {
         let round = (tokens.r() - 1.0).max(0.0) as u8;
         let low = egui::CornerRadius { nw: 0, ne: 0, sw: round, se: round };
         ui.painter().rect_filled(rect, low, tokens.p.bg_header);
-        ui.painter().hline(rect.x_range(), rect.min.y + 0.5, Stroke::new(1.0, tokens.p.border));
+        ui.painter().hline(rect.x_range(), rect.min.y + 0.5, tokens.p.line());
         ui.scope_builder(
             UiBuilder::new()
                 .max_rect(rect.shrink2(vec2(16.0, 0.0)))
@@ -1011,6 +1020,7 @@ impl ThemeEditor {
             (Page::General, "General"),
             (Page::Colours, "Colours"),
             (Page::Applied, "When it is applied"),
+            (Page::Style, "Style"),
             (Page::Bar, "Navigation bar"),
         ];
         let desktop = DESKTOP.iter().filter(|(key, _, _)| there(key));
@@ -1042,7 +1052,7 @@ impl ThemeEditor {
         egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("theme-editor-side").show(
             ui,
             |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+                let mut bar = SideBar::begin(ui, Id::unique("lum-editor-side"));
                 let mut any = false;
                 for (heading, pages) in groups {
                     let shown: Vec<(Page, String, bool)> = pages
@@ -1059,11 +1069,12 @@ impl ThemeEditor {
                         continue;
                     }
                     any = true;
-                    self.heading(ui, heading);
+                    bar.heading(ui, heading);
                     for (page, title, marked) in shown {
-                        self.side_button(ui, page, &title, marked);
+                        self.side_row(&mut bar, ui, page, &title, marked);
                     }
                 }
+                bar.end(ui);
                 if !any {
                     ui.add_space(12.0);
                     let words =
@@ -1075,61 +1086,33 @@ impl ThemeEditor {
         );
     }
 
-    fn heading(&self, ui: &mut Ui, text: &str) {
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            ui.add(caps(text).px(10.5).semibold().spacing(0.14).tone(Tone::Muted));
-        });
-        ui.add_space(4.0);
-    }
-
-    fn side_button(&mut self, ui: &mut Ui, page: Page, text: &str, marked: bool) {
-        let tokens = Tokens::of(ui.ctx());
-        let selected = self.page == page;
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-        let role = if selected {
-            Some(Role::PrimaryMuted)
-        } else if response.hovered() {
-            Some(Role::BgCardHover)
-        } else {
-            None
+    fn side_row(&mut self, bar: &mut SideBar, ui: &mut Ui, page: Page, title: &str, marked: bool) {
+        let icon = match &page {
+            Page::General => Some(IconShape::Sliders),
+            Page::Colours => Some(IconShape::Themes),
+            Page::Applied => Some(IconShape::Bolt),
+            Page::Style => Some(IconShape::Sparkle),
+            Page::Bar => Some(IconShape::Window),
+            _ => None,
         };
-        if let Some(role) = role {
-            crate::paint::fill(ui.painter(), rect, tokens.rs(), &tokens, role, 1.0);
-        }
-        crate::widgets::focus::inner_ring(ui, &response, rect, tokens.rs(), &tokens);
-        let colour = if selected { tokens.p.primary_text } else { tokens.p.text_secondary };
-        ui.painter().text(
-            pos2(rect.min.x + 10.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            text,
-            tokens.font(12.5, crate::fonts::Weight::Regular, false),
-            colour,
-        );
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        let name = text.to_owned();
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
+        let row = Row { label: title, icon, selected: self.page == page, dot: marked, ..Default::default() };
+        let hit = bar.row(ui, &row);
         if marked {
-            let dot = pos2(rect.max.x - 10.0, rect.center().y);
-            ui.painter().circle_filled(dot, 3.0, tokens.p.primary);
             let key = match &page {
                 Page::Desktop(key) => (*key).to_owned(),
                 Page::Section(key) => key.clone(),
                 _ => String::new(),
             };
             if !key.is_empty() {
-                response.context_menu(|ui| {
+                hit.response.context_menu(|ui| {
                     if crate::widgets::menu::item(ui, "Reset this part…").clicked() {
                         self.ask_reset(key.clone());
                     }
                 });
             }
-            tip(response.clone(), "This theme gives it a look of its own");
+            tip(hit.response, "This theme gives it a look of its own");
         }
-        if response.clicked() {
+        if hit.chosen {
             self.page = page;
         }
     }

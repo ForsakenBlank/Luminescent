@@ -3,8 +3,7 @@
 
 use egui::text::{CCursor, CCursorRange};
 use egui::{
-    Align, Context, EventFilter, Id, Key, Layout, Modifiers, PointerButton, Sense, Stroke, StrokeKind, Ui,
-    vec2,
+    Align, Context, EventFilter, Id, Key, Layout, Modifiers, PointerButton, Sense, StrokeKind, Ui, vec2,
 };
 use lum_platform::hotkeys::{Os, keys, normalize, pretty};
 use serde_json::{Map, Value, json};
@@ -551,12 +550,7 @@ impl KeysDialog {
         if ui.is_rect_visible(rect) {
             let role = if response.hovered() { Role::BgCardHover } else { Role::BgCard };
             paint::fill(ui.painter(), rect, tokens.rs(), tokens, role, 1.0);
-            ui.painter().rect_stroke(
-                rect,
-                tokens.rs(),
-                Stroke::new(1.0, tokens.p.border),
-                StrokeKind::Inside,
-            );
+            ui.painter().rect_stroke(rect, tokens.rs(), tokens.p.line(), StrokeKind::Inside);
             let font = tokens.font(12.0, crate::fonts::Weight::Regular, false);
             ui.painter().text(
                 rect.left_center() + vec2(10.0, 0.0),

@@ -9,7 +9,7 @@ pub mod charts;
 use std::time::{Duration, Instant};
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Layout, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use lum_audio::dsp::{AUDIBLE_DB, fmt_duration, safe_seconds, short_duration};
 use lum_audio::guard::{GuardSettings, Mode, Notice, Own, today_bars};
 use lum_audio::service::{Command, Files, Hearing, Hooks, NoMonitor, Snapshot};
@@ -328,7 +328,7 @@ fn section<R>(ui: &mut Ui, rule: bool, pad: (f32, f32), add: impl FnOnce(&mut Ui
     let tokens = Tokens::of(ui.ctx());
     let top = ui.cursor().min.y;
     if rule {
-        ui.painter().hline(ui.max_rect().x_range(), top, Stroke::new(1.0, tokens.p.border));
+        ui.painter().hline(ui.max_rect().x_range(), top, tokens.p.line());
     }
     let width = ui.available_width();
     let inner = Rect::from_min_size(
@@ -928,12 +928,7 @@ impl UiModule for HearingModule {
             vec2(460.0f32.min(rect.width() - 48.0), (rect.height() - 32.0).max(120.0)),
         );
         ui.painter().rect_filled(card, tokens.r(), tokens.p.bg_card);
-        ui.painter().rect_stroke(
-            card,
-            tokens.r(),
-            Stroke::new(1.0, tokens.p.border),
-            egui::StrokeKind::Inside,
-        );
+        ui.painter().rect_stroke(card, tokens.r(), tokens.p.line(), egui::StrokeKind::Inside);
         let (s, settings, view) = (&self.snapshot, &self.settings, &mut self.page_view);
         let acts = Body { s, settings, view, tokens: &tokens }.show(ui, card.shrink(1.0));
         let busy = self.calibrate.is_some() || self.ask.is_some();

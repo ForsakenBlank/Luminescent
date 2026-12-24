@@ -4510,6 +4510,211 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "density",
+        "label": "Space between things",
+        "type": "choice",
+        "default": "normal",
+        "help": "How tall buttons, boxes and rows are.",
+        "choices": [
+          [
+            "compact",
+            "Compact"
+          ],
+          [
+            "normal",
+            "Normal"
+          ],
+          [
+            "roomy",
+            "Roomy"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "button_shape",
+        "label": "Shape of buttons",
+        "type": "choice",
+        "default": "theme",
+        "help": "Whatever the theme says, or always the same.",
+        "choices": [
+          [
+            "theme",
+            "As the theme has it"
+          ],
+          [
+            "square",
+            "Square"
+          ],
+          [
+            "rounded",
+            "Rounded"
+          ],
+          [
+            "pill",
+            "Pills"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "border_style",
+        "label": "Lines round things",
+        "type": "choice",
+        "default": "line",
+        "help": "None leaves only the fills. Accent mixes some of the accent colour in.",
+        "choices": [
+          [
+            "line",
+            "A thin line"
+          ],
+          [
+            "none",
+            "None"
+          ],
+          [
+            "accent",
+            "In the accent colour"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "shadow",
+        "label": "Shadow under pages and dialogs",
+        "type": "choice",
+        "default": "none",
+        "help": "Menus always have one.",
+        "choices": [
+          [
+            "none",
+            "None"
+          ],
+          [
+            "soft",
+            "Soft"
+          ],
+          [
+            "strong",
+            "Strong"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "theme_style",
+        "label": "Let themes change shapes and motion",
+        "type": "bool",
+        "default": true,
+        "help": "A theme can bring corners, lines, shadows and animations as well as colours (its Style page). Off: only its colours, font and corner radius.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "sidebar_width",
+        "label": "Width of side lists",
+        "type": "int",
+        "default": 220,
+        "help": "In Settings, Performance and System Settings, in pixels.",
+        "choices": [],
+        "min": 180,
+        "max": 300,
+        "step": 10,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "sidebar_collapsed",
+        "label": "Side lists with only icons",
+        "type": "bool",
+        "default": false,
+        "help": "The names show when the mouse is on them. Narrow pages have it by themselves.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "sidebar_marker",
+        "label": "Mark the chosen page with",
+        "type": "choice",
+        "default": "pill",
+        "help": "In the same lists.",
+        "choices": [
+          [
+            "pill",
+            "A filled row"
+          ],
+          [
+            "bar",
+            "A bar at its left"
+          ],
+          [
+            "outline",
+            "An outline"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

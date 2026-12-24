@@ -138,6 +138,7 @@ pub(super) fn step_label(before: &Value, now: &Value) -> String {
             "hotkey" => names.push("Hotkey".into()),
             "wallpaper" => names.push("Wallpaper".into()),
             "profile" => names.push("Settings profile".into()),
+            "style" => names.push("Style".into()),
             "nav" => names.push("Navigation bar".into()),
             "caelestia" => names.push("Caelestia".into()),
             "borders" => names.push("Window borders".into()),
@@ -261,6 +262,7 @@ impl ThemeEditor {
         };
         match page {
             Page::General | Page::Colours | Page::Applied => false,
+            Page::Style => has(&["style"]),
             Page::Bar => has(&["nav"]),
             Page::Section(key) => has(&["modules", key]),
             Page::Desktop(key) => parts_of(key).iter().any(|path| has(path)),

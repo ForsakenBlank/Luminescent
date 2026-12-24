@@ -256,13 +256,7 @@ fn map_widget(
 fn paint(ui: &Ui, mons: &[Monitor], current: usize, rect: Rect, view: View, scale: bool, tokens: &Tokens) {
     let p = &tokens.p;
     let painter = ui.painter_at(rect);
-    painter.rect(
-        rect.shrink(0.5),
-        tokens.r(),
-        p.bg_frame,
-        Stroke::new(1.0, p.border),
-        egui::StrokeKind::Inside,
-    );
+    painter.rect(rect.shrink(0.5), tokens.r(), p.bg_frame, p.line(), egui::StrokeKind::Inside);
     if mons.is_empty() {
         painter.text(
             rect.center(),
@@ -291,7 +285,7 @@ fn paint(ui: &Ui, mons: &[Monitor], current: usize, rect: Rect, view: View, scal
         }
         let stroke =
             Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { p.primary } else { p.border });
-        painter.rect(b, 8.0, fill, stroke, egui::StrokeKind::Inside);
+        painter.rect(b, tokens.p.chip(8.0), fill, stroke, egui::StrokeKind::Inside);
         let text_colour = if m.enabled { p.text_primary } else { p.text_muted };
         if m.enabled && b.height() > 50.0 {
             let big = (b.height() * 0.28).clamp(14.0, 40.0);

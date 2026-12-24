@@ -94,7 +94,7 @@ pub fn graph(
             2.0,
         ));
     }
-    painter.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, tokens.p.border));
+    painter.line_segment([r.left_bottom(), r.right_bottom()], tokens.p.line());
     let n = n.max(2);
     let top = top.unwrap_or_else(|| {
         let most = series.iter().flat_map(|(s, _)| s.iter().rev().take(n)).fold(0.0f32, |a, b| a.max(*b)); // NaN never wins

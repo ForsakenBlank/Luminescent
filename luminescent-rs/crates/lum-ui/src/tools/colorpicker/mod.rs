@@ -375,7 +375,7 @@ fn paint_loupe(ui: &Ui, cx: &ScreenCx<'_>, p: Point, shown: &Shown<'_>) {
     let place = loupe.card_rect(p, w, h);
     let card = cx.rect(place);
     let rad = tokens.r();
-    painter.rect(card, rad, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    painter.rect(card, rad, pal.bg_base, pal.line(), StrokeKind::Inside);
 
     let zoom = loupe.zoom_rect(place);
     let cells = loupe.pixels(&cx.shot.frame, p, cx.ratio());
@@ -402,10 +402,9 @@ fn paint_loupe(ui: &Ui, cx: &ScreenCx<'_>, p: Point, shown: &Shown<'_>) {
 
     let c = cx.shot.frame.average(p, cx.ratio(), i64::from(shown.sample));
     let fy = cx.rect(zoom).max.y + loupe::PAD as f32 + 1.0;
-    painter
-        .line_segment([pos2(card.min.x + 1.0, fy), pos2(card.max.x - 1.0, fy)], Stroke::new(1.0, pal.border));
+    painter.line_segment([pos2(card.min.x + 1.0, fy), pos2(card.max.x - 1.0, fy)], pal.line());
     let swatch = Rect::from_min_size(pos2(card.min.x + 10.0, fy + 8.0), vec2(24.0, 24.0));
-    painter.rect_filled(swatch, 5.0, crate::theme::colour(c));
+    painter.rect_filled(swatch, tokens.p.chip(5.0), crate::theme::colour(c));
     let text_x = card.min.x + 42.0;
     painter.text(
         pos2(text_x, fy + 14.0),
@@ -432,7 +431,11 @@ fn paint_loupe(ui: &Ui, cx: &ScreenCx<'_>, p: Point, shown: &Shown<'_>) {
         let (ratio, passes) = colour::compared(c, before);
         let y = fy + 41.0;
         let was = Rect::from_min_size(pos2(card.min.x + 10.0, y), vec2(24.0, 16.0));
-        painter.rect_filled(was, 4.0, crate::theme::colour(before));
+        painter.rect_filled(
+            was,
+            crate::theme::Tokens::of(ui.ctx()).p.chip(4.0),
+            crate::theme::colour(before),
+        );
         let text = format!("{ratio:.2}:1 {passes}");
         said = format!("{said}, {text}");
         let galley = small(text, card.max.x - text_x - 6.0, pal.text_primary);

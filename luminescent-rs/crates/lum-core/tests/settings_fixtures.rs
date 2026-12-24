@@ -242,6 +242,18 @@ fn collect_files(root: &Path, dir: &Path, out: &mut BTreeMap<String, Value>) {
 }
 
 #[test]
+fn every_option_of_the_rust_app_is_in_its_section() {
+    let own: serde_json::Value =
+        serde_json::from_str(include_str!("../src/settings/rust_only.json")).unwrap();
+    let schema = Schema::get();
+    for field in own["fields"].as_array().unwrap() {
+        let key =
+            format!("{}.{}", field["section"].as_str().unwrap(), field["field"]["key"].as_str().unwrap());
+        assert!(schema.field(&key).is_some(), "{key} is nowhere");
+    }
+}
+
+#[test]
 fn every_new_wording_finds_its_place() {
     let own: serde_json::Value =
         serde_json::from_str(include_str!("../src/settings/rust_only.json")).unwrap();

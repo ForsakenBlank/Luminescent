@@ -193,11 +193,11 @@ impl MediaModule {
                     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                     egui::Color32::WHITE,
                 ));
-                p.rect_stroke(art, r, Stroke::new(1.0, tokens.p.border), egui::StrokeKind::Inside);
+                p.rect_stroke(art, r, tokens.p.line(), egui::StrokeKind::Inside);
             }
             None => {
                 p.rect_filled(art, r, tokens.p.bg_card);
-                p.rect_stroke(art, r, Stroke::new(1.0, tokens.p.border), egui::StrokeKind::Inside);
+                p.rect_stroke(art, r, tokens.p.line(), egui::StrokeKind::Inside);
                 p.text(
                     art.center(),
                     Align2::CENTER_CENTER,
@@ -465,12 +465,7 @@ impl UiModule for MediaModule {
             vec2(380.0f32.min(rect.width() - 48.0), 170.0f32.min(rect.height() - 32.0)),
         );
         ui.painter().rect_filled(card, tokens.r(), tokens.p.bg_card);
-        ui.painter().rect_stroke(
-            card,
-            tokens.r(),
-            Stroke::new(1.0, tokens.p.border),
-            egui::StrokeKind::Inside,
-        );
+        ui.painter().rect_stroke(card, tokens.r(), tokens.p.line(), egui::StrokeKind::Inside);
         let pressed = self.draw(ui, card, &tokens);
         self.pressed(pressed);
         PageFrame::default()

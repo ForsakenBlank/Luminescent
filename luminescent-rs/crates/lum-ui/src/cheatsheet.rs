@@ -6,8 +6,8 @@
 //! that are switched off are greyed out.
 
 use egui::{
-    Area, Context, Galley, Id, Key, Order, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
-    ViewportBuilder, ViewportId, pos2, vec2,
+    Area, Context, Galley, Id, Key, Order, Rect, Sense, StrokeKind, Ui, UiBuilder, Vec2, ViewportBuilder,
+    ViewportId, pos2, vec2,
 };
 use lum_platform::desktop::{self, APP_ID, marker};
 use std::sync::Arc;
@@ -195,7 +195,7 @@ impl CheatSheet {
         let rule_from = heading_at.x + heading.size().x + 16.0;
         let how_at = pos2(area.max.x - how.size().x, mid - how.size().y / 2.0);
         painter.galley(heading_at, heading, p.text_primary);
-        painter.hline(rule_from..=how_at.x - 16.0, mid, Stroke::new(1.0, p.border));
+        painter.hline(rule_from..=how_at.x - 16.0, mid, p.line());
         painter.galley(how_at, how, p.text_muted);
 
         let top = mid + heading_height(tokens) / 2.0 + 36.0;
@@ -382,7 +382,7 @@ fn row_height(label: &Galley, caps: &[Arc<Galley>]) -> f32 {
 fn paint_card(painter: &egui::Painter, tokens: &Tokens, rect: Rect, card: LaidCard) {
     let p = &tokens.p;
     paint::fill(painter, rect, tokens.r(), tokens, Role::BgCard, 1.0);
-    painter.rect_stroke(rect, tokens.r(), Stroke::new(1.0, p.border), StrokeKind::Inside);
+    painter.rect_stroke(rect, tokens.r(), p.line(), StrokeKind::Inside);
     let mut at = rect.min + vec2(CARD_PAD.0, CARD_PAD.1 * card.air);
     let tick_mid = at.y + card.title.size().y / 2.0;
     let tick = Rect::from_min_size(pos2(at.x, tick_mid - 5.5), vec2(3.0, 11.0));
@@ -401,8 +401,8 @@ fn paint_card(painter: &egui::Painter, tokens: &Tokens, rect: Rect, card: LaidCa
         painter.galley(pos2(at.x, label_y), label, p.text_secondary);
         for cap in caps {
             let key = Rect::from_min_size(pos2(x, caps_y), vec2(cap.size().x + 2.0 * CAP_PAD.0, cap_h));
-            painter.rect_filled(key, 4.0, p.bg_base);
-            painter.rect_stroke(key, 4.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+            painter.rect_filled(key, tokens.p.chip(4.0), p.bg_base);
+            painter.rect_stroke(key, tokens.p.chip(4.0), p.line(), StrokeKind::Inside);
             x = key.max.x + CAP_GAP;
             painter.galley(key.min + vec2(CAP_PAD.0, CAP_PAD.1), cap, p.text_primary);
         }

@@ -462,12 +462,7 @@ impl UiModule for CalculatorModule {
             vec2(width, height),
         );
         ui.painter().rect_filled(card, tokens.r(), tokens.p.bg_base);
-        ui.painter().rect_stroke(
-            card,
-            tokens.r(),
-            egui::Stroke::new(1.0, tokens.p.border),
-            egui::StrokeKind::Inside,
-        );
+        ui.painter().rect_stroke(card, tokens.r(), tokens.p.line(), egui::StrokeKind::Inside);
         let (today, now) = Self::env_today();
         let env = Env { rates: &self.rates, today, now };
         let events = self.page_view.show(ui, card, book, &env);

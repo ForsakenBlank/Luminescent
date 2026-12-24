@@ -877,7 +877,7 @@ impl App {
     /// What follows the settings (on start and after a profile switch): the overlay, the cards, notifications.
     fn settings_changed(&mut self) {
         self.overlay_config = OverlayConfig::from_settings(&self.settings, self.safe_mode);
-        self.toast_look = lum_ui::toast::Look::from_settings(&self.settings);
+        self.toast_look = self.toast_style();
         self.alerts.keys_after = self.settings.get_f64("general.alert_keys_delay").unwrap_or(800.0) / 1000.0;
         self.palette.click_outside = self.settings.get_bool("ui.palette_click_outside", true);
         self.notifier.shown = self.settings.get_bool("general.tray_messages", true);
@@ -1074,10 +1074,21 @@ impl App {
     /// the next frame is drawn, so everything changes in one frame) and the tray icon in the new accent.
     pub fn restyle(&mut self) {
         self.restyle = Some(self.tokens());
+        self.toast_look = self.toast_style();
         if let Some(tray) = &self.tray {
             tray.set_icons(tray::sparkle_icons(self.tray_colour()));
         }
         self.waker.wake();
+    }
+
+    /// How things move: Settings → Animations, and what the theme says about it.
+    pub fn motion(&self, tokens: &Tokens) -> lum_ui::Motion {
+        lum_ui::Motion::from_settings(&self.settings).in_style(&tokens.p.style)
+    }
+
+    /// The notification cards, in the style the theme brings if it does.
+    pub(crate) fn toast_style(&self) -> lum_ui::toast::Look {
+        lum_ui::toast::Look::from_settings(&self.settings).in_style(&self.tokens().p.style)
     }
 
     /// What the UI thread installs, once, after a theme or a look setting changed.
@@ -2057,7 +2068,8 @@ impl App {
         let style = self.settings.get_str("appearance.icons").unwrap_or_default();
         let weight = self.settings.get_i64("appearance.icon_weight").unwrap_or(17) as f64 / 10.0;
         lum_ui::fonts::follow_icons(ctx, lum_ui::widgets::icons::IconLook::new(style, weight));
-        lum_ui::fonts::follow_theme(ctx, &lum_ui::Tokens::of(ctx).p.font_family);
+        let tokens = lum_ui::Tokens::of(ctx);
+        lum_ui::fonts::follow_theme(ctx, &tokens.p.font_family, &tokens.p.style.mono_font);
         if self.overlay.is_visible() {
             let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.show_overlay(ctx)));
             if drawn.is_err() {

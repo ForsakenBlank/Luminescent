@@ -80,8 +80,8 @@ impl Pulses {
             let galley = painter.layout_no_wrap(short, font.clone(), tokens.p.text_primary);
             let rect =
                 egui::Rect::from_min_size(pos2(at.x + 10.0, at.y - 26.0), vec2(galley.size().x + 12.0, 18.0));
-            painter.rect_filled(rect, 6.0, tokens.p.bg_base);
-            painter.rect_stroke(rect, 6.0, Stroke::new(1.0, colour), StrokeKind::Inside);
+            painter.rect_filled(rect, tokens.p.chip(6.0), tokens.p.bg_base);
+            painter.rect_stroke(rect, tokens.p.chip(6.0), Stroke::new(1.0, colour), StrokeKind::Inside);
             painter.galley(rect.center() - galley.size() / 2.0, galley, tokens.p.text_primary);
         }
     }

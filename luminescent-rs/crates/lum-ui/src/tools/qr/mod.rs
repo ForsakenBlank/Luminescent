@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use egui::{Color32, Id, Rect, Role, Sense, Stroke, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{Color32, Id, Rect, Role, Sense, UiBuilder, WidgetInfo, pos2, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_core::qr::{self, Inks, Qr, QrError};
@@ -397,7 +397,7 @@ fn paint_code(ui: &mut egui::Ui, area: Rect, code: Option<&Qr>, inks: Inks) {
     let Some(code) = code else {
         let mut outline = crate::paint::rounded_outline(area.shrink(0.5), 8.0);
         outline.extend(outline.first().copied());
-        let line = Stroke::new(1.0, tokens.p.border);
+        let line = tokens.p.line();
         ui.painter().add(egui::Shape::dashed_line(&outline, line, 5.0, 4.0));
         let mut room = ui.new_child(UiBuilder::new().max_rect(area));
         EmptyState::new(IconShape::Qr, "No code yet").show(&mut room);
@@ -407,7 +407,7 @@ fn paint_code(ui: &mut egui::Ui, area: Rect, code: Option<&Qr>, inks: Inks) {
     response.widget_info(|| WidgetInfo::labeled(Role::Image, true, "QR code"));
     let ink = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
     let (dark, light) = (ink(inks.dark), ink(inks.light));
-    ui.painter().rect_filled(area, 8.0, light);
+    ui.painter().rect_filled(area, tokens.p.chip(8.0), light);
     let side = (area.width().min(area.height()) - 16.0).max(40.0);
     let modules = (code.width() + 2 * qr::BORDER) as f32;
     let each = side / modules;

@@ -483,7 +483,7 @@ impl Palette {
             );
         }
         paint::fill(ui.painter(), bx, tokens.r(), &tokens, Role::BgBase, 1.0);
-        ui.painter().rect_stroke(bx, tokens.r(), Stroke::new(1.0, p.border), StrokeKind::Inside);
+        ui.painter().rect_stroke(bx, tokens.r(), p.line(), StrokeKind::Inside);
 
         let (escape, step, tab, enter) = ui.input_mut(|i| {
             let mut step = 0i64;
@@ -518,7 +518,7 @@ impl Palette {
 
         // the head: the mark, the search box and the count, with a short accent tick under its left end
         let head = Rect::from_min_size(bx.min + vec2(1.0, 1.0), vec2(bx.width() - 2.0, HEAD_H));
-        ui.painter().hline(head.x_range(), head.max.y - 0.5, Stroke::new(1.0, p.border));
+        ui.painter().hline(head.x_range(), head.max.y - 0.5, p.line());
         paint::fill(
             ui.painter(),
             Rect::from_min_size(pos2(head.min.x, head.max.y - 1.0), vec2(56.0, 1.0)),
@@ -630,7 +630,7 @@ impl Palette {
             se: (tokens.r() - 1.0).max(0.0) as u8,
         };
         ui.painter().rect_filled(foot, low, p.bg_header);
-        ui.painter().hline(foot.x_range(), foot.min.y + 0.5, Stroke::new(1.0, p.border));
+        ui.painter().hline(foot.x_range(), foot.min.y + 0.5, p.line());
         let mut keys = ui.new_child(
             UiBuilder::new()
                 .max_rect(foot.shrink2(vec2(18.0, 0.0)))

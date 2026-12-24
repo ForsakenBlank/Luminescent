@@ -6,8 +6,8 @@
 
 use egui::text::{CCursor, CCursorRange};
 use egui::{
-    Align, Context, Event, Frame, Id, Key, Layout, Modal, Modifiers, Rect, ScrollArea, Shape, Stroke,
-    StrokeKind, Ui, UiBuilder, vec2,
+    Align, Context, Event, Frame, Id, Key, Layout, Modal, Modifiers, Rect, ScrollArea, Shape, StrokeKind, Ui,
+    UiBuilder, vec2,
 };
 
 use crate::anim::{self, Ease, Kind};
@@ -132,7 +132,7 @@ pub fn rounded<R>(
             if ui.put(close_rect, IconButton::close().tooltip("Close (Esc)")).clicked() {
                 close = true;
             }
-            ui.painter().hline(header.x_range(), header.max.y - 0.5, Stroke::new(1.0, tokens.p.border));
+            ui.painter().hline(header.x_range(), header.max.y - 0.5, tokens.p.line());
             // the body, 16 px in from the sides, 14 from the header, 16 from the bottom. Its height is bounded
             // by the screen: a row laid out right to left centres itself in it
             let bottom_limit = ui.ctx().content_rect().max.y.max(header.max.y + 100.0);
@@ -162,7 +162,7 @@ pub fn rounded<R>(
                         Role::BgBase,
                         crate::glass::alpha(ui.ctx(), "dialogs", 1.0),
                     ),
-                    Shape::rect_stroke(frame, radius, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside),
+                    Shape::rect_stroke(frame, radius, tokens.p.line(), StrokeKind::Inside),
                 ]),
             );
             // used up: what is behind the dialog (the overlay, a panel) would close on the same press

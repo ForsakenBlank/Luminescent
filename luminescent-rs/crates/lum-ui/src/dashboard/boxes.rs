@@ -279,7 +279,7 @@ impl DashboardUi {
         ui.painter().add(strip);
         let painter = ui.painter();
         if !folded {
-            painter.hline(rect.x_range().shrink(1.0), rect.max.y + 0.5, Stroke::new(1.0, tokens.p.border));
+            painter.hline(rect.x_range().shrink(1.0), rect.max.y + 0.5, tokens.p.line());
         }
         painter.rect_filled(
             Rect::from_center_size(pos2(rect.min.x + 12.5, rect.center().y), vec2(3.0, 12.0)),
@@ -630,7 +630,7 @@ impl DashboardUi {
         }
         let painter = ui.painter_at(rect.expand2(vec2(PAD, 0.0)));
         if kind == "separator" {
-            painter.hline(rect.x_range().shrink(8.0), rect.center().y, Stroke::new(1.0, tokens.p.border));
+            painter.hline(rect.x_range().shrink(8.0), rect.center().y, tokens.p.line());
             tip(resp.clone(), "Separator · drag to move · right-click to delete");
             self.row_input(ui, store, cx, tab, item, &resp);
             return;
@@ -681,7 +681,12 @@ impl DashboardUi {
             let badge =
                 badge_for(kind, item.action(), target_kind(self.icons.facts(item.path()).kind), item.path());
             let b = Rect::from_center_size(column.center(), vec2(30.0, 17.0));
-            painter.rect_stroke(b, 4.0, Stroke::new(1.0, alpha(tokens.p.border, fade)), StrokeKind::Inside);
+            painter.rect_stroke(
+                b,
+                crate::theme::Tokens::of(ui.ctx()).p.chip(4.0),
+                Stroke::new(1.0, alpha(tokens.p.border, fade)),
+                StrokeKind::Inside,
+            );
             let galley = painter.layout_job(
                 crate::text::Text::new(badge)
                     .px(8.5)
@@ -720,7 +725,12 @@ impl DashboardUi {
                 pos2(right - galley.size().x - 10.0, rect.center().y - 8.0),
                 vec2(galley.size().x + 10.0, 16.0),
             );
-            painter.rect_stroke(pill, 4.0, Stroke::new(1.0, alpha(red, 0.6 * fade)), StrokeKind::Inside);
+            painter.rect_stroke(
+                pill,
+                crate::theme::Tokens::of(ui.ctx()).p.chip(4.0),
+                Stroke::new(1.0, alpha(red, 0.6 * fade)),
+                StrokeKind::Inside,
+            );
             painter.galley(pill.center() - galley.size() / 2.0 + vec2(0.0, 0.5), galley, red);
             right = pill.min.x - 8.0;
         }
@@ -1106,13 +1116,10 @@ impl DashboardUi {
         if selected {
             ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, tokens.p.primary), StrokeKind::Inside);
         } else if frame == "panel" {
-            ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, radius, tokens.p.line(), StrokeKind::Inside);
         } else if frame == "border" {
-            let stroke = if tab.border_accent() {
-                Stroke::new(2.0, tokens.p.primary)
-            } else {
-                Stroke::new(1.0, tokens.p.border)
-            };
+            let stroke =
+                if tab.border_accent() { Stroke::new(2.0, tokens.p.primary) } else { tokens.p.line() };
             ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
         }
         let area = Rect::from_min_max(rect.min + vec2(0.0, bar), rect.max);

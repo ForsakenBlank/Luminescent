@@ -8,7 +8,7 @@
 
 mod bars;
 mod custom;
-mod fields;
+pub(crate) mod fields;
 pub mod model;
 pub(crate) mod nav;
 mod reminders;
@@ -507,7 +507,8 @@ impl SettingsUi {
             self.sidebar_strip(ui, strip, settings, &tokens);
             self.content(ui, body, settings, env, true);
         } else {
-            let side = Rect::from_min_size(middle.min, vec2(232.0, middle.height()));
+            let side =
+                Rect::from_min_size(middle.min, vec2(tokens.side.width_on(rect.width()), middle.height()));
             let body = Rect::from_min_max(side.right_top(), middle.max);
             self.sidebar(ui, side, settings, &tokens);
             self.content(ui, body, settings, env, false);

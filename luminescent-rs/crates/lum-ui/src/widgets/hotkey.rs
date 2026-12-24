@@ -81,8 +81,10 @@ impl<'a> HotkeyField<'a> {
             galleys.iter().map(|g| g.size().x + 12.0).sum::<f32>()
                 + (galleys.len() - 1) as f32 * (plus.size().x + 8.0)
         };
-        let (rect, response) =
-            ui.allocate_exact_size(vec2((caps_width + 16.0).max(200.0), 32.0), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(
+            vec2((caps_width + 16.0).max(200.0), tokens.control_h(32.0)),
+            Sense::click(),
+        );
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
             let radius = tokens.rs();
@@ -115,8 +117,8 @@ impl<'a> HotkeyField<'a> {
                     pos2(x, rect.center().y - galley.size().y / 2.0 - 2.0),
                     galley.size() + vec2(12.0, 4.0),
                 );
-                paint::fill(painter, cap, 4.0, tokens, Role::BgCard, 1.0);
-                painter.rect_stroke(cap, 4.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+                paint::fill(painter, cap, tokens.p.chip(4.0), tokens, Role::BgCard, 1.0);
+                painter.rect_stroke(cap, tokens.p.chip(4.0), p.line(), StrokeKind::Inside);
                 painter.galley(cap.min + vec2(6.0, 2.0), galley.clone(), p.text_primary);
                 x = cap.max.x;
             }
@@ -141,7 +143,7 @@ pub fn record_button(ui: &mut Ui, recording: bool) -> Response {
         tokens.font(13.0, Weight::Medium, false),
         p.text_secondary,
     );
-    let size = vec2(12.0 + 7.0 + 7.0 + galley.size().x + 12.0, 32.0);
+    let size = vec2(12.0 + 7.0 + 7.0 + galley.size().x + 12.0, tokens.control_h(32.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -182,8 +184,8 @@ pub fn key_cap(ui: &Ui, at: egui::Pos2, text: &str) -> Rect {
         ui.painter().layout_no_wrap(text.to_owned(), tokens.font(11.0, Weight::Medium, true), p.text_primary);
     let cap = Rect::from_min_size(at, galley.size() + Vec2::new(12.0, 4.0));
     let painter = ui.painter();
-    paint::fill(painter, cap, 4.0, &tokens, Role::BgCard, 1.0);
-    painter.rect_stroke(cap, 4.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    paint::fill(painter, cap, tokens.p.chip(4.0), &tokens, Role::BgCard, 1.0);
+    painter.rect_stroke(cap, tokens.p.chip(4.0), p.line(), StrokeKind::Inside);
     painter.galley(cap.min + vec2(6.0, 2.0), galley, p.text_primary);
     cap
 }

@@ -1,7 +1,7 @@
 //! The rows of a section and the control each field type gets.
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Layout, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
+use egui::{Align, Layout, Rect, ScrollArea, Sense, Ui, vec2};
 use lum_core::settings::{Field, FieldType, Section, Settings};
 use lum_platform::dialogs::Request;
 use serde_json::Value;
@@ -16,7 +16,7 @@ use crate::widgets::{
 };
 
 /// Text with every match of the search painted over, like `set_marked`.
-pub(super) fn marked_job(format: TextFormat, plain: &str, query: &str, tokens: &Tokens) -> LayoutJob {
+pub(crate) fn marked_job(format: TextFormat, plain: &str, query: &str, tokens: &Tokens) -> LayoutJob {
     let mut job = LayoutJob::default();
     let lower = plain.to_lowercase();
     let mut found: Vec<std::ops::Range<usize>> = Vec::new();
@@ -83,7 +83,7 @@ impl SettingsUi {
         let section = &schema.sections[self.current];
         let query = self.query.trim().to_lowercase();
         let only = Self::only_matching(settings);
-        let margin = if compact { 14.0 } else { 36.0 };
+        let margin = if compact { 14.0 } else { crate::widgets::header::SIDE };
         let id = super::base_id().with(("section", section.key.as_str()));
 
         let mut child =
@@ -106,7 +106,7 @@ impl SettingsUi {
                 ui.add_space(margin);
                 ui.vertical(|ui| {
                     ui.set_width(width);
-                    self.section_head(ui, section, &query, compact);
+                    self.section_head(ui, section, &query);
                     self.module_bar(ui, section, env);
                     let rows: Vec<&Field> = section
                         .fields
@@ -131,7 +131,7 @@ impl SettingsUi {
         /// More than this says nothing any more, and would be laid out again on every frame.
         const MOST: usize = 60;
         let query = self.query.trim().to_lowercase();
-        let margin = if compact { 14.0 } else { 36.0 };
+        let margin = if compact { 14.0 } else { crate::widgets::header::SIDE };
         let schema = self.schema;
         let mut child =
             ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
@@ -186,21 +186,13 @@ impl SettingsUi {
         }
     }
 
-    fn section_head(&mut self, ui: &mut Ui, section: &Section, query: &str, compact: bool) {
-        let title = label(&section.title).px(20.0).semibold();
-        let describe = hint(&section.description).px(13.0);
-        if compact || section.description.is_empty() {
-            marked(ui, &title, &section.title, query, true);
-            if !section.description.is_empty() {
-                ui.add_space(4.0);
-                marked(ui, &describe, &section.description, query, true);
-            }
-        } else {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                marked(ui, &title, &section.title, query, false);
-                marked(ui, &describe, &section.description, query, true);
-            });
+    fn section_head(&mut self, ui: &mut Ui, section: &Section, query: &str) {
+        let title = crate::widgets::page_title(&section.title);
+        let describe = hint(&section.description).px(crate::theme::scale::SUBTITLE);
+        marked(ui, &title, &section.title, query, true);
+        if !section.description.is_empty() {
+            ui.add_space(4.0);
+            marked(ui, &describe, &section.description, query, true);
         }
         ui.add_space(14.0);
     }
@@ -297,7 +289,7 @@ impl SettingsUi {
         if !last {
             let y = ui.cursor().min.y;
             let x = ui.max_rect().x_range();
-            ui.painter().hline(x, y, Stroke::new(1.0, tokens.p.border));
+            ui.painter().hline(x, y, tokens.p.line());
             ui.add_space(1.0);
         }
     }

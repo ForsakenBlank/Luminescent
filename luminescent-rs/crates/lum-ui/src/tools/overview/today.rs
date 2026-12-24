@@ -95,7 +95,7 @@ impl TodayPage {
         let (day, today) = (*day, env.today);
         let narrow = rect.width() < NARROW;
         let area = Rect::from_min_max(
-            rect.min + vec2(if narrow { 12.0 } else { 24.0 }, 12.0),
+            rect.min + vec2(if narrow { 12.0 } else { 24.0 }, 16.0),
             rect.max - vec2(if narrow { 12.0 } else { 24.0 }, 18.0),
         );
         let is_today = day == today;
@@ -103,9 +103,14 @@ impl TodayPage {
 
         // title, date and the arrows
         let title = overview::day_title(day, today);
-        let galley = draw::line(ui, &title, 15.0, Weight::SemiBold, false, p.text_primary, area.width());
+        let size = if narrow { crate::theme::scale::SECTION } else { crate::theme::scale::TITLE };
+        let galley = draw::line(ui, &title, size, Weight::SemiBold, false, p.text_primary, area.width());
         let title_w = galley.size().x;
-        ui.painter().galley(pos2(area.min.x, area.min.y + 8.0), galley, p.text_primary);
+        ui.painter().galley(
+            pos2(area.min.x, area.min.y + if narrow { 8.0 } else { 3.0 }),
+            galley,
+            p.text_primary,
+        );
         let date = overview::date_line(day);
         let date_galley = draw::line(ui, &date, 10.0, Weight::Medium, true, p.text_muted, 220.0);
         if !narrow {
@@ -240,7 +245,7 @@ fn timeline_row(ui: &mut Ui, r: Rect, entry: &Entry, tokens: &Tokens) {
     let name = format!("{} {} {}", entry.at.strftime("%H:%M"), overview::kind_tag(&entry.kind), entry.label);
     response.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, name.clone()));
     if response.hovered() {
-        ui.painter().rect_filled(r, 6.0, p.bg_card_hover);
+        ui.painter().rect_filled(r, tokens.p.chip(6.0), p.bg_card_hover);
     }
     let mid = r.center().y;
     let time = ui.painter().layout_no_wrap(
@@ -250,7 +255,7 @@ fn timeline_row(ui: &mut Ui, r: Rect, entry: &Entry, tokens: &Tokens) {
     );
     ui.painter().galley(pos2(r.min.x + 8.0, mid - time.size().y / 2.0), time, p.text_muted);
     let badge = Rect::from_center_size(pos2(r.min.x + 8.0 + 38.0 + 12.0 + 27.0, mid), vec2(54.0, 18.0));
-    ui.painter().rect_filled(badge, 4.0, p.primary_muted);
+    ui.painter().rect_filled(badge, tokens.p.chip(4.0), p.primary_muted);
     let tag = overview::kind_tag(&entry.kind);
     let tag_g = draw::line(ui, &tag, 9.0, Weight::SemiBold, true, p.primary_text, 50.0);
     ui.painter().galley(badge.center() - tag_g.size() / 2.0, tag_g, p.primary_text);

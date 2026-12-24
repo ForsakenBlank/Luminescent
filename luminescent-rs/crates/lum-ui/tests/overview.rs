@@ -115,8 +115,7 @@ fn harness(state: State, size: [f32; 2], render: bool) -> Harness<'static, State
 }
 
 fn photograph(h: &mut Harness<'_, State>, name: &str) {
-    h.run();
-    h.run();
+    settle(h);
     if cfg!(target_os = "linux") {
         let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(600);
         h.snapshot_options(name, &options);
@@ -129,6 +128,15 @@ const BOX: [f32; 2] = [420.0, 560.0];
 fn picture(key: &'static str, light: bool, size: [f32; 2], name: &str) {
     let dir = tempfile::tempdir().unwrap();
     photograph(&mut harness(make(dir.path(), key, light), size, true), name);
+}
+
+/// Frames until the calendar's thread has had time to work the page out.
+fn settle(h: &mut Harness<'_, State>) {
+    for _ in 0..15 {
+        h.run();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    h.run();
 }
 
 #[test]
@@ -204,12 +212,10 @@ fn the_arrows_step_to_an_earlier_day_and_back() {
     let mut h = harness(make(dir.path(), "today", false), PAGE, false);
     h.run();
     h.get_by_label("The day before").click();
-    h.run();
-    h.run();
+    settle(&mut h);
     assert!(h.query_by_label("09:01 RUN Firefox").is_none(), "the 22nd has nothing in the log");
     h.get_by_label("The day after").click();
-    h.run();
-    h.run();
+    settle(&mut h);
     assert!(h.query_by_label("09:01 RUN Firefox").is_some());
 }
 
@@ -222,8 +228,7 @@ fn a_line_added_while_the_page_was_away_shows_when_it_comes_back() {
     h.state_mut().key = "stats";
     h.run();
     h.state_mut().key = "today";
-    h.run();
-    h.run();
+    settle(&mut h);
     assert!(h.query_by_label("12:30 TOOL Calculator").is_some());
 }
 
@@ -251,8 +256,7 @@ fn reset_asks_first_and_then_forgets_every_count() {
     );
     assert!(h.query_by_label("Firefox").is_some(), "nothing is forgotten before the answer");
     h.get_by_label("Reset").click();
-    h.run();
-    h.run();
+    settle(&mut h);
     assert!(h.query_by_label("Firefox").is_none());
     assert_eq!(h.state_mut().usage.stats()["items"], json!({}));
 }
@@ -265,8 +269,7 @@ fn cancelling_the_question_keeps_the_counts() {
     h.get_by_label("Reset…").click();
     h.run();
     h.get_by_label("Cancel").click();
-    h.run();
-    h.run();
+    settle(&mut h);
     assert!(h.query_by_label("Firefox").is_some());
 }
 
@@ -287,13 +290,11 @@ fn picking_a_day_shows_that_days_agenda() {
     let mut h = harness(make(dir.path(), "calendar", false), PAGE, false);
     h.run();
     h.get_by_label("Wednesday 25 November").click();
-    h.run();
-    h.run();
+    settle(&mut h);
     assert!(h.query_by_label_contains("Holiday in Wales").is_some());
     assert!(h.query_by_label_contains("Pay rent").is_none());
     h.get_by_label("Today").click();
-    h.run();
-    h.run();
+    settle(&mut h);
     assert!(h.query_by_label_contains("Pay rent").is_some());
 }
 
@@ -303,13 +304,11 @@ fn the_month_arrows_change_the_month_and_keep_the_chosen_day() {
     let mut h = harness(make(dir.path(), "calendar", false), PAGE, false);
     h.run();
     h.get_by_label("Month after").click();
-    h.run();
-    h.run();
+    settle(&mut h);
     assert!(h.query_by_label("Tuesday 1 December").is_some());
     assert!(h.query_by_label_contains("Pay rent").is_some(), "the chosen day is still the 23rd");
     h.get_by_label("Month before").click();
-    h.run();
-    h.run();
+    settle(&mut h);
     assert!(h.query_by_label("Monday 23 November").is_some());
 }
 
@@ -338,8 +337,7 @@ fn without_reminders_running_their_lines_are_left_out() {
     h.state_mut().key = "stats";
     h.run();
     h.state_mut().key = "calendar";
-    h.run();
-    h.run();
+    settle(&mut h);
     assert!(h.query_by_label_contains("Bins out").is_none());
 }
 
@@ -408,8 +406,7 @@ fn a_bar_of_the_usage_chart_opens_that_day() {
     h.run();
     assert!(h.state_mut().overview.take_out().open_today);
     h.state_mut().key = "today";
-    h.run();
-    h.run();
+    settle(&mut h);
     // the log is read on a thread
     std::thread::sleep(std::time::Duration::from_millis(100));
     h.run();

@@ -1326,7 +1326,7 @@ impl KeybindsModule {
             }
             x += w;
         }
-        ui.painter().hline(head.x_range(), head.max.y - 0.5, egui::Stroke::new(1.0, tokens.p.border));
+        ui.painter().hline(head.x_range(), head.max.y - 0.5, tokens.p.line());
         if self.shown.is_empty() {
             self.nothing(ui, height - ROW, acts);
             return;

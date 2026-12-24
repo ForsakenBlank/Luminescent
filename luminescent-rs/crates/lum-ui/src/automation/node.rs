@@ -180,7 +180,7 @@ pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, 
     }
     // selected looks like a selected dashboard box: accent edge and a faint accent tint
     let fill = if look.selected { theme::mix(p.bg_card, p.primary, 0.07) } else { p.bg_card };
-    painter.rect_filled(r, 10.0, fill);
+    painter.rect_filled(r, tokens.p.chip(10.0), fill);
     let head = Rect::from_min_size(origin, vec2(w, HEAD));
     let header = if look.card == Card::Header || look.colour.is_some() {
         theme::mix(p.bg_header, colour, 0.38)
@@ -188,10 +188,7 @@ pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, 
         p.bg_header
     };
     painter.rect_filled(head.shrink(0.5), egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, header);
-    painter.line_segment(
-        [pos2(r.min.x + 0.5, head.max.y), pos2(r.max.x - 0.5, head.max.y)],
-        Stroke::new(1.0, p.border),
-    );
+    painter.line_segment([pos2(r.min.x + 0.5, head.max.y), pos2(r.max.x - 0.5, head.max.y)], p.line());
     painter.rect_stroke(
         r,
         10.0,
@@ -207,8 +204,8 @@ pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, 
     painter.galley(origin + vec2(20.0, (HEAD - galley.size().y) / 2.0), galley, p.text_primary);
     if let Some(run) = layout.run {
         let run = run.translate(origin.to_vec2());
-        painter.rect_filled(run, 5.0, p.bg_card);
-        painter.rect_stroke(run, 5.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        painter.rect_filled(run, tokens.p.chip(5.0), p.bg_card);
+        painter.rect_stroke(run, tokens.p.chip(5.0), p.line(), StrokeKind::Inside);
         let font = tokens.font(10.0, Weight::SemiBold, false);
         let g = painter.layout_no_wrap("▶".to_owned(), font, p.primary_text);
         painter.galley(run.center() - g.size() / 2.0, g, p.primary_text);

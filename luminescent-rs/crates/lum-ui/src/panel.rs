@@ -836,7 +836,7 @@ impl FloatingPanel {
             se: 0,
         };
         painter.rect_filled(header_rect.shrink(0.5), top, p.bg_header);
-        painter.hline(header_rect.x_range(), header_rect.max.y - 0.5, Stroke::new(1.0, p.border));
+        painter.hline(header_rect.x_range(), header_rect.max.y - 0.5, p.line());
         let (tick, tick_width) = self.accent.unwrap_or((p.primary, 40.0));
         painter.rect_filled(
             Rect::from_min_size(pos2(header_rect.min.x, header_rect.max.y - 1.0), vec2(tick_width, 1.0)),

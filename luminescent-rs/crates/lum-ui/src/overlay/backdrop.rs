@@ -5,7 +5,7 @@
 //! made once (the dot tile, the halo, the glow, the picture decoded on its own thread) and a frame draws a
 //! handful of quads, which costs the same as one blit without a full-screen texture per screen in memory.
 
-use egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{Color32, Painter, Pos2, Rect, StrokeKind, pos2, vec2};
 
 use super::nav::Room;
 use crate::gif::Gifs;
@@ -109,10 +109,11 @@ fn is_gif(path: &str) -> bool {
 /// The panel the pages other than the Dashboard sit in: its glow and ring on the backdrop, the background
 /// (a little see-through when the theme has a picture) and a 1 px border.
 pub fn panel(painter: &Painter, rect: Rect, tokens: &Tokens) {
+    painter.extend(tokens.page_shadow(rect, tokens.r()));
     paint::panel_glow(painter, rect, tokens);
     let see_through = if tokens.p.background_image.is_empty() || tokens.performance { 1.0 } else { 0.9 };
     paint::fill(painter, rect, tokens.r(), tokens, Role::BgBase, see_through);
-    painter.rect_stroke(rect, tokens.r(), Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+    painter.rect_stroke(rect, tokens.r(), tokens.p.line(), StrokeKind::Inside);
 }
 
 /// Where the panel goes in `area`, the part of the screen the overlay lays itself out in: at most 1180 x 780,

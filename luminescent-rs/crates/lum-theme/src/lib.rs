@@ -8,6 +8,7 @@ pub mod picker;
 pub mod readable;
 pub mod shades;
 pub mod store;
+pub mod style;
 pub mod theme;
 pub mod tones;
 

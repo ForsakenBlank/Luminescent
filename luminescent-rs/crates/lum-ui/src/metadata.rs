@@ -569,12 +569,7 @@ impl MetadataModule {
             let (frame, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), PREVIEW_HEIGHT), Sense::hover());
             ui.painter().rect_filled(frame, tokens.r(), tokens.p.bg_card);
-            ui.painter().rect_stroke(
-                frame,
-                tokens.r(),
-                egui::Stroke::new(1.0, tokens.p.border),
-                egui::StrokeKind::Inside,
-            );
+            ui.painter().rect_stroke(frame, tokens.r(), tokens.p.line(), egui::StrokeKind::Inside);
             let size = preview.size_vec2();
             let room = frame.shrink(PREVIEW_INSET);
             let scale = (room.width() / size.x).min(room.height() / size.y).min(1.0);
@@ -633,12 +628,7 @@ impl MetadataModule {
         let height = (ui.available_height() - below).max(60.0);
         let (view, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         ui.painter().rect_filled(view, tokens.r(), tokens.p.bg_frame);
-        ui.painter().rect_stroke(
-            view,
-            tokens.r(),
-            egui::Stroke::new(1.0, tokens.p.border),
-            egui::StrokeKind::Inside,
-        );
+        ui.painter().rect_stroke(view, tokens.r(), tokens.p.line(), egui::StrokeKind::Inside);
         let mut view_ui = ui.new_child(
             egui::UiBuilder::new().max_rect(view.shrink(8.0)).layout(Layout::top_down(Align::Min)),
         );

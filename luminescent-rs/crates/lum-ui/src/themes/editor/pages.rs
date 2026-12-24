@@ -66,10 +66,7 @@ pub(super) fn card<R>(ui: &mut Ui, title: &str, text: &str, add: impl FnOnce(&mu
 }
 
 pub(super) fn head(ui: &mut Ui, title: &str, text: &str) {
-    ui.add(label(title).px(18.0).semibold());
-    if !text.is_empty() {
-        ui.add(hint(text).px(12.0).wrap());
-    }
+    crate::widgets::page_header(ui, title, text, |_| {});
 }
 
 impl ThemeEditor {
@@ -92,6 +89,7 @@ impl ThemeEditor {
                         Page::General => self.general(ui, store, env, out),
                         Page::Colours => self.colours(ui, store, picker, env, out),
                         Page::Applied => self.applied(ui, env, out),
+                        Page::Style => self.style_page(ui),
                         Page::Bar => self.bar_page(ui, out),
                         Page::Desktop(key) => self.desktop_page(ui, key, store, picker, env, out),
                         Page::Section(key) => self.section_page(ui, picker, env, &key),
@@ -521,7 +519,11 @@ impl ThemeEditor {
             }
             let flashing = self.flash.is_some_and(|(r, _)| r == role);
             if flashing {
-                ui.painter().rect_filled(rect.expand2(vec2(4.0, 2.0)), 8.0, alpha(tokens.p.primary, 0.12));
+                ui.painter().rect_filled(
+                    rect.expand2(vec2(4.0, 2.0)),
+                    crate::theme::Tokens::of(ui.ctx()).p.chip(8.0),
+                    alpha(tokens.p.primary, 0.12),
+                );
             }
             if self.jump == Some(role) {
                 ui.scroll_to_rect(rect.expand(40.0), Some(Align::Center));
@@ -766,7 +768,7 @@ fn missing(text: &str) -> bool {
 }
 
 /// A slider with its value next to it. Gives back whether it moved.
-fn slider_row(ui: &mut Ui, value: &mut f64, lo: f64, hi: f64, unit: &str, name: &str) -> bool {
+pub(super) fn slider_row(ui: &mut Ui, value: &mut f64, lo: f64, hi: f64, unit: &str, name: &str) -> bool {
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 70.0).max(100.0);
         let moved = ui.add(Slider::new(value, lo..=hi).step(1.0).width(width).name(name)).changed();

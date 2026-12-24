@@ -3,7 +3,7 @@
 //! wallpaper.
 
 use egui::epaint::Shadow;
-use egui::{Context, Id, Rect, Shape, Stroke, StrokeKind, vec2};
+use egui::{Context, Id, Rect, Shape, StrokeKind, vec2};
 
 use crate::theme::{Tokens, alpha};
 
@@ -49,7 +49,7 @@ impl Backing {
             Backing::Pill => {
                 let rect = rect.expand2(vec2(12.0, 6.0));
                 let radius = (rect.height() / 2.0).min(13.0);
-                let stroke = Stroke::new(1.0, tokens.p.border);
+                let stroke = tokens.p.line();
                 egui::epaint::RectShape::new(
                     rect,
                     radius,

@@ -118,6 +118,7 @@ impl From<&lum_theme::Palette> for Palette {
             radius: p.radius.clamp(0, 40) as u8,
             font_family: p.font_family.clone(),
             glow: p.glow,
+            style: p.style.clone(),
             background_image: p.background_image.clone(),
             image_opacity: p.image_opacity.clamp(0.0, 1.0) as f32,
             gradients: p.gradients.iter().map(|(r, g)| (*r, Gradient::from(g))).collect(),
@@ -155,6 +156,8 @@ pub struct Palette {
     pub font_family: String,
     /// The accent glow around the overlay (off in performance mode).
     pub glow: bool,
+    /// The theme's shapes.
+    pub style: lum_theme::style::Style,
     /// Drawn behind the overlay content, empty for none.
     pub background_image: String,
     pub image_opacity: f32,
@@ -250,9 +253,31 @@ impl Palette {
             radius: radius.round() as u8,
             font_family: to.font_family.clone(),
             glow: to.glow,
+            style: self.style.towards(&to.style, t),
             background_image: image.background_image.clone(),
             image_opacity: opacity,
             gradients,
+        }
+    }
+
+    /// The line round cards, inputs and panels.
+    pub fn line(&self) -> Stroke {
+        Stroke::new(self.style.border_width, self.border)
+    }
+
+    /// The corners of something small (a tick box, a badge, a key cap) that are `usual` pixels in most themes: square
+    /// in a theme without corners, rounder in a very round one.
+    pub fn chip(&self, usual: f32) -> f32 {
+        let r = self.style.control_radius.unwrap_or(f32::from(self.radius));
+        usual * if r < 6.0 { r / 6.0 } else { (r / 14.0).clamp(1.0, 1.7) }
+    }
+
+    /// The corners of a pill or a switch that is twice `half` high.
+    pub fn pill(&self, half: f32) -> f32 {
+        match self.style.pill_radius {
+            Some(r) => r.min(half),
+            None if self.radius == 0 => 0.0,
+            None => half,
         }
     }
 
@@ -260,6 +285,39 @@ impl Palette {
     pub fn is_light(&self) -> bool {
         luminance(self.bg_base) > 140.0
     }
+}
+
+/// The palette with what Settings → Appearance says about shapes and lines.
+fn dressed(mut p: Palette, settings: &lum_core::settings::Settings) -> Palette {
+    if !settings.get_bool("appearance.theme_style", true) {
+        p.style = lum_theme::style::Style::default();
+    }
+    match settings.get_str("appearance.border_style").unwrap_or_default() {
+        "none" => p.style.border_width = 0.0,
+        "accent" => p.border = mix(p.border, p.primary, 0.45),
+        _ => {}
+    }
+    p
+}
+
+/// Settings → Appearance → Shape of buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonShape {
+    #[default]
+    Theme,
+    Square,
+    Rounded,
+    Pill,
+}
+
+/// The sizes text comes in, before Settings → Text size.
+pub mod scale {
+    /// A page's name.
+    pub const TITLE: f32 = 20.0;
+    /// The name of a part of a page or of an open note.
+    pub const SECTION: f32 = 15.0;
+    /// The sentence under a page's name.
+    pub const SUBTITLE: f32 = 12.5;
 }
 
 /// How text and colours are picked: a palette plus the Text size setting and the hover switch.
@@ -280,6 +338,13 @@ pub struct Tokens {
     pub contrast: Contrast,
     /// Settings → Appearance → GIF speed for every GIF the app plays: 0 is Paused, else 0.25 to 4.
     pub gif_speed: f64,
+    /// Settings → Appearance → Space between things: 0.85, 1 or 1.15.
+    pub density: f32,
+    pub button_shape: ButtonShape,
+    /// Settings → Appearance → Shadow under pages and dialogs: how dark, 0 for none.
+    pub shadow: f32,
+    /// The lists down the side of Settings and other pages.
+    pub side: crate::widgets::sidebar::Look,
     /// The looks a theme gives single modules, notifications (`toasts`) and warnings (`alerts`), as whole palettes.
     pub sections: Vec<(String, Palette)>,
     /// The theme's own navigation bar: the options of `nav` it sets.
@@ -355,6 +420,10 @@ impl Tokens {
             focus_ring: true,
             contrast: Contrast::Normal,
             gif_speed: 1.0,
+            density: 1.0,
+            button_shape: ButtonShape::Theme,
+            shadow: 0.0,
+            side: Default::default(),
             sections: Vec::new(),
             nav: None,
             scrim_now: None,
@@ -428,6 +497,33 @@ impl Tokens {
             "strong" => Contrast::Strong,
             _ => Contrast::Normal,
         };
+        let text = |key: &str| settings.get_str(key).unwrap_or_default();
+        tokens.density = match text("appearance.density") {
+            "compact" => 0.85,
+            "roomy" => 1.15,
+            _ => 1.0,
+        };
+        tokens.button_shape = match text("appearance.button_shape") {
+            "square" => ButtonShape::Square,
+            "rounded" => ButtonShape::Rounded,
+            "pill" => ButtonShape::Pill,
+            _ => ButtonShape::Theme,
+        };
+        tokens.shadow = match text("appearance.shadow") {
+            "soft" => 0.3,
+            "strong" => 0.6,
+            _ => 0.0,
+        };
+        tokens.side = crate::widgets::sidebar::Look {
+            width: settings.get_f64("appearance.sidebar_width").unwrap_or(220.0).clamp(180.0, 300.0) as f32,
+            collapsed: settings.get_bool("appearance.sidebar_collapsed", false),
+            marker: match text("appearance.sidebar_marker") {
+                "bar" => crate::widgets::sidebar::Marker::Bar,
+                "outline" => crate::widgets::sidebar::Marker::Outline,
+                _ => crate::widgets::sidebar::Marker::Pill,
+            },
+        };
+        tokens.p = dressed(tokens.p, settings);
         tokens.gif_speed = crate::gif::clean_speed(settings.get_f64("appearance.gif_speed").unwrap_or(1.0));
         tokens
     }
@@ -441,7 +537,9 @@ impl Tokens {
         let mut tokens = Tokens::with_settings(Palette::from(palette), settings);
         tokens.sections = sections
             .iter()
-            .map(|(key, section)| (key.clone(), Palette::from(&palette.with_section(section))))
+            .map(|(key, section)| {
+                (key.clone(), dressed(Palette::from(&palette.with_section(section)), settings))
+            })
             .collect();
         tokens
     }
@@ -455,7 +553,7 @@ impl Tokens {
 
     /// The accent glow around the overlay and panels is wanted.
     pub fn glow(&self) -> bool {
-        self.p.glow && !self.performance
+        self.p.glow && self.p.style.glow_strength > 0.0 && !self.performance
     }
 
     pub fn dark() -> Tokens {
@@ -488,8 +586,38 @@ impl Tokens {
 
     /// Small controls: buttons, inputs, hovered rows (never sharp unless the theme is).
     pub fn rs(&self) -> f32 {
+        if let Some(own) = self.p.style.control_radius {
+            return own;
+        }
         let r = self.r();
         r.min((r - 4.0).max(6.0))
+    }
+
+    /// The corners of a button that is `height` high.
+    pub fn button_radius(&self, height: f32) -> f32 {
+        match self.button_shape {
+            ButtonShape::Theme => self.rs().min(height / 2.0),
+            ButtonShape::Square => 0.0,
+            ButtonShape::Rounded => 8.0,
+            ButtonShape::Pill => height / 2.0,
+        }
+    }
+
+    /// How high a control is that is `usual` pixels at the normal density. Large text always fits.
+    pub fn control_h(&self, usual: f32) -> f32 {
+        (usual * self.density).max(self.fs(13.0) * 1.35 + 8.0).round()
+    }
+
+    /// Room between things that is `usual` pixels at the normal density.
+    pub fn gap(&self, usual: f32) -> f32 {
+        (usual * self.density).round()
+    }
+
+    /// The shadow under a page or a dialog, when there is one.
+    pub fn page_shadow(&self, rect: egui::Rect, radius: f32) -> Option<egui::Shape> {
+        let color = Color32::from_black_alpha((self.shadow * 255.0) as u8);
+        let shadow = Shadow { offset: [0, 10], blur: 34, spread: 2, color };
+        (self.shadow > 0.0).then(|| shadow.as_shape(rect, CornerRadius::from(radius)).into())
     }
 
     /// Boxes inside a panel.
@@ -556,7 +684,7 @@ impl Tokens {
     }
 
     pub fn glow_alpha(&self) -> f32 {
-        if self.p.is_light() { 0.32 } else { 0.26 }
+        self.p.style.glow_strength * if self.p.is_light() { 0.32 } else { 0.26 }
     }
 
     /// egui's own widgets (text fields, scroll bars, menus, tooltips, combo pop-ups) in the stylesheet's look.
@@ -587,10 +715,14 @@ impl Tokens {
             open: state(p.bg_card_hover, p.border, p.text_primary),
         };
         let shadow = Shadow {
-            offset: [0, 6],
-            blur: 18,
+            offset: [0, p.style.shadow_offset as i8],
+            blur: p.style.shadow_blur as u8,
             spread: 0,
-            color: Color32::from_black_alpha(if light { 30 } else { 110 }),
+            color: Color32::from_black_alpha(match p.style.shadow_opacity {
+                Some(a) => (a * 255.0) as u8,
+                None if light => 30,
+                None => 110,
+            }),
         };
         let visuals = Visuals {
             dark_mode: !light,
@@ -639,9 +771,9 @@ impl Tokens {
         ]
         .into();
         let s = &mut style.spacing;
-        s.item_spacing = Vec2::new(8.0, 6.0);
-        s.button_padding = Vec2::new(12.0, 6.0);
-        s.interact_size = Vec2::new(24.0, 30.0);
+        s.item_spacing = Vec2::new(8.0, self.gap(6.0));
+        s.button_padding = Vec2::new(12.0, self.gap(6.0));
+        s.interact_size = Vec2::new(24.0, self.control_h(30.0));
         s.menu_margin = Margin::same(5);
         s.menu_width = crate::widgets::menu::MIN_WIDTH;
         s.window_margin = Margin::same(14);

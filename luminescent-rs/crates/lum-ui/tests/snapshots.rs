@@ -88,3 +88,45 @@ fn every_icon_as_bold_lines() {
 fn every_icon_filled() {
     icons("icons_filled_dark", Tokens::dark, IconStyle::Filled, 1.7);
 }
+
+/// The gallery in a style a theme brings and with what Settings → Appearance says about shapes.
+fn styled(name: &str, preset: &str, prepare: impl Fn(&mut Tokens)) {
+    let (_, radius, style) = lum_theme::style::presets().into_iter().find(|p| p.0 == preset).unwrap();
+    let mut tokens = Tokens::dark();
+    tokens.p.radius = radius as u8;
+    tokens.p.style = lum_theme::style::Style::from_value(Some(&style));
+    prepare(&mut tokens);
+    let mut gallery = Gallery::still(false);
+    gallery.panel.close();
+    let builder = Harness::builder().with_size([1100.0, 1000.0]).with_pixels_per_point(1.0);
+    let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+    let mut h = builder.build_ui(|ui| {
+        gallery.ui(ui);
+        tokens.clone().install(ui.ctx());
+    });
+    h.run_steps(4);
+    if cfg!(target_os = "linux") {
+        h.snapshot_options(name, &SnapshotOptions::new().threshold(1.5).max_failed_pixels(300));
+    }
+}
+
+#[test]
+fn a_sharp_theme_squares_everything_and_compact_fits_big_text() {
+    styled("style_sharp_compact_dark", "Sharp", |t| {
+        t.density = 0.85;
+        t.text_scale = 1.6;
+    });
+}
+
+#[test]
+fn a_soft_theme_with_roomy_controls() {
+    styled("style_soft_roomy_dark", "Soft", |t| {
+        t.density = 1.15;
+        t.p.radius = 24;
+    });
+}
+
+#[test]
+fn a_terminal_theme() {
+    styled("style_terminal_dark", "Terminal", |_| {});
+}

@@ -1,7 +1,7 @@
 //! A small framed set of choices, one of them picked (`#cpSeg`): the Solid / Gradient switch of the colour
 //! picker.
 
-use egui::{Id, Sense, Stroke, StrokeKind, Ui, vec2};
+use egui::{Id, Sense, StrokeKind, Ui, vec2};
 
 use crate::fonts::Weight;
 use crate::paint;
@@ -21,8 +21,8 @@ pub fn segmented(ui: &mut Ui, labels: &[&str], selected: usize) -> Option<usize>
         .collect();
     let total: f32 = widths.iter().sum::<f32>() + 4.0;
     let (frame, _) = ui.allocate_exact_size(vec2(total, 26.0), Sense::hover());
-    ui.painter().rect_filled(frame, 14.0, p.bg_frame);
-    ui.painter().rect_stroke(frame, 14.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    ui.painter().rect_filled(frame, tokens.p.pill(14.0), p.bg_frame);
+    ui.painter().rect_stroke(frame, tokens.p.pill(14.0), p.line(), StrokeKind::Inside);
     let mut x = frame.min.x + 2.0;
     let mut clicked = None;
     for (i, label) in labels.iter().enumerate() {
@@ -31,7 +31,7 @@ pub fn segmented(ui: &mut Ui, labels: &[&str], selected: usize) -> Option<usize>
         let response = ui.interact(rect, Id::unique(("lum-segment", labels, i)), Sense::click());
         let on = i == selected;
         if on {
-            paint::fill(ui.painter(), rect, 11.0, &tokens, Role::Primary, 1.0);
+            paint::fill(ui.painter(), rect, tokens.p.pill(11.0), &tokens, Role::Primary, 1.0);
         }
         let colour = if on {
             p.on_primary

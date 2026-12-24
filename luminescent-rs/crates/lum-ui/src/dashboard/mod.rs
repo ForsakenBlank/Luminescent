@@ -622,8 +622,13 @@ impl DashboardUi {
         let Some(to) = ui.input(|i| i.pointer.interact_pos()) else { return };
         let band = Rect::from_two_pos(*from, to);
         let tokens = Tokens::of(ui.ctx());
-        ui.painter().rect_filled(band, 4.0, alpha(tokens.p.primary, 0.14));
-        ui.painter().rect_stroke(band, 4.0, Stroke::new(1.0, tokens.p.primary), StrokeKind::Inside);
+        ui.painter().rect_filled(band, tokens.p.chip(4.0), alpha(tokens.p.primary, 0.14));
+        ui.painter().rect_stroke(
+            band,
+            tokens.p.chip(4.0),
+            Stroke::new(1.0, tokens.p.primary),
+            StrokeKind::Inside,
+        );
     }
 
     /// An arrow with nothing chosen goes to the first item; from there the arrows go from row to row.
@@ -768,7 +773,7 @@ impl DashboardUi {
         let mut acts: Vec<Act> = Vec::new();
         let frame = egui::Frame::new()
             .fill(alpha(tokens.p.bg_card, 0.96))
-            .stroke(Stroke::new(1.0, tokens.p.border))
+            .stroke(tokens.p.line())
             .corner_radius(tokens.rb() + 4.0)
             .inner_margin(egui::Margin::same(5));
         let area = egui::Area::new(base_id().with("dock"))

@@ -137,7 +137,7 @@ impl Theme {
     /// The palette this theme gives, without switching to it (`themes.palette_values` and `palette_from`).
     pub fn palette(&self) -> Palette {
         let mut values = self.colours();
-        for key in LOOK_KEYS.into_iter().chain(["status"]) {
+        for key in LOOK_KEYS.into_iter().chain(["status", "style"]) {
             if let Some(v) = self.0.get(key) {
                 values.insert(key.to_owned(), v.clone());
             }

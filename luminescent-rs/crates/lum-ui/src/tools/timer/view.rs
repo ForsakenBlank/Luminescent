@@ -388,7 +388,7 @@ fn done_buttons(row: &mut Ui, width: f32, opts: &Options, acts: &mut Vec<Act>) {
 }
 
 fn laps_box(ui: &mut Ui, area: Rect, state: &TimerState, tokens: &Tokens) {
-    ui.painter().hline(area.x_range(), area.min.y + 0.5, Stroke::new(1.0, tokens.p.border));
+    ui.painter().hline(area.x_range(), area.min.y + 0.5, tokens.p.line());
     let inner = Rect::from_min_max(area.min + vec2(18.0, 8.0), area.max - vec2(18.0, 12.0));
     let mut list = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
     list.set_clip_rect(inner.intersect(ui.clip_rect()));

@@ -215,7 +215,7 @@ impl CalendarPage {
         let today = env.today;
         let narrow = rect.width() < NARROW;
         let pad = if narrow { 12.0 } else { 24.0 };
-        let area = Rect::from_min_max(rect.min + vec2(pad, 12.0), rect.max - vec2(pad, 18.0));
+        let area = Rect::from_min_max(rect.min + vec2(pad, 16.0), rect.max - vec2(pad, 18.0));
         let shown = self.cache.as_ref();
         let month = shown.map_or(today.first_of_month(), |c| c.month);
         let day = shown.map_or(today, |c| c.day);
@@ -227,8 +227,13 @@ impl CalendarPage {
         };
         let controls_w = if narrow { area.width() } else { 480.0 };
         let title_room = if narrow { area.width() } else { area.width() - controls_w };
-        let galley = draw::line(ui, &title, 15.0, Weight::SemiBold, false, p.text_primary, title_room);
-        ui.painter().galley(pos2(area.min.x, area.min.y + 7.0), galley, p.text_primary);
+        let size = if narrow { crate::theme::scale::SECTION } else { crate::theme::scale::TITLE };
+        let galley = draw::line(ui, &title, size, Weight::SemiBold, false, p.text_primary, title_room);
+        ui.painter().galley(
+            pos2(area.min.x, area.min.y + if narrow { 7.0 } else { 3.0 }),
+            galley,
+            p.text_primary,
+        );
         // in a small box the buttons go on a line of their own under the month
         let controls = if narrow {
             Rect::from_min_max(pos2(area.min.x, area.min.y + 34.0), pos2(area.max.x, area.min.y + 68.0))
@@ -376,7 +381,7 @@ impl CalendarPage {
                 } else {
                     Color32::TRANSPARENT
                 };
-                ui.painter().rect_filled(cell, 10.0, fill);
+                ui.painter().rect_filled(cell, tokens.p.chip(10.0), fill);
                 if is_today {
                     ui.painter().rect_stroke(
                         cell,

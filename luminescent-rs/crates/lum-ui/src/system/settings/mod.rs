@@ -36,15 +36,14 @@ use serde_json::{Value, json};
 use crate::dialog::{AskDialog, DialogWindow, Outcome};
 use crate::overlay::PageFrame;
 use crate::panel::{FloatingPanel, Geometry, centred_on};
-use crate::system::pages::{hint, scroll_page, side_button};
+use crate::system::pages::{hint, scroll_page};
 use crate::system::rows::{Pending, slider_value};
 use crate::theme::Tokens;
 use crate::tools::{dialog_id, dialog_window};
+use crate::widgets::sidebar::{Row, SideBar};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 use displays::{Edit, Keep, MapState};
 use pages::Devices;
-
-const SIDEBAR: f32 = 200.0;
 
 /// The pages that are always there: key and label. ☀ and ♪ are Python's icons; its ⓘ is not in the fonts, so This computer has ℹ.
 const FIXED: &[(&str, &str)] =
@@ -1283,7 +1282,7 @@ impl SystemModule {
     }
 
     fn body(&mut self, ui: &mut Ui, rect: Rect, embedded: bool, tokens: &Tokens) {
-        let side = Rect::from_min_size(rect.min, vec2(SIDEBAR, rect.height()));
+        let side = Rect::from_min_size(rect.min, vec2(tokens.side.width_on(rect.width()), rect.height()));
         let content = Rect::from_min_max(pos2(side.right(), rect.top()), rect.max);
         // the page sits in the overlay's rounded panel: the sidebar keeps its corners round
         let corners = crate::paint::Corners::inside(side, rect, (tokens.r() - 1.0).max(0.0));
@@ -1291,31 +1290,40 @@ impl SystemModule {
         let mut bar = ui.new_child(
             UiBuilder::new().max_rect(side.shrink2(vec2(10.0, 12.0))).layout(Layout::top_down(Align::Min)),
         );
-        bar.spacing_mut().item_spacing.y = 2.0;
         let current = if embedded { self.page_view.page.clone() } else { self.panel_view.page.clone() };
         let width = side.width() - 20.0;
         let mut chosen = None;
-        let find = crate::widgets::TextInput::new(&mut self.search).search().hint("Search…").width(width);
-        let find = bar.add(find.name("Search system settings"));
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
-            find.request_focus();
+        let only_icons = width < 60.0;
+        if !only_icons {
+            let find = crate::widgets::TextInput::new(&mut self.search).search().hint("Search…").width(width);
+            let find = bar.add(find.name("Search system settings"));
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                find.request_focus();
+            }
+            bar.add_space(6.0);
         }
-        bar.add_space(6.0);
         let searching = !self.search.trim().is_empty();
+        let id = egui::Id::unique(("lum-sys-side", embedded));
+        let mut list = SideBar::begin(&mut bar, id);
         for (key, label) in self.side_pages() {
-            if side_button(&mut bar, &label, current == key && !searching, width, tokens).clicked() {
+            let row = Row { label: &label, selected: current == key && !searching, ..Default::default() };
+            if list.row(&mut bar, &row).chosen {
                 chosen = Some(key);
             }
         }
-        if self.options.is_none() {
+        list.end(&bar);
+        if self.options.is_none() && !only_icons {
             hint(&mut bar, "  Reading settings…");
         }
         let foot =
             Rect::from_min_max(pos2(side.left() + 10.0, side.bottom() - 50.0), side.max - vec2(10.0, 12.0));
         let mut low = ui.new_child(UiBuilder::new().max_rect(foot).layout(Layout::bottom_up(Align::Min)));
-        if side_button(&mut low, ABOUT.1, current == ABOUT.0 && !searching, width, tokens).clicked() {
+        let mut list = SideBar::begin(&mut low, id.with("foot"));
+        let row = Row { label: ABOUT.1, selected: current == ABOUT.0 && !searching, ..Default::default() };
+        if list.row(&mut low, &row).chosen {
             chosen = Some(ABOUT.0.to_owned());
         }
+        list.end(&low);
         if let Some(page) = chosen {
             self.search.clear();
             if embedded {

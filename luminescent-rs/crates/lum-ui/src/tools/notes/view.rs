@@ -259,7 +259,7 @@ fn badge(ui: &mut Ui, at_right: f32, y: f32, text: &str, tokens: &Tokens) -> f32
     );
     let size = galley.size() + vec2(14.0, 6.0);
     let rect = Rect::from_min_size(pos2(at_right - size.x, y - size.y / 2.0), size);
-    ui.painter().rect_filled(rect, 4.0, tokens.p.primary_muted);
+    ui.painter().rect_filled(rect, tokens.p.chip(4.0), tokens.p.primary_muted);
     ui.painter().galley(rect.min + vec2(7.0, 3.0), galley, tokens.p.primary_text);
     size.x
 }
@@ -309,7 +309,8 @@ pub fn list(
     ui.spacing_mut().item_spacing.y = 6.0;
     if titled {
         ui.horizontal(|ui| {
-            ui.add(Text::new("Notes").px(15.0).semibold());
+            ui.set_min_height(crate::widgets::header::ROW);
+            ui.add(crate::widgets::page_title("Notes"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(Button::primary("+ New note")).clicked() {
                     events.push(Event::New);
@@ -321,7 +322,7 @@ pub fn list(
     if let Some(name) = undo {
         egui::Frame::new()
             .fill(tokens.p.bg_card)
-            .stroke(Stroke::new(1.0, tokens.p.border))
+            .stroke(tokens.p.line())
             .corner_radius(tokens.r())
             .inner_margin(egui::Margin::symmetric(12, 6))
             .show(ui, |ui| {
@@ -821,7 +822,7 @@ fn todo_row(
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let hovered = ui.rect_contains_pointer(rect);
     if hovered {
-        ui.painter().rect_filled(rect, 6.0, p.bg_card_hover);
+        ui.painter().rect_filled(rect, tokens.p.chip(6.0), p.bg_card_hover);
     }
     let y = rect.center().y;
     // the whole row answers a right click with its menu and a double click with editing
@@ -876,14 +877,19 @@ fn todo_row(
     }
     let edge = if item.checked || tick_response.hovered() { p.primary } else { p.text_muted };
     if item.checked {
-        ui.painter().rect_filled(tick, 4.0, p.primary);
+        ui.painter().rect_filled(tick, crate::theme::Tokens::of(ui.ctx()).p.chip(4.0), p.primary);
         let at = |x: f32, y: f32| tick.min + vec2(x, y) * 16.0;
         ui.painter().add(egui::Shape::line(
             vec![at(0.24, 0.52), at(0.43, 0.72), at(0.78, 0.3)],
             Stroke::new(2.0, p.on_primary),
         ));
     } else {
-        ui.painter().rect_stroke(tick, 4.0, Stroke::new(2.0, edge), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            tick,
+            crate::theme::Tokens::of(ui.ctx()).p.chip(4.0),
+            Stroke::new(2.0, edge),
+            StrokeKind::Inside,
+        );
     }
     if tick_response.clicked() {
         acts.push(Act::Toggle(index));

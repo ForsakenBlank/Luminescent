@@ -137,6 +137,13 @@ impl Schema {
 
     fn add_rust_only(&mut self) {
         let extra: RustOnly = serde_json::from_str(RUST_ONLY_JSON).expect("the Rust-only options are valid");
+        // the sections first: some of the fields go into them
+        for RustOnlySection { section, shared } in extra.sections {
+            if shared {
+                self.shared_sections.push(section.key.clone());
+            }
+            self.sections.push(section);
+        }
         for RustOnlyField { section, before, field } in extra.fields {
             if let Some(s) = self.sections.iter_mut().find(|s| s.key == section) {
                 let at = s.fields.iter().position(|f| f.key == before).unwrap_or(s.fields.len());
@@ -147,12 +154,6 @@ impl Schema {
             if words.os.is_empty() || words.os == std::env::consts::OS {
                 self.reword(words);
             }
-        }
-        for RustOnlySection { section, shared } in extra.sections {
-            if shared {
-                self.shared_sections.push(section.key.clone());
-            }
-            self.sections.push(section);
         }
     }
 

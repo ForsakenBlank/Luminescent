@@ -1,7 +1,7 @@
 //! The fields that are not one box: the lists with their own editors and the buttons that do things
 //! (Backup, Quit everything, the notification test, Updates).
 
-use egui::{Align, Layout, Sense, Stroke, StrokeKind, Ui, UiBuilder, vec2};
+use egui::{Align, Layout, Sense, StrokeKind, Ui, UiBuilder, vec2};
 use lum_core::settings::{Field, Section};
 use lum_platform::dialogs::Request;
 use serde_json::Value;
@@ -54,7 +54,7 @@ impl SettingsUi {
             let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
             let radius = tokens.rs();
             paint::fill(ui.painter(), rect, radius, &tokens, Role::BgCard, 1.0);
-            ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, radius, tokens.p.line(), StrokeKind::Inside);
             let inner = rect.shrink2(vec2(10.0, 0.0));
             let mut left =
                 ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));

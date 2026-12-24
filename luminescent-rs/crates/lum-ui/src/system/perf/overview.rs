@@ -2,7 +2,7 @@
 //! parts (rows, graphs, bars, rings, apps), so a card knows its height before it is drawn. The widget editor is a
 //! card over the page.
 
-use egui::{Align, Color32, Layout, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Color32, Layout, Rect, Sense, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use lum_perf::Sample;
 use lum_perf::format::{bytes, duration, human_bytes, human_rate};
 use serde_json::{Value, json};
@@ -711,7 +711,11 @@ fn draw_part(ui: &mut Ui, rect: Rect, part: &Part, colour: Color32, tokens: &Tok
                     rect.min + vec2(0.0, 1.0),
                     vec2(rect.width() * frac.clamp(0.0, 1.0) as f32, rect.height() - 2.0),
                 );
-                p.rect_filled(bar, 5.0, alpha(colour, 38.0 / 255.0));
+                p.rect_filled(
+                    bar,
+                    crate::theme::Tokens::of(ui.ctx()).p.chip(5.0),
+                    alpha(colour, 38.0 / 255.0),
+                );
             }
             let mut x = rect.left() + 4.0;
             if *icon {
@@ -780,7 +784,7 @@ fn draw_card(
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, &card.title));
     ui.painter().rect_filled(rect, tokens.r(), tokens.p.bg_card);
-    ui.painter().rect_stroke(rect, tokens.r(), Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, tokens.r(), tokens.p.line(), StrokeKind::Inside);
     let inner = Rect::from_min_max(rect.min + vec2(14.0, 10.0), rect.max - vec2(10.0, 12.0));
     let head = Rect::from_min_size(inner.min, vec2(inner.width(), HEADER));
     let mut act = None;
@@ -891,12 +895,12 @@ pub fn page(
 ) -> Vec<Act> {
     let tokens = env.tokens;
     let mut acts = Vec::new();
-    let inner = Rect::from_min_max(rect.min + vec2(16.0, 12.0), rect.max - vec2(16.0, 0.0));
+    let inner = Rect::from_min_max(rect.min + vec2(24.0, 16.0), rect.max - vec2(24.0, 0.0));
     let bar_rect = Rect::from_min_size(inner.min, vec2(inner.width(), 32.0));
     let mut bar =
         ui.new_child(UiBuilder::new().max_rect(bar_rect).layout(Layout::left_to_right(Align::Center)));
     bar.spacing_mut().item_spacing.x = 6.0;
-    bar.add(Text::new("Overview").px(18.0).semibold());
+    bar.add(crate::widgets::page_title("Overview"));
     let now =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     if let Some(age) = stopped_for(env, now) {
@@ -1114,7 +1118,7 @@ impl Editor {
         let width = 480.0f32.min(rect.width() - 32.0);
         let card = Rect::from_center_size(rect.center(), vec2(width, (rect.height() - 40.0).min(520.0)));
         ui.painter().rect_filled(card, tokens.r(), tokens.p.bg_base);
-        ui.painter().rect_stroke(card, tokens.r(), Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+        ui.painter().rect_stroke(card, tokens.r(), tokens.p.line(), StrokeKind::Inside);
         let mut out = None;
         let mut body =
             ui.new_child(UiBuilder::new().max_rect(card.shrink(18.0)).layout(Layout::top_down(Align::Min)));

@@ -87,8 +87,7 @@ pub fn page(ui: &mut Ui, rect: Rect, data: &Value) -> Vec<Act> {
 }
 
 fn body(ui: &mut Ui, data: &Value, acts: &mut Vec<Act>) {
-    ui.add(Text::new("Options").px(18.0).semibold());
-    ui.add(Text::new("How often it measures, and the gaming HUD.").px(12.0).tone(Tone::Muted));
+    crate::widgets::page_header(ui, "Options", "How often it measures, and the gaming HUD.", |_| {});
     egui::Grid::new("perf-options").num_columns(2).spacing(vec2(12.0, 8.0)).show(ui, |ui| {
         let mut at = index_of(INTERVALS, &data["interval"].as_f64().unwrap_or(1.0));
         let labels: Vec<&str> = INTERVALS.iter().map(|i| i.1).collect();

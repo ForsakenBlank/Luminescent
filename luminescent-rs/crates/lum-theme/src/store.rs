@@ -802,7 +802,7 @@ impl ThemeStore {
             fresh.set("folder", json!(t.folder()));
         } else {
             let mut kept = t.clone();
-            for key in ["colours", "gradients", "font_family", "radius", "glow", "image_opacity"] {
+            for key in ["colours", "gradients", "font_family", "radius", "glow", "image_opacity", "style"] {
                 match fresh.0.get(key) {
                     Some(v) => kept.set(key, v.clone()),
                     None => {

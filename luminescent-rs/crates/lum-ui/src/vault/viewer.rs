@@ -4,8 +4,7 @@
 use std::sync::Arc;
 
 use egui::{
-    Align, Align2, Color32, Key, Layout, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, Ui,
-    pos2, vec2,
+    Align, Align2, Color32, Key, Layout, Rect, ScrollArea, Sense, StrokeKind, TextureHandle, Ui, pos2, vec2,
 };
 use lum_vault::service::View;
 use lum_vault::thumbs::Look;
@@ -71,13 +70,7 @@ impl Viewer {
         let room = Rect::from_min_max(pos2(area.min.x + 14.0, head.max.y + 8.0), area.max - vec2(14.0, 14.0));
         match (&self.view.what, &self.texture) {
             (Look::Text(text, whole), _) => {
-                ui.painter().rect(
-                    room,
-                    tokens.r(),
-                    p.bg_frame,
-                    Stroke::new(1.0, p.border),
-                    StrokeKind::Inside,
-                );
+                ui.painter().rect(room, tokens.r(), p.bg_frame, p.line(), StrokeKind::Inside);
                 let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(room.shrink(10.0)));
                 ScrollArea::vertical().id_salt(&self.view.name).auto_shrink([false, false]).show(
                     &mut inner,

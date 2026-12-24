@@ -60,7 +60,7 @@ impl Find {
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(tokens.p.bg_card)
-                    .stroke(egui::Stroke::new(1.0, tokens.p.border))
+                    .stroke(tokens.p.line())
                     .corner_radius(tokens.r())
                     .inner_margin(8.0)
                     .show(ui, |ui| {

@@ -352,11 +352,12 @@ pub fn page(
         state.shown = Some(made.clone());
         made
     });
-    let inner = Rect::from_min_max(rect.min + vec2(16.0, 12.0), rect.max - vec2(16.0, 12.0));
+    let inner = Rect::from_min_max(rect.min + vec2(24.0, 16.0), rect.max - vec2(24.0, 12.0));
     let mut ui = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.horizontal(|ui| {
-        ui.add(Text::new("Processes").px(18.0).semibold());
+        ui.set_min_height(crate::widgets::header::ROW);
+        ui.add(crate::widgets::page_title("Processes"));
         if sample.is_some_and(|s| s.procs.is_some()) {
             ui.add(Text::new(summary).px(11.0).mono().tone(Tone::Muted));
         }
@@ -524,8 +525,7 @@ pub fn page(
             }
             x += w;
         }
-        ui.painter()
-            .line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, tokens.p.border));
+        ui.painter().line_segment([head.left_bottom(), head.right_bottom()], tokens.p.line());
         let body = Rect::from_min_max(
             pos2(table.left(), head.bottom() + 2.0),
             pos2(table.right(), table.bottom() - 4.0),
@@ -571,9 +571,17 @@ pub fn page(
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, line.app.name()));
                 let selected = state.selected.contains(&line.key);
                 if selected {
-                    ui.painter().rect_filled(rect, 4.0, alpha(tokens.p.primary, 0.28));
+                    ui.painter().rect_filled(
+                        rect,
+                        crate::theme::Tokens::of(ui.ctx()).p.chip(4.0),
+                        alpha(tokens.p.primary, 0.28),
+                    );
                 } else if r.hovered() {
-                    ui.painter().rect_filled(rect, 4.0, tokens.p.bg_card_hover);
+                    ui.painter().rect_filled(
+                        rect,
+                        crate::theme::Tokens::of(ui.ctx()).p.chip(4.0),
+                        tokens.p.bg_card_hover,
+                    );
                 }
                 let mut x = rect.left();
                 for ((key, _, _), w) in cols.iter().zip(&widths) {
@@ -833,7 +841,7 @@ fn cores_dialog(ui: &mut Ui, rect: Rect, d: &mut CoresDialog, tokens: &Tokens) -
     let card =
         Rect::from_center_size(rect.center(), vec2(420.0f32.min(rect.width() - 32.0), 130.0 + rows * 26.0));
     ui.painter().rect_filled(card, tokens.r(), tokens.p.bg_base);
-    ui.painter().rect_stroke(card, tokens.r(), Stroke::new(1.0, tokens.p.border), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(card, tokens.r(), tokens.p.line(), egui::StrokeKind::Inside);
     let mut body =
         ui.new_child(UiBuilder::new().max_rect(card.shrink(18.0)).layout(Layout::top_down(Align::Min)));
     body.add(Text::new("CPU cores").px(15.0).semibold());

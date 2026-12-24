@@ -102,9 +102,10 @@ impl Button {
         }
     }
 
-    fn size_around(&self, text: Vec2) -> Vec2 {
+    fn size_around(&self, text: Vec2, density: f32) -> Vec2 {
         let least = if matches!(self.variant, Variant::Pill | Variant::PillAccent) { 32.0 } else { 30.0 };
-        let padding = self.padding();
+        let least = (least * density).round();
+        let padding = self.padding() * vec2(1.0, density);
         // without a word there is only the arrow
         let arrow = match (self.menu, self.text.is_empty()) {
             (false, _) => 0.0,
@@ -119,8 +120,10 @@ impl Button {
 
     /// How big it will be, for placing it by hand.
     pub fn size(&self, ui: &Ui) -> Vec2 {
-        let font = Tokens::of(ui.ctx()).font(13.0, Weight::Medium, false);
-        self.size_around(ui.painter().layout_no_wrap(self.text.clone(), font, Color32::PLACEHOLDER).size())
+        let tokens = Tokens::of(ui.ctx());
+        let font = tokens.font(13.0, Weight::Medium, false);
+        let words = ui.painter().layout_no_wrap(self.text.clone(), font, Color32::PLACEHOLDER).size();
+        self.size_around(words, tokens.density)
     }
 }
 
@@ -183,6 +186,7 @@ fn look(
     }
 }
 
+/// The line round a button is as thick as the theme says, unless it says something: that one is on.
 fn paint_body(ui: &Ui, rect: egui::Rect, radius: f32, fill: Fill, border: Color32, tokens: &Tokens) {
     let painter = ui.painter();
     match fill {
@@ -193,7 +197,8 @@ fn paint_body(ui: &Ui, rect: egui::Rect, radius: f32, fill: Fill, border: Color3
         }
     }
     if border.a() > 0 {
-        painter.rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
+        let width = if border == tokens.p.border { tokens.p.style.border_width } else { 1.0 };
+        painter.rect_stroke(rect, radius, Stroke::new(width, border), StrokeKind::Inside);
     }
 }
 
@@ -203,7 +208,8 @@ impl Widget for Button {
         let pill = matches!(self.variant, Variant::Pill | Variant::PillAccent);
         let font = tokens.font(13.0, Weight::Medium, false);
         let galley = ui.painter().layout_no_wrap(self.text.clone(), font, Color32::PLACEHOLDER);
-        let (rect, response) = ui.allocate_exact_size(self.size_around(galley.size()), Sense::click());
+        let (rect, response) =
+            ui.allocate_exact_size(self.size_around(galley.size(), tokens.density), Sense::click());
         if ui.is_rect_visible(rect) {
             let enabled = ui.is_enabled();
             let (fill, border, text) = look(
@@ -214,7 +220,8 @@ impl Widget for Button {
                 response.hovered(),
                 response.is_pointer_button_down_on(),
             );
-            let radius = if pill { 16.0 } else { tokens.rs() };
+            let height = rect.height();
+            let radius = if pill { tokens.p.pill(height / 2.0) } else { tokens.button_radius(height) };
             paint_body(ui, rect, radius, fill, border, &tokens);
             let words = galley.size().x;
             let arrow = if self.menu && words > 0.0 { ARROW } else { 0.0 };
@@ -281,7 +288,7 @@ impl SplitButton {
         let open = ui.interact(right, whole.id.with("open"), Sense::click());
         let enabled = ui.is_enabled();
         if ui.is_rect_visible(rect) {
-            let radius = tokens.rs();
+            let radius = tokens.button_radius(rect.height());
             let (fill, border, text) = look(&tokens, self.variant, false, enabled, false, false);
             // a ghost has no outline of its own, and without one nothing holds the halves together
             let border = if border.a() > 0 { border } else { tokens.p.border };
@@ -395,7 +402,7 @@ impl Widget for IconButton {
                 response.hovered(),
                 response.is_pointer_button_down_on(),
             );
-            paint_body(ui, rect, self.size / 2.0, fill, border, &tokens);
+            paint_body(ui, rect, tokens.p.pill(self.size / 2.0), fill, border, &tokens);
             if let (Some(shape), true) = (self.shape, self.glyph.is_empty()) {
                 shape.paint(ui.painter(), rect, text);
             } else if let Some(shape) = self.shape {

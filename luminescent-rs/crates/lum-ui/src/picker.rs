@@ -616,7 +616,7 @@ impl ColourDialog {
         if let Some(g) = EngineGradient::new(self.kind, self.angle, self.stops.clone()) {
             paint::gradient(ui.painter(), preview, 8.0, &Gradient::from(&g), 1.0);
         }
-        ui.painter().rect_stroke(preview, 8.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+        ui.painter().rect_stroke(preview, tokens.p.chip(8.0), tokens.p.line(), StrokeKind::Inside);
 
         let mut changed = false;
         let bar =
@@ -889,7 +889,7 @@ fn sv_square(ui: &mut Ui, area: Rect, h: f64, s: f64, v: f64, tokens: &Tokens) -
     ) {
         paint::gradient(painter, r, 8.0, &down, 1.0);
     }
-    painter.rect_stroke(r, 8.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+    painter.rect_stroke(r, tokens.p.chip(8.0), tokens.p.line(), StrokeKind::Inside);
     let knob = pos2(r.min.x + s as f32 * r.width(), r.min.y + (1.0 - v as f32) * r.height());
     painter.circle(
         knob,
@@ -994,7 +994,7 @@ pub fn chip(ui: &mut Ui, fill: ChipFill, size: f32, active: bool, tip: &str, tok
     } else if response.hovered() {
         Stroke::new(1.0, tokens.p.text_muted)
     } else {
-        Stroke::new(1.0, tokens.p.border)
+        tokens.p.line()
     };
     ui.painter().circle_stroke(r.center(), if active { radius + 1.0 } else { radius }, ring);
     focus::ring(ui, &response, r.shrink(1.0), radius, tokens);
@@ -1165,7 +1165,12 @@ fn gradient_bar(
         paint::gradient(ui.painter(), track, 6.0, &Gradient::from(&g), 1.0);
     }
     let painter = ui.painter();
-    painter.rect_stroke(track, 6.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+    painter.rect_stroke(
+        track,
+        crate::theme::Tokens::of(ui.ctx()).p.chip(6.0),
+        tokens.p.line(),
+        StrokeKind::Inside,
+    );
     focus::ring(ui, &response, track, 6.0, tokens);
     for (i, (pos, c)) in stops.iter().enumerate() {
         let x = x_of(*pos);
@@ -1217,7 +1222,7 @@ pub fn swatch(ui: &mut Ui, value: Option<&Picked>, unset_text: &str, width: f32,
             }
             match fill_of(v) {
                 ChipFill::Colour(c) => {
-                    painter.rect_filled(chip_rect, 5.0, c);
+                    painter.rect_filled(chip_rect, tokens.p.chip(5.0), c);
                 }
                 ChipFill::Gradient(g) => paint::gradient(painter, chip_rect, 5.0, &g, 1.0),
             }

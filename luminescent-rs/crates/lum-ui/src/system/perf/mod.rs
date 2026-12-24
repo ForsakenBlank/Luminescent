@@ -35,10 +35,10 @@ use crate::dialog::{AskDialog, DialogWindow, Outcome};
 use crate::overlay::PageFrame;
 use crate::panel::{FloatingPanel, Geometry, centred_on};
 use crate::system::graph::pct;
-use crate::system::pages::side_button;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::tools::{dialog_id, dialog_window};
+use crate::widgets::sidebar::{Row, SideBar};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 use apps::{App, Icons, group_apps};
 use data::History;
@@ -53,7 +53,6 @@ pub const PAGES: &[(&str, &str)] = &[
     ("startup", "▶  Startup apps"),
 ];
 const OPTIONS_PAGE: (&str, &str) = ("options", "⚙  Options & HUD");
-const SIDEBAR: f32 = 190.0;
 
 #[derive(Debug)]
 enum Cmd {
@@ -994,7 +993,7 @@ impl PerformanceModule {
 
     /// The sidebar and the current page, into `rect`. `embedded`: the overlay's page, not the window.
     fn body(&mut self, ui: &mut Ui, rect: Rect, embedded: bool, tokens: &Tokens) {
-        let side = Rect::from_min_size(rect.min, vec2(SIDEBAR, rect.height()));
+        let side = Rect::from_min_size(rect.min, vec2(tokens.side.width_on(rect.width()), rect.height()));
         let content = Rect::from_min_max(pos2(side.right(), rect.top()), rect.max);
         // the page sits in the overlay's rounded panel: the sidebar keeps its corners round
         let corners = crate::paint::Corners::inside(side, rect, (tokens.r() - 1.0).max(0.0));
@@ -1002,23 +1001,28 @@ impl PerformanceModule {
         let mut bar = ui.new_child(
             UiBuilder::new().max_rect(side.shrink2(vec2(10.0, 12.0))).layout(Layout::top_down(Align::Min)),
         );
-        bar.spacing_mut().item_spacing.y = 2.0;
         let current = if embedded { self.page_view.page } else { self.panel_view.page };
         let mut chosen = None;
-        let width = side.width() - 20.0;
+        let id = egui::Id::unique(("lum-perf-side", embedded));
+        let mut list = SideBar::begin(&mut bar, id);
         for (key, label) in PAGES {
-            if side_button(&mut bar, label, current == *key, width, tokens).clicked() {
+            let row = Row { label, selected: current == *key, ..Default::default() };
+            if list.row(&mut bar, &row).chosen {
                 chosen = Some(*key);
             }
         }
+        list.end(&bar);
         let foot =
             Rect::from_min_max(pos2(side.left() + 10.0, side.bottom() - 120.0), side.max - vec2(10.0, 12.0));
         let mut low = ui.new_child(UiBuilder::new().max_rect(foot).layout(Layout::bottom_up(Align::Min)));
-        if side_button(&mut low, OPTIONS_PAGE.1, current == OPTIONS_PAGE.0, width, tokens).clicked() {
+        let mut list = SideBar::begin(&mut low, id.with("foot"));
+        let row = Row { label: OPTIONS_PAGE.1, selected: current == OPTIONS_PAGE.0, ..Default::default() };
+        if list.row(&mut low, &row).chosen {
             chosen = Some(OPTIONS_PAGE.0);
         }
+        list.end(&low);
         low.add_space(6.0);
-        if let Some(s) = &self.last {
+        if let Some(s) = self.last.as_ref().filter(|_| side.width() > 100.0) {
             low.add(Text::new(mini(s)).px(10.5).mono().tone(Tone::Muted));
         }
         let view = if embedded { &mut self.page_view } else { &mut self.panel_view };

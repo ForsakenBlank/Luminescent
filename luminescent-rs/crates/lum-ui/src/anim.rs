@@ -165,6 +165,18 @@ impl Motion {
         }
     }
 
+    /// With the style and the speed a theme brings.
+    #[must_use]
+    pub fn in_style(mut self, theme: &lum_theme::style::Style) -> Motion {
+        if !theme.motion_style.is_empty() {
+            self.style = Style::from_key(&theme.motion_style);
+        }
+        if !theme.motion_speed.is_empty() {
+            self.speed = Speed::from_key(&theme.motion_speed);
+        }
+        self
+    }
+
     /// Everything off, as in performance mode (tests and snapshots use it so they never wait).
     pub fn off() -> Motion {
         Motion { enabled: false, ..Motion::default() }

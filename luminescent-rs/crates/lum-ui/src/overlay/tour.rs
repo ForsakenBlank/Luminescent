@@ -1,7 +1,7 @@
 //! The welcome tour: three cards in the middle of the overlay, the first time it opens on a fresh setup (or from the
 //! command palette). They say how to come back here, how to find things and how to put something on the Dashboard.
 
-use egui::{Id, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{Id, Rect, Sense, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 use lum_core::settings::Settings;
 use lum_platform::hotkeys::{self, Os};
 
@@ -69,7 +69,7 @@ impl Tour {
         let whole = Rect::from_min_size(whole.min.round(), whole.size());
         paint::panel_glow(ui.painter(), whole, &tokens);
         paint::fill(ui.painter(), whole, tokens.r(), &tokens, Role::BgBase, 1.0);
-        ui.painter().rect_stroke(whole, tokens.r(), Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+        ui.painter().rect_stroke(whole, tokens.r(), tokens.p.line(), StrokeKind::Inside);
         // what is under it takes no clicks
         ui.interact(whole, Id::unique("lum-tour"), Sense::click_and_drag());
         let mut act = None;

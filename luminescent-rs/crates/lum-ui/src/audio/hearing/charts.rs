@@ -102,7 +102,7 @@ pub fn safe_time(painter: &Painter, rect: Rect, current: Option<f64>, limit: f64
     let p = &tokens.p;
     let r = Rect::from_min_max(rect.min + vec2(46.0, 8.0), rect.max - vec2(10.0, 22.0));
     let font = tokens.font(10.5, Weight::Regular, true);
-    let grid = Stroke::new(1.0, p.border);
+    let grid = p.line();
     for (secs, label) in SAFE_GRID {
         let y = safe_map(SAFE_X0, secs, r).y;
         painter.hline(r.x_range(), y, grid);
@@ -218,12 +218,7 @@ pub fn today(
     let font = tokens.font(10.5, Weight::Regular, true);
     for db in [40.0, 60.0, 80.0, 100.0] {
         let at = y(db);
-        painter.extend(Shape::dashed_line(
-            &[pos2(r.min.x, at), pos2(r.max.x, at)],
-            Stroke::new(1.0, p.border),
-            1.0,
-            2.0,
-        ));
+        painter.extend(Shape::dashed_line(&[pos2(r.min.x, at), pos2(r.max.x, at)], p.line(), 1.0, 2.0));
         painter.text(
             pos2(rect.min.x + TODAY_AXIS - 6.0, at),
             Align2::RIGHT_CENTER,
@@ -328,7 +323,7 @@ pub fn week(
 ) {
     let p = &tokens.p;
     let r = week_plot(rect);
-    painter.hline(r.x_range(), r.max.y + 0.5, Stroke::new(1.0, p.border));
+    painter.hline(r.x_range(), r.max.y + 0.5, p.line());
     let top = (days.iter().map(|d| d.2).fold(1.0, f64::max) * 1.1).max(1.25);
     let y100 = r.max.y - (f64::from(r.height()) / top) as f32;
     painter.extend(Shape::dashed_line(

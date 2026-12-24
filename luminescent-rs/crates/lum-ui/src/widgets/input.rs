@@ -128,16 +128,17 @@ impl Widget for TextInput<'_> {
         let invalid = self.invalid;
         let name = self.name.clone().or_else(|| (!self.hint.is_empty()).then(|| self.hint.clone()));
         let cleared = self.search && escape_clears(ui, self.text);
+        let above = ((tokens.control_h(30.0) - tokens.fs(13.0) * 1.3) / 2.0).round().max(0.0) as i8;
         let mut response = frame_behind(
             ui,
             |ui| {
                 let mut edit = TextEdit::singleline(self.text)
-                    .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 7)))
+                    .frame(Frame::NONE.inner_margin(Margin::symmetric(12, above)))
                     .font(font)
                     .text_color(colour)
                     .password(self.password)
                     .desired_width(width)
-                    .min_size(egui::vec2(0.0, 30.0));
+                    .min_size(egui::vec2(0.0, tokens.control_h(30.0)));
                 if !self.hint.is_empty() {
                     edit = edit.hint_text(self.hint);
                 }

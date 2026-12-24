@@ -994,7 +994,7 @@ fn clip_card(ui: &mut Ui, rect: Rect, clip: &Clip, favourite: bool, b: &mut Brow
     let painter = ui.painter().with_clip_rect(preview.intersect(ui.clip_rect()));
     paint_preview(ui, &painter, preview, clip, d.thumbs, &mut d.wanted, tokens);
     let foot = Rect::from_min_max(pos2(rect.min.x, preview.max.y), rect.max);
-    ui.painter().hline(foot.x_range(), preview.max.y, Stroke::new(1.0, tokens.p.border));
+    ui.painter().hline(foot.x_range(), preview.max.y, tokens.p.line());
     paint_foot(ui, foot, clip, tokens);
     if matches!(clip.kind, Kind::File(_)) {
         response.clone().on_hover_text(&name);
@@ -1087,7 +1087,7 @@ fn paint_preview(
                 .unwrap_or_else(|| "FILE".into());
             let ext: String = ext.chars().take(4).collect();
             let doc = Rect::from_center_size(pos2(area.center().x, area.center().y - 18.0), vec2(34.0, 42.0));
-            painter.rect_stroke(doc, 4.0, Stroke::new(2.0, p.text_muted), StrokeKind::Inside);
+            painter.rect_stroke(doc, tokens.p.chip(4.0), Stroke::new(2.0, p.text_muted), StrokeKind::Inside);
             let galley = painter.layout_no_wrap(ext, tokens.font(8.0, Weight::SemiBold, true), p.text_muted);
             painter.galley(
                 pos2(doc.center().x - galley.size().x / 2.0, doc.max.y - 4.0 - galley.size().y),
@@ -1288,7 +1288,7 @@ fn hover_preview(
     let layer = egui::LayerId::new(egui::Order::Tooltip, b.salt.with("preview"));
     let painter = ui.ctx().layer_painter(layer);
     painter.rect_filled(rect, tokens.r(), tokens.p.bg_base);
-    painter.rect_stroke(rect, tokens.r(), Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+    painter.rect_stroke(rect, tokens.r(), tokens.p.line(), StrokeKind::Inside);
     let inner = rect.shrink(11.0);
     match &kind {
         Kind::Image | Kind::Video => {
@@ -1302,7 +1302,11 @@ fn hover_preview(
             }
         }
         Kind::Colour(hex) => {
-            painter.rect_filled(inner, 6.0, crate::tools::draw::hex(hex).unwrap_or(tokens.p.bg_frame));
+            painter.rect_filled(
+                inner,
+                crate::theme::Tokens::of(ui.ctx()).p.chip(6.0),
+                crate::tools::draw::hex(hex).unwrap_or(tokens.p.bg_frame),
+            );
         }
         _ => {
             let more = if text.chars().count() >= 4000 { "…" } else { "" };

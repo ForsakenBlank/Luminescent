@@ -332,6 +332,31 @@ mod editor {
     }
 
     #[test]
+    fn a_theme_brings_a_style() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = editing(Look::Dark, &dir);
+        harness.run();
+        harness.state_mut().ui.editor().unwrap().show_page("style");
+        harness.run();
+        harness.get_by_label("Sharp").click();
+        harness.run_steps(8);
+        harness.get_by_label("Only a line").click();
+        harness.run_steps(8);
+        photograph(&mut harness, "editor_style_dark");
+        harness.get_by_label("Save").click();
+        harness.run();
+        let theme = harness.state().store.get("dark").unwrap().clone();
+        assert_eq!(theme.radius(), 0);
+        let style = theme.palette().style;
+        assert_eq!((style.control_radius, style.card), (Some(0.0), lum_theme::style::Card::Flat));
+        // it goes along in a file, and comes back out of it
+        let file = dir.path().join("sharp.lumtheme");
+        harness.state().store.export("dark", &file).unwrap();
+        let back = harness.state_mut().store.import_file(&file).unwrap();
+        assert_eq!(back.palette().style, style);
+    }
+
+    #[test]
     fn a_theme_brings_its_own_bar() {
         let dir = tempfile::tempdir().unwrap();
         let mut harness = editing(Look::Dark, &dir);

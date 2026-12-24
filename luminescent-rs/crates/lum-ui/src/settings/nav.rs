@@ -46,7 +46,7 @@ pub(crate) fn preview(ui: &mut Ui, tokens: &Tokens, style: &NavStyle, pages: &[S
     screen(ui, area, tokens, 10.0);
     let open = pages.iter().position(|p| p == "themes").unwrap_or(0);
     nav::picture(ui.painter(), area.shrink(1.0), style, tokens, pages, open, &sample());
-    ui.painter().rect_stroke(area, 10.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+    ui.painter().rect_stroke(area, tokens.p.chip(10.0), tokens.p.line(), StrokeKind::Inside);
 }
 
 /// Something like a wallpaper with the dim over it.
@@ -83,7 +83,7 @@ fn card(
     screen(ui, picture, look, 5.0);
     let pages: Vec<String> = FEW.iter().map(|p| (*p).to_owned()).collect();
     nav::picture(ui.painter(), picture, &style.scaled(0.42), look, &pages, 1, &ChromeData::default());
-    let stroke = if chosen { Stroke::new(2.0, tokens.p.primary) } else { Stroke::new(1.0, tokens.p.border) };
+    let stroke = if chosen { Stroke::new(2.0, tokens.p.primary) } else { tokens.p.line() };
     ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
     let tone = if chosen { Tone::Primary } else { Tone::Secondary };
     let mut job = Text::new(name).px(12.0).tone(tone).job(&tokens);

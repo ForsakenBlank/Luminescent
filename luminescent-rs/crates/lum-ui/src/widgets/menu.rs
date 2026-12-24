@@ -77,7 +77,8 @@ fn entry(ui: &mut Ui, e: &Entry<'_>) -> (Response, egui::layers::ShapeIdx) {
     let width = (left + galley.size().x + right + 24.0).max(MIN_WIDTH);
     let behind = ui.painter().add(Shape::Noop);
     // at least this wide; the justified menu layout widens it to the menu's width
-    let (rect, response) = ui.allocate_at_least(vec2(width, galley.size().y + 13.0), Sense::click());
+    let (rect, response) =
+        ui.allocate_at_least(vec2(width, galley.size().y + tokens.gap(13.0)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, e.text));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -94,14 +95,19 @@ fn entry(ui: &mut Ui, e: &Entry<'_>) -> (Response, egui::layers::ShapeIdx) {
         if let Some(on) = e.tick {
             let tick_rect = Rect::from_center_size(lead, vec2(14.0, 14.0));
             if on {
-                paint::fill(painter, tick_rect, 4.0, &tokens, Role::Primary, 1.0);
+                paint::fill(painter, tick_rect, tokens.p.chip(4.0), &tokens, Role::Primary, 1.0);
                 let at = |x: f32, y: f32| tick_rect.min + vec2(x, y) * 14.0;
                 painter.add(Shape::line(
                     vec![at(0.27, 0.52), at(0.44, 0.69), at(0.75, 0.34)],
                     Stroke::new(1.6, p.on_primary),
                 ));
             } else {
-                painter.rect_stroke(tick_rect, 4.0, Stroke::new(1.0, p.text_muted), StrokeKind::Inside);
+                painter.rect_stroke(
+                    tick_rect,
+                    tokens.p.chip(4.0),
+                    Stroke::new(1.0, p.text_muted),
+                    StrokeKind::Inside,
+                );
             }
         } else if let Some(icon) = icon_galley {
             painter.galley(lead - icon.size() / 2.0, icon, p.text_muted);
@@ -187,7 +193,7 @@ pub fn separator(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.y = 0.0;
     // as narrow as can be: the menu's other entries decide its width
     let (rect, _) = ui.allocate_at_least(vec2(16.0, 9.0), Sense::hover());
-    ui.painter().hline(rect.x_range().shrink(8.0), rect.center().y, Stroke::new(1.0, tokens.p.border));
+    ui.painter().hline(rect.x_range().shrink(8.0), rect.center().y, tokens.p.line());
 }
 
 /// A small muted heading inside a menu ("RECENT COLOURS").

@@ -236,11 +236,16 @@ fn paint_tick(ui: &Ui, tokens: &Tokens, at: egui::Pos2, on: bool) {
     let rect = Rect::from_min_size(at, vec2(16.0, 16.0));
     let painter = ui.painter();
     if on {
-        painter.rect_filled(rect, 4.0, tokens.p.primary);
+        painter.rect_filled(rect, tokens.p.chip(4.0), tokens.p.primary);
         let line = vec![rect.min + vec2(4.0, 8.0), rect.min + vec2(7.0, 11.0), rect.min + vec2(12.0, 5.0)];
         painter.add(egui::Shape::line(line, Stroke::new(2.0, tokens.p.on_primary)));
     } else {
-        painter.rect_stroke(rect, 4.0, Stroke::new(1.5, tokens.p.text_muted), StrokeKind::Inside);
+        painter.rect_stroke(
+            rect,
+            tokens.p.chip(4.0),
+            Stroke::new(1.5, tokens.p.text_muted),
+            StrokeKind::Inside,
+        );
     }
 }
 

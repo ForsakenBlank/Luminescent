@@ -473,7 +473,7 @@ impl Brush<'_> {
             let font = self.tokens.font(9.0, Weight::SemiBold, true);
             let at = pill.right_top() + vec2(-9.0, 7.0);
             self.painter.circle_filled(at, 7.0, self.tokens.p.bg_card);
-            self.painter.circle_stroke(at, 7.0, Stroke::new(1.0, self.tokens.p.border));
+            self.painter.circle_stroke(at, 7.0, self.tokens.p.line());
             self.painter.text(at, egui::Align2::CENTER_CENTER, n, font, self.tokens.p.text_primary);
         }
     }

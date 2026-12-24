@@ -21,7 +21,7 @@ pub(super) fn show(m: &mut TimerModule, ui: &mut Ui, rect: Rect, cx: &mut UiCx<'
     let inner = rect.shrink2(vec2(if rect.width() < 600.0 { 12.0 } else { 24.0 }, 0.0));
     let mut page =
         ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-    page.add_space(12.0);
+    page.add_space(16.0);
     let mut changed = head(m, &mut page, cx);
     offer(m, &mut page, cx);
     page.add_space(12.0);
@@ -54,8 +54,9 @@ fn head(m: &mut TimerModule, page: &mut Ui, cx: &mut UiCx<'_>) -> bool {
     let mut typed = std::mem::take(&mut m.page.typed);
     let (mut submit, mut stopwatch) = (false, false);
     page.horizontal(|ui| {
+        ui.set_min_height(crate::widgets::header::ROW);
         if !crate::panel::is_named(ui) {
-            ui.add(Text::new("Timers").px(15.0).semibold());
+            ui.add(crate::widgets::page_title("Timers"));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             stopwatch = ui.add(Button::ghost("New stopwatch")).clicked();

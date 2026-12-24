@@ -21,10 +21,12 @@ pub struct Surface {
 impl Surface {
     /// `#lumCard`: a card-coloured box with a border, leaning towards the accent when hovered.
     pub fn card(tokens: &Tokens) -> Surface {
+        use lum_theme::style::Card;
+        let card = tokens.p.style.card;
         Surface {
-            fill: Some(Role::BgCard),
+            fill: (card != Card::Flat).then_some(Role::BgCard),
             fill_alpha: 1.0,
-            border: Some(tokens.p.border),
+            border: (card != Card::Filled).then_some(tokens.p.border),
             hover_border: tokens.hover.then(|| tokens.hover_border(0.45)),
             radius: tokens.rb(),
             margin: Margin::same(12),
@@ -93,7 +95,7 @@ pub fn section_header(ui: &mut Ui, title: &str) -> Response {
             ui.add(caps(title).px(10.0).spacing(0.14).tone(Tone::Muted));
             let room = ui.available_rect_before_wrap();
             let y = ui.min_rect().center().y;
-            ui.painter().hline(room.x_range(), y, Stroke::new(1.0, tokens.p.border));
+            ui.painter().hline(room.x_range(), y, tokens.p.line());
         })
         .response;
     ui.add_space(6.0);

@@ -3,11 +3,9 @@
 
 use egui::{Align, Layout, Rect, Ui, UiBuilder, vec2};
 
-use crate::theme::Tokens;
-
 use crate::text::Text;
 use crate::theme::Tone;
-use crate::widgets::card;
+use crate::widgets::{card, page_header};
 
 /// A scrolling page into `rect`: the title, the line under it, then `add`.
 pub fn scroll_page<R>(
@@ -23,15 +21,12 @@ pub fn scroll_page<R>(
         .id_salt(salt)
         .auto_shrink([false, false])
         .show(&mut outer, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 20, top: 16, bottom: 20 }).show(
+            egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 20 }).show(
                 ui,
                 |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 10.0;
-                    ui.add(Text::new(title).px(18.0).semibold());
-                    if !sub.is_empty() {
-                        hint(ui, sub);
-                    }
+                    page_header(ui, title, sub, |_| {});
                     add(ui)
                 },
             )
@@ -78,33 +73,4 @@ pub fn split_row(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mu
             ui.with_layout(Layout::right_to_left(Align::Center), right);
         },
     );
-}
-
-/// A page's button down the side: the label on the left, the current page in the accent.
-pub fn side_button(ui: &mut Ui, label: &str, current: bool, width: f32, tokens: &Tokens) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, current, label));
-    let fill = if current {
-        Some(tokens.p.primary_muted)
-    } else if response.hovered() {
-        Some(tokens.p.bg_card_hover)
-    } else {
-        None
-    };
-    if let Some(fill) = fill {
-        ui.painter().rect_filled(rect, tokens.rs(), fill);
-    }
-    let colour = if current { tokens.p.primary_text } else { tokens.p.text_secondary };
-    let weight = if current { crate::fonts::Weight::SemiBold } else { crate::fonts::Weight::Medium };
-    ui.painter().text(
-        rect.left_center() + vec2(10.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        label,
-        tokens.font(13.0, weight, false),
-        colour,
-    );
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    response
 }

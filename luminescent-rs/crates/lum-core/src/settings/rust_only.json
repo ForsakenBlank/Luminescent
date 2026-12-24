@@ -3354,6 +3354,125 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "general",
+      "before": "check_updates",
+      "field": {
+        "key": "update_badge",
+        "label": "Show a new version on the overlay",
+        "type": "bool",
+        "default": true,
+        "help": "A chip under the clock while there is an update you did not skip.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "check_updates",
+      "field": {
+        "key": "update_rollback",
+        "label": "Go back when an update does not start",
+        "type": "bool",
+        "default": true,
+        "help": "When a new version fails to start twice in a row, the version before is put back and started instead. Linux only.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "restart_when_stuck",
+      "field": {
+        "key": "tray_middle_click",
+        "label": "Middle click on the tray icon",
+        "type": "choice",
+        "default": "palette",
+        "help": "What it does.",
+        "choices": [
+          [
+            "palette",
+            "Opens the command palette"
+          ],
+          [
+            "keepawake",
+            "Switches keep awake"
+          ],
+          [
+            "blackboard",
+            "Switches the doodle blackboard"
+          ],
+          [
+            "hotkeys",
+            "Pauses or resumes every hotkey"
+          ],
+          [
+            "nothing",
+            "Nothing"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "restart_when_stuck",
+      "field": {
+        "key": "tray_scroll",
+        "label": "Mouse wheel on the tray icon",
+        "type": "choice",
+        "default": "nothing",
+        "help": "Linux only.",
+        "choices": [
+          [
+            "nothing",
+            "Nothing"
+          ],
+          [
+            "theme",
+            "Goes to the next or previous theme"
+          ],
+          [
+            "volume",
+            "Changes the volume"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "restart_when_stuck",
+      "field": {
+        "key": "ctl_set",
+        "label": "Scripts may change settings",
+        "type": "bool",
+        "default": false,
+        "help": "Lets “luminescent ctl set” change any setting here. Off, scripts can still open pages, run actions, switch modules and read settings.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

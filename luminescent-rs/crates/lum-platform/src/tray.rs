@@ -40,6 +40,9 @@ impl MenuItem {
 pub enum TrayEvent {
     /// The icon was clicked (the overlay opens or closes).
     Activated,
+    Middle,
+    /// The wheel over it, up or down.
+    Scroll(bool),
     Menu(String),
 }
 
@@ -219,6 +222,16 @@ mod imp {
             (self.sink)(TrayEvent::Activated);
         }
 
+        fn secondary_activate(&mut self, _x: i32, _y: i32) {
+            (self.sink)(TrayEvent::Middle);
+        }
+
+        fn scroll(&mut self, delta: i32, _orientation: ksni::Orientation) {
+            if delta != 0 {
+                (self.sink)(TrayEvent::Scroll(delta < 0));
+            }
+        }
+
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             items(&self.menu)
         }
@@ -328,13 +341,12 @@ mod imp {
         let (ready_tx, ready_rx) = crossbeam_channel::bounded(1);
         let clicks = sink.clone();
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = e
-            {
-                clicks(TrayEvent::Activated);
+            if let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, .. } = e {
+                match button {
+                    MouseButton::Left => clicks(TrayEvent::Activated),
+                    MouseButton::Middle => clicks(TrayEvent::Middle),
+                    MouseButton::Right => {}
+                }
             }
         }));
         MenuEvent::set_event_handler(Some(move |e: MenuEvent| sink(TrayEvent::Menu(e.id.0))));

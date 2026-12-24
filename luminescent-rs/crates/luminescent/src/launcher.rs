@@ -340,6 +340,14 @@ pub fn run(options: Options, started: Instant) -> anyhow::Result<u8> {
             }
         },
     };
+    #[cfg(unix)]
+    if !(options.smoke || options.bench || options.safe_mode)
+        && let Some(exe) = updates::roll_back_a_broken_update(&paths)
+    {
+        drop(lock);
+        instance::relaunch_from(&exe, false).context("could not start the version before the update")?;
+        return Ok(0);
+    }
     // before anything is written: the safety backup of a setup from before 2.0, and the load check
     let first_run = if options.bench {
         lum_core::migrate::FirstRun::default()
@@ -473,6 +481,8 @@ pub struct App {
     last_repair: Option<Instant>,
     /// "Run 12 times, last Tue 14:30" for each dashboard item, made as the overlay opens.
     run_stats: std::collections::HashMap<String, String>,
+    /// When the wheel over the tray icon last switched the theme.
+    tray_scrolled_at: Option<Instant>,
     /// Game mode paused the hotkeys, so they come back when it ends.
     keys_paused_by_game: bool,
     /// The Settings page was on screen on the last frame.
@@ -635,6 +645,7 @@ impl App {
             open_times: Vec::new(),
             last_repair: None,
             run_stats: Default::default(),
+            tray_scrolled_at: None,
             keys_paused_by_game: false,
             on_settings: false,
             palette: lum_ui::palette::Palette::new(paths.data_file("palette.json")),
@@ -1144,6 +1155,9 @@ impl App {
         };
         let safe = if self.safe_mode { "   (safe mode)" } else { "" };
         let mut menu = vec![MenuItem::Label(format!("{APP_NAME} {VERSION}{safe}"))];
+        if has("updates") && self.updates.latest.is_none() {
+            menu.push(MenuItem::action("update-check", "⬆  Check for updates"));
+        }
         if let Some(release) = &self.updates.latest {
             menu.push(MenuItem::action("update", format!("⬆  Update now to {}", release.tag)));
             menu.push(MenuItem::action("update-page", "    What changed (release page)"));
@@ -1156,6 +1170,14 @@ impl App {
                 "palette",
                 format!("⌕  Command palette{}", hint("ui.palette_hotkey")),
             ));
+        }
+        if has("pages") {
+            let pages = lum_ui::overlay::pages::all_pages();
+            let items = pages.map(|(key, name)| MenuItem::action(&format!("page:{key}"), *name)).collect();
+            menu.push(MenuItem::Sub { text: "▤  Open a page".to_owned(), items });
+        }
+        if has("themes") {
+            menu.push(self.themes_tray_menu());
         }
         menu.push(MenuItem::Separator);
         if let Some(sub) = self.dashboard_tray_menu() {
@@ -1196,8 +1218,7 @@ impl App {
         }
         if self.safe_mode {
             menu.push(MenuItem::action("restart", "🛟  Safe mode: restart normally"));
-        }
-        if has("restart") {
+        } else if has("restart") {
             menu.push(MenuItem::action("restart", "🔄  Restart"));
         }
         if has("quit") || shown.is_empty() {
@@ -1208,6 +1229,30 @@ impl App {
             ));
         }
         menu
+    }
+
+    /// Every theme under its folder, the active one ticked.
+    fn themes_tray_menu(&self) -> MenuItem {
+        let active = self.themes.active_id();
+        let entry = |id: &String| {
+            let theme = self.themes.get(id)?;
+            Some(MenuItem::Check {
+                id: format!("theme:{id}"),
+                text: theme.name().to_owned(),
+                checked: id == active,
+            })
+        };
+        let groups = self.themes.groups();
+        let mut items: Vec<MenuItem> = Vec::new();
+        for group in groups.iter().filter(|g| !g.themes.is_empty()) {
+            let themes: Vec<MenuItem> = group.themes.iter().filter_map(entry).collect();
+            if group.folder.is_some() {
+                items.push(MenuItem::Sub { text: group.name.clone(), items: themes });
+            } else {
+                items.extend(themes);
+            }
+        }
+        MenuItem::Sub { text: "◐  Themes".to_owned(), items }
     }
 
     fn refresh_tray(&self) {
@@ -1524,6 +1569,16 @@ impl App {
     fn tray_event(&mut self, event: TrayEvent) {
         match event {
             TrayEvent::Activated => self.toggle_overlay(),
+            TrayEvent::Middle => {
+                match self.settings.get_str("general.tray_middle_click").unwrap_or("palette") {
+                    "palette" => self.open_palette(""),
+                    "keepawake" => self.toggle_keep_awake(),
+                    "blackboard" => drop(self.run_action("doodle:blackboard")),
+                    "hotkeys" => self.pause_hotkeys(!self.hotkeys.is_paused()),
+                    _ => {}
+                }
+            }
+            TrayEvent::Scroll(up) => self.tray_scrolled(up),
             TrayEvent::Menu(id) => match id.as_str() {
                 "open" => {
                     let page = self.overlay_config.start_page();
@@ -1532,6 +1587,7 @@ impl App {
                 "palette" => self.open_palette(""),
                 "keepawake" => self.toggle_keep_awake(),
                 "reset" => self.reset_keys(),
+                "update-check" => self.check_updates(true),
                 "pause-keys" => self.pause_hotkeys(!self.hotkeys.is_paused()),
                 "log" => self.open_log(),
                 "settings" => self.open_settings(""),
@@ -1543,6 +1599,10 @@ impl App {
                 other => {
                     if let Some(id) = other.strip_prefix("dash:") {
                         self.run_dashboard_item(id, None);
+                    } else if let Some(id) = other.strip_prefix("theme:") {
+                        self.apply_theme(id);
+                    } else if let Some(page) = other.strip_prefix("page:") {
+                        self.open_overlay(page);
                     } else if let Some(action) = other.strip_prefix("act:") {
                         self.run_action(action);
                     } else if let Some(row) = other.strip_prefix("row:") {
@@ -1559,6 +1619,30 @@ impl App {
                     }
                 }
             },
+        }
+    }
+
+    /// The wheel over the tray icon.
+    fn tray_scrolled(&mut self, up: bool) {
+        match self.settings.get_str("general.tray_scroll").unwrap_or("nothing") {
+            "theme" => {
+                // one notch of some wheels is several events
+                let now = Instant::now();
+                if self.tray_scrolled_at.is_some_and(|at| now - at < Duration::from_millis(350)) {
+                    return;
+                }
+                self.tray_scrolled_at = Some(now);
+                self.next_theme(if up { -1 } else { 1 });
+            }
+            "volume" => {
+                std::thread::spawn(move || {
+                    let way = if up { "up" } else { "down" };
+                    if let Err(e) = lum_platform::control::set_volume(way, 5.0) {
+                        tracing::warn!("could not change the volume from the tray: {e}");
+                    }
+                });
+            }
+            _ => {}
         }
     }
 
@@ -2106,9 +2190,10 @@ impl App {
         let mut out = Vec::new();
         let skipped = self.settings.get_str("general.skip_version").unwrap_or_default();
         if let Some(release) = &self.updates.latest
+            && self.settings.get_bool("general.update_badge", true)
             && !lum_core::version::same(&release.tag, skipped)
         {
-            out.push(("↑".to_owned(), format!("{} is out", release.tag)));
+            out.push(("↑".to_owned(), format!("Update {}", release.tag)));
         }
         if self.hotkeys.is_paused() {
             out.push(("⏸".to_owned(), "Hotkeys are paused".to_owned()));
@@ -2512,9 +2597,108 @@ impl App {
                 self.alert(&title, &text, "warning", 0.0);
                 "ok".to_owned()
             }
+            CtlCommand::Toggle(page) => {
+                let page = page.map(|p| p.to_lowercase());
+                if let Some(page) = &page
+                    && lum_ui::overlay::pages::title(page).is_none()
+                {
+                    return (format!("error: there is no page called {page}"), false);
+                }
+                // on another page than the one asked for it goes there instead of away
+                match page {
+                    Some(page) if !self.overlay.is_open() || self.overlay.current() != page => {
+                        self.open_overlay(&page);
+                    }
+                    _ => self.toggle_overlay(),
+                }
+                "ok".to_owned()
+            }
+            CtlCommand::Hide => {
+                self.hide_overlay();
+                "ok".to_owned()
+            }
+            CtlCommand::KeepAwake(how) => {
+                let Some(keep) = &mut self.keep_awake else {
+                    return ("error: keep awake is not there".to_owned(), false);
+                };
+                let on = how.from(keep.is_on());
+                if on != keep.is_on() {
+                    keep.set(on, "");
+                }
+                on_off(on)
+            }
+            CtlCommand::Hotkeys(how) => {
+                let on = how.from(!self.hotkeys.is_paused());
+                self.pause_hotkeys(!on);
+                on_off(on)
+            }
+            CtlCommand::Restart(safe) => {
+                self.restart_app(safe);
+                "ok".to_owned()
+            }
+            CtlCommand::Update(install) => {
+                if install {
+                    self.install_update()
+                } else {
+                    self.check_updates(true)
+                }
+                "ok".to_owned()
+            }
+            CtlCommand::Module(key, how) => {
+                if !self.host.keys().contains(&key.as_str()) {
+                    let known = self.host.keys().join(", ");
+                    return (format!("error: there is no module called {key} (there are {known})"), false);
+                }
+                let on = how.from(self.host.is_running(&key));
+                self.set_module_on(&key, on);
+                on_off(self.host.is_running(&key))
+            }
+            CtlCommand::Automation(pause) => {
+                if pause == self.settings.get_bool("automation.enabled", true) {
+                    self.toggle_automation_pause();
+                }
+                "ok".to_owned()
+            }
+            CtlCommand::Get(key) => match self.settings.get(&key) {
+                Some(value) => value.to_string(),
+                None => format!("error: there is no setting called {key}"),
+            },
+            CtlCommand::Set(key, value) => self.ctl_set(&key, value),
+            CtlCommand::Help => ctl::HELP.to_owned(),
             CtlCommand::Quit => return ("bye".to_owned(), true),
         };
         (answer, false)
+    }
+
+    /// A script changes a setting. Off until Settings says so: any program of yours could do it.
+    fn ctl_set(&mut self, key: &str, value: serde_json::Value) -> String {
+        if !self.settings.get_bool("general.ctl_set", false) || key == "general.ctl_set" {
+            return "error: Settings → General → Scripts may change settings is off".to_owned();
+        }
+        let Some((section, name)) = key.split_once('.') else {
+            return format!("error: there is no setting called {key}");
+        };
+        let field = self
+            .settings
+            .schema()
+            .section(section)
+            .and_then(|s| s.fields.iter().find(|f| f.key == name))
+            .filter(|f| f.is_stored());
+        let Some(field) = field else { return format!("error: there is no setting called {key}") };
+        let kind = |v: &serde_json::Value| std::mem::discriminant(v);
+        if !field.default.is_null() && kind(&field.default) != kind(&value) {
+            return format!("error: {key} is like {}, not like {value}", field.default);
+        }
+        if !field.choices.is_empty() && !field.choices.iter().any(|(v, _)| *v == value) {
+            let known: Vec<String> = field.choices.iter().map(|(v, _)| v.to_string()).collect();
+            return format!("error: {key} can be {}", known.join(", "));
+        }
+        self.settings.set(key, value);
+        if let Err(e) = self.settings.save_quiet() {
+            return format!("error: {e}");
+        }
+        self.settings_saved(&[section.to_owned()]);
+        "ok".to_owned()
     }
 
     fn ctl_theme(&mut self, which: &str) -> String {
@@ -2645,6 +2829,10 @@ const LUMINESCENT_ENTRIES: &[&str] = &[
     "Restart in safe mode (no modules, automations paused)",
     "Quit Luminescent…",
 ];
+
+fn on_off(on: bool) -> String {
+    if on { "on" } else { "off" }.to_owned()
+}
 
 /// What the Themes page and its windows need to know about the rest of the app.
 /// What the Themes and Settings windows read about the settings, taken in one go so the page can then hold

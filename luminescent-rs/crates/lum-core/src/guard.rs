@@ -108,6 +108,11 @@ impl StartGuard {
         StartGuard { path: path.to_owned(), failed_starts, forced }
     }
 
+    /// The last two starts did not get going, looked at before a new one is noted.
+    pub fn failing(path: &Path) -> bool {
+        read_failed(path).is_some_and(|n| n >= 1)
+    }
+
     pub fn safe_mode(&self) -> bool {
         self.failed_starts >= 2 || self.forced
     }

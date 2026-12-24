@@ -16,6 +16,8 @@ pub struct Release {
     pub notes: String,
     /// The download for this system, empty when the release has none.
     pub asset: String,
+    /// The SHA-256 GitHub has for that download, empty for an old release.
+    pub sha256: String,
     pub url: String,
     pub pre: bool,
 }
@@ -33,7 +35,11 @@ impl Release {
             name,
             date: text("published_at").chars().take(10).collect(),
             notes: text("body"),
-            asset: asset_url(d, asset_name),
+            asset: asset_text(d, asset_name, "browser_download_url"),
+            sha256: asset_text(d, asset_name, "digest")
+                .strip_prefix("sha256:")
+                .unwrap_or_default()
+                .to_owned(),
             url,
             pre: d.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
             tag,
@@ -41,14 +47,14 @@ impl Release {
     }
 }
 
-fn asset_url(release: &Value, asset_name: &str) -> String {
+fn asset_text(release: &Value, asset_name: &str, key: &str) -> String {
     release
         .get("assets")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .find(|a| a.get("name").and_then(Value::as_str) == Some(asset_name))
-        .and_then(|a| a.get("browser_download_url").and_then(Value::as_str))
+        .and_then(|a| a.get(key).and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned()
 }
@@ -90,7 +96,8 @@ mod tests {
          "assets": [{"name": "Luminescent-linux.tar.gz", "browser_download_url": "https://dl.invalid/old.tar.gz"}]},
         {"tag_name": "v2.0.0", "name": "", "published_at": "2026-12-10T10:00:00Z", "body": "**Rust**",
          "assets": [{"name": "Luminescent-windows.zip", "browser_download_url": "https://dl.invalid/new.zip"},
-                    {"name": "Luminescent-linux.tar.gz", "browser_download_url": "https://dl.invalid/new.tar.gz"}]},
+                    {"name": "Luminescent-linux.tar.gz", "browser_download_url": "https://dl.invalid/new.tar.gz",
+                     "digest": "sha256:ab12"}]},
         {"tag_name": "v2.1.0", "draft": true},
         {"tag_name": "v1.9.21", "prerelease": true}
     ]"#;
@@ -103,6 +110,7 @@ mod tests {
         assert_eq!(list[0].name, "v2.0.0");
         assert_eq!(list[0].date, "2026-12-10");
         assert_eq!(list[0].asset, "https://dl.invalid/new.tar.gz");
+        assert_eq!((list[0].sha256.as_str(), list[2].sha256.as_str()), ("ab12", ""));
         assert!(list[0].url.ends_with("/releases/latest"));
         assert!(list[1].pre && list[1].asset.is_empty());
         assert_eq!(list[2].url, "https://example.invalid/v1.9.20");

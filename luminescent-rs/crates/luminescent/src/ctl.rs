@@ -1,6 +1,6 @@
 //! The commands `luminescent ctl` understands.
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CtlCommand {
     Ping,
     Status,
@@ -16,8 +16,70 @@ pub enum CtlCommand {
     Notify(String, String),
     /// Show the warning in the middle of the screen: a title, and the text after a `|`.
     Alert(String, String),
+    /// Open the overlay (on a page), or hide it when it is up.
+    Toggle(Option<String>),
+    Hide,
+    KeepAwake(Switch),
+    /// `true`: in safe mode.
+    Restart(bool),
+    /// Look for an update, or (`true`) install the one there is.
+    Update(bool),
+    Module(String, Switch),
+    /// `true` pauses the automations.
+    Automation(bool),
+    /// Every hotkey on or off.
+    Hotkeys(Switch),
+    Get(String),
+    /// A setting and its new value.
+    Set(String, serde_json::Value),
+    Help,
     Quit,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    On,
+    Off,
+    Toggle,
+}
+
+impl Switch {
+    fn parse(word: &str) -> Result<Switch, String> {
+        match word.to_lowercase().as_str() {
+            "on" => Ok(Switch::On),
+            "off" => Ok(Switch::Off),
+            "toggle" | "" => Ok(Switch::Toggle),
+            other => Err(format!("'{other}' is not on, off or toggle")),
+        }
+    }
+
+    pub fn from(self, now: bool) -> bool {
+        match self {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => !now,
+        }
+    }
+}
+
+/// What `ctl help` prints.
+pub const HELP: &str = "\
+overlay [page]             open the overlay (hide: put it away, toggle [page]: the one or the other)
+palette                    open the command palette
+settings [section]         open Settings
+action <module:action>     run something of a module, like notes:new_note
+theme <name>               switch theme (or: next, previous, back)
+module <key> on|off        switch a module (or: toggle)
+automation pause|resume    pause or resume every automation
+hotkeys on|off             give Luminescent's hotkeys back, or all keys to the apps (or: toggle)
+keepawake on|off           keep the screen on (or: toggle)
+update check|install       look for a new version, or install it
+get <section.key>          read a setting
+set <section.key> <value>  change one (Settings → General has to allow it)
+notify <title> | <text>    show a notification
+alert <title> | <text>     show a warning in the middle of the screen
+restart [safe]             start again (safe: without modules)
+status, ping, quit";
 
 fn rest_or(arg: Option<String>, error: &str) -> Result<String, String> {
     arg.ok_or_else(|| error.to_owned())
@@ -49,10 +111,48 @@ pub fn parse(line: &str) -> Result<CtlCommand, String> {
                 CtlCommand::Alert(title, text)
             })
         }
+        "toggle" => Ok(CtlCommand::Toggle(arg)),
+        "hide" | "close" => Ok(CtlCommand::Hide),
+        "keepawake" => Switch::parse(&rest).map(CtlCommand::KeepAwake),
+        "hotkeys" => Switch::parse(&rest).map(CtlCommand::Hotkeys),
+        "restart" => match rest.to_lowercase().as_str() {
+            "" => Ok(CtlCommand::Restart(false)),
+            "safe" => Ok(CtlCommand::Restart(true)),
+            _ => Err("restart takes nothing, or safe".to_owned()),
+        },
+        "update" => match rest.to_lowercase().as_str() {
+            "" | "check" => Ok(CtlCommand::Update(false)),
+            "install" => Ok(CtlCommand::Update(true)),
+            _ => Err("update takes check or install".to_owned()),
+        },
+        "module" => match rest.split_once(' ') {
+            Some((key, how)) => Ok(CtlCommand::Module(key.to_lowercase(), Switch::parse(how.trim())?)),
+            None => Err("module needs a name and on, off or toggle, like module notes off".to_owned()),
+        },
+        "automation" => match rest.to_lowercase().as_str() {
+            "pause" => Ok(CtlCommand::Automation(true)),
+            "resume" => Ok(CtlCommand::Automation(false)),
+            _ => Err("automation takes pause or resume".to_owned()),
+        },
+        "get" if rest.contains('.') => Ok(CtlCommand::Get(rest)),
+        "get" => Err("get needs a setting, like get ui.overlay_dim".to_owned()),
+        "set" => {
+            let error = "set needs a setting and a value, like set ui.overlay_dim 0.4";
+            let (_, rest) = line.trim_start().split_once(char::is_whitespace).ok_or(error)?;
+            let (key, value) = rest.trim().split_once(char::is_whitespace).ok_or(error)?;
+            if !key.contains('.') {
+                return Err(error.to_owned());
+            }
+            // a word that is no JSON is meant as text
+            let value = value.trim();
+            let value = serde_json::from_str(value).unwrap_or_else(|_| value.into());
+            Ok(CtlCommand::Set(key.to_owned(), value))
+        }
+        "help" => Ok(CtlCommand::Help),
         "quit" => Ok(CtlCommand::Quit),
         "" => Err("no command given".to_owned()),
         other => Err(format!(
-            "unknown command '{other}' (try ping, status, overlay, palette, settings, action, theme, notify, alert, quit)"
+            "unknown command '{other}' (try overlay, toggle, hide, palette, settings, action, theme, module, status or help)"
         )),
     }
 }
@@ -78,5 +178,26 @@ mod tests {
         );
         assert_eq!(parse("alert CPU is hot"), Ok(CtlCommand::Alert("CPU is hot".into(), String::new())));
         assert!(parse("alert").is_err());
+    }
+
+    #[test]
+    fn switches_and_settings() {
+        assert_eq!(parse("toggle notes"), Ok(CtlCommand::Toggle(Some("notes".into()))));
+        assert_eq!(parse("hide"), Ok(CtlCommand::Hide));
+        assert_eq!(parse("keepawake"), Ok(CtlCommand::KeepAwake(Switch::Toggle)));
+        assert_eq!(parse("module Notes off"), Ok(CtlCommand::Module("notes".into(), Switch::Off)));
+        assert!(parse("module notes maybe").is_err() && parse("module notes").is_err());
+        assert_eq!(parse("automation pause"), Ok(CtlCommand::Automation(true)));
+        assert_eq!(parse("restart safe"), Ok(CtlCommand::Restart(true)));
+        assert_eq!(parse("update install"), Ok(CtlCommand::Update(true)));
+        let set = |line: &str| match parse(line) {
+            Ok(CtlCommand::Set(key, value)) => (key, value),
+            other => panic!("{line}: {other:?}"),
+        };
+        assert_eq!(set("set ui.overlay_dim 0.4"), ("ui.overlay_dim".into(), serde_json::json!(0.4)));
+        assert_eq!(set("set ui.x  some  words"), ("ui.x".into(), serde_json::json!("some  words")));
+        assert_eq!(set("set ui.blur false").1, serde_json::json!(false));
+        assert!(parse("set ui.blur").is_err() && parse("set blur 1").is_err() && parse("get blur").is_err());
+        assert!(Switch::Toggle.from(false) && !Switch::Off.from(true));
     }
 }

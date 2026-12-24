@@ -57,6 +57,40 @@ impl Updates {
     }
 }
 
+/// The version before this one, when this one failed to start twice right after an update: the folders are swapped back,
+/// and what to start is given back. It runs before anything else of the app, or it would fail like the rest.
+#[cfg(unix)]
+pub fn roll_back_a_broken_update(paths: &lum_core::Paths) -> Option<PathBuf> {
+    let program = Program::current().filter(|p| p.old().is_dir())?;
+    if !lum_core::guard::StartGuard::failing(&paths.start_file()) {
+        return None;
+    }
+    let file = paths.settings_file();
+    let mut saved = lum_core::store::load_json(&file)?;
+    if saved["general"]["update_rollback"] == false {
+        return None;
+    }
+    if let Err(e) = lum_update::roll_back(&program) {
+        eprintln!("could not go back to the version before: {e}");
+        return None;
+    }
+    let _ = std::fs::remove_file(paths.start_file());
+    // it is not offered again
+    if saved["general"].is_object() {
+        saved["general"]["skip_version"] = format!("v{VERSION}").into();
+        let _ = lum_core::store::save_json(&file, &saved, lum_core::pyjson::Style::indented(2));
+    }
+    lum_platform::notify::show_now(
+        &format!("{APP_NAME} went back to the version before"),
+        &format!(
+            "{VERSION} did not start twice in a row. Settings → General → Updates has it if you want to try again."
+        ),
+        12_000,
+        None,
+    );
+    Some(program.exe())
+}
+
 impl App {
     /// Once a day (and the first time half a minute after the start), unless Settings says not to or this is a
     /// test copy with its own data folder.
@@ -187,8 +221,7 @@ impl App {
         self.background(move || {
             let mut progress = |step| mailbox.send(AppMsg::UpdateProgress(step));
             let pid = std::process::id();
-            let done =
-                lum_update::install(&program, &release.asset, net.as_ref(), &scripts, pid, &mut progress);
+            let done = lum_update::install(&program, &release, net.as_ref(), &scripts, pid, &mut progress);
             if let Err(e) = &done {
                 tracing::warn!("update failed: {e}");
             }

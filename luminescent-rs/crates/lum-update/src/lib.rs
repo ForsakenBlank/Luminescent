@@ -18,7 +18,7 @@ mod net;
 mod release;
 
 pub use changes::{CHANGELOG, changes_markdown, changes_since};
-pub use install::{Installed, Program, Step, UpdateError, clean_old, install, pack};
+pub use install::{Installed, Program, Step, UpdateError, clean_old, install, pack, roll_back};
 pub use net::{Files, Net, NetError, Offline, Web};
 pub use release::{ASSET, Release, latest, list, parse_latest, parse_list};
 

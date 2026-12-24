@@ -347,6 +347,13 @@
 * **Processes from the keyboard:** arrows select, Delete ends, Shift+Delete forces, Ctrl+F searches. The selected app's
   path and command are written out, ending Hyprland or your bar says what that does, and Performance opens where you
   left it.
+* **More for scripts and your own binds:** `luminescent ctl toggle`, `hide`, `module notes off`, `keepawake on`, `hotkeys
+  off`, `automation pause`, `get`, `restart` and more. `luminescent ctl help` lists them. Changing settings with
+  `ctl set` has to be allowed first (Settings → General).
+* **Tray:** a middle click opens the command palette (or what you choose), and the wheel can change the theme or the
+  volume. The menu can list your themes, the overlay's pages and an update check (Settings → General → Tray menu).
+* **Safer updates:** a download is checked against the hash GitHub has for it, and when a new version fails to start
+  twice, the one before is put back and started.
 
 ## 2.0.5
 

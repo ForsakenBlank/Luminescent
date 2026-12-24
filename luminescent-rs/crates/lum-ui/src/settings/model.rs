@@ -23,6 +23,8 @@ pub const START_PANELS: &[(&str, &str)] = &[
 pub const TRAY_ITEMS: &[(&str, &str)] = &[
     ("open", "Open Luminescent"),
     ("palette", "Command palette"),
+    ("pages", "Pages of the overlay"),
+    ("themes", "Themes"),
     ("dashboard", "Dashboard items"),
     ("automation", "Automation (pause, buttons, workspaces)"),
     ("modules", "Modules submenu"),
@@ -32,6 +34,7 @@ pub const TRAY_ITEMS: &[(&str, &str)] = &[
     ("reset", "Reset stuck keys"),
     ("settings", "Settings"),
     ("log", "Open log file"),
+    ("updates", "Check for updates"),
     ("restart", "Restart"),
     ("quit", "Quit"),
 ];

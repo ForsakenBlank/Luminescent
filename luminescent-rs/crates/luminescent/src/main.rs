@@ -6,8 +6,7 @@
 //!     luminescent --safe-mode           start without modules and with automations paused
 //!     luminescent --idle-check <secs>   start, measure idle CPU, wake-ups and memory, print them, then quit
 //!     luminescent --spike <name>        one of the UI framework checks (`--spike list` names them)
-//!     luminescent ctl <command>         talk to the running app (ping, status, overlay, palette, action <id>,
-//!                                       theme <name>, notify <title> | <text>, alert <title> | <text>, quit)
+//!     luminescent ctl <command>         talk to the running app (`luminescent ctl help` lists the commands)
 //!     luminescent --strip-metadata <paths>   clean copies into the Metadata save folder (Dolphin / Explorer menu)
 
 // a release build on Windows starts without a console window, as the PyInstaller build did
@@ -76,8 +75,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Send a command to the running Luminescent: ping, status, overlay [page], palette, settings, action <id>,
-    /// theme <name>, notify <title> | <text>, alert <title> | <text>, quit
+    /// Send a command to the running Luminescent: overlay [page], toggle, hide, palette, settings, action <id>,
+    /// theme <name>, module <key> on|off, notify <title> | <text> and more. `ctl help` lists them all
     Ctl {
         #[arg(required = true, num_args = 1.., allow_hyphen_values = true)]
         command: Vec<String>,
@@ -96,6 +95,10 @@ fn main() -> ExitCode {
         return strip_metadata(&paths);
     }
     if let Some(Command::Ctl { command }) = cli.command {
+        if command == ["help"] {
+            println!("{}", ctl::HELP);
+            return ExitCode::SUCCESS;
+        }
         return send_ctl(&command.join(" "));
     }
 

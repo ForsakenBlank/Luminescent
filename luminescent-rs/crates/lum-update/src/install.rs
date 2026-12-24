@@ -3,7 +3,7 @@ use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 
 use crate::net::{Net, NetError};
-use crate::release::ASSET;
+use crate::release::{ASSET, Release};
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
@@ -15,6 +15,8 @@ pub enum UpdateError {
     Net(#[from] NetError),
     #[error("{0} came out of the download empty, so nothing was changed.")]
     Empty(String),
+    #[error("The download is not what was published (its SHA-256 is different), so nothing was changed.")]
+    WrongHash,
     #[error("The download could not be unpacked: {0}")]
     Unpack(String),
     #[error("{0}")]
@@ -88,17 +90,18 @@ pub struct Step {
     pub done: Option<f32>,
 }
 
-/// Downloads `asset` (an archive URL from a [`crate::Release`]), unpacks it next to the program folder and
+/// Downloads a release's archive, checks it against the hash GitHub has for it, unpacks it next to the program folder and
 /// swaps it in (Linux) or writes the script that does so once this process `pid` is gone (Windows, into
 /// `script_dir`). `progress` gets short texts for a notification. Blocks for as long as the download takes.
 pub fn install(
     program: &Program,
-    asset: &str,
+    release: &Release,
     net: &dyn Net,
     script_dir: &Path,
     pid: u32,
     progress: &mut dyn FnMut(Step),
 ) -> Result<Installed, UpdateError> {
+    let asset = release.asset.as_str();
     if asset.is_empty() {
         return Err(UpdateError::NoAsset(ASSET));
     }
@@ -108,6 +111,10 @@ pub fn install(
     let zip = program.windows;
     let archive = stage.join(if zip { "Luminescent-windows.zip" } else { "Luminescent-linux.tar.gz" });
     download(net, asset, &archive, progress)?;
+    if let Err(e) = check(&archive, &release.sha256) {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(e);
+    }
     progress(Step { text: "Unpacking…".to_owned(), done: Some(1.0) });
     let out = stage.join("new");
     if zip { unzip(&archive, &out) } else { untar(&archive, &out) }.map_err(UpdateError::Unpack)?;
@@ -162,6 +169,34 @@ fn download(net: &dyn Net, url: &str, to: &Path, progress: &mut dyn FnMut(Step))
     })?;
     file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     Ok(())
+}
+
+/// Releases from before GitHub kept hashes have none: those are taken as they are.
+fn check(archive: &Path, sha256: &str) -> Result<(), UpdateError> {
+    use sha2::{Digest, Sha256};
+    if sha256.is_empty() {
+        return Ok(());
+    }
+    let mut hasher = Sha256::new();
+    io::copy(&mut File::open(archive)?, &mut hasher)?;
+    let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if got.eq_ignore_ascii_case(sha256) { Ok(()) } else { Err(UpdateError::WrongHash) }
+}
+
+/// Puts the version before an update back in its place. The broken one is deleted.
+pub fn roll_back(program: &Program) -> io::Result<()> {
+    let (old, broken) = (program.old(), program.stage().with_extension("broken"));
+    if !old.join(program.exe_name()).is_file() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "the version before is not there any more"));
+    }
+    let _ = fs::remove_dir_all(&broken);
+    fs::rename(&program.dir, &broken)?;
+    if let Err(e) = fs::rename(&old, &program.dir) {
+        let _ = fs::rename(&broken, &program.dir);
+        return Err(e);
+    }
+    let _ = fs::remove_dir_all(&broken);
+    sync_folder(&program.container())
 }
 
 fn unzip(archive: &Path, out: &Path) -> Result<(), String> {
@@ -312,6 +347,38 @@ mod tests {
         path
     }
 
+    fn at(url: &str) -> Release {
+        Release { asset: url.to_owned(), ..Release::default() }
+    }
+
+    #[test]
+    fn a_download_with_another_hash_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let program = installed_copy(root.path(), false);
+        let downloads = tempfile::tempdir().unwrap();
+        let url = "https://dl.invalid/Luminescent-linux.tar.gz";
+        let file = archive(downloads.path(), false, "2.0.0");
+        let net = Files::default().with(url, file.clone());
+        let mut release = Release { sha256: "00".repeat(32), ..at(url) };
+        let wrong = install(&program, &release, &net, root.path(), 1, &mut |_| {});
+        assert!(matches!(wrong, Err(UpdateError::WrongHash)), "{wrong:?}");
+        assert_eq!(fs::read_to_string(program.exe()).unwrap(), "1.9.21", "nothing was changed");
+        assert!(!program.stage().exists());
+        use sha2::{Digest, Sha256};
+        release.sha256 = format!("{:x}", Sha256::digest(fs::read(&file).unwrap()));
+        assert_eq!(
+            install(&program, &release, &net, root.path(), 1, &mut |_| {}).unwrap(),
+            Installed::Swapped
+        );
+        assert_eq!(fs::read_to_string(program.exe()).unwrap(), "2.0.0");
+
+        roll_back(&program).unwrap();
+        assert_eq!(fs::read_to_string(program.exe()).unwrap(), "1.9.21");
+        assert!(!program.old().exists());
+        assert!(roll_back(&program).is_err(), "only once");
+        assert!(program.exe().is_file());
+    }
+
     fn installed_copy(root: &Path, windows: bool) -> Program {
         let program = Program::at(root.join("apps").join("Luminescent"), windows);
         fs::create_dir_all(&program.dir).unwrap();
@@ -328,7 +395,7 @@ mod tests {
         let url = "https://dl.invalid/Luminescent-linux.tar.gz";
         let net = Files::default().with(url, archive(downloads.path(), false, "2.0.0"));
         let mut said = Vec::new();
-        let done = install(&program, url, &net, root.path(), 1, &mut |t| said.push(t)).unwrap();
+        let done = install(&program, &at(url), &net, root.path(), 1, &mut |t| said.push(t)).unwrap();
         assert_eq!(done, Installed::Swapped);
         assert_eq!(fs::read_to_string(program.exe()).unwrap(), "2.0.0");
         assert!(program.dir.join("luminescent-helper").is_file());
@@ -355,7 +422,7 @@ mod tests {
         let url = "https://dl.invalid/Luminescent-windows.zip";
         let net = Files::default().with(url, archive(downloads.path(), true, "2.0.0"));
         let scripts = tempfile::tempdir().unwrap();
-        let done = install(&program, url, &net, scripts.path(), 4242, &mut |_| {}).unwrap();
+        let done = install(&program, &at(url), &net, scripts.path(), 4242, &mut |_| {}).unwrap();
         let Installed::Script(script) = done else { panic!("expected a script") };
         let text = fs::read_to_string(&script).unwrap();
         assert!(text.contains("PID eq 4242"));
@@ -373,21 +440,21 @@ mod tests {
         // a Windows zip is not what a Linux copy needs
         let url = "https://dl.invalid/wrong";
         let net = Files::default().with(url, archive(downloads.path(), true, "2.0.0"));
-        assert!(install(&program, url, &net, root.path(), 1, &mut |_| {}).is_err());
+        assert!(install(&program, &at(url), &net, root.path(), 1, &mut |_| {}).is_err());
         assert_eq!(fs::read_to_string(program.exe()).unwrap(), "1.9.21");
 
         let net = Files::default().with(url, archive(downloads.path(), false, "2.0.0"));
         let windows = Program::at(&program.dir, true);
         assert!(matches!(
-            install(&windows, url, &net, root.path(), 1, &mut |_| {}),
+            install(&windows, &at(url), &net, root.path(), 1, &mut |_| {}),
             Err(UpdateError::Unpack(_))
         ));
         assert!(matches!(
-            install(&program, "", &Offline, root.path(), 1, &mut |_| {}),
+            install(&program, &at(""), &Offline, root.path(), 1, &mut |_| {}),
             Err(UpdateError::NoAsset(_))
         ));
         assert!(matches!(
-            install(&program, url, &Offline, root.path(), 1, &mut |_| {}),
+            install(&program, &at(url), &Offline, root.path(), 1, &mut |_| {}),
             Err(UpdateError::Net(NetError::Offline))
         ));
         assert_eq!(fs::read_to_string(program.exe()).unwrap(), "1.9.21");
@@ -400,7 +467,7 @@ mod tests {
         let downloads = tempfile::tempdir().unwrap();
         let url = "https://dl.invalid/Luminescent-linux.tar.gz";
         let net = Files::default().with(url, archive(downloads.path(), false, ""));
-        let done = install(&program, url, &net, root.path(), 1, &mut |_| {});
+        let done = install(&program, &at(url), &net, root.path(), 1, &mut |_| {});
         assert!(matches!(done, Err(UpdateError::Empty(_))));
         assert_eq!(fs::read_to_string(program.exe()).unwrap(), "1.9.21");
         assert!(!program.stage().exists());

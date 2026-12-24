@@ -227,6 +227,36 @@ fn hello_tray(app: &mut App) -> Result<(), String> {
     if modules.unwrap_or(0) < 10 {
         return Err(format!("Tray → Modules lists {modules:?} modules"));
     }
+    // the switches scripts and Hyprland binds use, and settings only once that is allowed
+    let mut ask = |line: &str| app.handle_ctl(line).0;
+    for (line, answer) in [
+        ("toggle themes", "ok"),
+        ("toggle themes", "ok"),
+        ("module qr off", "off"),
+        ("module qr toggle", "on"),
+        ("hotkeys off", "off"),
+        ("hotkeys on", "on"),
+        ("get ui.click_outside_closes", "true"),
+    ] {
+        let got = ask(line);
+        if got != answer {
+            return Err(format!("ctl {line} answered {got:?}"));
+        }
+    }
+    if !ask("set ui.show_clock false").starts_with("error") {
+        return Err("a script changed a setting without being allowed to".into());
+    }
+    app.settings.set("general.ctl_set", serde_json::json!(true));
+    let mut ask = |line: &str| app.handle_ctl(line).0;
+    let wrong =
+        ["set ui.show_clock 3", "set ui.nothing 3", "set ui.overlay_screen moon", "module nothing on"];
+    if let Some(line) = wrong.into_iter().find(|line| !ask(line).starts_with("error")) {
+        return Err(format!("ctl {line} was taken"));
+    }
+    if ask("set ui.show_clock false") != "ok" || ask("get ui.show_clock") != "false" {
+        return Err("ctl set did not change the setting".into());
+    }
+    ask("set ui.show_clock true");
     if lum_platform::tray::sparkle_icon(32, [0x7B, 0x6C, 0xF6]).rgba.iter().all(|&b| b == 0) {
         return Err("the tray icon is empty".into());
     }
@@ -1099,8 +1129,9 @@ fn updater(app: &mut App) -> Result<(), String> {
     let program = Program::at(dir.path().join("apps").join("Luminescent"), windows);
     std::fs::create_dir_all(&program.dir).map_err(err)?;
     std::fs::write(program.exe(), "2.0.0").map_err(err)?;
+    let release = lum_update::Release { asset: asset.to_owned(), ..Default::default() };
     let done =
-        lum_update::install(&program, asset, net.as_ref(), dir.path(), std::process::id(), &mut |_| {})
+        lum_update::install(&program, &release, net.as_ref(), dir.path(), std::process::id(), &mut |_| {})
             .map_err(|e| e.to_string())?;
     let new_exe = match done {
         Installed::Swapped => program.exe(),

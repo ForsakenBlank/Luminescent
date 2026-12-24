@@ -148,7 +148,7 @@ fn draw_everything(h: &mut Harness<'_, State>) {
     h.run();
     button(h, pos2(W + 100.0, 200.0), egui::PointerButton::Primary, true);
     button(h, pos2(W + 100.0, 200.0), egui::PointerButton::Primary, false);
-    h.get_by_role(egui::Role::TextInput).type_text("Look here");
+    h.get_by_role(egui::Role::MultilineTextInput).type_text("Look here");
     h.run();
     h.key_press(egui::Key::Enter);
     h.run();
@@ -360,7 +360,7 @@ fn typing_keeps_drawing_on_after_the_key_is_let_go() {
     button(&mut h, pos2(150.0, 150.0), egui::PointerButton::Primary, false);
     let_go(&mut h);
     assert!(h.state().module.is_active(), "still on while the text box is open");
-    h.get_by_role(egui::Role::TextInput).type_text("Hi");
+    h.get_by_role(egui::Role::MultilineTextInput).type_text("Hi");
     h.run();
     h.key_press(egui::Key::Enter);
     h.run();
@@ -432,7 +432,7 @@ fn number_keys_pick_the_tool_only_while_drawing() {
     hold(&mut h);
     let asked = tool_keys(h.state());
     assert_eq!(asked.len(), 1);
-    assert_eq!((asked[0].len(), asked[0][3].as_str(), asked[0][9].as_str()), (10, "alt+4", "alt+]"));
+    assert_eq!((asked[0].len(), asked[0][3].as_str(), asked[0][10].as_str()), (11, "alt+4", "alt+]"));
     for (id, tool) in [("tool 4", Tool::ALL[3]), ("tool 7", Tool::ALL[6]), ("tool 1", Tool::ALL[0])] {
         h.state_mut().module.bind_pressed(id);
         h.run();
@@ -625,12 +625,12 @@ fn a_click_that_ends_the_typing_does_nothing_else() {
     };
     click(&mut h, pos2(150.0, 150.0));
     let_go(&mut h);
-    h.get_by_role(egui::Role::TextInput).type_text("Hi");
+    h.get_by_role(egui::Role::MultilineTextInput).type_text("Hi");
     h.run();
     click(&mut h, pos2(160.0, 150.0));
-    assert!(h.query_by_role(egui::Role::TextInput).is_some(), "a click in the box is the box's");
+    assert!(h.query_by_role(egui::Role::MultilineTextInput).is_some(), "a click in the box is the box's");
     click(&mut h, pos2(400.0, 300.0));
-    assert!(h.query_by_role(egui::Role::TextInput).is_none());
+    assert!(h.query_by_role(egui::Role::MultilineTextInput).is_none());
     assert!(!h.state().module.is_active());
     assert!(matches!(h.state().module.marks_on(0), [Mark::Text { text, .. }] if text == "Hi"));
 }
@@ -745,4 +745,136 @@ fn another_colour_in_settings_leaves_the_drawing_alone() {
     assert!(
         matches!(h.state().module.marks_on(0).last(), Some(Mark::Pen { colour, .. }) if *colour == green)
     );
+}
+
+fn shift(h: &mut Harness<'_, State>, points: &[Pos2]) {
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    left(h, points);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+}
+
+fn click(h: &mut Harness<'_, State>, at: Pos2) {
+    left(h, &[at, at]);
+}
+
+#[test]
+fn colour_and_size_from_the_strip() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[]), true);
+    hold(&mut h);
+    h.get_by_label("Colour").click();
+    h.run();
+    photograph(&mut h, "doodle_colours_dark");
+    h.get_by_label("Draw in #30A46C").click();
+    h.run();
+    assert!(h.query_by_label("Draw in #30A46C").is_none(), "choosing closes the row");
+    left(&mut h, &[pos2(100.0, 300.0), pos2(200.0, 320.0)]);
+    let Mark::Pen { colour, .. } = &h.state().module.marks_on(0)[0] else { panic!("a pen stroke") };
+    assert_eq!(colour.hex(), "#30A46C");
+    let saved = h.state().services.take();
+    let kept = |r: &Request| matches!(r, Request::SetSetting { key, value } if key == "doodle.colour" && value == "#30A46C");
+    assert!(saved.iter().any(kept), "{saved:?}");
+    h.get_by_label("4 PX").click();
+    h.run();
+    h.get_by_label("20 pixels wide").click();
+    h.run();
+    assert_eq!(h.state().module.brush_size(), 20);
+    // a click beside the open row only closes it
+    h.get_by_label("Colour").click();
+    h.run();
+    click(&mut h, pos2(100.0, 200.0));
+    assert_eq!(h.state().module.marks(), [1, 0]);
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!(h.state().module.marks(), [0, 0]);
+    h.get_by_label("Redo").click();
+    h.run();
+    h.get_by_label("Clear everything").click();
+    h.run();
+    assert!(matches!(h.state().module.marks_on(0), [_, Mark::Clear]));
+}
+
+#[test]
+fn steps_count_up_and_start_again_after_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[("doodle.arrow_head", serde_json::json!("filled"))]), true);
+    hold(&mut h);
+    h.get_by_label("Numbered steps").click();
+    h.run();
+    for (x, y) in [(100.0, 300.0), (200.0, 300.0), (W + 100.0, 300.0)] {
+        click(&mut h, pos2(x, y));
+    }
+    let numbers = |h: &Harness<'_, State>, screen: usize| -> Vec<u32> {
+        let marks = h.state().module.marks_on(screen).iter();
+        marks.filter_map(|m| if let Mark::Step { number, .. } = m { Some(*number) } else { None }).collect()
+    };
+    assert_eq!((numbers(&h, 0), numbers(&h, 1)), (vec![1, 2], vec![3]));
+    h.get_by_label("Arrow").click();
+    h.run();
+    shift(&mut h, &[pos2(300.0, 200.0), pos2(400.0, 215.0)]);
+    let Some(Mark::Shape { kind, b, .. }) = h.state().module.marks_on(0).last() else { panic!("an arrow") };
+    assert_eq!((*kind, b.1.round()), (ShapeKind::ArrowFilled, 200.0));
+    photograph(&mut h, "doodle_steps_dark");
+    h.get_by_label("Clear everything").click();
+    h.run();
+    h.get_by_label("Numbered steps").click();
+    h.run();
+    click(&mut h, pos2(100.0, 200.0));
+    assert_eq!(numbers(&h, 0), [1, 2, 1]);
+}
+
+#[test]
+fn text_takes_lines_and_can_be_dragged_somewhere_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[]), false);
+    hold(&mut h);
+    h.get_by_label("Text").click();
+    h.run();
+    click(&mut h, pos2(100.0, 200.0));
+    h.get_by_role(egui::Role::MultilineTextInput).type_text("Look");
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+    h.run();
+    h.event(egui::Event::Text("here".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let Some(Mark::Text { text, .. }) = h.state().module.marks_on(0).last() else { panic!("a text") };
+    assert_eq!(text, "Look\nhere");
+    left(&mut h, &[pos2(120.0, 200.0), pos2(200.0, 250.0), pos2(320.0, 260.0)]);
+    let Some(Mark::MoveText { x, centre_y, .. }) = h.state().module.marks_on(0).last() else {
+        panic!("moved")
+    };
+    assert_eq!((*x, *centre_y), (305.0, 260.0));
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!(h.state().module.marks(), [1, 0]);
+}
+
+#[test]
+fn the_drawing_alone_is_saved_see_through() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Pictures");
+    let set = [("doodle.copy_folder", serde_json::json!(folder.to_string_lossy()))];
+    let mut h = harness(make(dir.path(), false, &set), false);
+    hold(&mut h);
+    left(&mut h, &[pos2(100.0, 300.0), pos2(300.0, 300.0)]);
+    let actions = lum_core::module::Module::actions(&h.state().module);
+    actions.iter().find(|a| a.id == "save_drawing").unwrap().run();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let said = loop {
+        h.run();
+        let said = notes(h.state());
+        if !said.is_empty() || std::time::Instant::now() > end {
+            break said;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(said[0].starts_with("Saved to"), "{said:?}");
+    let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+    let picture = image::open(file).unwrap().to_rgba8();
+    assert_eq!((picture.width(), picture.height()), (W as u32, H as u32));
+    assert_eq!(picture.get_pixel(200, 300).0, [255, 0, 0, 255]);
+    assert_eq!(picture.get_pixel(200, 100).0[3], 0);
 }

@@ -272,6 +272,10 @@ impl App {
                 Request::Level { key, title, text, level } => {
                     self.notifier.progress(key, &title, &text, Some(level));
                 }
+                Request::Working { key, title, text, ms } => {
+                    self.notifier.keyed(key, &title, &text, None, ms);
+                }
+                Request::WorkDone(key) => self.notifier.finish(key),
                 Request::GameMode(on) => self.game_mode_changed(on),
                 Request::ToolKeys { owner, binds } => self.tool_keys(owner, binds),
                 Request::WatchRelease { owner, combo: Some(combo) } => {

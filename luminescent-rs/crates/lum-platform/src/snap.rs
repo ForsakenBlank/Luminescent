@@ -20,6 +20,25 @@ pub struct Window {
     pub area: Area,
     /// Real pixels per layout pixel on that screen (Windows sizes the gap by it).
     pub scale: f64,
+    /// Every screen (Hyprland), and which of them it is on.
+    pub screens: Vec<OnScreen>,
+    pub on: usize,
+}
+
+/// A screen a window can be sent to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnScreen {
+    /// Free of bars and docks, like [`Window::area`].
+    pub area: Area,
+    /// The workspace it shows, the way Hyprland's Lua takes it.
+    pub workspace: String,
+}
+
+impl Window {
+    /// The free area of every screen.
+    pub fn areas(&self) -> Vec<Area> {
+        self.screens.iter().map(|s| s.area).collect()
+    }
 }
 
 /// What [`active`] found.
@@ -42,6 +61,16 @@ pub fn place(window: &Window, rect: Area) {
     imp::place(window, rect)
 }
 
+/// Sends the window to the workspace that screen `to` shows, as it is: a tiled one stays tiled.
+pub fn send(window: &Window, to: usize) {
+    imp::send(window, to)
+}
+
+/// The gaps of Hyprland's own tiling: at the edge of the screen and on each window's side.
+pub fn tiling_gaps() -> Option<(i32, i32)> {
+    imp::tiling_gaps()
+}
+
 /// Where the window is now, kept so "back" can put it there again.
 pub fn rect(window: &Window) -> Option<Area> {
     imp::rect(window)
@@ -62,7 +91,7 @@ pub fn put_back(window: &Window, before: Before) {
 /// The same calls against a given Hyprland (the fake one in tests).
 #[cfg(target_os = "linux")]
 pub mod hyprland {
-    use super::{Area, Before, Found, Window};
+    use super::{Area, Before, Found, OnScreen, Window};
     use lum_hypr::{Hypr, lua};
 
     pub fn active(hypr: &Hypr) -> Found {
@@ -75,13 +104,29 @@ pub mod hyprland {
         let floating = win.get("floating").and_then(serde_json::Value::as_bool).unwrap_or(false);
         let on = win.get("monitor").and_then(serde_json::Value::as_i64);
         let monitors = hypr.monitors();
-        let Some(m) =
-            monitors.iter().find(|m| Some(m.id) == on).or_else(|| monitors.iter().find(|m| m.focused))
-        else {
+        let at = monitors.iter().position(|m| Some(m.id) == on);
+        let Some(at) = at.or_else(|| monitors.iter().position(|m| m.focused)) else {
             return Found::Nothing;
         };
-        let area =
-            lum_screen::snap::usable_area(m.x, m.y, m.width, m.height, m.scale, m.transform, m.reserved());
+        let screens: Vec<OnScreen> = monitors
+            .iter()
+            .map(|m| OnScreen {
+                area: lum_screen::snap::usable_area(
+                    m.x,
+                    m.y,
+                    m.width,
+                    m.height,
+                    m.scale,
+                    m.transform,
+                    m.reserved(),
+                ),
+                workspace: match &m.active_workspace {
+                    w if w.id > 0 => w.id.to_string(),
+                    w => lua::lstr(&format!("name:{}", w.name)),
+                },
+            })
+            .collect();
+        let (area, scale) = (screens[at].area, monitors[at].scale);
         let pair = |key: &str| {
             let list = win.get(key)?.as_array()?;
             Some((list.first()?.as_i64()? as i32, list.get(1)?.as_i64()? as i32))
@@ -90,10 +135,36 @@ pub mod hyprland {
         // a number (which kind), or yes and no before 0.42
         let fullscreen =
             win.get("fullscreen").is_some_and(|v| v.as_bool() == Some(true) || v.as_i64() > Some(0));
-        Found::Window(Window { id: addr, floating, fullscreen, rect, area, scale: m.scale })
+        Found::Window(Window { id: addr, floating, fullscreen, rect, area, scale, screens, on: at })
     }
 
-    pub fn place(hypr: &Hypr, window: &Window, (x, y, w, h): Area) {
+    /// The Lua that takes the window to the screen `rect` is on, when that is another one. Placing it there is not
+    /// enough: it would still belong to the workspace it came from.
+    fn over(window: &Window, (x, y, w, h): Area) -> String {
+        let (cx, cy) = (x + w / 2, y + h / 2);
+        let inside = |(x, y, w, h): Area| (x..x + w).contains(&cx) && (y..y + h).contains(&cy);
+        match window.screens.iter().position(|s| inside(s.area)) {
+            Some(to) if to != window.on => {
+                format!("{} ", lua::to_workspace(&window.id, &window.screens[to].workspace))
+            }
+            _ => String::new(),
+        }
+    }
+
+    pub fn send(hypr: &Hypr, window: &Window, to: usize) {
+        let Some(screen) = window.screens.get(to) else { return };
+        if let Err(e) = hypr.lua(&lua::to_workspace(&window.id, &screen.workspace)) {
+            tracing::warn!("could not send the window to the other screen: {e}");
+        }
+    }
+
+    pub fn tiling_gaps(hypr: &Hypr) -> Option<(i32, i32)> {
+        let gap = |name: &str| Some(hypr.option(&format!("general:{name}"))?.as_i64()?.clamp(0, 200) as i32);
+        Some((gap("gaps_out")?, gap("gaps_in")?))
+    }
+
+    pub fn place(hypr: &Hypr, window: &Window, rect: Area) {
+        let (x, y, w, h) = rect;
         let mut code = String::new();
         if window.fullscreen {
             code.push_str(&lua::leave_fullscreen(&window.id));
@@ -103,6 +174,7 @@ pub mod hyprland {
             code.push_str(&lua::float(&window.id, true));
             code.push(' ');
         }
+        code.push_str(&over(window, rect));
         code.push_str(&format!("{} {}", lua::resize(&window.id, w, h), lua::move_other(&window.id, x, y)));
         if let Err(e) = hypr.lua(&code) {
             tracing::warn!("could not snap the window: {e}");
@@ -111,10 +183,15 @@ pub mod hyprland {
 
     pub fn put_back(hypr: &Hypr, window: &Window, before: Before) {
         let code = match before {
-            Before { floating: true, rect: Some((x, y, w, h)) } => {
-                format!("{} {}", lua::resize(&window.id, w, h), lua::move_other(&window.id, x, y))
+            Before { floating: true, rect: Some(rect) } => {
+                let (x, y, w, h) = rect;
+                let (size, at) = (lua::resize(&window.id, w, h), lua::move_other(&window.id, x, y));
+                format!("{}{size} {at}", over(window, rect))
             }
-            Before { floating: false, .. } if window.floating => lua::float(&window.id, false),
+            Before { floating: false, rect } if window.floating => {
+                let over = rect.map(|r| over(window, r)).unwrap_or_default();
+                format!("{over}{}", lua::float(&window.id, false))
+            }
             _ => return,
         };
         if let Err(e) = hypr.lua(&code) {
@@ -139,6 +216,16 @@ mod imp {
         if let Some(hypr) = Hypr::from_env() {
             hyprland::place(&hypr, window, rect);
         }
+    }
+
+    pub fn send(window: &Window, to: usize) {
+        if let Some(hypr) = Hypr::from_env() {
+            hyprland::send(&hypr, window, to);
+        }
+    }
+
+    pub fn tiling_gaps() -> Option<(i32, i32)> {
+        hyprland::tiling_gaps(&Hypr::from_env()?)
     }
 
     pub fn rect(window: &Window) -> Option<Area> {
@@ -208,8 +295,16 @@ mod imp {
                 rect: None,
                 area: (r.left, r.top, r.right - r.left, r.bottom - r.top),
                 scale,
+                screens: Vec::new(),
+                on: 0,
             })
         }
+    }
+
+    pub fn send(_window: &Window, _to: usize) {}
+
+    pub fn tiling_gaps() -> Option<(i32, i32)> {
+        None
     }
 
     pub fn rect(window: &Window) -> Option<Area> {
@@ -286,6 +381,12 @@ mod imp {
 
     pub fn place(_window: &Window, _rect: Area) {}
 
+    pub fn send(_window: &Window, _to: usize) {}
+
+    pub fn tiling_gaps() -> Option<(i32, i32)> {
+        None
+    }
+
     pub fn rect(_window: &Window) -> Option<Area> {
         None
     }
@@ -300,9 +401,9 @@ mod tests {
 
     const MONITORS: &str = r#"[
         {"id": 0, "name": "DP-1", "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "transform": 0,
-         "focused": false, "reserved": [0, 30, 0, 0]},
+         "focused": false, "reserved": [0, 30, 0, 0], "activeWorkspace": {"id": 3, "name": "3"}},
         {"id": 1, "name": "DP-2", "x": 1920, "y": 0, "width": 3840, "height": 2160, "scale": 1.5, "transform": 0,
-         "focused": true, "reserved": [0, 40, 0, 0]}
+         "focused": true, "reserved": [0, 40, 0, 0], "activeWorkspace": {"id": -1337, "name": "gaming"}}
     ]"#;
 
     fn fake(active: &'static str) -> FakeHyprland {
@@ -310,6 +411,31 @@ mod tests {
         fake.set_monitors(MONITORS);
         fake.answer(move |c| (c == "j/activewindow").then(|| active.to_owned()));
         fake
+    }
+
+    fn screens() -> Vec<OnScreen> {
+        vec![
+            OnScreen { area: (0, 30, 1920, 1050), workspace: "3".into() },
+            OnScreen { area: (1920, 40, 2560, 1400), workspace: "\"name:gaming\"".into() },
+        ]
+    }
+
+    #[test]
+    fn a_window_is_taken_to_the_other_screen_s_workspace() {
+        let fake = fake(r#"{"address": "0xabc", "class": "kitty", "floating": true, "monitor": 0}"#);
+        let Found::Window(w) = hyprland::active(&fake.hypr()) else { panic!("a window") };
+        hyprland::place(&fake.hypr(), &w, (1928, 48, 1268, 1384));
+        let sent = fake.wait_for(|c| c.contains("resize")).expect("a command");
+        let over = sent.find("workspace = \"name:gaming\"").expect("sent over");
+        assert!(over < sent.find("window.resize").expect("sized"), "{sent}");
+        fake.clear();
+        hyprland::place(&fake.hypr(), &w, (8, 48, 1268, 900));
+        let sent = fake.wait_for(|c| c.contains("resize")).expect("a command");
+        assert!(!sent.contains("workspace"), "{sent}");
+        fake.clear();
+        hyprland::send(&fake.hypr(), &w, 1);
+        let sent = fake.wait_for(|c| c.contains("name:gaming")).expect("a command");
+        assert!(!sent.contains("float"), "{sent}");
     }
 
     #[test]
@@ -323,6 +449,8 @@ mod tests {
             rect: None,
             area: (1920, 40, 2560, 1400),
             scale: 1.5,
+            screens: screens(),
+            on: 1,
         };
         assert_eq!(found, Found::Window(want));
         let game = fake(
@@ -355,6 +483,8 @@ mod tests {
             rect: None,
             area: (0, 30, 1920, 1050),
             scale: 1.0,
+            screens: screens(),
+            on: 0,
         };
         hyprland::place(&fake.hypr(), &w, (8, 38, 948, 1034));
         let sent = fake.wait_for(|c| c.contains("resize")).expect("a command");

@@ -280,6 +280,12 @@ pub fn move_other(addr: &str, x: i32, y: i32) -> String {
     dispatch(&format!("hl.dsp.window.move({{ x = {x}, y = {y}, window = {} }})", window(addr)))
 }
 
+/// To a workspace (its number, or a Lua string), without going there.
+pub fn to_workspace(addr: &str, workspace: &str) -> String {
+    let t = window(addr);
+    dispatch(&format!("hl.dsp.window.move({{ workspace = {workspace}, window = {t}, follow = false }})"))
+}
+
 pub fn move_cursor(x: i32, y: i32) -> String {
     dispatch(&format!("hl.dsp.cursor.move({{ x = {x}, y = {y} }})"))
 }

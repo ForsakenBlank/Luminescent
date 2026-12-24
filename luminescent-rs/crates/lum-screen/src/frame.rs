@@ -56,6 +56,25 @@ impl Frame {
         self.get(x, y).unwrap_or(Rgb::BLACK)
     }
 
+    /// The average of the `n` x `n` real pixels around a point in layout pixels (its own colour for 1).
+    pub fn average(&self, p: Point, ratio: f64, n: i64) -> Rgb {
+        if n <= 1 {
+            return self.at(p, ratio);
+        }
+        let (x, y) = ((f64::from(p.x) * ratio) as i64, (f64::from(p.y) * ratio) as i64);
+        let near = -(n / 2)..=n / 2;
+        let around = near.clone().flat_map(|dy| near.clone().map(move |dx| (dx, dy)));
+        let found: Vec<Rgb> = around.filter_map(|(dx, dy)| self.get(x + dx, y + dy)).collect();
+        if found.is_empty() {
+            return self.at(p, ratio);
+        }
+        let mean = |of: fn(&Rgb) -> u8| {
+            let sum: usize = found.iter().map(|c| usize::from(of(c))).sum();
+            ((sum + found.len() / 2) / found.len()) as u8
+        };
+        Rgb::new(mean(|c| c.r), mean(|c| c.g), mean(|c| c.b))
+    }
+
     /// A part of the frame in real pixels, cut to the frame's edges.
     pub fn crop(&self, area: IRect) -> Frame {
         let area = area.clipped(&IRect::new(0, 0, self.width as i32, self.height as i32));
@@ -111,6 +130,15 @@ mod tests {
         assert_eq!(f.at(Point::new(10, 4), ratio), Rgb::new(15, 6, 0));
         // clamped at the edges, as Python's pixel() does
         assert_eq!(f.at(Point::new(500, -3), ratio), Rgb::new(199, 0, 0));
+    }
+
+    #[test]
+    fn an_average_takes_the_pixels_around() {
+        let f = gradient(20, 10);
+        assert_eq!(f.average(Point::new(5, 5), 1.0, 1), Rgb::new(5, 5, 0));
+        assert_eq!(f.average(Point::new(5, 5), 1.0, 5), Rgb::new(5, 5, 0));
+        // only the ones there are in a corner: 0, 1, 0, 1
+        assert_eq!(f.average(Point::new(0, 0), 1.0, 3), Rgb::new(1, 1, 0));
     }
 
     #[test]

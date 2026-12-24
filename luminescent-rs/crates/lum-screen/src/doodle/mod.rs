@@ -26,11 +26,26 @@ pub enum Tool {
     Ellipse,
     Arrow,
     Text,
+    /// Numbers that count up with every click.
+    Step,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 7] =
-        [Tool::Pen, Tool::Highlighter, Tool::Line, Tool::Rect, Tool::Ellipse, Tool::Arrow, Tool::Text];
+    pub const ALL: [Tool; 8] = [
+        Tool::Pen,
+        Tool::Highlighter,
+        Tool::Line,
+        Tool::Rect,
+        Tool::Ellipse,
+        Tool::Arrow,
+        Tool::Text,
+        Tool::Step,
+    ];
+
+    /// The key that picks it while drawing is on. 8 has been Fill shapes from the start.
+    pub fn number(self) -> usize {
+        Tool::ALL.iter().position(|t| *t == self).map_or(0, |i| if i < 7 { i + 1 } else { i + 2 })
+    }
 
     pub fn id(self) -> &'static str {
         match self {
@@ -41,6 +56,7 @@ impl Tool {
             Tool::Ellipse => "ellipse",
             Tool::Arrow => "arrow",
             Tool::Text => "text",
+            Tool::Step => "step",
         }
     }
 
@@ -53,6 +69,7 @@ impl Tool {
             Tool::Ellipse => "○",
             Tool::Arrow => "→",
             Tool::Text => "T",
+            Tool::Step => "①",
         }
     }
 
@@ -65,6 +82,7 @@ impl Tool {
             Tool::Ellipse => "Circle / ellipse",
             Tool::Arrow => "Arrow",
             Tool::Text => "Text",
+            Tool::Step => "Numbered steps",
         }
     }
 
@@ -128,6 +146,14 @@ pub struct Settings {
     pub tool_keys: bool,
     /// Esc takes the blackboard away when nothing is being drawn.
     pub esc_closes_blackboard: bool,
+    /// The colours the dot on the strip offers.
+    pub swatches: Vec<Rgb>,
+    pub remember_colour: bool,
+    pub filled_arrows: bool,
+    pub step_start: u32,
+    /// Copies hold only the screen with the mouse.
+    pub copy_one_screen: bool,
+    pub copy_folder: String,
 }
 
 impl Default for Settings {
@@ -183,6 +209,16 @@ impl Settings {
             copy_clean: b("copy_clean", true),
             tool_keys: b("tool_keys", true),
             esc_closes_blackboard: b("esc_closes_blackboard", true),
+            swatches: section
+                .get("swatches")
+                .and_then(Value::as_array)
+                .map(|l| l.iter().filter_map(|c| Rgb::parse(c.as_str()?)).take(12).collect())
+                .unwrap_or_default(),
+            remember_colour: b("remember_colour", true),
+            filled_arrows: s("arrow_head", "open") == "filled",
+            step_start: n("step_start", 1, 0, 99) as u32,
+            copy_one_screen: s("copy_what", "all") == "mouse_screen",
+            copy_folder: s("copy_folder", "~/Pictures/Luminescent"),
         }
     }
 

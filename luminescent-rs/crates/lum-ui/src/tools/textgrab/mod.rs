@@ -11,6 +11,7 @@ use egui::{Color32, Context, CursorIcon, Key, Rect, Stroke, StrokeKind, UiBuilde
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_platform::capture::Frame;
+use lum_platform::ocr::Reading;
 use lum_screen::{IRect, Point, ocr};
 
 use crate::panel::{FloatingPanel, Geometry, centred_on};
@@ -23,13 +24,20 @@ use crate::widgets::{Button, TextArea};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 
 const TITLE: &str = "Text Grab";
+/// The card while the text is being read.
+const CARD: &str = "textgrab";
+/// It is gone long before this: the reader gives up at half a minute.
+const CARD_MS: u32 = 35_000;
 
 /// What reads the text: the system's OCR, or a stand-in in tests.
-pub type Recogniser = std::sync::Arc<dyn Fn(&Frame, bool) -> Result<String, String> + Send + Sync>;
+pub type Recogniser = std::sync::Arc<dyn Fn(&Frame, &Reading) -> Result<String, String> + Send + Sync>;
 
 enum Cmd {
     Grab(Instant),
     Grabbed(Result<Grabbed, String>, Instant),
+    /// The same area as last time.
+    Again,
+    GrabbedAgain(Result<Grabbed, String>),
     Recognised(Result<String, String>),
 }
 
@@ -62,9 +70,13 @@ pub struct TextGrabModule {
     inbox: Inbox<Cmd>,
     services: Services,
     running: bool,
-    keep_lines: bool,
+    reading: Reading,
     upscale: bool,
+    /// `textgrab.invert_dark`.
+    invert_dark: bool,
     review: bool,
+    /// The area read last: its monitor and the box on it in real pixels.
+    last: Option<(String, IRect)>,
     selecting: Option<Selecting>,
     grabbing: bool,
     /// `ui.tools_hide_overlay`.
@@ -87,9 +99,11 @@ impl TextGrabModule {
             inbox: Inbox::new(services),
             services: services.clone(),
             running: false,
-            keep_lines: true,
+            reading: Reading { keep_lines: true, languages: String::new() },
             upscale: true,
+            invert_dark: true,
             review: false,
+            last: None,
             selecting: None,
             grabbing: false,
             clears_screen: true,
@@ -126,7 +140,7 @@ impl TextGrabModule {
             match cmd {
                 Cmd::Grab(asked) => {
                     // the same hotkey again puts it away
-                    if self.selecting.take().is_some() || self.grabbing || self.busy {
+                    if self.selecting.take().is_some() || self.grabbing || self.still_reading() {
                         continue;
                     }
                     self.grabbing = true;
@@ -148,28 +162,69 @@ impl TextGrabModule {
                         Err(e) => self.notify(&format!("Could not grab the screen: {e}"), 4000),
                     }
                 }
+                Cmd::Again => {
+                    if self.selecting.is_some() || self.grabbing || self.still_reading() {
+                        continue;
+                    }
+                    if self.last.is_none() {
+                        self.notify("Drag a box once first: this reads the same area again.", 3500);
+                        continue;
+                    }
+                    self.grabbing = true;
+                    let inbox = self.inbox.clone();
+                    let clear = self.clears_screen.then_some(&self.services);
+                    frozen::grab(ctx, clear, move |got| inbox.push(Cmd::GrabbedAgain(got)));
+                }
+                Cmd::GrabbedAgain(got) => {
+                    self.grabbing = false;
+                    let Some((name, area)) = self.last.clone() else { continue };
+                    match got {
+                        Ok(got) => match got.shots.iter().find(|s| s.screen.name == name) {
+                            Some(shot) => self.recognise(shot.frame.crop(area)),
+                            None => self.notify(&format!("{name}, where the area was, is not there."), 3500),
+                        },
+                        Err(e) => self.notify(&format!("Could not grab the screen: {e}"), 4000),
+                    }
+                }
                 Cmd::Recognised(result) => self.finished(result),
             }
         }
     }
 
+    /// Whether the last grab is still being read; it says so.
+    fn still_reading(&self) -> bool {
+        if self.busy {
+            self.say_reading("Still reading the last one…");
+        }
+        self.busy
+    }
+
+    fn say_reading(&self, text: &str) {
+        let (title, text) = (TITLE.to_owned(), text.to_owned());
+        self.services.send(Request::Working { key: CARD, title, text, ms: CARD_MS });
+    }
+
     /// Recognises the cut-out part of a screen on a worker thread.
     fn recognise(&mut self, cut: Frame) {
         self.busy = true;
-        let (upscale, keep_lines, inbox) = (self.upscale, self.keep_lines, self.inbox.clone());
+        self.say_reading("Reading the text…");
+        let (upscale, invert, inbox) = (self.upscale, self.invert_dark, self.inbox.clone());
+        let reading = self.reading.clone();
         let recogniser = self.recogniser.clone();
         let spawned = std::thread::Builder::new().name("ocr".into()).spawn(move || {
-            let prepared = ocr::prepare(&cut, upscale);
-            inbox.push(Cmd::Recognised(recogniser(&prepared, keep_lines)));
+            let prepared = ocr::prepare(&cut, upscale, invert);
+            inbox.push(Cmd::Recognised(recogniser(&prepared, &reading)));
         });
         if let Err(e) = spawned {
             self.busy = false;
+            self.services.send(Request::WorkDone(CARD));
             self.notify(&format!("Could not start text recognition: {e}"), 4000);
         }
     }
 
     fn finished(&mut self, result: Result<String, String>) {
         self.busy = false;
+        self.services.send(Request::WorkDone(CARD));
         let text = match result {
             Ok(text) => text,
             Err(e) => {
@@ -225,12 +280,8 @@ impl TextGrabModule {
                 if sel.w >= ocr::MIN_SIDE && sel.h >= ocr::MIN_SIDE {
                     let k = cx.ratio();
                     let real = |v: i32| (f64::from(v) * k).round() as i32;
-                    cut = Some(cx.shot.frame.crop(IRect::new(
-                        real(sel.x),
-                        real(sel.y),
-                        real(sel.w),
-                        real(sel.h),
-                    )));
+                    let area = IRect::new(real(sel.x), real(sel.y), real(sel.w), real(sel.h));
+                    cut = Some((cx.shot.screen.name.clone(), area, cx.shot.frame.crop(area)));
                 }
             }
             if cx.has_keys && ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -263,8 +314,9 @@ impl TextGrabModule {
                 None => {}
             }
         });
-        if let Some(cut) = cut {
+        if let Some((screen, area, cut)) = cut {
             self.selecting = None;
+            self.last = Some((screen, area));
             self.recognise(cut);
         } else if cancelled {
             self.selecting = None;
@@ -352,7 +404,11 @@ impl Module for TextGrabModule {
     }
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
-        self.keep_lines = cx.settings.get_bool("textgrab.keep_lines", true);
+        self.reading = Reading {
+            keep_lines: cx.settings.get_bool("textgrab.keep_lines", true),
+            languages: cx.settings.get_str("textgrab.languages").unwrap_or_default().to_owned(),
+        };
+        self.invert_dark = cx.settings.get_bool("textgrab.invert_dark", true);
         self.upscale = cx.settings.get_bool("textgrab.upscale", true);
         self.review = cx.settings.get_bool("textgrab.review", false);
         self.running = true;
@@ -371,18 +427,26 @@ impl Module for TextGrabModule {
     }
 
     fn actions(&self) -> Vec<Action> {
-        vec![self.inbox.action("grab", "Grab text from the screen (OCR)", || Cmd::Grab(Instant::now()))]
+        vec![
+            self.inbox.action("grab", "Grab text from the screen (OCR)", || Cmd::Grab(Instant::now())),
+            self.inbox.action("again", "Grab text from the same area again", || Cmd::Again),
+        ]
     }
 }
 
 impl UiModule for TextGrabModule {
     fn binds(&self) -> Vec<Bind> {
-        vec![Bind { setting: "hotkey", id: "grab", label: "grab text" }]
+        vec![
+            Bind { setting: "hotkey", id: "grab", label: "grab text" },
+            Bind { setting: "last_hotkey", id: "again", label: "grab the same area again" },
+        ]
     }
 
     fn bind_pressed(&mut self, id: &str) {
         if id == "grab" {
             self.inbox.push(Cmd::Grab(Instant::now()));
+        } else if id == "again" {
+            self.inbox.push(Cmd::Again);
         }
     }
 

@@ -96,6 +96,9 @@ struct Words {
     description: Option<String>,
     /// Another default than the Python app's, for new installs: what is saved stays.
     default: Option<Value>,
+    /// More choices than the Python app has, at the end of its own.
+    #[serde(default)]
+    more_choices: Vec<(Value, String)>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -168,6 +171,7 @@ impl Schema {
         if let Some(default) = words.default {
             field.default = default;
         }
+        field.choices.extend(words.more_choices);
     }
 
     /// Whether `section.key` (or just `section`) exists only in the Rust app, which the Python fixtures lack.

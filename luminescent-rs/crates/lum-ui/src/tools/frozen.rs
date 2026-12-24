@@ -27,7 +27,8 @@ use crate::{Request, Services};
 pub const COLOUR_PICKER: &str = "Luminescent colour picker";
 pub const RULER: &str = "Luminescent ruler";
 pub const TEXT_GRAB: &str = "Luminescent text grab";
-pub const PREFIXES: [&str; 3] = [COLOUR_PICKER, RULER, TEXT_GRAB];
+pub const SNAPPER: &str = "Luminescent snapper";
+pub const PREFIXES: [&str; 4] = [COLOUR_PICKER, RULER, TEXT_GRAB, SNAPPER];
 
 /// The frozen screens' layer where they are layers of the desktop (D83): above everything, bars and full-screen
 /// games included, because the picture already shows them.

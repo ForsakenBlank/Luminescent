@@ -13,7 +13,7 @@ use lum_screen::{IRect, Point};
 use crate::fonts::Weight;
 use crate::theme::{Tokens, alpha, colour};
 use crate::tools::hint_bar;
-use crate::widgets::key_cap;
+use crate::widgets::{IconShape, key_cap};
 use crate::window::{Edge, Screen};
 
 /// What a stroke under way is.
@@ -37,6 +37,23 @@ struct Underway {
     follow: f32,
     /// The stroke is drawn as a curve through its points.
     curve: bool,
+    /// Shift makes it square, or a line in steps of 45 degrees.
+    constrains: bool,
+}
+
+/// A row of choices open beside the strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pop {
+    Colours,
+    Sizes,
+}
+
+/// A text on the drawing that is being dragged: which, from where it was held, and where it is now.
+#[derive(Debug, Clone)]
+struct Moving {
+    mark: Mark,
+    held: P,
+    by: P,
 }
 
 impl Underway {
@@ -53,7 +70,7 @@ impl Underway {
                 curve: self.curve,
             }),
             Live::Shape(kind) => Some(Mark::Shape {
-                kind,
+                kind: if kind == ShapeKind::Arrow && s.filled_arrows { ShapeKind::ArrowFilled } else { kind },
                 a: self.start,
                 b: end,
                 width: s.effective_size() as f32 * if self.erase { 3.0 } else { 1.0 },
@@ -92,6 +109,11 @@ pub enum Act {
     Add(Mark),
     Tool(Tool),
     ToggleFill,
+    Colour(lum_theme::colour::Rgb),
+    SizeTo(u32),
+    Undo,
+    Redo,
+    Clear,
     Close,
     Size(i32),
     TextOpened,
@@ -121,6 +143,10 @@ pub struct Look<'a> {
     pub hints: Vec<(String, String)>,
     /// Stroke smoothing in use, 0 to 1 (its own setting while Performance mode is on).
     pub smoothing: f32,
+    /// What the dot on the strip offers: your swatches, the accent and the colours picked last.
+    pub colours: Vec<lum_theme::colour::Rgb>,
+    /// The number the Steps tool puts down next.
+    pub next_step: u32,
 }
 
 pub struct Overlay {
@@ -136,6 +162,8 @@ pub struct Overlay {
     /// "8 px" next to the mouse after a wheel turn, until this time.
     label: Option<(Pos2, f64)>,
     hover: Option<Part>,
+    pop: Option<Pop>,
+    moving: Option<Moving>,
     /// Counts the times its surface was made anew to be above the overlay.
     pub raised: u32,
 }
@@ -166,6 +194,8 @@ impl Overlay {
             text: None,
             label: None,
             hover: None,
+            pop: None,
+            moving: None,
             raised: 0,
         }
     }
@@ -182,6 +212,8 @@ impl Overlay {
     /// Drawing stopped. A shape or highlight that was being drawn comes back as it is, to be added.
     pub fn stop(&mut self, settings: &Settings, fill: bool) -> Option<Mark> {
         self.hover = None;
+        self.pop = None;
+        self.moving = None;
         self.label = None;
         let stroke = self.stroke.take()?;
         if matches!(stroke.live, Live::Pen) {
@@ -265,8 +297,12 @@ impl Overlay {
         if self.text.is_some() && !look.clean {
             self.text_box(ui, area, look, acts);
         }
+        self.paint_moving(&painter, area, look);
         if !parts.is_empty() {
             self.paint_strip(ui, area, look, &parts);
+            self.paint_pop(ui, area, look, &parts);
+        } else {
+            self.pop = None;
         }
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p));
         if pointer.is_some() && look.active && !self.strip {
@@ -276,7 +312,7 @@ impl Overlay {
             return;
         }
         // a button's name goes where the keys are
-        if self.strip && self.stroke.is_none() && self.hover.is_none() {
+        if self.strip && self.stroke.is_none() && self.hover.is_none() && self.pop.is_none() {
             let keys: Vec<(&str, &str)> = look.hints.iter().map(|(k, d)| (k.as_str(), d.as_str())).collect();
             // under the tools when they are at the top as well
             let under = parts.iter().map(|(_, r)| r.bottom()).max().unwrap_or(0) as f32 + 16.0;
@@ -345,6 +381,30 @@ impl Overlay {
         let local = |p: Pos2| -> P { (p.x - area.min.x, p.y - area.min.y) };
         let point = |p: Pos2| Point::new((p.x - area.min.x) as i32, (p.y - area.min.y) as i32);
         let on_strip = hover.and_then(|p| strip::hit(parts, point(p)));
+        if let Some(moving) = &mut self.moving {
+            if let Some(p) = hover.map(local) {
+                moving.by = (p.0 - moving.held.0, p.1 - moving.held.1);
+            }
+            if released && let Some(m) = self.moving.take() {
+                acts.extend(m.done().map(Act::Add));
+            }
+            return;
+        }
+        if let (Some(p), true) = (hover, (left || right) && self.pop.is_some()) {
+            let chosen = self.pop_cells(look, parts).iter().position(|r| r.contains(point(p)));
+            if let Some(i) = chosen {
+                acts.extend(match self.pop.take() {
+                    Some(Pop::Colours) => look.colours.get(i).map(|c| Act::Colour(*c)),
+                    _ => strip::SIZES.get(i).map(|s| Act::SizeTo(*s)),
+                });
+                return;
+            }
+            if on_strip.is_none() {
+                // a click beside it only closes it
+                self.pop = None;
+                return;
+            }
+        }
         if self.stroke.is_none() {
             self.hover = on_strip.flatten();
             if self.hover.is_some() {
@@ -357,6 +417,11 @@ impl Overlay {
                 Some(Some(Part::Close)) => acts.push(Act::Close),
                 Some(Some(Part::Fill)) => acts.push(Act::ToggleFill),
                 Some(Some(Part::Tool(t))) => acts.push(Act::Tool(t)),
+                Some(Some(Part::Colour)) => self.toggle_pop(Pop::Colours),
+                Some(Some(Part::Size)) => self.toggle_pop(Pop::Sizes),
+                Some(Some(Part::Undo)) => acts.push(Act::Undo),
+                Some(Some(Part::Redo)) => acts.push(Act::Redo),
+                Some(Some(Part::Clear)) => acts.push(Act::Clear),
                 Some(_) => {}
                 None => self.press(local(p), left, shift, look, acts),
             }
@@ -364,7 +429,11 @@ impl Overlay {
             let samples: Vec<P> =
                 if moves.is_empty() { vec![local(p)] } else { moves.into_iter().map(local).collect() };
             for raw in samples {
-                let cur = if matches!(stroke.live, Live::Shape(_)) { raw } else { stroke.steady(raw) };
+                let cur = if matches!(stroke.live, Live::Shape(_)) {
+                    stroke.end_at(raw, shift)
+                } else {
+                    stroke.steady(raw)
+                };
                 let far = (cur.0 - stroke.last.0).hypot(cur.1 - stroke.last.1);
                 if cur == stroke.last || (stroke.curve && far < MIN_STEP) {
                     continue;
@@ -378,7 +447,7 @@ impl Overlay {
             }
         }
         if released && let Some(mut stroke) = self.stroke.take() {
-            let end = hover.map_or(stroke.last, local);
+            let end = hover.map_or(stroke.last, |p| stroke.end_at(local(p), shift));
             // the stabiliser trails the mouse: the stroke still ends where the button came up
             if stroke.follow < 1.0 && end != stroke.last {
                 match &mut stroke.live {
@@ -416,6 +485,19 @@ impl Overlay {
                 return;
             }
         }
+        if left && look.tool == Tool::Step {
+            let s = look.settings;
+            let (number, px) = (look.next_step, s.text_size as f32);
+            acts.push(Act::Add(Mark::Step { at, number, px, colour: s.colour }));
+            return;
+        }
+        if left
+            && look.tool == Tool::Text
+            && let Some(mark) = self.canvas.text_at(at)
+        {
+            self.moving = Some(Moving { mark, held: at, by: (0.0, 0.0) });
+            return;
+        }
         if left && look.tool == Tool::Text {
             let at = pos2(at.0, at.1);
             self.text = Some(TextBox { at, text: String::new(), focused: false, rect: Rect::NOTHING });
@@ -425,13 +507,13 @@ impl Overlay {
         acts.push(Act::MaskMenuKey);
         let erase = !left;
         let mut tool = look.tool;
-        if erase && matches!(tool, Tool::Highlighter | Tool::Text) {
+        if erase && matches!(tool, Tool::Highlighter | Tool::Text | Tool::Step) {
             // the right button always rubs out
             tool = Tool::Pen;
         }
         let live = match tool {
             Tool::Pen if shift => Live::Shape(ShapeKind::Line),
-            Tool::Pen | Tool::Text => Live::Pen,
+            Tool::Pen | Tool::Text | Tool::Step => Live::Pen,
             Tool::Highlighter => Live::Highlight(vec![at]),
             Tool::Line => Live::Shape(ShapeKind::Line),
             Tool::Rect => Live::Shape(ShapeKind::Rect),
@@ -452,15 +534,19 @@ impl Overlay {
             self.canvas.begin_pen(at, width, s.colour, erase, !s.pixel_brush, cell);
         }
         let follow = 1.0 - MOST_STABILISING * smoothing;
-        self.stroke = Some(Underway { live, start: at, last: at, erase, steady: at, follow, curve });
+        // Shift with the pen is a line already, at any angle
+        let constrains = tool != Tool::Pen;
+        self.stroke =
+            Some(Underway { live, start: at, last: at, erase, steady: at, follow, curve, constrains });
     }
 
     fn text_mark(&self, text: &TextBox, look: &Look<'_>) -> Option<Mark> {
         let typed = text.text.trim();
         (!typed.is_empty()).then(|| Mark::Text {
+            id: next_text_id(),
             x: text.at.x + 5.0,
             centre_y: text.at.y,
-            text: text.text.clone(),
+            text: text.text.trim_end().to_owned(),
             px: look.settings.text_size as f32,
             colour: look.settings.colour,
         })
@@ -480,9 +566,11 @@ impl Overlay {
         let ink = colour(s.colour);
         let shown = if text.text.is_empty() { "Type…" } else { text.text.as_str() };
         let width = ui.painter().layout_no_wrap(shown.to_owned(), font.clone(), ink).size().x + 24.0;
-        let h = lum_screen::font::line_height(px) + 8.0;
-        let rect =
-            Rect::from_min_size(area.min + vec2(text.at.x, text.at.y - h / 2.0), vec2(width.max(80.0), h));
+        let line = lum_screen::font::line_height(px);
+        let more = text.text.matches('\n').count() as f32 * line;
+        let top = text.at.y - (line + 8.0) / 2.0;
+        let size = vec2(width.max(80.0), line + 8.0 + more);
+        let rect = Rect::from_min_size(area.min + vec2(text.at.x, top), size);
         text.rect = rect.translate(-area.min.to_vec2());
         let painter = ui.painter();
         painter.rect_filled(rect, 4.0, Color32::from_black_alpha(70));
@@ -490,7 +578,17 @@ impl Overlay {
         let mut closed = outline.clone();
         closed.extend(outline.first().copied());
         painter.extend(Shape::dashed_line(&closed, Stroke::new(1.0, ink), 3.0, 3.0));
-        let edit = egui::TextEdit::singleline(&mut text.text)
+        // Enter puts it on the drawing, Shift+Enter starts a new line
+        let plain_enter = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if !modifiers.shift);
+        let done = text.focused
+            && ui.input_mut(|i| {
+                let had = i.events.len();
+                i.events.retain(|e| !plain_enter(e));
+                i.events.len() < had
+            });
+        let edit = egui::TextEdit::multiline(&mut text.text)
+            .desired_rows(1)
+            .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
             .font(font)
             .text_color(ink)
             .hint_text("Type…")
@@ -502,7 +600,7 @@ impl Overlay {
             response.request_focus();
             text.focused = true;
         }
-        if response.lost_focus() {
+        if done || response.lost_focus() {
             let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
             if let Some(mark) = self.close_text(!escape, look) {
                 acts.push(Act::TextClosed(mark));
@@ -536,7 +634,7 @@ impl Overlay {
                     ShapeKind::Line => {
                         painter.line_segment([a, b], pen);
                     }
-                    ShapeKind::Arrow => {
+                    ShapeKind::Arrow | ShapeKind::ArrowFilled => {
                         painter.line_segment([a, b], pen);
                         for (from, tip) in
                             mark::arrow_head(stroke.start, stroke.last, mark::head_length(width))
@@ -608,7 +706,20 @@ impl Overlay {
                 }
                 Part::Colour => {
                     painter.circle_filled(b.center(), 8.0, colour(look.settings.colour));
+                    if hovered || self.pop == Some(Pop::Colours) {
+                        painter.circle_stroke(b.center(), 11.0, Stroke::new(1.2, pal.text_secondary));
+                    }
                     "Colour".to_owned()
+                }
+                Part::Undo | Part::Redo | Part::Clear => {
+                    let (icon, name) = match part {
+                        Part::Undo => (IconShape::Undo, "Undo"),
+                        Part::Redo => (IconShape::Redo, "Redo"),
+                        _ => (IconShape::Bin, "Clear everything"),
+                    };
+                    let ink = if hovered { pal.text_primary } else { pal.text_secondary };
+                    icon.paint_line(painter, b.shrink(9.0), ink);
+                    name.to_owned()
                 }
                 Part::Size => {
                     let text = format!("{} PX", look.settings.effective_size());
@@ -642,7 +753,7 @@ impl Overlay {
             if hovered {
                 let keys = look.settings.tool_keys;
                 let key = match part {
-                    Part::Tool(t) if keys => Tool::ALL.iter().position(|a| a == t).map(|n| n + 1),
+                    Part::Tool(t) if keys => Some(t.number()),
                     Part::Fill if keys => Some(8),
                     _ => None,
                 };
@@ -746,7 +857,96 @@ fn paint_cursor(painter: &egui::Painter, at: Pos2, diameter: f32, ink: Color32) 
     painter.line_segment([at - vec2(0.0, 2.0), at + vec2(0.0, 2.0)], cross);
 }
 
+impl Moving {
+    /// The mark that puts the text where it was let go; none when it was only clicked.
+    fn done(self) -> Option<Mark> {
+        let Mark::Text { id, x, centre_y, .. } = self.mark else { return None };
+        let far = self.by.0.hypot(self.by.1) > 3.0;
+        far.then_some(Mark::MoveText { id, x: x + self.by.0, centre_y: centre_y + self.by.1 })
+    }
+}
+
+/// Every text of this run has a number of its own.
+fn next_text_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Overlay {
+    fn toggle_pop(&mut self, pop: Pop) {
+        self.pop = if self.pop == Some(pop) { None } else { Some(pop) };
+    }
+
+    /// Where the choices of the open row are.
+    fn pop_cells(&self, look: &Look<'_>, parts: &[(Part, IRect)]) -> Vec<IRect> {
+        let (part, count) = match self.pop {
+            Some(Pop::Colours) => (Part::Colour, look.colours.len()),
+            Some(Pop::Sizes) => (Part::Size, strip::SIZES.len()),
+            None => return Vec::new(),
+        };
+        let Some((_, of)) = parts.iter().find(|(p, _)| *p == part) else { return Vec::new() };
+        let f = self.free;
+        let free = IRect::new(f.min.x as i32, f.min.y as i32, f.width() as i32, f.height() as i32);
+        strip::choices(strip::frame(parts), *of, look.settings.strip_edge, count, free)
+    }
+
+    fn paint_pop(&self, ui: &Ui, area: Rect, look: &Look<'_>, parts: &[(Part, IRect)]) {
+        let cells = self.pop_cells(look, parts);
+        let to_ui = |r: &IRect| {
+            Rect::from_min_size(area.min + vec2(r.x as f32, r.y as f32), vec2(r.w as f32, r.h as f32))
+        };
+        let Some(frame) = cells.iter().map(to_ui).reduce(|a, b| a.union(b)) else { return };
+        let tokens = Tokens::of(ui.ctx());
+        let pal = &tokens.p;
+        let painter = ui.painter();
+        let edge = Stroke::new(1.0, pal.border);
+        painter.rect(frame.expand(4.0), tokens.r(), pal.bg_base, edge, StrokeKind::Inside);
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        for (i, cell) in cells.iter().map(to_ui).enumerate() {
+            let over = pointer.is_some_and(|p| cell.contains(p));
+            let c = cell.center();
+            let (name, chosen) = match self.pop {
+                Some(Pop::Colours) => {
+                    let fill = look.colours[i];
+                    painter.circle(c, 9.0, colour(fill), Stroke::new(1.0, pal.border));
+                    (format!("Draw in {}", fill.hex()), fill == look.settings.colour)
+                }
+                _ => {
+                    let size = strip::SIZES[i];
+                    painter.circle_filled(c, (size as f32 / 2.0).clamp(1.5, 12.0), pal.text_secondary);
+                    (format!("{size} pixels wide"), size == look.settings.effective_size())
+                }
+            };
+            if chosen || over {
+                let ink = if chosen { pal.primary } else { pal.text_muted };
+                painter.circle_stroke(c, 12.5, Stroke::new(1.5, ink));
+            }
+            ui.interact(cell, Id::unique(("lum-doodle-choice", &self.screen.name, i)), egui::Sense::hover())
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+        }
+    }
+
+    /// A text on its way to another place: its shape at the mouse, while the drawing keeps the old one.
+    fn paint_moving(&self, painter: &egui::Painter, area: Rect, look: &Look<'_>) {
+        let Some(Moving { mark: Mark::Text { x, centre_y, text, px, .. }, by, .. }) = &self.moving else {
+            return;
+        };
+        let (a, b) = mark::text_box(x + by.0, centre_y + by.1, text, *px);
+        let rect = Rect::from_min_max(area.min + vec2(a.0, a.1), area.min + vec2(b.0, b.1));
+        painter.rect_filled(rect, 4.0, Color32::from_black_alpha(90));
+        painter.rect_stroke(rect, 4.0, Stroke::new(1.5, colour(look.settings.colour)), StrokeKind::Middle);
+    }
+}
+
 impl Underway {
+    /// Where the shape ends with the mouse at `raw`.
+    fn end_at(&self, raw: P, shift: bool) -> P {
+        match self.live {
+            Live::Shape(kind) if shift && self.constrains => kind.constrained(self.start, raw),
+            _ => raw,
+        }
+    }
+
     /// Moves the stabilised position towards the mouse sample `raw`, and gives it.
     fn steady(&mut self, raw: P) -> P {
         let k = self.follow.clamp(0.0, 1.0);

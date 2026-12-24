@@ -40,7 +40,7 @@ pub fn show(ui: &mut Ui, area: Rect, top: f32, parts: &[(&str, &str)]) {
     let p = &tokens.p;
     let words = tokens.font(12.0, Weight::Regular, false);
     let caps = tokens.font(11.0, Weight::Medium, true);
-    let texts: Vec<_> = parts
+    let mut texts: Vec<_> = parts
         .iter()
         .map(|(keys, does)| {
             let cap = ui.painter().layout_no_wrap((*keys).to_owned(), caps.clone(), p.text_primary);
@@ -49,8 +49,15 @@ pub fn show(ui: &mut Ui, area: Rect, top: f32, parts: &[(&str, &str)]) {
         })
         .collect();
     let (inside, between) = (7.0, 18.0);
-    let wide: f32 = texts.iter().map(|(cap, does)| cap.x + inside + does.size().x).sum::<f32>()
-        + between * (parts.len() - 1) as f32;
+    let one = |(cap, does): &(egui::Vec2, std::sync::Arc<egui::Galley>)| cap.x + inside + does.size().x;
+    let sum = |texts: &[_]| texts.iter().map(one).sum::<f32>() + between * (texts.len() - 1) as f32;
+    let mut parts = parts.to_vec();
+    // on a narrow screen the last ones go, but not the way out
+    while parts.len() > 2 && sum(&texts) + 52.0 > area.width() {
+        parts.remove(parts.len() - 2);
+        texts.remove(texts.len() - 2);
+    }
+    let wide = sum(&texts);
     let bar = Rect::from_min_size(
         pos2((area.center().x - wide / 2.0 - 14.0).round(), top),
         vec2(wide + 28.0, HEIGHT),

@@ -430,7 +430,25 @@
     {
       "section": "colorpicker",
       "key": "format",
-      "help": "How the colour is written on the clipboard."
+      "help": "How the colour is written on the clipboard. Tab changes it while you pick.",
+      "more_choices": [
+        [
+          "rgba",
+          "rgba(123, 108, 246, 1)"
+        ],
+        [
+          "cmyk",
+          "cmyk(50%, 56%, 0%, 4%)"
+        ],
+        [
+          "oklch",
+          "oklch(61.8% 0.201 285.2)"
+        ],
+        [
+          "custom",
+          "Your own (below)"
+        ]
+      ]
     },
     {
       "section": "colorpicker",
@@ -3842,6 +3860,454 @@
             "120 days"
           ]
         ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "pixel_size",
+      "field": {
+        "key": "remember_colour",
+        "label": "Remember the colour picked while drawing",
+        "type": "bool",
+        "default": true,
+        "help": "The dot on the tool strip changes it. Off: only until Luminescent starts again.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "pixel_size",
+      "field": {
+        "key": "swatches",
+        "label": "",
+        "type": "hidden",
+        "default": [
+          "#FF0000",
+          "#F76B15",
+          "#FFC53D",
+          "#30A46C",
+          "#3E63DD",
+          "#8E4EC6",
+          "#FFFFFF",
+          "#000000"
+        ],
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "pixel_size",
+      "field": {
+        "key": "arrow_head",
+        "label": "Arrow heads",
+        "type": "choice",
+        "default": "open",
+        "help": "How the tip of an arrow looks.",
+        "choices": [
+          [
+            "open",
+            "Two lines"
+          ],
+          [
+            "filled",
+            "Filled triangle"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "pixel_size",
+      "field": {
+        "key": "step_start",
+        "label": "Numbered steps start at",
+        "type": "int",
+        "default": 1,
+        "help": "The Steps tool counts up from here with every click.",
+        "choices": [],
+        "min": 0,
+        "max": 99,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "save_copies",
+      "field": {
+        "key": "copy_what",
+        "label": "Copy screen + drawing takes",
+        "type": "choice",
+        "default": "all",
+        "help": "One screen is enough to send, both show what goes together.",
+        "choices": [
+          [
+            "all",
+            "Every screen"
+          ],
+          [
+            "mouse_screen",
+            "Only the screen with the mouse"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "save_copies",
+      "field": {
+        "key": "copy_folder",
+        "label": "Folder for saved pictures",
+        "type": "dir",
+        "default": "~/Pictures/Luminescent",
+        "help": "For copies that are saved as well, and for “Save the drawing only” in the command palette.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "textgrab",
+      "before": "",
+      "field": {
+        "key": "last_hotkey",
+        "label": "Read the same area again",
+        "type": "hotkey",
+        "default": "",
+        "help": "Reads the box you dragged last once more, without dragging. Empty for none.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "textgrab",
+      "before": "",
+      "field": {
+        "key": "languages",
+        "label": "Languages",
+        "type": "text",
+        "default": "",
+        "help": "Tesseract's short names, for example eng+deu. Fewer is faster and makes fewer mistakes. Empty for every one that is installed.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "textgrab",
+      "before": "",
+      "field": {
+        "key": "invert_dark",
+        "label": "Turn dark selections round",
+        "type": "bool",
+        "default": true,
+        "help": "Light text on a dark ground is read as dark on light, which works better.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "colorpicker",
+      "before": "",
+      "field": {
+        "key": "custom_format",
+        "label": "Your own format",
+        "type": "text",
+        "default": "#{RR}{GG}{BB}",
+        "help": "For the choice \"Your own\". {r} {g} {b} are 0 to 255, {RR} {GG} {BB} are hex (small letters for small ones), {rf} {gf} {bf} go from 0 to 1, {h} {s} {l} are hue, saturation and lightness.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "colorpicker",
+      "before": "",
+      "field": {
+        "key": "sample",
+        "label": "Colour taken from",
+        "type": "choice",
+        "default": "pixel",
+        "help": "An average is steadier on photos and on noisy or smoothed edges.",
+        "choices": [
+          [
+            "pixel",
+            "The one pixel"
+          ],
+          [
+            "3x3",
+            "3 x 3 pixels, averaged"
+          ],
+          [
+            "5x5",
+            "5 x 5 pixels, averaged"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "colorpicker",
+      "before": "",
+      "field": {
+        "key": "loupe_zoom",
+        "label": "Loupe: size of a pixel",
+        "type": "int",
+        "default": 13,
+        "help": "The wheel changes it while you pick.",
+        "choices": [],
+        "min": 5,
+        "max": 32,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "colorpicker",
+      "before": "",
+      "field": {
+        "key": "loupe_cells",
+        "label": "Loupe: pixels across",
+        "type": "int",
+        "default": 11,
+        "help": "An even number becomes the odd one below it, so one pixel is in the middle.",
+        "choices": [],
+        "min": 5,
+        "max": 31,
+        "step": 2,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ruler",
+      "before": "",
+      "field": {
+        "key": "snap_edges",
+        "label": "Measure what is under the mouse",
+        "type": "bool",
+        "default": true,
+        "help": "Shows the size of the button, picture or gap the mouse is on, and a click copies it. Alt while dragging fits the box round what is in it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ruler",
+      "before": "",
+      "field": {
+        "key": "edge_tolerance",
+        "label": "How different an edge has to be",
+        "type": "int",
+        "default": 20,
+        "help": "Smaller finds fainter edges, larger looks past noise and shadows (1 to 128).",
+        "choices": [],
+        "min": 1,
+        "max": 128,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "qr",
+      "before": "",
+      "field": {
+        "key": "scan_hotkey",
+        "label": "Read a code on the screen",
+        "type": "hotkey",
+        "default": "",
+        "help": "Finds the QR codes on your screens, copies what they say and shows it, with a button to open a link. Empty for none.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "qr",
+      "before": "",
+      "field": {
+        "key": "scale",
+        "label": "Pixels to a square",
+        "type": "int",
+        "default": 10,
+        "help": "How large the picture is that Copy image and Save as make.",
+        "choices": [],
+        "min": 2,
+        "max": 40,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "qr",
+      "before": "",
+      "field": {
+        "key": "dark",
+        "label": "Colour of the code",
+        "type": "color",
+        "default": "#000000",
+        "help": "For the picture you copy or save as well. Two colours a camera could not tell apart become black on white.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "qr",
+      "before": "",
+      "field": {
+        "key": "light",
+        "label": "Colour behind it",
+        "type": "color",
+        "default": "#FFFFFF",
+        "help": "Keep it light: many phones do not read a light code on a dark ground.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snapper",
+      "before": "",
+      "field": {
+        "key": "cross_monitors",
+        "label": "Go on to the next screen",
+        "type": "bool",
+        "default": true,
+        "help": "After the last size of left or right, the same key takes the window to the screen on that side (Hyprland).",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snapper",
+      "before": "",
+      "field": {
+        "key": "other_screen_hotkey",
+        "label": "Move to the other screen",
+        "type": "hotkey",
+        "default": "",
+        "help": "Keeps the size and place it has, on the next screen. A tiled window stays tiled. Empty for none (Hyprland).",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snapper",
+      "before": "",
+      "field": {
+        "key": "picker_hotkey",
+        "label": "Choose a place",
+        "type": "hotkey",
+        "default": "",
+        "help": "Shows the layouts on the screen to click one for the window you were in. Empty for none.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snapper",
+      "before": "",
+      "field": {
+        "key": "custom_spots",
+        "label": "Your own places",
+        "type": "text",
+        "default": "",
+        "help": "A name and left, top, width and height as parts of the screen, with a semicolon between places: Chat 0.75 0 0.25 1; Video 0.2 0.1 0.6 0.6. Percent works too (75 0 25 100).",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snapper",
+      "before": "",
+      "field": {
+        "key": "follow_hypr_gaps",
+        "label": "Use Hyprland's gaps",
+        "type": "bool",
+        "default": false,
+        "help": "The gaps of your tiled windows instead of the one above (Hyprland).",
+        "choices": [],
         "min": 0,
         "max": 9999,
         "step": 1,

@@ -12,8 +12,9 @@ use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_core::store::Writer;
 use lum_platform::tray::MenuItem;
-use lum_screen::colour::{self, Format, Recent};
-use lum_screen::{IRect, Point, loupe};
+use lum_screen::colour::{self, Format, Recent, Writing};
+use lum_screen::loupe::{self, Loupe};
+use lum_screen::{IRect, Point};
 use lum_theme::colour::Rgb;
 
 use crate::fonts::Weight;
@@ -47,11 +48,20 @@ struct Picking {
     /// Where the mouse was last seen in the window, so a nudge is not undone by a mouse that did not move.
     last_hover: Option<egui::Pos2>,
     for_dialog: Option<Id>,
+    /// The last pick with Shift, which this one is compared with.
+    previous: Option<Rgb>,
+    loupe: Loupe,
+    /// The wheel since the last whole step (touchpads send small ones).
+    wheel: f32,
 }
 
 /// What happened on the frozen screens this frame.
 enum Outcome {
     Picked(Rgb),
+    /// Shift was held: it is copied, and picking goes on.
+    PickedOne(Rgb),
+    /// Tab: the next format.
+    NextFormat,
     Cancelled,
 }
 
@@ -60,8 +70,11 @@ pub struct ColorPickerModule {
     services: Services,
     running: bool,
     recent: Recent,
-    format: Format,
-    upper: bool,
+    writing: Writing,
+    /// `colorpicker.sample`: how many pixels across the colour is taken from.
+    sample: i32,
+    /// `colorpicker.loupe_zoom` and `loupe_cells`.
+    loupe: Loupe,
     picking: Option<Picking>,
     /// A grab is on its way (a second hotkey press does nothing meanwhile).
     grabbing: bool,
@@ -84,8 +97,9 @@ impl ColorPickerModule {
             services: services.clone(),
             running: false,
             recent: Recent::load(&services.data_file("colours.json")),
-            format: Format::Hex,
-            upper: true,
+            writing: Writing { format: Format::Hex, upper: true, custom: String::new() },
+            sample: 1,
+            loupe: Loupe::default(),
             picking: None,
             grabbing: false,
             clears_screen: true,
@@ -103,7 +117,7 @@ impl ColorPickerModule {
     }
 
     fn fmt(&self, c: Rgb) -> String {
-        colour::text(c, self.format, self.upper)
+        self.writing.text(c)
     }
 
     fn take_commands(&mut self, ctx: &Context) {
@@ -147,7 +161,15 @@ impl ColorPickerModule {
         let screens = FrozenScreens::new(ctx, frozen::COLOUR_PICKER, got, asked);
         // the loupe starts where the mouse already is, without waiting for it to move
         let pointer = got.cursor.and_then(|(x, y)| screens.at_desktop(x, y));
-        self.picking = Some(Picking { screens, pointer, last_hover: None, for_dialog });
+        self.picking = Some(Picking {
+            screens,
+            pointer,
+            last_hover: None,
+            for_dialog,
+            previous: None,
+            loupe: self.loupe,
+            wheel: 0.0,
+        });
     }
 
     fn notify(&self, text: &str, ms: u32) {
@@ -155,8 +177,30 @@ impl ColorPickerModule {
     }
 
     fn finish(&mut self, ctx: &Context, outcome: Outcome) {
+        let c = match outcome {
+            Outcome::NextFormat => {
+                self.writing.format = self.writing.format.next();
+                if self.writing.format == Format::Custom && self.writing.custom.trim().is_empty() {
+                    self.writing.format = Format::Hex;
+                }
+                let value = self.writing.format.name().into();
+                self.services.send(Request::SetSetting { key: "colorpicker.format".into(), value });
+                return;
+            }
+            Outcome::PickedOne(c) => {
+                if let Some(picking) = self.picking.as_mut() {
+                    picking.previous = Some(c);
+                    picking.loupe.compares = true;
+                }
+                crate::tools::clip::copy(self.fmt(c));
+                self.remember(c);
+                return;
+            }
+            Outcome::Picked(c) => Some(c),
+            Outcome::Cancelled => None,
+        };
         let Some(picking) = self.picking.take() else { return };
-        let Outcome::Picked(c) = outcome else {
+        let Some(c) = c else {
             if let Some(who) = picking.for_dialog {
                 eyedropper::answer(ctx, who, None);
             }
@@ -167,6 +211,10 @@ impl ColorPickerModule {
         } else {
             self.copy(c);
         }
+        self.remember(c);
+    }
+
+    fn remember(&mut self, c: Rgb) {
         self.recent.push(c);
         let writer = self.writer.get_or_insert_with(|| Writer::new("colours-save"));
         writer.save(self.recent.path(), self.recent.to_json());
@@ -181,9 +229,10 @@ impl ColorPickerModule {
     }
 
     fn draw(&mut self, ctx: &Context) {
-        let format = self.format;
+        let (writing, sample, set) = (&self.writing, self.sample, self.loupe);
         let Some(picking) = self.picking.as_mut() else { return };
-        let Picking { screens, pointer, last_hover, .. } = picking;
+        let Picking { screens, pointer, last_hover, for_dialog, previous, loupe, wheel } = picking;
+        let one = for_dialog.is_some();
         let mut outcome = None;
         screens.show(ctx, |ui, cx, _response| {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -199,19 +248,23 @@ impl ColorPickerModule {
             }
             let here = pointer.filter(|(i, _)| *i == cx.index).map(|(_, p)| p);
             if cx.hints {
-                let click = format!("copies {}", format.name().to_uppercase());
-                let keys = [
-                    ("Click", click.as_str()),
-                    ("Arrows", "one pixel"),
-                    ("Enter", "picks"),
-                    ("Esc", "closes"),
-                ];
+                let click = format!("copies {}", writing.format.name().to_uppercase());
+                let mut keys = vec![("Click", if one { "picks" } else { click.as_str() })];
+                if !one {
+                    keys.extend([("Tab", "format"), ("Shift", "picks more, compares")]);
+                }
+                keys.extend([("Wheel", "zoom"), ("Arrows", "1 px"), ("Esc", "closes")]);
                 hint_bar::show(ui, cx.area, cx.area.min.y + hint_bar::TOP, &keys);
             }
             if let Some(p) = here {
-                paint_loupe(ui, cx, p);
+                *wheel += ui.input(|i| i.smooth_scroll_delta.y) / 50.0;
+                let steps = wheel.trunc();
+                *wheel -= steps;
+                *loupe = loupe.zoomed(steps as i32, set);
+                paint_loupe(ui, cx, p, &Shown { loupe: *loupe, sample, writing, previous: *previous });
             }
-            if let Some(next) = read_input(ui, cx, here) {
+            let taken = here.map(|p| cx.shot.frame.average(p, cx.ratio(), i64::from(sample)));
+            if let Some(next) = read_input(ui, cx, taken, one) {
                 outcome = Some(next);
             }
             if cx.has_keys
@@ -230,8 +283,21 @@ impl ColorPickerModule {
         }
     }
 
+    /// Says how well `c` reads on the colour picked before it, or the other way round.
+    fn compare(&self, c: Rgb) {
+        let at = self.recent.colours.iter().position(|r| *r == c.hex()).unwrap_or(0);
+        let other =
+            self.recent.colours.get(at + 1).or_else(|| self.recent.colours.iter().find(|r| **r != c.hex()));
+        let Some(other) = other.and_then(|r| Rgb::parse(r)) else {
+            self.notify("Pick another colour first, to compare it with.", 3000);
+            return;
+        };
+        let (ratio, passes) = colour::compared(c, other);
+        self.notify(&format!("{} on {}: {ratio:.2}:1, {passes}", c.hex(), other.hex()), 6000);
+    }
+
     fn palette_colour(&self, id: &str) -> Option<(&'static str, Rgb)> {
-        for prefix in ["colour:", "colour-accent:", "colour-theme:", "colour-light:"] {
+        for prefix in ["colour:", "colour-accent:", "colour-theme:", "colour-light:", "colour-compare:"] {
             if let Some(c) = id.strip_prefix(prefix).and_then(Rgb::parse) {
                 return Some((prefix, c));
             }
@@ -241,7 +307,9 @@ impl ColorPickerModule {
 }
 
 /// Clicks and keys on one screen.
-fn read_input(ui: &Ui, cx: &ScreenCx<'_>, here: Option<Point>) -> Option<Outcome> {
+fn read_input(ui: &Ui, cx: &ScreenCx<'_>, here: Option<Rgb>, one: bool) -> Option<Outcome> {
+    let more = !one && ui.input(|i| i.modifiers.shift);
+    let picked = |c: Rgb| if more { Outcome::PickedOne(c) } else { Outcome::Picked(c) };
     let (primary, secondary) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.secondary_pressed()));
     let on_this = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| cx.area.contains(p));
     if on_this && secondary {
@@ -249,9 +317,9 @@ fn read_input(ui: &Ui, cx: &ScreenCx<'_>, here: Option<Point>) -> Option<Outcome
     }
     if on_this
         && primary
-        && let Some(p) = here
+        && let Some(c) = here
     {
-        return Some(Outcome::Picked(cx.shot.frame.at(p, cx.ratio())));
+        return Some(picked(c));
     }
     if !cx.has_keys {
         return None;
@@ -259,10 +327,13 @@ fn read_input(ui: &Ui, cx: &ScreenCx<'_>, here: Option<Point>) -> Option<Outcome
     if ui.input(|i| i.key_pressed(Key::Escape)) {
         return Some(Outcome::Cancelled);
     }
+    if !one && ui.input(|i| i.key_pressed(Key::Tab)) {
+        return Some(Outcome::NextFormat);
+    }
     if ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space))
-        && let Some(p) = here
+        && let Some(c) = here
     {
-        return Some(Outcome::Picked(cx.shot.frame.at(p, cx.ratio())));
+        return Some(picked(c));
     }
     None
 }
@@ -286,25 +357,34 @@ pub(crate) fn arrow(ui: &Ui) -> Option<(i32, i32, bool)> {
     })
 }
 
+/// What the loupe shows besides the pixels.
+struct Shown<'a> {
+    loupe: Loupe,
+    sample: i32,
+    writing: &'a Writing,
+    previous: Option<Rgb>,
+}
+
 /// The loupe card next to the mouse at `p`.
-fn paint_loupe(ui: &Ui, cx: &ScreenCx<'_>, p: Point) {
+fn paint_loupe(ui: &Ui, cx: &ScreenCx<'_>, p: Point, shown: &Shown<'_>) {
+    let loupe = shown.loupe;
     let tokens = Tokens::of(ui.ctx());
     let pal = &tokens.p;
     let painter = ui.painter();
     let (w, h) = cx.size();
-    let card = cx.rect(loupe::card_rect(p, w, h));
+    let place = loupe.card_rect(p, w, h);
+    let card = cx.rect(place);
     let rad = tokens.r();
     painter.rect(card, rad, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
 
-    let zoom = loupe::zoom_rect(loupe::card_rect(p, w, h));
-    let cells = loupe::cells(&cx.shot.frame, p, cx.ratio());
+    let zoom = loupe.zoom_rect(place);
+    let cells = loupe.pixels(&cx.shot.frame, p, cx.ratio());
     let inner = (rad - 5.0).max(0.0) as u8;
-    let last = loupe::CELLS - 1;
+    let last = loupe.cells - 1;
     for (n, c) in cells.iter().enumerate() {
         let Some(c) = c else { continue };
-        let (col, row) = (n as i32 % loupe::CELLS, n as i32 / loupe::CELLS);
-        let cell =
-            IRect::new(zoom.x + col * loupe::ZOOM, zoom.y + row * loupe::ZOOM, loupe::ZOOM, loupe::ZOOM);
+        let (col, row) = (n as i32 % loupe.cells, n as i32 / loupe.cells);
+        let cell = IRect::new(zoom.x + col * loupe.zoom, zoom.y + row * loupe.zoom, loupe.zoom, loupe.zoom);
         // the corner cells are rounded like the zoom's frame
         let corner =
             |want_col: i32, want_row: i32| if col == want_col && row == want_row { inner } else { 0 };
@@ -316,11 +396,11 @@ fn paint_loupe(ui: &Ui, cx: &ScreenCx<'_>, p: Point) {
         };
         painter.rect_filled(cx.rect(cell), radius, crate::theme::colour(*c));
     }
-    let mid = cx.rect(loupe::centre_cell(zoom));
+    let mid = cx.rect(loupe.centre(zoom, shown.sample));
     painter.rect_stroke(mid.expand(2.5), 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Middle);
     painter.rect_stroke(mid.expand(1.0), 0.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Middle);
 
-    let c = cx.shot.frame.at(p, cx.ratio());
+    let c = cx.shot.frame.average(p, cx.ratio(), i64::from(shown.sample));
     let fy = cx.rect(zoom).max.y + loupe::PAD as f32 + 1.0;
     painter
         .line_segment([pos2(card.min.x + 1.0, fy), pos2(card.max.x - 1.0, fy)], Stroke::new(1.0, pal.border));
@@ -334,14 +414,31 @@ fn paint_loupe(ui: &Ui, cx: &ScreenCx<'_>, p: Point) {
         tokens.font(12.0, Weight::SemiBold, true),
         pal.text_primary,
     );
-    painter.text(
-        pos2(text_x, fy + 28.0),
-        egui::Align2::LEFT_CENTER,
-        format!("RGB {} {} {}", c.r, c.g, c.b),
-        tokens.font(10.0, Weight::Regular, true),
-        pal.text_muted,
-    );
-    let info = egui::WidgetInfo::labeled(egui::Role::Image, true, format!("Loupe {}", c.hex()));
+    let second = match shown.writing.format {
+        Format::Hex => format!("RGB {} {} {}", c.r, c.g, c.b),
+        _ => shown.writing.text(c),
+    };
+    let small = |text: String, room: f32, ink: Color32| {
+        let laid =
+            |px: f32| painter.layout_no_wrap(text.clone(), tokens.font(px, Weight::Regular, true), ink);
+        let full = laid(10.0);
+        // the long formats are written a little smaller rather than cut
+        if full.size().x > room { laid((10.0 * room / full.size().x).max(6.5)) } else { full }
+    };
+    let galley = small(second, card.max.x - text_x - 6.0, pal.text_muted);
+    painter.galley(pos2(text_x, fy + 28.0 - galley.size().y / 2.0), galley, pal.text_muted);
+    let mut said = format!("Loupe {}", c.hex());
+    if let Some(before) = shown.previous {
+        let (ratio, passes) = colour::compared(c, before);
+        let y = fy + 41.0;
+        let was = Rect::from_min_size(pos2(card.min.x + 10.0, y), vec2(24.0, 16.0));
+        painter.rect_filled(was, 4.0, crate::theme::colour(before));
+        let text = format!("{ratio:.2}:1 {passes}");
+        said = format!("{said}, {text}");
+        let galley = small(text, card.max.x - text_x - 6.0, pal.text_primary);
+        painter.galley(pos2(text_x, y + 8.0 - galley.size().y / 2.0), galley, pal.text_primary);
+    }
+    let info = egui::WidgetInfo::labeled(egui::Role::Image, true, said);
     ui.interact(card, Id::unique(("lum-loupe", cx.index)), egui::Sense::hover()).widget_info(|| info.clone());
 }
 
@@ -410,8 +507,19 @@ impl Module for ColorPickerModule {
     }
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
-        self.format = Format::from_setting(cx.settings.get_str("colorpicker.format").unwrap_or("hex"));
-        self.upper = cx.settings.get_bool("colorpicker.uppercase", true);
+        let get = |key: &str| cx.settings.get_str(key).unwrap_or_default();
+        self.writing = Writing {
+            format: Format::from_setting(get("colorpicker.format")),
+            upper: cx.settings.get_bool("colorpicker.uppercase", true),
+            custom: get("colorpicker.custom_format").to_owned(),
+        };
+        self.sample = match get("colorpicker.sample") {
+            "3x3" => 3,
+            "5x5" => 5,
+            _ => 1,
+        };
+        let number = |key: &str, default: i64| cx.settings.get_i64(key).unwrap_or(default);
+        self.loupe = Loupe::new(number("colorpicker.loupe_zoom", 13), number("colorpicker.loupe_cells", 11));
         self.recent = Recent::load(self.recent.path());
         self.running = true;
         Ok(())
@@ -477,6 +585,7 @@ impl UiModule for ColorPickerModule {
                 text: self.fmt(rgb),
                 items: vec![
                     MenuItem::action(&format!("row:colour:{c}"), "Copy"),
+                    MenuItem::action(&format!("row:colour-compare:{c}"), "Compare with the one before"),
                     MenuItem::Separator,
                     MenuItem::action(&format!("row:colour-accent:{c}"), "Use as the theme's accent"),
                     MenuItem::action(&format!("row:colour-theme:{c}"), "New dark theme from it"),
@@ -489,6 +598,14 @@ impl UiModule for ColorPickerModule {
 
     fn palette_entries(&self) -> Vec<Entry> {
         let mut out = Vec::new();
+        if let [newest, before, ..] = self.recent.colours.as_slice() {
+            out.push(Entry::new(
+                format!("colour-compare:{newest}"),
+                format!("Compare {newest} with {before}"),
+                "how well one reads on the other",
+                "colour",
+            ));
+        }
         for c in &self.recent.colours {
             let Some(rgb) = Rgb::parse(c) else { continue };
             out.push(Entry::new(
@@ -509,6 +626,12 @@ impl UiModule for ColorPickerModule {
                 "a dark theme around this colour",
                 "colour",
             ));
+            out.push(Entry::new(
+                format!("colour-light:{c}"),
+                format!("New light theme from {c}"),
+                "a light theme around this colour",
+                "colour",
+            ));
         }
         out
     }
@@ -517,6 +640,7 @@ impl UiModule for ColorPickerModule {
         let Some((prefix, c)) = self.palette_colour(id) else { return false };
         match prefix {
             "colour:" => self.copy(c),
+            "colour-compare:" => self.compare(c),
             "colour-accent:" => services.send(Request::ThemeAccent(c.hex())),
             "colour-theme:" => services.send(Request::ThemeFromColour { colour: c.hex(), light: false }),
             _ => services.send(Request::ThemeFromColour { colour: c.hex(), light: true }),

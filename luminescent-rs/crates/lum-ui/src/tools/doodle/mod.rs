@@ -22,6 +22,7 @@ use lum_platform::hotkeys;
 use lum_screen::IRect;
 use lum_screen::doodle::compose::{self, Layer};
 use lum_screen::doodle::{Effect, History, Hold, Mark, Settings, Tool};
+use lum_theme::colour::Rgb;
 
 use crate::tools::{frozen, hint_bar};
 use crate::window::{self, Keyboard, LayerSpec, Screen};
@@ -59,6 +60,9 @@ enum Cmd {
     /// The window that had the keyboard when drawing started (to give it back).
     Focused(Option<String>),
     Copied(String),
+    SaveDrawing,
+    /// The colours picked last, read on a thread.
+    Recent(Vec<Rgb>),
     /// The blackboard key was let go (`false`: the system could not tell when).
     BlackboardUp(bool),
     /// One of [`TOOL_KEYS`].
@@ -67,7 +71,7 @@ enum Cmd {
 
 /// The keys that pick a tool, fill shapes and change the size while drawing is on, with the ids of their binds. The
 /// first ones are for [`Tool::ALL`] in its order. F for Fill would be Alt+F, which is undo.
-const TOOL_KEYS: [(&str, &str); 10] = [
+const TOOL_KEYS: [(&str, &str); 11] = [
     ("1", "tool 1"),
     ("2", "tool 2"),
     ("3", "tool 3"),
@@ -76,6 +80,7 @@ const TOOL_KEYS: [(&str, &str); 10] = [
     ("6", "tool 6"),
     ("7", "tool 7"),
     ("8", "fill"),
+    ("9", "tool 9"),
     ("[", "smaller"),
     ("]", "bigger"),
 ];
@@ -86,8 +91,12 @@ fn tool_key_label(at: usize) -> &'static str {
         "fill" => "fill shapes on / off",
         "smaller" => "smaller brush",
         "bigger" => "bigger brush",
-        _ => Tool::ALL.get(at).map_or("", |t| t.tooltip()),
+        _ => tool_of_key(at + 1).map_or("", |t| t.tooltip()),
     }
+}
+
+fn tool_of_key(number: usize) -> Option<Tool> {
+    Tool::ALL.into_iter().find(|t| t.number() == number)
 }
 
 /// How long the keys are explained after drawing or the blackboard went on: it may stay on for an hour.
@@ -134,6 +143,8 @@ pub struct DoodleModule {
     keys_bound: bool,
     /// Until when the keys are explained.
     hint_until: Option<f64>,
+    /// The colours the colour picker found last.
+    recent: Vec<Rgb>,
 }
 
 /// Copy screen + drawing, step by step.
@@ -182,7 +193,75 @@ impl DoodleModule {
             picture: None,
             keys_bound: false,
             hint_until: None,
+            recent: Vec::new(),
         }
+    }
+
+    /// What the dot on the strip offers.
+    fn colours(&self, accent: egui::Color32) -> Vec<Rgb> {
+        let mut out = self.settings.swatches.clone();
+        out.push(Rgb::new(accent.r(), accent.g(), accent.b()));
+        out.extend(&self.recent);
+        let mut seen = Vec::new();
+        out.retain(|c| {
+            !seen.contains(c) && {
+                seen.push(*c);
+                true
+            }
+        });
+        out
+    }
+
+    /// One more than the highest number on the drawing.
+    fn next_step(&self) -> u32 {
+        let on = self.overlays.iter().flat_map(|o| {
+            let marks = o.canvas.marks();
+            let from = marks.iter().rposition(|m| matches!(m, Mark::Clear)).map_or(0, |i| i + 1);
+            &marks[from..]
+        });
+        let highest = on.filter_map(|m| if let Mark::Step { number, .. } = m { Some(*number) } else { None });
+        highest.max().map_or(self.settings.step_start, |n| n + 1)
+    }
+
+    /// The drawing on a see-through background, one picture for each screen that has some.
+    fn save_drawing(&mut self, ctx: &Context) {
+        let here = self.mouse_screen(ctx);
+        let drawn: Vec<_> = self
+            .overlays
+            .iter()
+            .filter(|o| o.canvas.has_content() && here.as_ref().is_none_or(|name| *name == o.screen.name))
+            .map(|o| (o.screen.name.clone(), o.canvas.pixmap().clone()))
+            .collect();
+        if drawn.is_empty() {
+            self.notify("There is nothing drawn to save.", 2500);
+            return;
+        }
+        let (folder, services) = (picture_folder(&self.settings), self.services.clone());
+        let spawned = std::thread::Builder::new().name("doodle-save".into()).spawn(move || {
+            let several = drawn.len() > 1;
+            let mut said = Vec::new();
+            for (screen, pixmap) in drawn {
+                let name = if several { format!("drawing-{screen}") } else { "drawing".to_owned() };
+                said.push(match save_picture(&compose::drawing_only(&pixmap), &folder, &name) {
+                    Ok(path) => format!("Saved to {}", path.display()),
+                    Err(e) => format!("Could not save it: {e}"),
+                });
+            }
+            services.send(Request::Notify { title: TITLE.into(), text: said.join("\n"), ms: 4000 });
+        });
+        if let Err(e) = spawned {
+            self.notify(&format!("Could not save it: {e}"), 4000);
+        }
+    }
+
+    /// The screen copies are limited to (`doodle.copy_what`): none for all of them.
+    fn mouse_screen(&self, ctx: &Context) -> Option<String> {
+        if !self.settings.copy_one_screen {
+            return None;
+        }
+        let screens = window::screens_in(ctx);
+        let at = window::cursor_screen(&screens).unwrap_or(self.strip_screen);
+        screens.get(at).map(|s| s.name.clone())
     }
 
     pub fn is_active(&self) -> bool {
@@ -263,8 +342,8 @@ impl DoodleModule {
             "bigger" => Act::Size(1),
             _ => {
                 let n = TOOL_KEYS.iter().position(|(_, i)| *i == id);
-                let Some(tool) = n.and_then(|n| Tool::ALL.get(n)) else { return };
-                Act::Tool(*tool)
+                let Some(tool) = n.and_then(|n| tool_of_key(n + 1)) else { return };
+                Act::Tool(tool)
             }
         };
         if let Some(o) = self.overlays.get_mut(self.strip_screen)
@@ -295,7 +374,7 @@ impl DoodleModule {
         };
         if self.hold.is_active() {
             if self.settings.tool_keys {
-                add("1-7".into(), "tools");
+                add("1-9".into(), "tools");
             }
             if self.settings.wheel_size {
                 add("Wheel".into(), "size");
@@ -372,8 +451,10 @@ impl DoodleModule {
         }
     }
 
-    fn look(&self, now: f64, performance: bool) -> Look<'_> {
+    fn look(&self, now: f64, performance: bool, accent: egui::Color32, next_step: u32) -> Look<'_> {
         Look {
+            colours: self.colours(accent),
+            next_step,
             hints: self.hints(now),
             smoothing: self.settings.smoothing_now(performance),
             active: self.hold.is_active(),
@@ -422,10 +503,11 @@ impl DoodleModule {
             }
         }
         // drawing clicks give the overlay the keyboard; remember who had it to hand it back afterwards
-        let inbox = self.inbox.clone();
-        let spawned = std::thread::Builder::new()
-            .name("doodle-focus".into())
-            .spawn(move || inbox.push(Cmd::Focused(desktop::active_window())));
+        let (inbox, colours) = (self.inbox.clone(), self.services.data_file("colours.json"));
+        let spawned = std::thread::Builder::new().name("doodle-focus".into()).spawn(move || {
+            inbox.push(Cmd::Focused(desktop::active_window()));
+            inbox.push(Cmd::Recent(recent_colours(&colours)));
+        });
         if let Err(e) = spawned {
             tracing::warn!("could not ask which window has the keyboard: {e}");
         }
@@ -623,6 +705,8 @@ impl DoodleModule {
                 }
                 Cmd::Copy => self.copy_screen(ctx),
                 Cmd::ToolKey(id) => self.tool_key(ctx, id),
+                Cmd::SaveDrawing => self.save_drawing(ctx),
+                Cmd::Recent(colours) => self.recent = colours,
                 Cmd::Escape if !self.hold.is_active() => {
                     // at full strength it hides the windows it lets clicks through to, and Esc is how one gets out
                     if self.show_bg && !self.bg_held && self.settings.esc_closes_blackboard {
@@ -661,7 +745,15 @@ impl DoodleModule {
         self.ensure_overlays(ctx);
         self.picture = Some(Picture::Taking);
         let with_drawing = !cfg!(target_os = "linux");
-        let screens: Vec<Screen> = self.overlays.iter().map(|o| o.screen.clone()).collect();
+        let only = self.mouse_screen(ctx);
+        let screens: Vec<Screen> = self
+            .overlays
+            .iter()
+            .map(|o| o.screen.clone())
+            .filter(|s| only.as_ref().is_none_or(|name| *name == s.name))
+            .collect();
+        let all: Vec<String> = self.overlays.iter().map(|o| o.screen.name.clone()).collect();
+        let folder = picture_folder(&self.settings);
         let drawings: Vec<_> =
             self.overlays.iter().map(|o| with_drawing.then(|| o.canvas.pixmap().clone())).collect();
         let bg = (self.show_bg && with_drawing).then_some(self.settings.bg_opacity);
@@ -669,7 +761,6 @@ impl DoodleModule {
         let spawned = std::thread::Builder::new().name("doodle-copy".into()).spawn(move || {
             // the last pass without the tools still has to reach the screen
             std::thread::sleep(Duration::from_millis(40));
-            let names: Vec<String> = screens.iter().map(|s| s.name.clone()).collect();
             let got = match frozen::take(capture, screens, Duration::from_secs(8)) {
                 Ok(got) => got,
                 Err(e) => {
@@ -694,15 +785,12 @@ impl DoodleModule {
                         s.screen.rect.height() as i32,
                     ),
                     shot: Some(&s.frame),
-                    drawing: names
-                        .iter()
-                        .position(|n| *n == s.screen.name)
-                        .and_then(|i| drawings[i].as_ref()),
+                    drawing: all.iter().position(|n| *n == s.screen.name).and_then(|i| drawings[i].as_ref()),
                     blackboard: bg,
                 })
                 .collect();
             let picture = compose::compose(&layers, scale);
-            let mut said = put_away(picture, save);
+            let mut said = put_away(picture, save.then_some(folder.as_path()));
             if let Some(missing) = got.complaint() {
                 said.push_str(&format!("\n{missing}"));
             }
@@ -728,9 +816,11 @@ impl DoodleModule {
         self.place_strip();
         let mut acts = Vec::new();
         let embedded = ctx.embed_viewports();
+        let next_step = self.next_step();
         let mut overlays = std::mem::take(&mut self.overlays);
         {
-            let look = self.look(now, crate::Tokens::of(ctx).performance);
+            let tokens = crate::Tokens::of(ctx);
+            let look = self.look(now, tokens.performance, tokens.p.primary, next_step);
             let cover = self.covers_everything();
             for (i, o) in overlays.iter_mut().enumerate() {
                 if !wanted[i] {
@@ -767,6 +857,20 @@ impl DoodleModule {
             Act::ToggleFill => {
                 self.fill = !self.fill;
                 self.remember_tool();
+            }
+            Act::Undo => self.undo(),
+            Act::Redo => self.redo(),
+            Act::Clear => self.clear(),
+            Act::Colour(colour) => {
+                self.settings.colour = colour;
+                if self.settings.remember_colour {
+                    let value = colour.hex().into();
+                    self.services.send(Request::SetSetting { key: "doodle.colour".into(), value });
+                }
+            }
+            Act::SizeTo(size) => {
+                let steps = size as i32 - self.settings.effective_size() as i32;
+                self.act(ctx, i, Act::Size(steps));
             }
             Act::Close => {
                 let effects = self.hold.deactivate();
@@ -809,8 +913,30 @@ impl DoodleModule {
     }
 }
 
+/// The colours the colour picker found last.
+fn recent_colours(file: &std::path::Path) -> Vec<Rgb> {
+    lum_screen::colour::Recent::load(file).colours.iter().filter_map(|c| Rgb::parse(c)).take(4).collect()
+}
+
+fn picture_folder(settings: &Settings) -> std::path::PathBuf {
+    let typed = settings.copy_folder.trim();
+    lum_platform::runner::expand(if typed.is_empty() { "~/Pictures/Luminescent" } else { typed }).into()
+}
+
+fn save_picture(
+    picture: &lum_screen::Frame,
+    folder: &std::path::Path,
+    name: &str,
+) -> Result<std::path::PathBuf, String> {
+    let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S");
+    let path = folder.join(format!("{name}-{stamp}.png"));
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    picture.to_image().save(&path).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
 /// The picture on the clipboard, and in ~/Pictures/Luminescent too when asked; what the notification says.
-fn put_away(picture: lum_screen::Frame, save: bool) -> String {
+fn put_away(picture: lum_screen::Frame, folder: Option<&std::path::Path>) -> String {
     let clip = lum_platform::clipboard::Picture {
         width: picture.width as usize,
         height: picture.height as usize,
@@ -820,15 +946,9 @@ fn put_away(picture: lum_screen::Frame, save: bool) -> String {
         return format!("Could not copy the screen: {e}");
     }
     let mut msg = "Screenshot with your drawing copied to the clipboard.".to_owned();
-    if save {
-        let folder = lum_core::paths::user_home().join("Pictures").join("Luminescent");
-        let stamp = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S");
-        let path = folder.join(format!("doodle-{stamp}.png"));
-        let saved = std::fs::create_dir_all(&folder)
-            .map_err(|e| e.to_string())
-            .and_then(|()| picture.to_image().save(&path).map_err(|e| e.to_string()));
-        match saved {
-            Ok(()) => msg.push_str(&format!("\nSaved to {}", path.display())),
+    if let Some(folder) = folder {
+        match save_picture(&picture, folder, "doodle") {
+            Ok(path) => msg.push_str(&format!("\nSaved to {}", path.display())),
             Err(e) => msg.push_str(&format!("\nCould not save it: {e}")),
         }
     }
@@ -958,6 +1078,7 @@ impl Module for DoodleModule {
         vec![
             self.inbox.action("panic", "Clear doodles & stop drawing", || Cmd::Panic),
             self.inbox.action("copy", "Copy the screen with the drawing", || Cmd::Copy),
+            self.inbox.action("save_drawing", "Save the drawing only", || Cmd::SaveDrawing),
             self.inbox.action("blackboard", "Toggle the doodle blackboard", || Cmd::Blackboard),
             self.inbox.action("spotlight", "Spotlight around the mouse on / off", || Cmd::Spotlight),
         ]

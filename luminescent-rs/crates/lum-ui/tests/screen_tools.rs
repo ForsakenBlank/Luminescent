@@ -216,6 +216,59 @@ mod colour_picker {
     }
 
     #[test]
+    fn tab_changes_the_format_and_the_wheel_the_zoom() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = opened(dir.path(), false, false, &[]);
+        h.hover_at(pos2(40.0, 40.0));
+        h.run();
+        assert!(h.query_by_label_contains("Click: copies HEX").is_some());
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(h.query_by_label_contains("Click: copies RGB").is_some());
+        let before = h.get_by_label_contains("Loupe").rect().width();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 400.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run();
+        assert!((h.get_by_label_contains("Loupe").rect().width() - before).abs() < 40.0);
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let [r, g, b] = Fake::colour_at(0, 40, 40);
+        let sent = h.state().services.take();
+        let kept = Request::SetSetting { key: "colorpicker.format".into(), value: "rgb".into() };
+        assert!(sent.contains(&kept), "{sent:?}");
+        let text = format!("rgb({r}, {g}, {b}) copied");
+        assert!(sent.iter().any(|r| matches!(r, Request::Notify { text: t, .. } if *t == text)), "{sent:?}");
+    }
+
+    #[test]
+    fn shift_goes_on_picking_and_compares() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = opened(dir.path(), false, true, &[]);
+        h.hover_at(pos2(40.0, 40.0));
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+        h.run();
+        assert!(h.state().module.is_picking());
+        assert!(h.query_by_label_contains("1.00:1 too faint").is_some());
+        h.hover_at(pos2(330.0, 200.0));
+        h.run();
+        photograph(&mut h, "colour_picker_compare_dark");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().module.recent().len(), 2);
+        let services = h.state().services.clone();
+        services.take();
+        let newest = h.state().module.recent()[0].clone();
+        assert!(h.state_mut().module.run_palette(&format!("colour-compare:{newest}"), &services));
+        assert!(notes(h.state())[0].starts_with(&format!("{newest} on #")));
+    }
+
+    #[test]
     fn escape_and_a_right_click_cancel() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = opened(dir.path(), false, false, &[]);
@@ -272,6 +325,7 @@ mod colour_picker {
                 ("colour:#7B6CF6".to_owned(), "Colour #7B6CF6".to_owned()),
                 ("colour-accent:#7B6CF6".to_owned(), "Accent colour #7B6CF6".to_owned()),
                 ("colour-theme:#7B6CF6".to_owned(), "New theme from #7B6CF6".to_owned()),
+                ("colour-light:#7B6CF6".to_owned(), "New light theme from #7B6CF6".to_owned()),
             ]
         );
         let services = state.services.clone();
@@ -293,7 +347,16 @@ mod ruler {
     use lum_ui::tools::ruler::RulerModule;
 
     fn opened(dir: &std::path::Path, light: bool, render: bool) -> Harness<'static, State<RulerModule>> {
-        let mut h = harness(make(dir, light, RulerModule::new, &[]), render);
+        opened_with(dir, light, render, &[])
+    }
+
+    fn opened_with(
+        dir: &std::path::Path,
+        light: bool,
+        render: bool,
+        set: &[(&str, serde_json::Value)],
+    ) -> Harness<'static, State<RulerModule>> {
+        let mut h = harness(make(dir, light, RulerModule::new, set), render);
         h.run();
         h.state_mut().module.bind_pressed("measure");
         wait_for(&mut h, RulerModule::is_measuring);
@@ -360,6 +423,10 @@ mod ruler {
         assert_eq!(notes(h.state()), [format!("{w} × {hh} px copied")], "now a card can be seen");
     }
 
+    fn off() -> serde_json::Value {
+        serde_json::json!(false)
+    }
+
     /// How many pixels of the picture differ between two places of the mouse.
     fn moved_pixels(set: &[(&str, serde_json::Value)]) -> usize {
         let dir = tempfile::tempdir().unwrap();
@@ -384,7 +451,7 @@ mod ruler {
         }
         assert!(moved_pixels(&[]) > 500);
         // the test's own picture of the mouse is a few pixels too
-        assert!(moved_pixels(&[("ruler.crosshairs", serde_json::json!(false))]) < 400);
+        assert!(moved_pixels(&[("ruler.crosshairs", off()), ("ruler.snap_edges", off())]) < 400);
     }
 
     #[test]
@@ -472,9 +539,27 @@ mod ruler {
     }
 
     #[test]
-    fn a_click_without_a_drag_copies_nothing_and_escape_closes() {
+    fn a_click_on_something_copies_its_size() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = opened(dir.path(), false, false);
+        h.hover_at(pos2(W + 100.0, 200.0));
+        h.run();
+        // the stand-in's checks are two real pixels wide
+        let size = 2 * k() / if cfg!(windows) { 1 } else { 2 };
+        let shown = format!("{size} × {size} px");
+        assert!(h.query_by_label(&shown).is_some());
+        drag(&mut h, pos2(W + 100.0, 200.0), pos2(W + 100.0, 200.0), egui::Modifiers::NONE);
+        assert!(h.query_by_label(&format!("✓ {shown} copied")).is_some(), "{shown}");
+        assert!(h.state().module.is_measuring());
+        // Alt fits the box round what is in it, whole when that is nothing
+        drag(&mut h, pos2(W + 100.0, 200.0), pos2(W + 110.0, 210.0), egui::Modifiers::ALT);
+        assert!(h.query_by_label_contains(" px copied").is_some());
+    }
+
+    #[test]
+    fn a_click_without_a_drag_copies_nothing_and_escape_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = opened_with(dir.path(), false, false, &[("ruler.snap_edges", off())]);
         drag(&mut h, pos2(50.0, 50.0), pos2(50.0, 50.0), egui::Modifiers::NONE);
         assert!(h.query_by_label_contains(" px").is_none());
         h.key_press(egui::Key::Enter);
@@ -505,7 +590,7 @@ mod text_grab {
         let seen: Seen = Arc::default();
         let record = seen.clone();
         let mut state = make(dir, light, TextGrabModule::new, set);
-        state.module.set_recogniser(Arc::new(move |frame, _keep| {
+        state.module.set_recogniser(Arc::new(move |frame, _reading| {
             record.lock().unwrap().push((frame.width, frame.height));
             answer.map(str::to_owned).map_err(str::to_owned)
         }));
@@ -572,6 +657,31 @@ mod text_grab {
         // 100 x 50 layout pixels on the 2x screen
         assert_eq!(*seen.lock().unwrap(), [(100 * k(), 50 * k())]);
         assert_eq!(notes(h.state()), ["Copied: Hello there second line"]);
+    }
+
+    #[test]
+    fn a_card_says_it_is_reading_and_the_same_area_can_be_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut h, seen) = opened(dir.path(), false, false, &[], Ok("x"));
+        press_and_move(&mut h, pos2(W + 10.0, 10.0), pos2(W + 109.0, 129.0));
+        release(&mut h, pos2(W + 109.0, 129.0));
+        let cards = |h: &Harness<'_, State<TextGrabModule>>| -> Vec<String> {
+            let sent = h.state().services.take().into_iter();
+            sent.filter_map(|r| match r {
+                Request::Working { text, .. } => Some(text),
+                Request::WorkDone(_) => Some("done".to_owned()),
+                Request::Notify { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+        };
+        assert_eq!(cards(&h), ["Reading the text…", "done", "Copied: x"]);
+        h.state_mut().module.bind_pressed("again");
+        settle(&mut h);
+        assert!(!h.state().module.is_selecting());
+        assert_eq!(cards(&h), ["Reading the text…", "done", "Copied: x"]);
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen.len(), seen[0]), (2, seen[1]));
     }
 
     #[test]
@@ -647,5 +757,75 @@ mod text_grab {
             h.step();
         }
         assert_eq!(h.state().module.review_text(), None);
+    }
+}
+
+mod snap_picker {
+    use super::*;
+    use lum_platform::snap::{Area, Before, Found, OnScreen, Window as Snapped};
+    use lum_ui::tools::snapper::{Mover, SnapperModule};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Moves(Mutex<Vec<Area>>);
+
+    impl Mover for Moves {
+        fn active(&self) -> Found {
+            let area = (0, 20, W as i32, H as i32 - 20);
+            Found::Window(Snapped {
+                id: "0xabc".into(),
+                floating: true,
+                fullscreen: false,
+                rect: None,
+                area,
+                scale: 1.0,
+                screens: vec![OnScreen { area, workspace: "1".into() }],
+                on: 0,
+            })
+        }
+
+        fn place(&self, _window: &Snapped, rect: Area) {
+            self.0.lock().unwrap().push(rect);
+        }
+
+        fn rect(&self, _window: &Snapped) -> Option<Area> {
+            None
+        }
+
+        fn put_back(&self, _window: &Snapped, _before: Before) {}
+
+        fn send(&self, _window: &Snapped, _to: usize) {}
+    }
+
+    #[test]
+    fn a_place_is_chosen_with_the_mouse_or_the_arrows() {
+        let dir = tempfile::tempdir().unwrap();
+        let moves = Arc::new(Moves::default());
+        let mut state = make(dir.path(), false, SnapperModule::new, &[]);
+        state.module.set_mover(moves.clone());
+        let mut h = harness(state, true);
+        h.run();
+        for by_keys in [false, true] {
+            h.state_mut().module.bind_pressed("picker");
+            settle(&mut h);
+            if by_keys {
+                h.hover_at(pos2(300.0, 390.0));
+                h.run();
+                for key in [egui::Key::ArrowRight, egui::Key::ArrowDown, egui::Key::Enter] {
+                    h.key_press(key);
+                    h.run();
+                }
+            } else {
+                h.get_by_label("Top-right quarter").hover();
+                h.run();
+                photograph(&mut h, "snap_picker_dark");
+                h.get_by_label("Top-right quarter").click();
+                h.run();
+            }
+            settle(&mut h);
+            assert!(h.query_by_label("Top-right quarter").is_none());
+        }
+        // the mouse was still on the quarter when it opened again: two steps on from there
+        assert_eq!(*moves.0.lock().unwrap(), [(324, 28, 308, 178), (324, 214, 308, 178)]);
     }
 }

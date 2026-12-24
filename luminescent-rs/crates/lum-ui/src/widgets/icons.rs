@@ -55,6 +55,10 @@ pub enum IconShape {
     Qr,
     /// An arrow that goes round to where it began.
     Undo,
+    /// The same the other way.
+    Redo,
+    /// A waste bin.
+    Bin,
     /// A flag (a lap).
     Flag,
     /// A window with a title bar.
@@ -126,6 +130,10 @@ impl IconShape {
                  M 14 20.5 H 17.2 M 20.5 20.5 H 20.4"
             }
             IconShape::Undo => "A 12.5 12.5 7 -150 140 M 5.6 4.4 V 9.2 H 10.4",
+            IconShape::Redo => "A 11.5 12.5 7 -320 -30 M 18.4 4.4 V 9.2 H 13.6",
+            IconShape::Bin => {
+                "M 4 6.5 H 20 M 9 6.5 V 4 H 15 V 6.5 M 6 6.5 L 7 20 H 17 L 18 6.5 M 10 10.5 V 16 M 14 10.5 V 16"
+            }
             IconShape::Flag => "M 6 21 V 4 H 18.5 L 15.5 8.5 L 18.5 13 H 6",
             IconShape::Window => "R 3 4.5 18 15 2.5 M 3 9.2 H 21",
             IconShape::Done => "O 12 12 9 M 8 12.3 L 11 15.2 L 16.2 9.4",

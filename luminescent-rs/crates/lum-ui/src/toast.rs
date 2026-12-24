@@ -301,6 +301,13 @@ impl Toasts {
         card.until = None;
     }
 
+    /// Fades the card with this `key` out, if it is still up.
+    pub fn finish(&mut self, key: &str) {
+        for card in self.cards.iter_mut().filter(|c| !key.is_empty() && c.key == key) {
+            card.closing = true;
+        }
+    }
+
     pub fn clear(&mut self) {
         self.cards.clear();
     }
@@ -631,6 +638,8 @@ mod tests {
         toasts.cards[1].closing = true;
         toasts.upsert("update", "Updating", "100 %", Some(1.0), 3000, &look);
         assert_eq!(toasts.len(), 3, "one that is on its way out is not brought back");
+        toasts.finish("update");
+        assert_eq!(toasts.cards.iter().map(|c| c.closing).collect::<Vec<_>>(), [false, true, true]);
     }
 
     #[test]

@@ -14,7 +14,33 @@ pub enum Part {
     Fill,
     Colour,
     Size,
+    Undo,
+    Redo,
+    Clear,
     Close,
+}
+
+/// The brush sizes the size on the strip offers.
+pub const SIZES: [u32; 7] = [2, 4, 8, 12, 20, 32, 48];
+/// The side of a square in the row of colours or sizes.
+pub const CELL: i32 = 30;
+
+/// The row of `count` choices that opens beside the button `of`, away from the edge.
+pub fn choices(strip: IRect, of: IRect, edge: Edge, count: usize, free: IRect) -> Vec<IRect> {
+    let long = count as i32 * CELL;
+    (0..count as i32)
+        .map(|i| {
+            if edge.is_upright() {
+                let y = (of.y + of.h / 2 - long / 2).min(free.bottom() - long - 8).max(free.y + 8);
+                let x = if edge == Edge::Left { strip.right() + 10 } else { strip.x - 10 - CELL };
+                IRect::new(x, y + i * CELL, CELL, CELL)
+            } else {
+                let x = (of.x + of.w / 2 - long / 2).min(free.right() - long - 8).max(free.x + 8);
+                let y = if edge == Edge::Top { strip.bottom() + 10 } else { strip.y - 10 - CELL };
+                IRect::new(x + i * CELL, y, CELL, CELL)
+            }
+        })
+        .collect()
 }
 
 /// Which edge of the screen the strip is on.
@@ -55,6 +81,10 @@ pub fn parts(free: IRect, edge: Edge, size_w: i32) -> Vec<(Part, IRect)> {
         (Part::Fill, BUTTON),
         (Part::Colour, 28),
         (Part::Size, if upright { 26 } else { size_w }),
+        (Part::Divider, 13),
+        (Part::Undo, BUTTON),
+        (Part::Redo, BUTTON),
+        (Part::Clear, BUTTON),
         (Part::Close, BUTTON),
     ]);
     let thick = if upright { size_w.max(BUTTON) } else { BUTTON };
@@ -93,7 +123,7 @@ pub fn hit(parts: &[(Part, IRect)], p: crate::Point) -> Option<Option<Part>> {
         return None;
     }
     let part = parts.iter().find(|(_, r)| r.contains(p)).map(|(part, _)| *part);
-    Some(part.filter(|p| matches!(p, Part::Tool(_) | Part::Fill | Part::Close)))
+    Some(part.filter(|p| *p != Part::Divider))
 }
 
 #[cfg(test)]
@@ -104,15 +134,30 @@ mod tests {
     #[test]
     fn the_strip_is_centred_under_the_bar() {
         let p = parts(IRect::new(0, 40, 1920, 1040), Edge::Top, 50);
-        assert_eq!(p.len(), 12);
-        let total = 7 * 34 + 13 + 34 + 28 + 50 + 34 + 8;
+        assert_eq!(p.len(), 17);
+        let total = 8 * 34 + 13 + 34 + 28 + 50 + 13 + 4 * 34 + 8;
         assert_eq!(p[0].1, IRect::new((1920 - total) / 2 + 4, 62, 34, 34));
         let f = frame(&p);
         assert_eq!((f.y, f.h, f.w), (58, 42, total));
         assert_eq!(hit(&p, Point::new(p[1].1.x + 3, 70)), Some(Some(Part::Tool(Tool::Highlighter))));
-        assert_eq!(hit(&p, Point::new(p[9].1.x + 3, 70)), Some(None), "the colour does nothing");
+        assert_eq!(hit(&p, Point::new(p[10].1.x + 3, 70)), Some(Some(Part::Colour)));
+        assert_eq!(hit(&p, Point::new(p[8].1.x + 3, 70)), Some(None), "the divider does nothing");
         assert_eq!(hit(&p, Point::new(5, 5)), None);
-        assert_eq!(hit(&p, Point::new(p[11].1.x + 3, 70)), Some(Some(Part::Close)));
+        assert_eq!(hit(&p, Point::new(p[16].1.x + 3, 70)), Some(Some(Part::Close)));
+    }
+
+    #[test]
+    fn the_choices_open_inside_the_screen() {
+        let free = IRect::new(0, 0, 700, 400);
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let p = parts(free, edge, 50);
+            let of = p.iter().find(|(part, _)| *part == Part::Colour).expect("there").1;
+            let row = choices(frame(&p), of, edge, 12, free);
+            assert!(
+                row.iter().all(|r| r.clipped(&free) == *r && r.clipped(&frame(&p)).is_empty()),
+                "{edge:?}"
+            );
+        }
     }
 
     #[test]

@@ -72,6 +72,14 @@ pub enum Request {
         text: String,
         level: f32,
     },
+    /// A card that says something is being done, until [`Request::WorkDone`] with the same key or for `ms` at most.
+    Working {
+        key: &'static str,
+        title: String,
+        text: String,
+        ms: u32,
+    },
+    WorkDone(&'static str),
     /// Counts in the usage file ("tools", a key and what to call it).
     Usage {
         kind: String,

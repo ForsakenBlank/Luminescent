@@ -197,9 +197,44 @@ impl Canvas {
         }
     }
 
+    /// Where the text `id` is now, after what was drawn up to mark `until`.
+    fn moved_to(&self, id: u64, until: usize) -> Option<(f32, f32)> {
+        self.marks[..until].iter().rev().find_map(|m| match m {
+            Mark::MoveText { id: of, x, centre_y } if *of == id => Some((*x, *centre_y)),
+            _ => None,
+        })
+    }
+
+    /// A mark as it is now: a text where it was moved to.
+    fn as_moved(&self, mark: &Mark) -> Mark {
+        let mut mark = mark.clone();
+        if let Mark::Text { id, x, centre_y, .. } = &mut mark
+            && let Some(to) = self.moved_to(*id, self.marks.len())
+        {
+            (*x, *centre_y) = to;
+        }
+        mark
+    }
+
+    /// The text under `at` that can still be moved, as it is now.
+    pub fn text_at(&self, at: P) -> Option<Mark> {
+        let from = self.marks.iter().rposition(|m| matches!(m, Mark::Clear)).map_or(0, |i| i + 1);
+        self.marks[from..].iter().rev().filter(|m| matches!(m, Mark::Text { .. })).find_map(|m| {
+            let now = self.as_moved(m);
+            let Mark::Text { x, centre_y, text, px, .. } = &now else { return None };
+            let (a, b) = mark::text_box(*x, *centre_y, text, *px);
+            (at.0 >= a.0 - 4.0 && at.0 <= b.0 + 4.0 && at.1 >= a.1 && at.1 <= b.1).then_some(now)
+        })
+    }
+
     /// Paints a finished mark (a shape, the highlighter, text, Clear).
     pub fn add(&mut self, mark: Mark) {
         self.end();
+        if matches!(mark, Mark::MoveText { .. }) {
+            self.marks.push(mark);
+            self.repaint();
+            return;
+        }
         mark.draw(&mut self.pixmap, self.scale);
         self.touch(mark.bounds(self.scale));
         self.has_content = !matches!(mark, Mark::Clear);
@@ -221,6 +256,10 @@ impl Canvas {
     pub fn redo(&mut self) -> bool {
         self.end();
         let Some(mark) = self.undone.pop() else { return false };
+        if matches!(mark, Mark::MoveText { .. }) {
+            self.add(mark);
+            return true;
+        }
         mark.draw(&mut self.pixmap, self.scale);
         self.touch(mark.bounds(self.scale));
         self.has_content = !matches!(mark, Mark::Clear);
@@ -238,7 +277,9 @@ impl Canvas {
         if self.marks.is_empty() {
             return;
         }
-        let oldest = self.marks.remove(0);
+        // a text goes in where it is now: once it is part of the picture nothing can move it
+        let oldest = self.as_moved(&self.marks[0]);
+        self.marks.remove(0);
         oldest.draw(&mut self.base, self.scale);
         self.base_has_content = !matches!(oldest, Mark::Clear);
     }
@@ -247,6 +288,7 @@ impl Canvas {
     pub fn repaint(&mut self) {
         self.pixmap = self.base.clone();
         for m in &self.marks {
+            let m = if matches!(m, Mark::Text { .. }) { &self.as_moved(m) } else { m };
             m.draw(&mut self.pixmap, self.scale);
         }
         self.touch(None);
@@ -286,6 +328,25 @@ mod tests {
 
     fn alpha(c: &Canvas, x: u32, y: u32) -> u8 {
         c.pixmap().pixel(x, y).map_or(0, |p| p.alpha())
+    }
+
+    #[test]
+    fn a_text_can_be_moved_and_every_step_taken_back() {
+        let mut c = Canvas::new(300, 100, 1.0);
+        c.add(Mark::Text { id: 7, x: 10.0, centre_y: 30.0, text: "Hi\nyou".into(), px: 20.0, colour: RED });
+        let inked = |c: &Canvas, from: u32| (from..from + 60).any(|x| (15..70).any(|y| alpha(c, x, y) > 200));
+        assert!(inked(&c, 10) && !inked(&c, 200));
+        assert!(c.text_at((20.0, 55.0)).is_some(), "the second line counts");
+        assert!(c.text_at((200.0, 30.0)).is_none());
+        c.add(Mark::MoveText { id: 7, x: 200.0, centre_y: 30.0 });
+        assert!(!inked(&c, 10) && inked(&c, 200) && c.text_at((210.0, 30.0)).is_some());
+        c.undo();
+        assert!(inked(&c, 10) && !inked(&c, 200));
+        c.redo();
+        assert!(!inked(&c, 10) && inked(&c, 200));
+        c.bake_oldest();
+        c.repaint();
+        assert!(!inked(&c, 10) && inked(&c, 200));
     }
 
     #[test]

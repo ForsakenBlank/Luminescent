@@ -381,6 +381,22 @@
   can also run a dashboard item, open a note or start a timer.
 * **Calendar:** a week view, week numbers, and the arrow keys, Page Up, Page Down and T. **Usage:** 7, 30 or 120 days, and
   a click on a bar opens that day.
+* **Screen Doodle: colour and size from the strip**, without letting go of Alt, with buttons for undo, redo and clear.
+  New are numbered steps (key 9), filled arrow heads, text with more than one line, and text that can be dragged
+  somewhere else. Shift makes squares, circles and lines at 45 degrees.
+* **Save only the drawing** as a see-through PNG, or copy just the screen the mouse is on (**Settings → Screen
+  Doodle**).
+* **Text Grab says that it is reading**, gives up after half a minute instead of never, and can read the same area
+  again with one key. Choose the languages it looks for in **Settings → Screen Text Grab**; dark areas are read better.
+* **Colour picker**: Tab changes the format (rgba, cmyk, oklch and one of your own are new), the wheel zooms, and Shift
+  picks on and says how well the colours read on each other.
+* **Screen Ruler measures what is under the mouse**: point at a button or picture to see its size, click to copy it.
+  Alt while dragging fits the box round what is in it.
+* **QR Code reads codes that are on your screen**, copies what they say and opens links. It also makes a code for your
+  Wi-Fi; the password is never saved. The colours and the size of the picture can be set.
+* **Window Snapper reaches the other screen.** After the last size of left or right the window goes on to the screen on
+  that side, one key moves it over as it is, and a picker shows all places to click one. Your own places and
+  Hyprland's gaps are in **Settings → Window Snapper**.
 
 ## 2.0.5
 

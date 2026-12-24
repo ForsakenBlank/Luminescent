@@ -133,6 +133,8 @@ struct CardAsk {
     ms: u32,
     /// The key of a card that is written over, and how far along it is.
     progress: Option<(&'static str, Option<f32>)>,
+    /// The card with that key goes away instead.
+    finish: bool,
 }
 
 /// In the data folder while the app restarts with keep awake on.
@@ -140,7 +142,13 @@ const KEPT_AWAKE: &str = "keep-awake";
 
 impl AppNotifier {
     fn card(&self, title: &str, message: &str, ms: u32) {
-        self.put(CardAsk { title: title.to_owned(), message: message.to_owned(), ms, progress: None });
+        self.put(CardAsk {
+            title: title.to_owned(),
+            message: message.to_owned(),
+            ms,
+            progress: None,
+            finish: false,
+        });
     }
 
     fn put(&self, card: CardAsk) {
@@ -152,15 +160,38 @@ impl AppNotifier {
 
     /// Something that takes a while: one card, or one desktop notification, that counts up.
     fn progress(&self, key: &'static str, title: &str, message: &str, done: Option<f32>) {
+        self.keyed(key, title, message, done, 4000);
+    }
+
+    fn keyed(&self, key: &'static str, title: &str, message: &str, done: Option<f32>, ms: u32) {
         tracing::info!("progress: {title} - {message}");
         if !self.running || !self.shown {
             return;
         }
         if self.cards_style {
             let progress = Some((key, done));
-            self.put(CardAsk { title: title.to_owned(), message: message.to_owned(), ms: 4000, progress });
+            self.put(CardAsk {
+                title: title.to_owned(),
+                message: message.to_owned(),
+                ms,
+                progress,
+                finish: false,
+            });
         } else {
-            lum_platform::notify::replace(key, title, message, 4000);
+            lum_platform::notify::replace(key, title, message, ms);
+        }
+    }
+
+    /// Takes the card or notification with this key away.
+    fn finish(&self, key: &'static str) {
+        if !self.running || !self.shown {
+            return;
+        }
+        if self.cards_style {
+            let (title, message, progress) = (String::new(), String::new(), Some((key, None)));
+            self.put(CardAsk { title, message, ms: 0, progress, finish: true });
+        } else {
+            lum_platform::notify::close(key);
         }
     }
 
@@ -2088,8 +2119,9 @@ impl App {
     /// Cards, warnings and the quit question, wherever they come from.
     fn show_messages(&mut self, ctx: &egui::Context) {
         for card in self.notifier.take_cards() {
-            let CardAsk { title, message, ms, progress } = card;
+            let CardAsk { title, message, ms, progress, finish } = card;
             match progress {
+                Some((key, _)) if finish => self.toasts.finish(key),
                 Some((key, done)) => {
                     self.toasts.upsert(key, &title, &message, done, ms, &self.toast_look);
                 }

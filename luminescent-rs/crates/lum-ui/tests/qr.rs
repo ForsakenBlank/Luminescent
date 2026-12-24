@@ -170,3 +170,69 @@ fn the_hotkey_hides_the_panel_again() {
     settle(&mut h);
     assert!(h.query_by_label("From clipboard").is_none());
 }
+
+#[test]
+fn a_network_makes_a_code_and_its_password_is_gone_with_the_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = opened(make(dir.path(), false), true);
+    h.get_by_label("Wi-Fi").click();
+    h.run();
+    assert!(h.query_by_label("Type the network's name.").is_some());
+    h.get_by_label("Network name").focus();
+    h.run();
+    h.event(egui::Event::Text("Home".into()));
+    h.run();
+    h.get_by_label("Password").focus();
+    h.run();
+    h.event(egui::Event::Text("secret one".into()));
+    settle(&mut h);
+    photograph(&mut h, "qr_wifi_dark");
+    let picture = h.render().unwrap();
+    let found = lum_core::qr::read(picture.width() as usize, picture.height() as usize, picture.as_raw());
+    assert_eq!(found, ["WIFI:T:WPA;P:secret one;S:Home;;"]);
+    for _ in 0..2 {
+        h.state_mut().module.bind_pressed("clipboard");
+        settle(&mut h);
+    }
+    h.get_by_label("Wi-Fi").click();
+    h.run();
+    assert!(h.query_by_label("Type the network's name.").is_some(), "nothing was kept");
+}
+
+/// A screen with a code on it.
+#[derive(Debug)]
+struct WithCode(&'static str);
+
+impl lum_platform::capture::Capture for WithCode {
+    fn grab(
+        &self,
+        monitors: &[lum_platform::desktop::Monitor],
+    ) -> Vec<Result<lum_platform::capture::Frame, String>> {
+        let grab = |_| {
+            let mut page = image::RgbaImage::from_pixel(900, 600, image::Rgba([40, 40, 60, 255]));
+            if !self.0.is_empty() {
+                let code = lum_core::qr::Qr::make(self.0).unwrap();
+                let (side, rgba) = code.rgba(4, lum_core::qr::Inks::default());
+                let code = image::RgbaImage::from_raw(side as u32, side as u32, rgba).unwrap();
+                image::imageops::overlay(&mut page, &code, 500, 200);
+            }
+            Ok(lum_platform::capture::Frame::from_image(page))
+        };
+        monitors.iter().map(grab).collect()
+    }
+}
+
+#[test]
+fn a_code_on_the_screen_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    for (on_screen, line) in [(LINK, "Read from the screen and copied."), ("", "")] {
+        let mut h = harness(make(dir.path(), false), false);
+        h.run();
+        lum_ui::window::install_capture(&h.ctx, std::sync::Arc::new(WithCode(on_screen)));
+        h.state_mut().module.bind_pressed("scan");
+        settle(&mut h);
+        settle(&mut h);
+        assert_eq!(h.query_by_label("Open link").is_some(), !line.is_empty());
+        assert!(line.is_empty() || h.query_by_label(line).is_some());
+    }
+}

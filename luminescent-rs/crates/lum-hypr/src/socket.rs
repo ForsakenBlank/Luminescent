@@ -337,6 +337,16 @@ pub struct Monitor {
     pub focused: bool,
     /// What bars and docks keep for themselves: left, top, right, bottom.
     pub reserved: Vec<i32>,
+    #[serde(rename = "activeWorkspace")]
+    pub active_workspace: ActiveWorkspace,
+}
+
+/// The workspace a monitor shows. Named ones have a number below zero.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ActiveWorkspace {
+    pub id: i64,
+    pub name: String,
 }
 
 impl Monitor {

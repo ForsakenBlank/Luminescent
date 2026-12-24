@@ -5,17 +5,29 @@
 
 use lum_screen::{Frame, ocr};
 
-/// The text in the picture, its lines kept or joined with spaces. The error is a sentence for the person.
-pub fn recognise(frame: &Frame, keep_lines: bool) -> Result<String, String> {
+/// Reading that takes longer than this is given up.
+const GIVE_UP: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How the text is read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    /// Lines are kept, or joined with spaces.
+    pub keep_lines: bool,
+    /// Tesseract's languages (`eng+deu`), empty for every one that is installed.
+    pub languages: String,
+}
+
+/// The text in the picture. The error is a sentence for the person.
+pub fn recognise(frame: &Frame, reading: &Reading) -> Result<String, String> {
     #[cfg(windows)]
     {
-        match windows_ocr::recognise(frame, keep_lines) {
+        match windows_ocr::recognise(frame, reading.keep_lines) {
             Ok(text) => return Ok(text),
             Err(e) if tesseract().is_none() => return Err(e),
             Err(e) => tracing::info!("Windows OCR: {e}; trying Tesseract"),
         }
     }
-    tesseract_ocr(frame, keep_lines)
+    tesseract_ocr(frame, reading)
 }
 
 /// Where Tesseract is: on the PATH, or on Windows where its installer puts it.
@@ -38,7 +50,7 @@ pub fn tesseract() -> Option<std::path::PathBuf> {
     None
 }
 
-fn tesseract_ocr(frame: &Frame, keep_lines: bool) -> Result<String, String> {
+fn tesseract_ocr(frame: &Frame, reading: &Reading) -> Result<String, String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -53,7 +65,7 @@ fn tesseract_ocr(frame: &Frame, keep_lines: bool) -> Result<String, String> {
     };
     let listing = Command::new(&exe).arg("--list-langs").stdin(Stdio::null()).output();
     let langs = match listing {
-        Ok(out) => ocr::languages(&String::from_utf8_lossy(&out.stdout))?,
+        Ok(out) => ocr::languages(&String::from_utf8_lossy(&out.stdout), &reading.languages)?,
         Err(_) => "eng".to_owned(),
     };
     let png = frame.png()?;
@@ -66,7 +78,7 @@ fn tesseract_ocr(frame: &Frame, keep_lines: bool) -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("Tesseract failed: {e}"))?;
     let feed = child.stdin.take().map(|mut stdin| std::thread::spawn(move || stdin.write_all(&png)));
-    let out = child.wait_with_output().map_err(|e| format!("Tesseract failed: {e}"))?;
+    let out = wait(child, GIVE_UP)?;
     if let Some(feed) = feed {
         let _ = feed.join();
     }
@@ -75,7 +87,42 @@ fn tesseract_ocr(frame: &Frame, keep_lines: bool) -> Result<String, String> {
         return Err(format!("Tesseract failed: {why}"));
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Ok(ocr::join_lines(text.lines(), keep_lines))
+    Ok(ocr::join_lines(text.lines(), reading.keep_lines))
+}
+
+/// What the program said, or that it took too long: then it is stopped.
+fn wait(mut child: std::process::Child, most: std::time::Duration) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    let failed = |e: std::io::Error| format!("Tesseract failed: {e}");
+    // read while it runs: it would wait for ever on a pipe that is full
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut got = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut got);
+            }
+            got
+        })
+    };
+    let stdout = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let stderr = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let end = std::time::Instant::now() + most;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(failed)? {
+            break status;
+        }
+        if std::time::Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "Reading the text took longer than {} seconds. Try a smaller area.",
+                most.as_secs()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    };
+    let read = |t: std::thread::JoinHandle<Vec<u8>>| t.join().unwrap_or_default();
+    Ok(std::process::Output { status, stdout: read(stdout), stderr: read(stderr) })
 }
 
 #[cfg(windows)]
@@ -129,7 +176,22 @@ mod tests {
             return;
         }
         let frame = lum_screen::ocr::sample_text_picture("Luminescent reads this");
-        let text = recognise(&lum_screen::ocr::prepare(&frame, true), true).expect("recognised");
+        let reading = Reading { keep_lines: true, languages: String::new() };
+        let text = recognise(&lum_screen::ocr::prepare(&frame, true, true), &reading).expect("recognised");
         assert_eq!(text, "Luminescent reads this");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_reader_that_hangs_is_stopped() {
+        use std::process::{Command, Stdio};
+        let run = |cmd: &str| {
+            let mut sh = Command::new("sh");
+            sh.args(["-c", cmd]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("sh")
+        };
+        let out = wait(run("echo hi"), std::time::Duration::from_secs(5)).expect("it ends");
+        assert_eq!(out.stdout, b"hi\n");
+        let late = wait(run("exec sleep 20"), std::time::Duration::from_millis(80)).unwrap_err();
+        assert!(late.contains("longer than"), "{late}");
     }
 }

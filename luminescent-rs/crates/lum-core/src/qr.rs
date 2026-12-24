@@ -21,6 +21,79 @@ pub enum QrError {
     Failed(String),
 }
 
+/// The two colours of a code, red, green and blue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Inks {
+    pub dark: [u8; 3],
+    pub light: [u8; 3],
+}
+
+impl Default for Inks {
+    fn default() -> Inks {
+        Inks { dark: [0; 3], light: [255; 3] }
+    }
+}
+
+impl Inks {
+    /// These two, or black on white when a camera could not tell them apart or they are the wrong way round (many
+    /// readers do not take a light code on a dark ground).
+    pub fn readable(dark: [u8; 3], light: [u8; 3]) -> Inks {
+        if luma(light) >= luma(dark) + 100 { Inks { dark, light } } else { Inks::default() }
+    }
+}
+
+fn luma([r, g, b]: [u8; 3]) -> u32 {
+    (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000
+}
+
+/// The texts of the codes in an RGBA picture, a screen for example. Codes that are light on dark are found too, and
+/// small ones after the picture was made bigger.
+pub fn read(width: usize, height: usize, rgba: &[u8]) -> Vec<String> {
+    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return Vec::new();
+    }
+    let grey: Vec<u8> = rgba.chunks_exact(4).map(|p| luma([p[0], p[1], p[2]]) as u8).collect();
+    let found = |w: usize, h: usize, at: &dyn Fn(usize, usize) -> u8| {
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(w, h, at);
+        let mut texts: Vec<String> = Vec::new();
+        for text in image.detect_grids().iter().filter_map(|g| g.decode().ok()).map(|(_, text)| text) {
+            if !texts.contains(&text) {
+                texts.push(text);
+            }
+        }
+        texts
+    };
+    let mut texts = found(width, height, &|x, y| grey[y * width + x]);
+    if texts.is_empty() {
+        texts = found(width, height, &|x, y| 255 - grey[y * width + x]);
+    }
+    if texts.is_empty() {
+        texts = found(width * 2, height * 2, &|x, y| grey[y / 2 * width + x / 2]);
+    }
+    texts
+}
+
+/// The text a phone joins a network from. An empty password is an open network.
+pub fn wifi(name: &str, password: &str, hidden: bool) -> String {
+    let safe = |text: &str| {
+        text.chars().fold(String::new(), |mut out, c| {
+            if matches!(c, '\\' | ';' | ',' | ':' | '"') {
+                out.push('\\');
+            }
+            out.push(c);
+            out
+        })
+    };
+    let kind = if password.is_empty() { "nopass".to_owned() } else { format!("WPA;P:{}", safe(password)) };
+    format!("WIFI:T:{kind};S:{};{};", safe(name), if hidden { "H:true;" } else { "" })
+}
+
+/// Whether the text is one web link and nothing else.
+pub fn is_link(text: &str) -> bool {
+    let text = text.trim();
+    ["http://", "https://"].iter().any(|p| text.starts_with(p)) && !text.contains(char::is_whitespace)
+}
+
 /// A finished code: `width` x `width` modules, row by row, true for a dark one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Qr {
@@ -56,10 +129,11 @@ impl Qr {
         inside(x) && inside(y) && self.dark[y as usize * self.width + x as usize]
     }
 
-    /// Black on white, `scale` pixels to a module, the quiet zone round it: width, height and RGBA bytes.
-    pub fn rgba(&self, scale: usize) -> (usize, Vec<u8>) {
+    /// `scale` pixels to a module, the quiet zone round it: width, height and RGBA bytes.
+    pub fn rgba(&self, scale: usize, inks: Inks) -> (usize, Vec<u8>) {
         let side = (self.width + 2 * BORDER) * scale;
-        let mut pixels = vec![255u8; side * side * 4];
+        let [r, g, b] = inks.light;
+        let mut pixels = [r, g, b, 255].repeat(side * side);
         for y in 0..self.width {
             for x in 0..self.width {
                 if !self.dark[y * self.width + x] {
@@ -68,7 +142,7 @@ impl Qr {
                 for py in (y + BORDER) * scale..(y + BORDER + 1) * scale {
                     for px in (x + BORDER) * scale..(x + BORDER + 1) * scale {
                         let at = (py * side + px) * 4;
-                        pixels[at..at + 3].fill(0);
+                        pixels[at..at + 3].copy_from_slice(&inks.dark);
                     }
                 }
             }
@@ -76,8 +150,10 @@ impl Qr {
         (side, pixels)
     }
 
-    /// An SVG at `scale` pixels to a module: a white square with one black path for all the dark modules.
-    pub fn svg(&self, scale: usize) -> String {
+    /// An SVG at `scale` pixels to a module: a light square with one path for all the dark modules.
+    pub fn svg(&self, scale: usize, inks: Inks) -> String {
+        let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
+        let (dark, light) = (hex(inks.dark), hex(inks.light));
         let side = self.width + 2 * BORDER;
         let mut path = String::new();
         for y in 0..self.width {
@@ -98,8 +174,8 @@ impl Qr {
         format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
              <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{px}\" height=\"{px}\" viewBox=\"0 0 {side} {side}\">\
-             <rect width=\"{side}\" height=\"{side}\" fill=\"#fff\"/>\
-             <path d=\"{path}\" fill=\"#000\"/></svg>\n"
+             <rect width=\"{side}\" height=\"{side}\" fill=\"{light}\"/>\
+             <path d=\"{path}\" fill=\"{dark}\"/></svg>\n"
         )
     }
 }
@@ -144,10 +220,8 @@ mod tests {
     }
 
     fn decoded(qr: &Qr, scale: usize) -> Vec<String> {
-        let (side, rgba) = qr.rgba(scale);
-        let mut image =
-            rqrr::PreparedImage::prepare_from_greyscale(side, side, |x, y| rgba[(y * side + x) * 4]);
-        image.detect_grids().iter().filter_map(|g| g.decode().ok()).map(|(_, text)| text).collect()
+        let (side, rgba) = qr.rgba(scale, Inks::default());
+        read(side, side, &rgba)
     }
 
     #[test]
@@ -161,6 +235,28 @@ mod tests {
             let qr = Qr::make(text).expect("a code");
             assert_eq!(decoded(&qr, 8), vec![text.trim().to_owned()], "{text}");
         }
+    }
+
+    #[test]
+    fn other_colours_small_codes_and_light_on_dark_are_read() {
+        let qr = Qr::make("https://example.com").expect("a code");
+        let ink = Inks { dark: [40, 20, 90], light: [250, 240, 200] };
+        let turned = Inks { dark: ink.light, light: ink.dark };
+        for (scale, inks) in [(6, ink), (6, turned), (2, ink)] {
+            let (side, rgba) = qr.rgba(scale, inks);
+            assert_eq!(read(side, side, &rgba), ["https://example.com"], "{scale} {inks:?}");
+        }
+        assert!(read(40, 40, &[200; 40 * 40 * 4]).is_empty());
+        assert_eq!(Inks::readable(ink.dark, ink.light), ink);
+        assert_eq!(Inks::readable([120; 3], [150; 3]), Inks::default());
+        assert_eq!(Inks::readable(turned.dark, turned.light), Inks::default());
+    }
+
+    #[test]
+    fn a_network_is_written_the_way_phones_read_it() {
+        assert_eq!(wifi("Home", "a;b:c", false), r"WIFI:T:WPA;P:a\;b\:c;S:Home;;");
+        assert_eq!(wifi("Cafe", "", true), "WIFI:T:nopass;S:Cafe;H:true;;");
+        assert!(is_link(" https://example.com ") && !is_link("see https://example.com"));
     }
 
     #[test]
@@ -181,7 +277,7 @@ mod tests {
     #[test]
     fn the_picture_is_black_on_white_with_a_quiet_zone() {
         let qr = Qr::make("hi").expect("a code");
-        let (side, rgba) = qr.rgba(3);
+        let (side, rgba) = qr.rgba(3, Inks::default());
         assert_eq!(side, (21 + 8) * 3);
         assert_eq!(rgba.len(), side * side * 4);
         assert_eq!(&rgba[0..4], &[255, 255, 255, 255], "the corner is quiet zone");
@@ -194,7 +290,7 @@ mod tests {
     #[test]
     fn the_svg_draws_the_same_modules() {
         let qr = Qr::make("hi").expect("a code");
-        let svg = qr.svg(10);
+        let svg = qr.svg(10, Inks::default());
         assert!(svg.contains("width=\"290\" height=\"290\" viewBox=\"0 0 29 29\""), "{svg}");
         let squares: usize = svg
             .split('M')

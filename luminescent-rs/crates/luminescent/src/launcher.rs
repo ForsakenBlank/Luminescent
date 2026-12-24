@@ -2054,6 +2054,9 @@ impl App {
             lum_ui::widgets::font_picker::install_prefs(ctx, self.paths.data_file("fonts.json"));
         }
         // the theme's own font, when it has one that is installed (a thread reads it; nothing while unchanged)
+        let style = self.settings.get_str("appearance.icons").unwrap_or_default();
+        let weight = self.settings.get_i64("appearance.icon_weight").unwrap_or(17) as f64 / 10.0;
+        lum_ui::fonts::follow_icons(ctx, lum_ui::widgets::icons::IconLook::new(style, weight));
         lum_ui::fonts::follow_theme(ctx, &lum_ui::Tokens::of(ctx).p.font_family);
         if self.overlay.is_visible() {
             let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.show_overlay(ctx)));

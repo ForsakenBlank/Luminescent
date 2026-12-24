@@ -8,7 +8,9 @@
 #![allow(clippy::unwrap_used)]
 
 use egui_kittest::{Harness, SnapshotOptions, SnapshotResults};
+use lum_ui::Tokens;
 use lum_ui::gallery::Gallery;
+use lum_ui::widgets::icons::{IconLook, IconStyle};
 
 fn harness(gallery: Gallery, height: f32) -> Harness<'static, Gallery> {
     let builder = Harness::builder().with_size([1280.0, height]).with_pixels_per_point(1.0);
@@ -50,4 +52,39 @@ fn dialogs() {
         }
     }
     results.unwrap();
+}
+
+fn icons(name: &str, tokens: fn() -> Tokens, style: IconStyle, weight: f32) {
+    let mut ready = false;
+    let builder = Harness::builder().with_size([1200.0, 900.0]).with_pixels_per_point(1.0);
+    let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+    let mut h = builder.build_ui(|ui| {
+        if !std::mem::replace(&mut ready, true) {
+            lum_ui::fonts::install(ui.ctx());
+            tokens().install(ui.ctx());
+            lum_ui::fonts::follow_icons(ui.ctx(), IconLook { style, weight });
+            // the fonts are there from the next pass on
+            return;
+        }
+        lum_ui::gallery::icon_sheet(ui);
+    });
+    h.run();
+    if cfg!(target_os = "linux") {
+        h.snapshot_options(name, &SnapshotOptions::new().threshold(1.5).max_failed_pixels(300));
+    }
+}
+
+#[test]
+fn every_icon_as_lines() {
+    icons("icons_line_light", Tokens::light, IconStyle::Line, 1.7);
+}
+
+#[test]
+fn every_icon_as_bold_lines() {
+    icons("icons_bold_dark", Tokens::dark, IconStyle::Line, 2.2);
+}
+
+#[test]
+fn every_icon_filled() {
+    icons("icons_filled_dark", Tokens::dark, IconStyle::Filled, 1.7);
 }

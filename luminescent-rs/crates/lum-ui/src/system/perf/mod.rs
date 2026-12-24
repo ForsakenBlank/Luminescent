@@ -43,14 +43,14 @@ use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 use apps::{App, Icons, group_apps};
 use data::History;
 
-/// The pages down the side: key and label. Python's ⏻ is not in the fonts, so Startup apps has ▸.
+/// The pages down the side: key and label.
 pub const PAGES: &[(&str, &str)] = &[
     ("overview", "▦  Overview"),
     ("processes", "☰  Processes"),
     ("boost", "⚡  Boost"),
     ("game", "🎮  Game mode"),
     ("alerts", "🔔  Alerts & rules"),
-    ("startup", "▸  Startup apps"),
+    ("startup", "▶  Startup apps"),
 ];
 const OPTIONS_PAGE: (&str, &str) = ("options", "⚙  Options & HUD");
 const SIDEBAR: f32 = 190.0;

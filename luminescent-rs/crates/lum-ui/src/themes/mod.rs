@@ -20,9 +20,9 @@ pub mod previews;
 /// Every module with a look of its own in a theme: key, icon and title (the same list as the modules of the
 /// Python app, in the same order).
 pub const MODULES: &[(&str, &str, &str)] = &[
-    ("atlas_sync", "⇄", "Atlas Sync"),
+    ("atlas_sync", "🌐", "Atlas Sync"),
     ("caelestia", "◐", "Caelestia & Glass"),
-    ("calculator", "∑", "Calculator"),
+    ("calculator", "🧮", "Calculator"),
     ("hearing", "🎧", "Hearing Guard"),
     ("keybinds", "⌨", "Keybinds"),
     ("media", "♪", "Media Controls"),

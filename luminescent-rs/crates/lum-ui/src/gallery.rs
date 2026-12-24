@@ -570,6 +570,29 @@ impl Gallery {
     }
 }
 
+/// Every icon at three sizes as a button or a row paints it, and once as it stands in a label.
+pub fn icon_sheet(ui: &mut Ui) {
+    use crate::widgets::icons::ALL;
+    let tokens = Tokens::of(ui.ctx());
+    ui.painter().rect_filled(ui.max_rect(), 0.0, tokens.p.bg_base);
+    let origin = ui.max_rect().min + vec2(12.0, 12.0);
+    let cell = vec2(196.0, 38.0);
+    let columns = ((ui.max_rect().width() - 24.0) / cell.x).floor().max(1.0) as usize;
+    for (i, icon) in ALL.iter().enumerate() {
+        let at = origin + vec2((i % columns) as f32, (i / columns) as f32) * cell;
+        let mut x = at.x;
+        for side in [14.0, 18.0, 24.0] {
+            let rect = Rect::from_min_size(pos2(x, at.y + (cell.y - side) / 2.0), vec2(side, side));
+            icon.paint_line(ui.painter(), rect, tokens.p.text_primary);
+            x += side + 8.0;
+        }
+        let name = format!("{}  {icon:?}", icon.code());
+        let font = tokens.font(13.0, crate::fonts::Weight::Regular, false);
+        let colour = tokens.p.text_secondary;
+        ui.painter().text(pos2(x + 4.0, at.y + cell.y / 2.0), egui::Align2::LEFT_CENTER, name, font, colour);
+    }
+}
+
 /// Builds the gallery on a context with no window, in both themes, with the panel and each dialog open: every
 /// widget's code runs once. `--smoke` calls it; gives back what went wrong.
 pub fn build_headless() -> Result<(), String> {

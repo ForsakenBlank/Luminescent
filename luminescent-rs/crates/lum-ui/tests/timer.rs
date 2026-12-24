@@ -155,7 +155,7 @@ fn the_new_timer_key_opens_a_box_and_a_typed_time_starts_it() {
         status[0].starts_with("focus: 00:24:5") || status[0].starts_with("focus: 00:25:00"),
         "{status:?}"
     );
-    h.get_by_role_and_label(egui::Role::Button, "❚❚  Pause");
+    h.get_by_role_and_label(egui::Role::Button, "⏸  Pause");
     finish(h);
     let list = saved(dir.path());
     assert_eq!(list.len(), 1);

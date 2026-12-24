@@ -341,6 +341,13 @@ impl IconButton {
             tooltip: None,
             shape: None,
         }
+        .drawn()
+    }
+
+    /// Symbols are painted as icons, exactly in the middle of the button.
+    fn drawn(mut self) -> IconButton {
+        self.shape = IconShape::of_symbol(&self.glyph);
+        self
     }
 
     /// A button with a drawn icon, for the glyphs no font has. Give it a tooltip: that is its name.
@@ -389,8 +396,11 @@ impl Widget for IconButton {
                 response.is_pointer_button_down_on(),
             );
             paint_body(ui, rect, self.size / 2.0, fill, border, &tokens);
-            if let Some(shape) = self.shape {
+            if let (Some(shape), true) = (self.shape, self.glyph.is_empty()) {
                 shape.paint(ui.painter(), rect, text);
+            } else if let Some(shape) = self.shape {
+                let side = Vec2::splat(self.font_px * crate::icon_font::SIZE);
+                shape.paint_line(ui.painter(), egui::Rect::from_center_size(rect.center(), side), text);
             } else {
                 let font = tokens.font(self.font_px, Weight::Regular, false);
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &self.glyph, font, text);

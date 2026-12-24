@@ -93,7 +93,7 @@ pub fn time_px(width: f32, height: f32, show_ms: bool, ring: bool) -> f32 {
 
 fn play_text(state: &TimerState, now: Instant) -> &'static str {
     if state.is_running() {
-        "❚❚  Pause"
+        "⏸  Pause"
     } else if state.elapsed_ms(now) <= 0.0 || state.finished {
         "▶  Start"
     } else {

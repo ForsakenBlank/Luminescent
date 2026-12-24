@@ -4463,6 +4463,53 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "icons",
+        "label": "Icons",
+        "type": "choice",
+        "default": "line",
+        "help": "In front of words. Buttons that are only an icon keep it.",
+        "choices": [
+          [
+            "line",
+            "Lines"
+          ],
+          [
+            "filled",
+            "Filled"
+          ],
+          [
+            "none",
+            "None"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "icon_weight",
+        "label": "Icon line thickness",
+        "type": "int",
+        "default": 17,
+        "help": "In tenths of a pixel at the usual size: 12 is thin, 22 is bold.",
+        "choices": [],
+        "min": 12,
+        "max": 22,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

@@ -409,6 +409,9 @@
 * **Ghost Vault by keyboard**: arrows, Enter, Backspace, F2, Delete, Ctrl+A and Shift for a range. Space shows a picture
   or a text in the vault's own window, with nothing written to the disk. Files can be a list with size and date, sorted
   as you like, and a folder you decrypted goes back in as a whole.
+* **One set of drawn icons** in place of emoji and symbols of all sizes: in menus, buttons, side lists and labels, all as
+  wide as each other, so names line up. **Settings → Appearance → Icons** has lines, filled or none, and how thick the
+  lines are.
 
 ## 2.0.5
 

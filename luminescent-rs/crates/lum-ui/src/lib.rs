@@ -14,6 +14,7 @@ pub mod fonts;
 pub mod gallery;
 pub mod gif;
 pub mod glass;
+pub mod icon_font;
 pub mod keybinds;
 pub mod metadata;
 pub mod module;

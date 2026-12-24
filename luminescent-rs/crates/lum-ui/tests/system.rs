@@ -467,7 +467,7 @@ fn boost_game_alerts_and_startup_draw() {
         h.state().perf_module.data()["rules"],
         serde_json::json!([{"match": "", "priority": "below", "cores": []}])
     );
-    click_label(&mut h, "▸  Startup apps");
+    click_label(&mut h, "▶  Startup apps");
     assert!(h.query_by_label("Refresh").is_some());
 }
 

@@ -185,7 +185,7 @@ impl App {
         let scripts = self.updates.scripts.clone();
         let mailbox = self.mailbox.clone();
         self.background(move || {
-            let mut progress = |text: String| mailbox.send(AppMsg::UpdateProgress(text));
+            let mut progress = |step| mailbox.send(AppMsg::UpdateProgress(step));
             let pid = std::process::id();
             let done =
                 lum_update::install(&program, &release.asset, net.as_ref(), &scripts, pid, &mut progress);
@@ -234,6 +234,7 @@ impl App {
                     self.answer_to(true, "Update failed", &text, 8000);
                     return;
                 }
+                self.note_keep_awake();
                 self.quitting = true;
                 self.waker.wake();
             }

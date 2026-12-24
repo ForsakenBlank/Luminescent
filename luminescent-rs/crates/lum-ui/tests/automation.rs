@@ -10,7 +10,7 @@ use egui::{Key, Modifiers, Pos2, pos2};
 use egui_kittest::{Harness, SnapshotOptions};
 use lum_automation::{Automation, Config, Engine, Host, Out, SystemClock, doc};
 use lum_ui::Tokens;
-use lum_ui::automation::{AutomationUi, Env};
+use lum_ui::automation::{AutomationUi, Card, Env, Grid, Style, Wire};
 use serde_json::{Value, json};
 
 struct Quiet;
@@ -26,6 +26,7 @@ struct State {
     ready: bool,
     /// Settings → Animations on, so pulses glide along their wires.
     animate: bool,
+    style: Style,
 }
 
 fn make(dir: &std::path::Path, saved: Option<Value>, light: bool) -> State {
@@ -33,7 +34,7 @@ fn make(dir: &std::path::Path, saved: Option<Value>, light: bool) -> State {
     let auto = Automation::start(engine, dir.join("automation.json"), || {});
     let mut page = AutomationUi::new();
     page.set_engine(auto.handle());
-    State { page, auto, light, ready: false, animate: false }
+    State { page, auto, light, ready: false, animate: false, style: Style::default() }
 }
 
 fn harness(state: State, render: bool) -> Harness<'static, State> {
@@ -53,7 +54,16 @@ fn harness(state: State, render: bool) -> Harness<'static, State> {
                 "_themes" => vec![("next".to_owned(), "The next theme".to_owned())],
                 _ => Vec::new(),
             };
-            let env = Env { choices: &choices, snap: 8.0, minimap: true };
+            let env = Env {
+                choices: &choices,
+                snap: 8.0,
+                minimap: true,
+                map_corner: egui::Align2::RIGHT_BOTTOM,
+                tooltips: true,
+                style: state.style,
+                recent: &[],
+                hints: lum_ui::dashboard::Hints::Shown,
+            };
             state.page.page(ui, rect, &env);
         },
         state,
@@ -136,6 +146,47 @@ fn example_dark() {
 fn example_light() {
     let dir = tempfile::tempdir().unwrap();
     photograph(&mut harness(make(dir.path(), None, true), true), "automation_example_light");
+}
+
+#[test]
+fn angled_wires_on_lines_with_coloured_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), None, false);
+    state.style = Style { wire: Wire::Angled, grid: Grid::Lines, node: Card::Header, pulse_text: true };
+    photograph(&mut harness(state, true), "automation_header_dark");
+}
+
+#[test]
+fn compact_nodes_with_straight_wires() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), None, false);
+    state.style = Style { wire: Wire::Straight, grid: Grid::None, node: Card::Compact, pulse_text: false };
+    photograph(&mut harness(state, true), "automation_compact_dark");
+}
+
+#[test]
+fn two_nodes_added_at_one_place_are_both_to_be_seen() {
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), None, false), false);
+    h.run();
+    for _ in 0..2 {
+        h.get_by_label("+ Add node").click();
+        h.run();
+        h.event(egui::Event::Text("wait".into()));
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+    }
+    let ws = h.state().auto.read(|e| e.workspace(&e.active()).cloned().unwrap());
+    let nodes = ws["nodes"].as_array().unwrap().clone();
+    let places: Vec<(i64, i64)> = nodes
+        .iter()
+        .rev()
+        .take(2)
+        .map(|n| (n["x"].as_f64().unwrap() as i64, n["y"].as_f64().unwrap() as i64))
+        .collect();
+    assert_ne!(places[0], places[1]);
 }
 
 #[test]
@@ -380,7 +431,16 @@ fn without_the_engine_the_page_offers_to_start_it() {
     let mut h = Harness::builder().with_size([1000.0, 700.0]).build_ui(move |ui| {
         lum_ui::setup(ui.ctx(), Tokens::dark());
         let choices = |_: &str| Vec::new();
-        let env = Env { choices: &choices, snap: 8.0, minimap: true };
+        let env = Env {
+            choices: &choices,
+            snap: 8.0,
+            minimap: true,
+            map_corner: egui::Align2::RIGHT_BOTTOM,
+            tooltips: true,
+            style: Style::default(),
+            recent: &[],
+            hints: lum_ui::dashboard::Hints::Shown,
+        };
         let rect = ui.max_rect();
         page.page(ui, rect, &env);
         if page.take_out().start {

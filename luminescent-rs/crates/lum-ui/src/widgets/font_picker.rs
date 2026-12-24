@@ -138,7 +138,7 @@ fn preview_family(name: &str) -> FontFamily {
 }
 
 /// The font a row or the button draws `name` in: its own once loaded, else the UI's.
-fn font_for(ctx: &egui::Context, name: &str, px: f32) -> FontId {
+pub(crate) fn font_for(ctx: &egui::Context, name: &str, px: f32) -> FontId {
     if catalog(ctx).loaded.contains(name) {
         FontId::new(px, preview_family(name))
     } else {
@@ -147,7 +147,7 @@ fn font_for(ctx: &egui::Context, name: &str, px: f32) -> FontId {
 }
 
 /// Adds the fonts read last time to egui, and reads the ones of `names` not loaded yet on a thread.
-fn load_previews(ctx: &egui::Context, names: &[String]) {
+pub(crate) fn load_previews(ctx: &egui::Context, names: &[String]) {
     use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
     let mut c = catalog(ctx);
     let pass = crate::window::root_pass(ctx);
@@ -216,6 +216,10 @@ struct Open {
     filter: usize,
     sample: String,
     hovered: Option<String>,
+    /// The row the arrows are on: the first match until they are used.
+    at: usize,
+    /// The search box has had the cursor, so it is not taken back from the other boxes.
+    ready: bool,
 }
 
 pub struct FontPicker<'a> {
@@ -259,22 +263,25 @@ impl<'a> FontPicker<'a> {
         let (rect, mut response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
         if ui.is_rect_visible(rect) {
-            let role = if response.hovered() { Role::BgCardHover } else { Role::BgCard };
-            paint::fill(ui.painter(), rect, tokens.rs(), &tokens, role, 1.0);
-            let stroke = Stroke::new(1.0, tokens.p.border);
+            // the same box as a drop-down list
+            let open = egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&response));
+            paint::fill(ui.painter(), rect, tokens.rs(), &tokens, Role::BgFrame, 1.0);
+            let border = match (open, response.hovered()) {
+                (true, _) => tokens.p.primary,
+                (false, true) => tokens.p.text_muted,
+                _ => tokens.p.border,
+            };
+            let stroke = Stroke::new(1.0, border);
             ui.painter().rect_stroke(rect, tokens.rs(), stroke, StrokeKind::Inside);
             let shown = if current == DEFAULT { format!("{DEFAULT} (the default)") } else { current.clone() };
             let galley =
                 ui.painter().layout_no_wrap(shown, font_for(&ctx, &current, 13.0), tokens.p.text_primary);
             let at = rect.left_center() + vec2(10.0, -galley.size().y / 2.0);
-            ui.painter().with_clip_rect(rect.shrink(2.0)).galley(at, galley, tokens.p.text_primary);
-            ui.painter().text(
-                rect.right_center() - vec2(10.0, 0.0),
-                egui::Align2::RIGHT_CENTER,
-                "▾",
-                tokens.font(12.0, Weight::Regular, false),
-                tokens.p.text_muted,
-            );
+            let words = Rect::from_min_max(rect.min, rect.max - vec2(26.0, 0.0));
+            ui.painter().with_clip_rect(words).galley(at, galley, tokens.p.text_primary);
+            let arrow = rect.right_center() - vec2(14.0, 0.0);
+            super::choice::chevron(ui.painter(), arrow, vec2(8.0, 5.0), false, tokens.p.text_muted);
+            super::focus::ring(ui, &response, rect, tokens.rs(), &tokens);
         }
         let installed =
             |l: &Vec<Family>| l.is_empty() || l.iter().any(|f| f.name.eq_ignore_ascii_case(&current));
@@ -283,6 +290,10 @@ impl<'a> FontPicker<'a> {
             ui.add(Text::new(text).px(11.0).tone(Tone::Danger).wrap());
         }
         let state_id = id.with("open");
+        if !egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&response)) {
+            // starts over the next time it opens
+            ctx.data_mut(|d| d.remove::<Open>(state_id));
+        }
         let mut picked = None;
         egui::Popup::from_toggle_button_response(&response)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -379,9 +390,16 @@ fn popup(ui: &mut Ui, open: &mut Open, list: Option<&Vec<Family>>, current: &str
     let tokens = Tokens::of(&ctx);
     ui.spacing_mut().item_spacing.y = 6.0;
     let width = ui.available_width();
-    ui.add(TextInput::new(&mut open.query).hint("Find a font…").width(width).name("Find a font"));
+    let search_id = id.with("search");
+    let input = TextInput::new(&mut open.query).hint("Find a font…").width(width).name("Find a font");
+    let search = ui.add(input.id(search_id));
+    if !std::mem::replace(&mut open.ready, true) {
+        search.request_focus();
+    }
+    let mut start_over = search.changed();
     if let Some(i) = segmented(ui, &FILTERS, open.filter) {
         open.filter = i;
+        start_over = true;
     }
     let Some(list) = list else {
         ui.add(Text::new("Looking for your fonts…").px(12.0).tone(Tone::Muted));
@@ -389,7 +407,7 @@ fn popup(ui: &mut Ui, open: &mut Open, list: Option<&Vec<Family>>, current: &str
     };
     if list.is_empty() {
         let text = "No list of fonts on this system: type the name instead.";
-        ui.add(Text::new(text).px(12.0).tone(Tone::Muted).wrap());
+        ui.add(Text::new(text).px(12.0).tone(Tone::Help).wrap());
         let mut typed = current.to_owned();
         let edited = ui.add(TextInput::new(&mut typed).width(width).name("Font name"));
         return (edited.lost_focus() && typed.trim() != current).then(|| typed.trim().to_owned());
@@ -397,10 +415,32 @@ fn popup(ui: &mut Ui, open: &mut Open, list: Option<&Vec<Family>>, current: &str
     let prefs = catalog(&ctx).prefs;
     let names = listed(list, &open.query, open.filter, &prefs.favourites, &prefs.recent);
     let mut picked = None;
+    let step = if search.has_focus() {
+        ui.input_mut(|i| {
+            let mut pressed = |key| i.consume_key(egui::Modifiers::NONE, key);
+            i32::from(pressed(egui::Key::ArrowDown)) - i32::from(pressed(egui::Key::ArrowUp))
+        })
+    } else {
+        0
+    };
+    if start_over {
+        open.at = 0;
+    }
+    open.at = open.at.saturating_add_signed(step as isize).min(names.len().saturating_sub(1));
+    // a one-line box gives the focus up on Enter
+    if (search.has_focus() || search.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        picked = names.get(open.at).cloned();
+    }
+    if names.is_empty() {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 90.0), Sense::hover());
+        let mut room = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        super::EmptyState::new(super::IconShape::Search, "No font matches").show(&mut room);
+    }
     let mut star = None;
     let mut seen: Vec<String> = Vec::new();
     open.hovered = None;
-    super::virtual_list(ui, id.with("rows"), names.len(), ROW_H, 300.0, |ui, i| {
+    let show = (step != 0 || start_over).then_some(open.at);
+    super::virtual_list_at(ui, id.with("rows"), names.len(), ROW_H, 300.0, show, |ui, i| {
         let name = &names[i];
         seen.push(name.clone());
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
@@ -411,6 +451,10 @@ fn popup(ui: &mut Ui, open: &mut Open, list: Option<&Vec<Family>>, current: &str
             paint::fill(ui.painter(), rect, tokens.rs(), &tokens, Role::BgCardHover, 1.0);
         } else if name == current {
             paint::fill(ui.painter(), rect, tokens.rs(), &tokens, Role::PrimaryMuted, 1.0);
+        }
+        if i == open.at {
+            let edge = Stroke::new(1.0, tokens.p.primary);
+            ui.painter().rect_stroke(rect, tokens.rs(), edge, StrokeKind::Inside);
         }
         let text = if name == DEFAULT { format!("{DEFAULT} (the default)") } else { name.clone() };
         let galley = ui.painter().layout_no_wrap(text, font_for(&ctx, name, 14.0), tokens.p.text_primary);
@@ -436,7 +480,11 @@ fn popup(ui: &mut Ui, open: &mut Open, list: Option<&Vec<Family>>, current: &str
     if let Some(name) = star {
         toggle_favourite(&ctx, &name);
     }
-    let shown = open.hovered.clone().unwrap_or_else(|| current.to_owned());
+    let shown = open
+        .hovered
+        .clone()
+        .or_else(|| names.get(open.at).filter(|_| open.at > 0 || !open.query.is_empty()).cloned())
+        .unwrap_or_else(|| current.to_owned());
     ui.separator();
     ui.add(TextInput::new(&mut open.sample).width(width).name("Try it on"));
     for px in [13.0, 20.0] {
@@ -465,7 +513,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx);
         crate::headless_pass(&ctx, egui::RawInput::default(), |_| {});
-        for c in ['★', '☆', '▾', '…'] {
+        for c in ['★', '☆', '…'] {
             let font = crate::fonts::font(13.0, Weight::Regular, false);
             assert!(ctx.fonts_mut(|f| f.has_glyph(&font, c)), "{c}");
         }

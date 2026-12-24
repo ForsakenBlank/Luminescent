@@ -653,7 +653,7 @@ impl BulkDialog {
         ui.add_space(4.0);
         self.tool_controls(ui, picker, near, tokens);
         ui.add_space(6.0);
-        ui.add(caps("COLOURS IT MAY CHANGE").px(9.5).tone(Tone::Muted).spacing(0.14));
+        ui.add(caps("COLOURS IT MAY CHANGE").px(10.5).tone(Tone::Muted).spacing(0.14));
         for ((_, title, keys), on) in self.groups.iter().zip(self.ticks.iter_mut()) {
             let response = ui.add(Checkbox::new(on, *title));
             tip(response.clone(), format!("{} colours", keys.len()));
@@ -821,7 +821,7 @@ impl BulkDialog {
                 heading.left_center(),
                 egui::Align2::LEFT_CENTER,
                 title,
-                tokens.font(9.5, crate::fonts::Weight::SemiBold, true),
+                tokens.font(10.5, crate::fonts::Weight::SemiBold, true),
                 colour,
             );
             let area = Rect::from_min_size(pos2(x, view.min.y + 22.0), vec2(half, view.height() - 22.0));

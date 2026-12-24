@@ -381,13 +381,16 @@ impl SystemModule {
                 }
                 Cmd::IdentifyThese(mons) => self.identify(&mons),
                 Cmd::ToggleNight => self.toggle_night(),
-                Cmd::Power(id) => self.work("power", move || {
-                    let text = match lum_perf::power::set_active(&id) {
-                        Ok(()) => format!("Power mode: {id}"),
-                        Err(e) => e,
-                    };
-                    Some(Cmd::Notify("Power", text))
-                }),
+                Cmd::Power(id) => {
+                    let name = self.profiles.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone());
+                    self.work("power", move || {
+                        let text = match lum_perf::power::set_active(&id) {
+                            Ok(()) => format!("Power mode: {}", name.unwrap_or(id)),
+                            Err(e) => e,
+                        };
+                        Some(Cmd::Notify("Power", text))
+                    });
+                }
                 Cmd::Options(list) => self.options = Some(list),
                 Cmd::OptionFailed { key, label, error, now } => {
                     self.notify("System Settings", format!("{label}: {error}"));
@@ -1325,6 +1328,10 @@ impl Module for SystemModule {
 
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
         self.read_settings(cx.settings);
+        let unused = cx.settings.get_bool("syscontrol.show_unused_pages", false);
+        if std::mem::replace(&mut self.desk.unused, unused) != unused && self.options_asked {
+            self.load_options(Duration::ZERO);
+        }
         Ok(())
     }
 

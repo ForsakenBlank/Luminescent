@@ -13,6 +13,7 @@ use lum_ui::themes::demo::{Demo, Look};
 use lum_ui::window::Screen;
 
 const SIZE: [f32; 2] = [1600.0, 1000.0];
+const LONG: &str = "17:30  Call the garage about the winter tyres and the squeaking brakes";
 
 struct State {
     overlay: MainOverlay,
@@ -25,8 +26,19 @@ struct State {
 }
 
 fn harness(dir: &tempfile::TempDir, look: Look, page: &str) -> Harness<'static, State> {
+    sized(dir, look, page, SIZE, "17:30  Call the garage")
+}
+
+fn sized(
+    dir: &tempfile::TempDir,
+    look: Look,
+    page: &str,
+    size: [f32; 2],
+    reminder: &str,
+) -> Harness<'static, State> {
+    let reminder = reminder.to_owned();
     let mut overlay = MainOverlay::default();
-    let screen = Screen::new("screen", Rect::from_min_size(pos2(0.0, 0.0), vec2(SIZE[0], SIZE[1])));
+    let screen = Screen::new("screen", Rect::from_min_size(pos2(0.0, 0.0), vec2(size[0], size[1])));
     overlay.open(page, vec![screen], 0);
     let state = State {
         overlay,
@@ -36,10 +48,10 @@ fn harness(dir: &tempfile::TempDir, look: Look, page: &str) -> Harness<'static, 
         dialog: None,
         recording: false,
     };
-    let builder = Harness::builder().with_size(SIZE).with_pixels_per_point(1.0);
+    let builder = Harness::builder().with_size(size).with_pixels_per_point(1.0);
     let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
     builder.build_ui_state(
-        |ui, state: &mut State| {
+        move |ui, state: &mut State| {
             let ctx = ui.ctx().clone();
             state.demo.ready(&ctx);
             let State { overlay, config, demo, out, dialog, recording } = state;
@@ -52,7 +64,7 @@ fn harness(dir: &tempfile::TempDir, look: Look, page: &str) -> Harness<'static, 
                         lum_ui::widgets::menu::item(ui, "Paste");
                     });
                 } else if slot.extra_screen.is_none() {
-                    pages::placeholder(ui, slot.key, None);
+                    pages::placeholder(ui, slot.key);
                 }
                 // as the real pages do: the question is gone from the page before the overlay looks at the keys
                 if dialog.as_mut().is_some_and(|d| d.show(ui.ctx()) != Outcome::Open) {
@@ -67,7 +79,7 @@ fn harness(dir: &tempfile::TempDir, look: Look, page: &str) -> Harness<'static, 
                 time: "14:30".into(),
                 date: "MONDAY 23 NOVEMBER".into(),
                 hour: 14,
-                status: vec![("⏰".into(), "17:30  Call the garage".into())],
+                status: vec![("⏰".into(), reminder.clone())],
                 ..Default::default()
             };
             out.push(overlay.show(&ctx, config, &data, &mut page));
@@ -126,6 +138,77 @@ fn the_clipboard_page_offers_to_turn_snippets_on() {
     let mut harness = harness(&dir, Look::Dark, "clipboard");
     harness.run();
     harness.get_by_label("Turn it on");
+}
+
+#[test]
+fn a_page_whose_module_is_off_says_what_was_clicked() {
+    use pages::Asked;
+    let answer = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = answer.clone();
+    let mut ready = false;
+    let mut harness = Harness::builder().with_size([700.0, 500.0]).build_ui(move |ui| {
+        if !std::mem::replace(&mut ready, true) {
+            // the fonts are there from the next pass on
+            lum_ui::fonts::install(ui.ctx());
+            lum_ui::Tokens::dark().install(ui.ctx());
+            return;
+        }
+        if let Some(asked) = pages::placeholder(ui, "timers") {
+            seen.set(Some(asked));
+        }
+    });
+    harness.run();
+    harness.get_by_label("Turn it on").click();
+    harness.run();
+    assert_eq!(answer.take(), Some(Asked::TurnOn));
+    harness.get_by_label("Open its settings").click();
+    harness.run();
+    assert_eq!(answer.take(), Some(Asked::Settings));
+}
+
+#[test]
+fn chips_stay_beside_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    photograph(&mut sized(&dir, Look::Dark, "themes", SIZE, LONG), "overlay_chips_beside_a_page");
+}
+
+#[test]
+fn chips_and_the_clock_make_room_on_a_small_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    photograph(&mut sized(&dir, Look::Dark, "themes", [1280.0, 720.0], LONG), "overlay_chips_small_screen");
+}
+
+#[test]
+fn opening_again_during_the_fade_carries_on_from_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = harness(&dir, Look::Dark, "dashboard");
+    // the demo's theme is installed on the first pass, with the animations off
+    lum_ui::anim::Motion::default().install(&harness.ctx);
+    harness.run();
+    harness.state_mut().overlay.hide();
+    harness.step();
+    assert!(harness.state().overlay.is_visible() && !harness.state().overlay.is_open());
+    let screens = harness.state().overlay.screens().to_vec();
+    harness.state_mut().overlay.open("dashboard", screens, 0);
+    harness.run();
+    assert!(harness.state().overlay.is_open());
+    assert!(!harness.state().out.iter().any(|o| o.closed), "it never went away in between");
+}
+
+#[test]
+fn every_way_of_opening_comes_to_rest() {
+    use lum_ui::overlay::OpenStyle;
+    for style in [OpenStyle::Fade, OpenStyle::Drop, OpenStyle::Zoom] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = harness(&dir, Look::Dark, "themes");
+        harness.state_mut().config.open_style = style;
+        lum_ui::anim::Motion::default().install(&harness.ctx);
+        // `run` fails when something asks for a frame every frame
+        harness.run();
+        harness.state_mut().overlay.hide();
+        harness.run();
+        assert!(harness.state().out.iter().any(|o| o.closed), "{style:?}");
+    }
 }
 
 #[test]

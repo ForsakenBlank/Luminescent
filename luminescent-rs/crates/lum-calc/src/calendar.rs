@@ -202,6 +202,8 @@ pub struct Item {
     pub kind: Kind,
     /// The event's own colour as `#RRGGBB`; none for everything else (the page picks a theme colour).
     pub colour: Option<String>,
+    /// A reminder that comes every single day.
+    pub daily: bool,
 }
 
 /// In front of "30 min": the column is as wide as a time.
@@ -211,6 +213,17 @@ impl Item {
     /// It is there every day, so it says nothing about this one.
     pub fn is_constant(&self) -> bool {
         self.kind == Kind::Reminder && self.when.starts_with(EVERY)
+    }
+}
+
+fn is_daily(rem: &Value) -> bool {
+    let Some(schedule) = rem.get("schedule") else { return true };
+    let days = || schedule.get("days").and_then(Value::as_array).map_or(0, Vec::len);
+    match text(schedule, "type") {
+        "" | "daily" => true,
+        "weekly" => days() >= 7,
+        "every_days" => int(schedule.get("every_days")) == 1,
+        _ => false,
     }
 }
 
@@ -238,6 +251,7 @@ pub fn items_on(day: Date, calendar: &Calendar, reminders: Option<&[Value]>, tz:
                 title: title.to_owned(),
                 kind: Kind::Event,
                 colour: Some(int_to_colour(event.get("color"))).filter(|c| !c.is_empty()),
+                daily: false,
             });
         }
     }
@@ -254,6 +268,7 @@ pub fn items_on(day: Date, calendar: &Calendar, reminders: Option<&[Value]>, tz:
             title: title.to_owned(),
             kind: if done { Kind::Done } else { Kind::Task },
             colour: None,
+            daily: false,
         });
     }
     let before = day.at(0, 0, 0, 0).checked_sub(SignedDuration::from_secs(1)).ok();
@@ -268,6 +283,7 @@ pub fn items_on(day: Date, calendar: &Calendar, reminders: Option<&[Value]>, tz:
                 title: window.map_or_else(|| title.to_owned(), |w| format!("{title} ({w})")),
                 kind: Kind::Reminder,
                 colour: None,
+                daily: true,
             });
             continue;
         }
@@ -282,6 +298,7 @@ pub fn items_on(day: Date, calendar: &Calendar, reminders: Option<&[Value]>, tz:
             title: title.to_owned(),
             kind: Kind::Reminder,
             colour: None,
+            daily: is_daily(rem),
         });
     }
     out.sort_by_key(|i| i.sort);

@@ -20,6 +20,8 @@ pub struct Rules {
     pub lead_minutes: i64,
     /// Tasks due today are told from this hour on.
     pub task_hour: i8,
+    /// An event that began while the computer slept or was off is still told this many minutes later.
+    pub catch_up_minutes: i64,
 }
 
 /// A notice to show: title and line ("📅 Dentist", "Starts at 14:30 · Main Street").
@@ -71,7 +73,8 @@ pub fn check(store: &mut Store, now_ms: i64, rules: Rules, tz: &TimeZone) -> Che
         }
         let lead = minutes * 60_000;
         // a day ahead is far enough to know when to look next
-        let ahead = lum_calc::calendar::occurrences(event, now_ms - 60_000, now_ms + lead + 86_400_000, tz);
+        let since = now_ms - rules.catch_up_minutes.max(1) * 60_000;
+        let ahead = lum_calc::calendar::occurrences(event, since, now_ms + lead + 86_400_000, tz);
         for start in ahead {
             let key = format!("{}@{start}", text(event, "uid"));
             if seen.contains(&key) {
@@ -82,18 +85,21 @@ pub fn check(store: &mut Store, now_ms: i64, rules: Rules, tz: &TimeZone) -> Che
                 break;
             }
             seen.push(key);
+            let clock = || local(start, tz).map_or_else(String::new, |at| at.strftime("%H:%M").to_string());
             let line = if truthy(event.get("allDay")) {
-                "today".to_owned()
+                "Starts today".to_owned()
+            } else if start < now_ms - 60_000 {
+                format!("Started at {}", clock())
             } else if start <= now_ms + 60_000 {
-                "now".to_owned()
+                "Starts now".to_owned()
             } else {
-                local(start, tz).map_or_else(String::new, |at| format!("at {}", at.strftime("%H:%M")))
+                format!("Starts at {}", clock())
             };
             let title = match text(event, "title") {
                 "" => "Event",
                 t => t,
             };
-            let mut body = format!("Starts {line}");
+            let mut body = line;
             let place = text(event, "location");
             if !place.is_empty() {
                 body.push_str(&format!(" · {place}"));

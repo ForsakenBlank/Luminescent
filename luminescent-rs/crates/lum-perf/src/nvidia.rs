@@ -147,6 +147,11 @@ const IDLE: Duration = Duration::from_secs(10);
 const SLOW: Duration = Duration::from_secs(5);
 const APPS: Duration = Duration::from_secs(3);
 
+/// The driver stopped answering, and is left alone until the next start.
+pub fn stuck() -> bool {
+    STUCK.load(Ordering::Relaxed)
+}
+
 fn driver_lock() -> MutexGuard<'static, Option<Sender<Job>>> {
     DRIVER.lock().unwrap_or_else(|e| e.into_inner())
 }

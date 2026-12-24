@@ -527,7 +527,7 @@ fn header_row(ui: &mut Ui, text: &str, colour: Option<egui::Color32>, tokens: &T
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
     let colour = colour.unwrap_or(tokens.p.text_muted);
     let galley =
-        ui.painter().layout_job(caps(text).px(9.5).semibold().spacing(0.1).colour(colour).job(tokens));
+        ui.painter().layout_job(caps(text).px(10.5).semibold().spacing(0.1).colour(colour).job(tokens));
     let y = rect.center().y;
     ui.painter().galley(pos2(rect.min.x, y - galley.size().y / 2.0), galley.clone(), colour);
     let x = rect.min.x + galley.size().x + 8.0;

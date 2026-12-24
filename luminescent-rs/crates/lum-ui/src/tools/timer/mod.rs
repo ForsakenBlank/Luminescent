@@ -553,7 +553,9 @@ impl UiModule for TimerModule {
         let mut submit = false;
         let mut stopwatch = false;
         page.horizontal(|ui| {
-            ui.add(Text::new("Timers").px(15.0).semibold());
+            if !crate::panel::is_named(ui) {
+                ui.add(Text::new("Timers").px(15.0).semibold());
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 stopwatch = ui.add(Button::ghost("New stopwatch")).clicked();
                 let response = ui.add(

@@ -44,6 +44,17 @@ pub enum IconShape {
     /// Three dots.
     More,
     Battery,
+    /// A triangle with an exclamation mark.
+    Warning,
+    /// A no-entry sign.
+    Stop,
+    Info,
+    /// A tick in a ring.
+    Done,
+    /// The corners of a QR code.
+    Qr,
+    /// An arrow that goes round to where it began.
+    Undo,
 }
 
 impl IconShape {
@@ -100,6 +111,18 @@ impl IconShape {
             IconShape::Close => "M 6 6 L 18 18 M 18 6 L 6 18",
             IconShape::More => "D 5.5 12 1.5 D 12 12 1.5 D 18.5 12 1.5",
             IconShape::Battery => "R 2.5 7.5 16 9 2.2 M 21.5 10.5 V 13.5",
+            IconShape::Warning => {
+                "M 10.6 4.6 L 2.9 17.8 C 2.3 18.9 3 20.2 4.3 20.2 H 19.7 C 21 20.2 21.7 18.9 21.1 17.8 L 13.4 4.6 \
+                 C 12.8 3.5 11.2 3.5 10.6 4.6 Z M 12 9.5 V 13.8 D 12 16.8 1.1"
+            }
+            IconShape::Stop => "O 12 12 9 M 7.5 12 H 16.5",
+            IconShape::Info => "O 12 12 9 M 12 11.2 V 16.4 D 12 7.9 1.1",
+            IconShape::Qr => {
+                "R 3.5 3.5 7 7 1.2 R 13.5 3.5 7 7 1.2 R 3.5 13.5 7 7 1.2 M 14 14 H 17 V 17.2 M 20.5 14 V 17.2 \
+                 M 14 20.5 H 17.2 M 20.5 20.5 H 20.4"
+            }
+            IconShape::Undo => "A 12.5 12.5 7 -150 140 M 5.6 4.4 V 9.2 H 10.4",
+            IconShape::Done => "O 12 12 9 M 8 12.3 L 11 15.2 L 16.2 9.4",
         }
     }
 

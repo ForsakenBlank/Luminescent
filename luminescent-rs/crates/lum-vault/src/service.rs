@@ -83,13 +83,15 @@ pub enum Job {
     },
     /// Look for files the index has lost.
     Check,
+    /// Wipe the copy of a recovery key in the output folder.
+    DeleteRecoveryCopy,
     Lock,
 }
 
 /// The answers the window acts on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// `saved_to`: the copy of the key written to the output folder, empty when it could not be.
+    /// `saved_to`: the copy of the key written to the output folder, empty when there is none.
     Created {
         recovery_key: String,
         saved_to: String,
@@ -105,7 +107,11 @@ pub enum Event {
     PasswordChanged,
     DecoySet,
     DecoyRemoved,
-    RecoveryKey(String),
+    /// A new one, and its copy, as for [`Event::Created`].
+    RecoveryKey {
+        key: String,
+        saved_to: String,
+    },
     /// A long job finished; what follows it (opening the output folder) is up to the window.
     Done(Finished),
     Opened(PathBuf),
@@ -148,6 +154,8 @@ pub struct Snapshot {
     pub index: Index,
     pub has_decoy: bool,
     pub has_recovery: bool,
+    /// A recovery key lies in the output folder for anyone to read. Only the real vault says so.
+    pub recovery_copy: Option<PathBuf>,
     /// The running job's label and how far it is, 0 to 100.
     pub busy: Option<(String, u8)>,
     /// Thumbnails by blob name, in memory only and gone when the vault locks.
@@ -272,6 +280,7 @@ impl Worker {
         let (has_decoy, has_recovery) = (self.store.has_decoy(), self.store.has_recovery());
         let (exists, old_format) = (self.store.exists(), self.store.is_old_format());
         let (parts_left, temp_copies) = (self.store.has_parts_left(), self.store.temp_count());
+        let recovery_copy = if mode == Some(Mode::Real) { self.store.recovery_copy() } else { None };
         let out = self.store.out().to_path_buf();
         let mut snap = self.snapshot();
         snap.ready = true;
@@ -283,6 +292,7 @@ impl Worker {
         snap.index = index;
         snap.has_decoy = has_decoy;
         snap.has_recovery = has_recovery;
+        snap.recovery_copy = recovery_copy;
         snap.out = out;
         if mode.is_none() {
             snap.thumbs.clear();
@@ -359,13 +369,13 @@ impl Worker {
         let event = match job {
             Job::Create { password, decoy } => {
                 let recovery_key = store.create(&password, decoy.as_deref().map(String::as_str))?;
-                let saved_to = save_recovery_copy(store, &recovery_key);
+                let saved_to = store.renew_recovery_copy(&recovery_key);
                 Some(Event::Created { recovery_key, saved_to })
             }
             Job::Unlock(password) => match store.unlock(&password)? {
                 Some(mode) => {
                     let upgraded = store.pending_recovery_key.take().map(|key| {
-                        let saved_to = save_recovery_copy(store, &key);
+                        let saved_to = store.renew_recovery_copy(&key);
                         (key, saved_to)
                     });
                     Some(Event::Unlocked { mode, upgraded })
@@ -386,7 +396,15 @@ impl Worker {
                 store.set_decoy_password(password.as_deref().map(String::as_str))?;
                 Some(if removing { Event::DecoyRemoved } else { Event::DecoySet })
             }
-            Job::NewRecoveryKey => Some(Event::RecoveryKey(store.regenerate_recovery_key()?)),
+            Job::NewRecoveryKey => {
+                let key = store.regenerate_recovery_key()?;
+                let saved_to = store.renew_recovery_copy(&key);
+                Some(Event::RecoveryKey { key, saved_to })
+            }
+            Job::DeleteRecoveryCopy => {
+                store.delete_recovery_copy();
+                None
+            }
             Job::Add { paths, at, move_them } => {
                 store.add_files(&paths, &at, move_them, &mut progress)?;
                 Some(Event::Done(Finished::Added { left_alone: store.skipped }))
@@ -399,8 +417,8 @@ impl Worker {
                 Some(Event::Done(Finished::Decrypted { folder: store.out().to_path_buf(), temp }))
             }
             Job::DecryptFolder { at, name, temp } => {
-                store.decrypt_folder(&at, &name, temp, &mut progress)?;
-                Some(Event::Done(Finished::Decrypted { folder: store.out().join(&name), temp }))
+                let folder = store.decrypt_folder(&at, &name, temp, &mut progress)?;
+                Some(Event::Done(Finished::Decrypted { folder, temp }))
             }
             Job::Open { at, name } => Some(Event::Opened(store.decrypt_file(&at, &name, true, None)?)),
             Job::Reencrypt { at, names } => {
@@ -470,21 +488,6 @@ impl Worker {
         if let Some(thumb) = thumbs::make(&bytes) {
             self.snapshot().thumbs.insert(blob, Arc::new(thumb));
             (self.changed)();
-        }
-    }
-}
-
-/// A copy of a new recovery key in the output folder, as the Python app leaves one there to be moved somewhere
-/// safe. Gives back where it went, or nothing when it could not be written.
-fn save_recovery_copy(store: &VaultStore, key: &str) -> String {
-    let file = store.out().join("vault_recovery.key");
-    let written = std::fs::create_dir_all(store.out())
-        .and_then(|()| std::fs::write(&file, format!("GHOST VAULT RECOVERY KEY\n{key}\n")));
-    match written {
-        Ok(()) => file.to_string_lossy().into_owned(),
-        Err(e) => {
-            tracing::warn!("could not write a copy of the recovery key: {e}");
-            String::new()
         }
     }
 }

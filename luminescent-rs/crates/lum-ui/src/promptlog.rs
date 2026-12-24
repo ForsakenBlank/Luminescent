@@ -15,7 +15,7 @@ use egui::{Align, Id, Layout, Rect, Sense, Ui, pos2, vec2};
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use lum_core::actions::Action;
-use lum_core::history::{self, Entry, Places};
+use lum_core::history::{self, Entry, Kind, Places};
 use lum_core::module::{Module, ModuleCx, StartError};
 use serde_json::{Map, Value, json};
 
@@ -30,8 +30,8 @@ use crate::{Bind, Inbox, Request, Services, UiCx, UiModule, paint};
 
 pub const TITLE: &str = "Prompt Log";
 pub const SEARCH_HINT: &str = "🔍  Search commands…";
-pub const HINT: &str = "Double-click copies, right-click for more. Pinned commands stay at the top of every \
-                        list. Shows your fish, bash and zsh history and what Luminescent launched.";
+pub const HINT: &str = "Pinned commands stay at the top of every list. Shows your fish, bash and zsh history and \
+                        what Luminescent launched.";
 pub const COPY: &str = "Copy";
 pub const RUN: &str = "Run in a terminal";
 pub const PIN: &str = "📌 Pin / unpin";
@@ -41,6 +41,8 @@ pub const CLEAR: &str = "Clear all…";
 /// More rows than this is more than anyone scrolls through; the search finds the rest.
 const MOST_SHOWN: usize = 3000;
 const ROW: f32 = 26.0;
+/// How far Page Up and Page Down go.
+const PAGE: i32 = 10;
 
 /// A source as read on the loading thread.
 #[derive(Debug)]
@@ -75,15 +77,47 @@ struct Row {
 
 enum Ask {
     Message(AskDialog),
-    Delete(AskDialog, BTreeSet<usize>),
+    /// The entries to delete, and the pinned commands to unpin with them.
+    Delete(AskDialog, BTreeSet<usize>, Vec<String>),
+    Run(AskDialog, String),
     Clear(AskDialog),
     Box(AskDialog, Vec<(String, String)>, String),
     /// The name for a new item, the box it goes in (`None`: a new "Commands" box) and that box's title.
     Name(AskDialog, Option<String>, String, String),
 }
 
+/// What Enter and a double-click do (`promptlog.enter_action`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnEnter {
+    Copy,
+    CopyClose,
+    Run,
+}
+
+impl OnEnter {
+    fn from_setting(id: &str) -> OnEnter {
+        match id {
+            "copy_close" => OnEnter::CopyClose,
+            "run" => OnEnter::Run,
+            _ => OnEnter::Copy,
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            OnEnter::Copy => "Enter or a double-click copies, Ctrl+Enter runs, Del deletes, Ctrl+P pins.",
+            OnEnter::CopyClose => {
+                "Enter or a double-click copies and closes, Ctrl+Enter runs, Del deletes, Ctrl+P pins."
+            }
+            OnEnter::Run => "Enter or a double-click runs, Ctrl+C copies, Del deletes, Ctrl+P pins.",
+        }
+    }
+}
+
 enum Act {
     Source(usize),
+    /// Enter or a double-click.
+    Enter,
     Fill,
     Copy(Vec<String>),
     Run(String),
@@ -104,6 +138,8 @@ pub struct PromptLogModule {
     panel: Option<FloatingPanel>,
     dedupe_setting: bool,
     terminal: String,
+    confirm_run: bool,
+    on_enter: OnEnter,
     sources: Vec<(String, PathBuf)>,
     source: usize,
     path: PathBuf,
@@ -115,6 +151,10 @@ pub struct PromptLogModule {
     rows: Vec<Row>,
     selected: BTreeSet<usize>,
     anchor: Option<usize>,
+    /// The row the arrow keys go on from.
+    at: Option<usize>,
+    /// The arrow keys moved there: the list scrolls to it.
+    show_row: Option<usize>,
     count: String,
     /// Waiting for the file to be read (or written): changing it now would work on a stale list.
     busy: bool,
@@ -183,6 +223,8 @@ impl PromptLogModule {
             panel: None,
             dedupe_setting: true,
             terminal: String::new(),
+            confirm_run: true,
+            on_enter: OnEnter::Copy,
             sources: Vec::new(),
             source: 0,
             path: PathBuf::new(),
@@ -194,6 +236,8 @@ impl PromptLogModule {
             rows: Vec::new(),
             selected: BTreeSet::new(),
             anchor: None,
+            at: None,
+            show_row: None,
             count: String::new(),
             busy: false,
             serial: 0,
@@ -326,7 +370,84 @@ impl PromptLogModule {
         self.count = format!("{shown} shown · {} in {}", self.entries.len(), base_name(&self.path));
         self.rows = rows;
         self.selected.clear();
-        self.anchor = None;
+        // what was searched for is ready for Enter
+        let first = (!query.is_empty() && !self.rows.is_empty()).then_some(0);
+        self.selected.extend(first);
+        (self.anchor, self.at) = (first, first);
+    }
+
+    /// Selects these commands again after the list was made anew.
+    fn reselect(&mut self, commands: &[String]) {
+        let again: BTreeSet<usize> =
+            (0..self.rows.len()).filter(|&i| commands.contains(&self.rows[i].command)).collect();
+        if let Some(&first) = again.first() {
+            self.selected = again;
+            (self.anchor, self.at, self.show_row) = (Some(first), Some(first), Some(first));
+        }
+    }
+
+    /// The arrow keys: `by` rows from the last one, with Shift taking the rows on the way along.
+    fn step(&mut self, by: i32, extend: bool) {
+        let Some(last) = self.rows.len().checked_sub(1) else { return };
+        let to = match self.at {
+            Some(at) => at.saturating_add_signed(by as isize).min(last),
+            None => 0,
+        };
+        let from = self.anchor.filter(|_| extend).unwrap_or(to);
+        self.selected = (from.min(to)..=from.max(to)).collect();
+        (self.anchor, self.at, self.show_row) = (Some(from), Some(to), Some(to));
+    }
+
+    /// The keys of the list, which work while the search box has the keyboard: that is where it is on opening.
+    fn keys(&mut self, ui: &Ui, search_id: Id, acts: &mut Vec<Act>) {
+        use egui::{Key, Modifiers};
+        let focused = ui.memory(|m| m.focused());
+        // Enter on a button is that button's, and the arrows in an open list are the list's
+        if self.ask.is_some() || focused.is_some_and(|f| f != search_id) || egui::Popup::is_any_open(ui.ctx())
+        {
+            return;
+        }
+        // Del and Ctrl+C are the search box's while there is text for them
+        let caret = focused.and_then(|id| egui::TextEdit::load_state(ui.ctx(), id));
+        let caret = caret.and_then(|s| s.cursor.char_range());
+        let marked = caret.is_some_and(|c| !c.is_empty());
+        let at_end = caret.is_none_or(|c| c.primary.index.0 >= self.search.chars().count());
+        let any = !self.selected.is_empty();
+        let steps = ui.input_mut(|i| {
+            let mut steps = Vec::new();
+            // with Shift first: a plain arrow would take those too
+            for extend in [true, false] {
+                let with = if extend { Modifiers::SHIFT } else { Modifiers::NONE };
+                for (key, by) in
+                    [(Key::ArrowUp, -1), (Key::ArrowDown, 1), (Key::PageUp, -PAGE), (Key::PageDown, PAGE)]
+                {
+                    while i.consume_key(with, key) {
+                        steps.push((by, extend));
+                    }
+                }
+            }
+            if any && i.consume_key(Modifiers::COMMAND, Key::Enter) {
+                acts.push(Act::RunSelected);
+            }
+            // also without a row: the box would give the keyboard away
+            if i.consume_key(Modifiers::NONE, Key::Enter) && any {
+                acts.push(Act::Enter);
+            }
+            if any && i.consume_key(Modifiers::COMMAND, Key::P) {
+                acts.push(Act::PinSelected);
+            }
+            if any && !marked && at_end && i.consume_key(Modifiers::NONE, Key::Delete) {
+                acts.push(Act::Delete);
+            }
+            if any && !marked && i.events.contains(&egui::Event::Copy) {
+                i.events.retain(|e| *e != egui::Event::Copy);
+                acts.push(Act::Copy(self.selected_commands()));
+            }
+            steps
+        });
+        for (by, extend) in steps {
+            self.step(by, extend);
+        }
     }
 
     fn selected_commands(&self) -> Vec<String> {
@@ -355,12 +476,37 @@ impl PromptLogModule {
         }
         let n = commands.len();
         crate::tools::clip::copy(commands.join("\n"));
-        self.count = format!("Copied {n} command(s).");
+        self.count = if n == 1 { "Copied.".to_owned() } else { format!("Copied {n} commands.") };
     }
 
+    fn ask_run(&mut self, command: String) {
+        if !self.confirm_run {
+            self.run(&command);
+            return;
+        }
+        let mut shown: String = command.chars().take(600).collect();
+        if shown.len() < command.len() {
+            shown.push('…');
+        }
+        let text = format!("Run this in a terminal?\n\n{shown}");
+        let id = Id::unique("promptlog-ask-run");
+        let dialog = AskDialog::confirm(id, "Run", &text, "Run", "Cancel", false);
+        self.ask = Some(Ask::Run(dialog, command));
+    }
+
+    /// Runs a command of the history shown, or only opens a terminal when it is empty.
     fn run(&mut self, command: &str) {
         let home = lum_core::paths::user_home();
-        if let Err(e) = lum_platform::runner::open_terminal(&home, command, "", &self.terminal) {
+        let started = if command.is_empty() {
+            lum_platform::runner::open_terminal(&home, "", "", &self.terminal)
+        } else {
+            let shell = match history::kind_of(&self.path, &self.places.command_log) {
+                kind @ (Kind::Fish | Kind::Bash | Kind::Zsh) => kind.name(),
+                Kind::PowerShell | Kind::Log => "",
+            };
+            lum_platform::runner::open_terminal_in(shell, &home, command, &self.terminal)
+        };
+        if let Err(e) = started {
             self.ask = Some(Ask::Message(AskDialog::error(Id::unique("promptlog-run"), "Run", &e)));
         }
     }
@@ -369,6 +515,7 @@ impl PromptLogModule {
         if commands.is_empty() {
             return;
         }
+        let selected = self.selected_commands();
         for c in commands {
             if let Some(at) = self.pins.iter().position(|p| *p == c) {
                 self.pins.remove(at);
@@ -385,36 +532,40 @@ impl PromptLogModule {
             }
         });
         self.fill();
+        self.reselect(&selected);
     }
 
-    /// The entries to delete: the selected rows, and with "Hide repeats" on every copy of a selected command.
+    /// The entries to delete: the selected rows, and with "Hide repeats" on every copy of a selected command. A pinned
+    /// row stands for all of its copies, which are hidden behind it.
     fn to_drop(&self) -> BTreeSet<usize> {
-        let chosen: Vec<&Row> =
-            self.selected.iter().filter_map(|&i| self.rows.get(i)).filter(|r| r.index.is_some()).collect();
-        if self.dedupe {
-            let commands: HashSet<&str> = chosen.iter().map(|r| r.command.as_str()).collect();
-            self.entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| commands.contains(e.command.as_str()))
-                .map(|(i, _)| i)
-                .collect()
-        } else {
-            chosen.iter().filter_map(|r| r.index).collect()
-        }
+        let chosen: Vec<&Row> = self.selected.iter().filter_map(|&i| self.rows.get(i)).collect();
+        let commands: HashSet<&str> =
+            chosen.iter().filter(|r| self.dedupe || r.index.is_none()).map(|r| r.command.as_str()).collect();
+        let copies = self.entries.iter().enumerate().filter(|(_, e)| commands.contains(e.command.as_str()));
+        copies.map(|(i, _)| i).chain(chosen.iter().filter_map(|r| r.index)).collect()
+    }
+
+    /// The selected commands that are pinned rows.
+    fn pinned_selected(&self) -> Vec<String> {
+        let rows = self.selected.iter().filter_map(|&i| self.rows.get(i));
+        rows.filter(|r| r.index.is_none()).map(|r| r.command.clone()).collect()
     }
 
     fn delete(&mut self) {
-        let drop = self.to_drop();
-        if drop.is_empty() || self.busy {
+        let (drop, pinned) = (self.to_drop(), self.pinned_selected());
+        if (drop.is_empty() && pinned.is_empty()) || self.busy {
             return;
         }
         let n = drop.len();
-        let text =
+        let mut text =
             format!("Delete {n} entr{} from {}?", if n == 1 { "y" } else { "ies" }, base_name(&self.path));
-        let dialog =
-            AskDialog::confirm(Id::unique("promptlog-delete"), "Delete", &text, "Delete", "Cancel", true);
-        self.ask = Some(Ask::Delete(dialog, drop));
+        let yes = if pinned.is_empty() { "Delete" } else { "Delete and unpin" };
+        if !pinned.is_empty() {
+            let them = if pinned.len() == 1 { "command is" } else { "commands are" };
+            text.push_str(&format!(" {} pinned {them} unpinned too.", pinned.len()));
+        }
+        let dialog = AskDialog::confirm(Id::unique("promptlog-delete"), "Delete", &text, yes, "Cancel", true);
+        self.ask = Some(Ask::Delete(dialog, drop, pinned));
     }
 
     fn clear(&mut self) {
@@ -437,15 +588,22 @@ impl PromptLogModule {
         self.ask = Some(Ask::Clear(dialog));
     }
 
-    /// Takes these entries out of the file (`None`: all of them), then reads it again.
+    /// Takes these entries out of the file (`None`: all of them) and saves the pins, then reads both again.
     fn write(&mut self, drop: Option<Vec<(usize, Vec<u8>)>>) {
         self.serial += 1;
         self.busy = true;
         let (places, pins_path, serial, path) =
             (self.places.clone(), self.pins_path.clone(), self.serial, self.path.clone());
+        let pins = self.pins.clone();
         self.on_thread("promptlog-write", move |inbox| {
+            if history::load_pins(&pins_path) != pins
+                && let Err(e) = history::save_pins(&pins_path, &pins)
+            {
+                tracing::warn!("could not save the pins: {e}");
+            }
             let kind = history::kind_of(&path, &places.command_log);
             let written = match &drop {
+                Some(drop) if drop.is_empty() => Ok(()),
                 Some(drop) => history::delete_entries(&path, kind, drop),
                 None => history::write_entries(&path, &[]),
             };
@@ -517,11 +675,22 @@ impl PromptLogModule {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         let Some(ask) = self.ask.take() else { return };
+        // back to the keys once it is answered
+        self.focus_search = true;
         self.ask = match ask {
             Ask::Message(mut dialog) => (dialog.show(ctx) == Outcome::Open).then_some(Ask::Message(dialog)),
-            Ask::Delete(mut dialog, drop) => match dialog.show(ctx) {
-                Outcome::Open => Some(Ask::Delete(dialog, drop)),
+            Ask::Run(mut dialog, command) => match dialog.show(ctx) {
+                Outcome::Open => Some(Ask::Run(dialog, command)),
                 Outcome::Accepted(_) => {
+                    self.run(&command);
+                    self.ask.take()
+                }
+                Outcome::Cancelled => None,
+            },
+            Ask::Delete(mut dialog, drop, pinned) => match dialog.show(ctx) {
+                Outcome::Open => Some(Ask::Delete(dialog, drop, pinned)),
+                Outcome::Accepted(_) => {
+                    self.pins.retain(|p| !pinned.contains(p));
                     let drop = drop.iter().filter_map(|&i| Some((i, self.entries.get(i)?.raw.clone())));
                     self.write(Some(drop.collect()));
                     None
@@ -567,12 +736,24 @@ impl PromptLogModule {
                     self.reload(Some(path));
                 }
             }
+            Act::Enter => match self.on_enter {
+                OnEnter::Copy => self.copy(self.selected_commands()),
+                OnEnter::CopyClose => {
+                    self.copy(self.selected_commands());
+                    let text = self.count.clone();
+                    self.services.send(Request::Notify { title: TITLE.into(), text, ms: 1500 });
+                    if let Some(panel) = &mut self.panel {
+                        panel.close();
+                    }
+                }
+                OnEnter::Run => self.act(Act::RunSelected),
+            },
             Act::Fill => self.fill(),
             Act::Copy(commands) => self.copy(commands),
-            Act::Run(command) => self.run(&command),
+            Act::Run(command) => self.ask_run(command),
             Act::RunSelected => {
                 if let Some(command) = self.one("Run") {
-                    self.run(&command);
+                    self.ask_run(command);
                 }
             }
             Act::Pin(commands) => self.toggle_pins(commands),
@@ -594,6 +775,7 @@ impl PromptLogModule {
             && let Some(anchor) = self.anchor
         {
             self.selected = (anchor.min(i)..=anchor.max(i)).collect();
+            self.at = Some(i);
             return;
         }
         if modifiers.command {
@@ -603,7 +785,7 @@ impl PromptLogModule {
         } else {
             self.selected = BTreeSet::from([i]);
         }
-        self.anchor = Some(i);
+        (self.anchor, self.at) = (Some(i), Some(i));
     }
 
     fn body(&mut self, ui: &mut Ui, tokens: &Tokens, acts: &mut Vec<Act>) {
@@ -634,9 +816,10 @@ impl PromptLogModule {
             }
         });
         let search_id = Id::unique("promptlog-search");
+        self.keys(ui, search_id, acts);
         let before = self.search.clone();
         ui.add(TextInput::new(&mut self.search).search().hint(SEARCH_HINT).width(width).id(search_id));
-        if self.focus_search {
+        if self.focus_search && self.ask.is_none() {
             ui.memory_mut(|m| m.request_focus(search_id));
             self.focus_search = false;
         }
@@ -675,7 +858,7 @@ impl PromptLogModule {
                 }
             }
         });
-        ui.add(Text::new(HINT).px(11.0).tone(Tone::Muted).wrap());
+        ui.add(Text::new(format!("{} {HINT}", self.on_enter.hint())).px(11.0).tone(Tone::Help).wrap());
         let used = ui.min_rect().max.y - top + 8.0;
         if (used - self.bottom_height).abs() > 0.5 {
             self.bottom_height = used;
@@ -688,10 +871,12 @@ impl PromptLogModule {
         let modifiers = ui.input(|i| i.modifiers);
         let mut clicked = None;
         let mut menu_on = None;
+        let show = self.show_row.take();
         let rows = &self.rows;
         let selected = &self.selected;
         let pins = &self.pins;
-        crate::widgets::virtual_list(ui, Id::unique("promptlog-list"), rows.len(), ROW, height, |ui, i| {
+        let id = Id::unique("promptlog-list");
+        list::virtual_list_at(ui, id, rows.len(), ROW, height, show, |ui, i| {
             let row = &rows[i];
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
             let on = selected.contains(&i);
@@ -716,7 +901,7 @@ impl PromptLogModule {
                 clicked = Some((i, response.secondary_clicked()));
             }
             if response.double_clicked() {
-                acts.push(Act::Copy(vec![row.command.clone()]));
+                acts.push(Act::Enter);
             }
             response.context_menu(|ui| {
                 menu_on = Some(i);
@@ -778,6 +963,9 @@ impl Module for PromptLogModule {
 
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
         self.dedupe_setting = cx.settings.get_bool("promptlog.dedupe", true);
+        self.confirm_run = cx.settings.get_bool("promptlog.confirm_run", true);
+        self.on_enter =
+            OnEnter::from_setting(cx.settings.get_str("promptlog.enter_action").unwrap_or_default());
         self.terminal = cx.settings.get_str("dashboard.terminal").unwrap_or_default().to_owned();
         Ok(())
     }

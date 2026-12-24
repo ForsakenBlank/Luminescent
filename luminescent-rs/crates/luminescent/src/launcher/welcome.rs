@@ -24,6 +24,8 @@ pub struct Welcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Message,
+    /// The changelog since the last version, as Markdown.
+    News,
     /// "Bring your setup over?" on a fresh data folder.
     Source,
 }
@@ -45,6 +47,32 @@ impl Welcome {
         );
         self.cards.push(("A hardware reading was switched off".to_owned(), text));
     }
+}
+
+/// Set by hand long ago or by default: one card, once, about the key that also clears a line in a terminal.
+fn quit_key_card(settings: &mut lum_core::settings::Settings, fresh: bool) -> Option<(String, String)> {
+    let old = settings.get_str("general.force_quit_hotkey") == Some("ctrl+u");
+    if fresh || !old || settings.get_bool("general.quit_key_told", false) {
+        return None;
+    }
+    settings.set("general.quit_key_told", Value::Bool(true));
+    let text = "Ctrl+U asks to quit Luminescent, in every app: in a terminal it clears the line as well. Another key, \
+                or none, is in Settings → General → Quit everything hotkey.";
+    Some(("Your quit key is Ctrl+U".to_owned(), text.to_owned()))
+}
+
+/// What the watchdog left when it had to end the last run.
+fn hung_card(path: &std::path::Path) -> Option<(String, String)> {
+    let left = lum_core::store::load_json(path)?;
+    if let Err(e) = std::fs::remove_file(path) {
+        tracing::warn!("could not remove {}: {e}", path.display());
+    }
+    let page = left.get("page").and_then(Value::as_str).unwrap_or_default();
+    let page = lum_ui::overlay::pages::title(page).unwrap_or(page);
+    let at = if page.is_empty() { String::new() } else { format!(" (page: {page})") };
+    let text = "What it was doing is in crash.log (tray → Open log file shows the folder). If it happens again on the \
+                same page, safe mode or Settings can switch that part off.";
+    Some((format!("{APP_NAME} stopped answering and started again{at}"), text.to_owned()))
 }
 
 /// What the first-run checks found, for the log (before anything else is written there).
@@ -112,12 +140,16 @@ impl App {
             }
         }
         let run = self.welcome.first_run.clone();
+        if !smoke {
+            self.welcome.cards.extend(hung_card(&self.paths.data_file("hung.json")));
+            self.welcome.cards.extend(quit_key_card(&mut self.settings, run.fresh));
+        }
         let message = if run.from_older() {
             Some((Kind::Message, format!("Welcome to {APP_NAME} 2.0"), first_2_0_text(&run)))
         } else if !seen.is_empty() && seen != VERSION && self.settings.get_bool("general.whats_new", true) {
-            let changes = lum_update::changes_since(lum_update::CHANGELOG, &seen);
+            let changes = lum_update::changes_markdown(lum_update::CHANGELOG, &seen);
             (!changes.is_empty())
-                .then(|| (Kind::Message, format!("What is new in {APP_NAME} {VERSION}"), changes))
+                .then(|| (Kind::News, format!("What is new in {APP_NAME} {VERSION}"), changes))
         } else if run.fresh && !smoke {
             Some((
                 Kind::Source,
@@ -146,6 +178,7 @@ impl App {
             let id = egui::Id::unique("lum-welcome");
             let dialog = match kind {
                 Kind::Message => AskDialog::message(id, &title, &text, Icon::Information),
+                Kind::News => AskDialog::message(id, &title, &text, Icon::None).markdown(),
                 Kind::Source => {
                     AskDialog::confirm(id, &title, &text, "Pick the folder…", "Start fresh", false)
                 }
@@ -208,5 +241,21 @@ impl App {
                 self.notifier.notify(APP_NAME, &format!("Could not copy your setup: {e}"), 8000);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hang_is_told_once() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("hung.json");
+        assert_eq!(hung_card(&path), None);
+        std::fs::write(&path, r#"{"page": "performance", "safe": false}"#).expect("written");
+        let (title, _) = hung_card(&path).expect("a card");
+        assert_eq!(title, "Luminescent stopped answering and started again (page: Performance)");
+        assert_eq!(hung_card(&path), None, "only once");
     }
 }

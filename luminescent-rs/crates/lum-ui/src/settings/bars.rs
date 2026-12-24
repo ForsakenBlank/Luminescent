@@ -15,7 +15,7 @@ use crate::text::{Text, caps};
 use crate::theme::{Role, Tokens, Tone};
 use crate::widgets::{Button, Checkbox, Combo, TextInput, Variant, key_cap};
 
-fn search_id() -> Id {
+pub(super) fn search_id() -> Id {
     super::base_id().with("search")
 }
 
@@ -160,6 +160,9 @@ impl SettingsUi {
         let input =
             TextInput::new(&mut self.query).search().hint("Search settings").id(search_id()).width(width);
         let response = ui.add(input.name("Search settings"));
+        if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.go_to_first();
+        }
         if self.query.is_empty() {
             let cap = key_cap(ui, pos2(response.rect.max.x - 28.0, response.rect.center().y - 10.0), "/");
             let _ = cap;
@@ -189,6 +192,11 @@ impl SettingsUi {
             rest.sort_by_key(|&i| group_of(&schema.sections[i].key));
         }
         order.extend(rest);
+        let listing = self.lists_results(settings);
+        let changed: Vec<usize> = match &self.draft {
+            Some(draft) if self.change_marks => draft.changes().into_iter().map(|(i, _)| i).collect(),
+            _ => Vec::new(),
+        };
         let mut group = None;
         let mut chose = None;
         let mut pin_change: Option<(String, bool)> = None;
@@ -218,7 +226,8 @@ impl SettingsUi {
                 title: &section.title,
                 total: field_count(section),
                 hits,
-                selected: i == self.current,
+                selected: i == self.current && !listing,
+                changed: changed.contains(&i),
                 pinned: place < pinned_count,
                 query: &q,
             };
@@ -232,6 +241,7 @@ impl SettingsUi {
         }
         if let Some(i) = chose {
             self.select(i);
+            self.in_section = true;
         }
         if let Some((key, on)) = pin_change {
             self.pin(settings, &key, on);
@@ -263,7 +273,10 @@ impl SettingsUi {
             let half = ((ui.available_width() - 8.0) * 0.45).max(100.0);
             let input =
                 TextInput::new(&mut self.query).search().hint("Search settings").id(search_id()).width(half);
-            ui.add(input.name("Search settings"));
+            let search = ui.add(input.name("Search settings"));
+            if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.go_to_first();
+            }
             let titles: Vec<String> = visible.iter().map(|i| schema.sections[*i].title.clone()).collect();
             let mut at = visible.iter().position(|i| *i == self.current).unwrap_or(0);
             let combo = Combo::new(super::base_id().with("section-pick"), &mut at, &titles)
@@ -272,6 +285,7 @@ impl SettingsUi {
                 && let Some(i) = visible.get(at)
             {
                 self.select(*i);
+                self.in_section = true;
             }
         });
         if inner.height() > 62.0 {
@@ -299,9 +313,11 @@ impl SettingsUi {
         let mut right =
             ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
         right.spacing_mut().item_spacing.x = 10.0;
-        save |= right.add(Button::primary("Save & Apply")).clicked();
+        let dirty = self.dirty_count() > 0;
+        save |= right.add_enabled(dirty, Button::primary("Save & Apply")).on_hover_text("Ctrl+S").clicked();
         save |= std::mem::take(&mut self.reminders.save);
-        let undo_response = right.add(Button::new("Undo changes").variant(Variant::Outline));
+        let undo_button = Button::new("Undo changes").variant(Variant::Outline);
+        let undo_response = right.add_enabled(dirty, undo_button);
         undo |= undo_response.clicked();
         let mut left =
             ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
@@ -317,7 +333,7 @@ impl SettingsUi {
             self.undo_changes(settings);
         }
         if reset {
-            self.reset_section(settings);
+            self.ask_reset();
         }
     }
 
@@ -351,8 +367,50 @@ impl SettingsUi {
         }
         ui.painter().galley(pos2(x, y - galley.size().y / 2.0), galley, tokens.p.text_muted);
         let rect = Rect::from_min_size(pos2(x, y - 8.0), vec2(width, 16.0));
-        let response = ui.interact(rect, super::base_id().with("status"), Sense::hover());
-        response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &text));
+        let sense = if n > 0 { Sense::click() } else { Sense::hover() };
+        let response = ui.interact(rect, super::base_id().with("status"), sense);
+        let role = if n > 0 { egui::Role::Button } else { egui::Role::Label };
+        response.widget_info(|| WidgetInfo::labeled(role, true, &text));
+        if n > 0 {
+            let response = response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Shows what was changed");
+            egui::Popup::menu(&response).show(|ui| self.changes_menu(ui));
+        }
+    }
+
+    /// Every change that is not saved yet; a click goes to it.
+    fn changes_menu(&mut self, ui: &mut Ui) {
+        let Some(draft) = &self.draft else { return };
+        let mut go = None;
+        ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            for (i, field) in draft.changes() {
+                let section = &self.schema.sections[i];
+                let words = |value: Option<&serde_json::Value>| {
+                    let mut words = value.map(|v| model::in_words(field, v)).unwrap_or_default();
+                    if words.chars().count() > 32 {
+                        words = words.chars().take(31).chain(['…']).collect();
+                    }
+                    words
+                };
+                let (old, new) =
+                    (draft.before(&section.key, &field.key), draft.value(&section.key, &field.key));
+                let change = if old.is_some_and(|v| v.is_array()) {
+                    "changed".to_owned()
+                } else {
+                    format!("{} → {}", words(old), words(new))
+                };
+                let row = format!("{} › {}:  {change}", section.title, field.label);
+                if crate::widgets::menu::item(ui, &row).clicked() {
+                    go = Some((i, super::full_key(section, field)));
+                }
+            }
+        });
+        if let Some((i, field)) = go {
+            self.query.clear();
+            self.query_seen.clear();
+            self.go_to(i, field);
+        }
     }
 }
 
@@ -377,7 +435,7 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        ui.add(caps(text).px(9.5).spacing(0.14).tone(Tone::Muted));
+        ui.add(caps(text).px(10.5).spacing(0.14).tone(Tone::Muted));
     });
     ui.add_space(4.0);
 }
@@ -387,6 +445,8 @@ struct Entry<'a> {
     total: usize,
     hits: Option<usize>,
     selected: bool,
+    /// Something in it was changed and not saved yet.
+    changed: bool,
     pinned: bool,
     query: &'a str,
 }
@@ -411,6 +471,10 @@ fn side_entry(ui: &mut Ui, tokens: &Tokens, entry: &Entry<'_>) -> (bool, Option<
             paint::fill(ui.painter(), rect, radius, tokens, Role::PrimaryMuted, 1.0);
         } else if hovered {
             paint::fill(ui.painter(), rect, radius, tokens, Role::BgCardHover, 1.0);
+        }
+        crate::widgets::focus::inner_ring(ui, &response, rect, radius, tokens);
+        if entry.changed {
+            ui.painter().circle_filled(pos2(rect.min.x + 5.5, rect.center().y), 2.5, p.primary);
         }
         let count = match entry.hits {
             None => entry.total.to_string(),

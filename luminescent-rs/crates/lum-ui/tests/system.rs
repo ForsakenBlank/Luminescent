@@ -50,7 +50,7 @@ fn sample(i: usize) -> Sample {
     let cores: Vec<f64> = (0..16).map(|c| wave(0.3 + c as f64 * 0.07, 5.0, 70.0)).collect();
     let usage = cores.iter().sum::<f64>() / cores.len() as f64;
     Sample {
-        time: 1_800_000_000.0 + i as f64,
+        time: 4_000_000_000.0 + i as f64,
         dt: 1.0,
         cpu: Cpu {
             usage,
@@ -381,7 +381,7 @@ fn hud_and_sysmon_dark() {
     feed(&mut h, 70);
     assert!(h.state().perf_module.hud_on());
     let texts = h.state().sysmon.texts();
-    assert!(texts[2].contains("GiB"), "{texts:?}");
+    assert!(texts[2].contains(" GB"), "{texts:?}");
     photograph(&mut h, "perf_hud_sysmon_dark");
 }
 

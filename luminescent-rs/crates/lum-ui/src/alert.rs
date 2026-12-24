@@ -7,7 +7,7 @@
 
 use egui::{
     Align, Area, Color32, Context, Id, Key, Layout, Order, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, ViewportBuilder, ViewportId, pos2, vec2,
+    UiBuilder, Vec2, ViewportBuilder, ViewportId, pos2, vec2,
 };
 use lum_platform::desktop::APP_ID;
 
@@ -16,6 +16,7 @@ use crate::fonts::Weight;
 use crate::paint;
 use crate::text::Text;
 use crate::theme::{DANGER, OK, Role, Tokens, Tone};
+use crate::widgets::IconShape;
 use crate::window::{Input, Keyboard, Layer, LayerSpec, Screen};
 
 pub const LEVELS: &[(&str, &str)] = &[
@@ -46,12 +47,12 @@ fn colour(level: &str, tokens: &Tokens) -> Color32 {
     }
 }
 
-fn icon(level: &str) -> &'static str {
+fn icon(level: &str) -> IconShape {
     match level {
-        "danger" => "⛔",
-        "info" => "✦",
-        "ok" => "✔",
-        _ => "⚠",
+        "danger" => IconShape::Stop,
+        "info" => IconShape::Info,
+        "ok" => IconShape::Done,
+        _ => IconShape::Warning,
     }
 }
 
@@ -239,10 +240,15 @@ fn draw(ui: &mut Ui, alert: &Alert, tokens: &Tokens, now: f64, screen_h: f32, ke
     body.spacing_mut().item_spacing.y = 12.0;
     body.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
-        ui.label(
-            egui::RichText::new(icon(&alert.level)).font(tokens.font(34.0, Weight::SemiBold, false)).color(c),
+        let mut job = Text::new(crate::text::without_sign(&alert.title)).px(24.0).semibold().job(tokens);
+        let line = ui.fonts_mut(|f| f.row_height(&job.sections[0].format.font_id));
+        let size = tokens.fs(34.0);
+        let (at, _) = ui.allocate_exact_size(vec2(size, line), Sense::hover());
+        icon(&alert.level).paint_line(
+            ui.painter(),
+            Rect::from_center_size(at.center(), Vec2::splat(size)),
+            c,
         );
-        let mut job = Text::new(&alert.title).px(24.0).semibold().job(tokens);
         job.wrap.max_width = ui.available_width();
         ui.add(egui::Label::new(job).wrap());
     });
@@ -331,7 +337,7 @@ mod tests {
         alerts.show_alert("CPU is hot", "95 °C", "danger", 0.0, None);
         assert_eq!(alerts.open.len(), 2);
         assert_eq!(alerts.open[1].message, "95 °C");
-        assert_eq!(icon("danger"), "⛔");
+        assert_eq!(icon("danger"), IconShape::Stop);
         assert_eq!(colour("ok", &Tokens::dark()), OK);
     }
 }

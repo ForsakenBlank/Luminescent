@@ -63,13 +63,14 @@ impl DashboardUi {
             }
         }
         let label = if compact {
-            format!("{}  ▾", active.name())
+            active.name().to_owned()
         } else if count > 1 {
-            "▾".to_owned()
+            String::new()
         } else {
-            "Dashboards ▾".to_owned()
+            "Dashboards".to_owned()
         };
-        let more = ui.add(if compact { Button::new(label).checked(true) } else { Button::ghost(label) });
+        let more = if compact { Button::new(label).checked(true) } else { Button::ghost(label) };
+        let more = ui.add(more.menu().name("Dashboards"));
         crate::widgets::tip(more.clone(), "Switch dashboard, new dashboard, rename, delete…");
         let id = active.id().to_owned();
         egui::Popup::menu(&more).show(|ui| self.board_menu(ui, store, cx, &id, acts));

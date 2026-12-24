@@ -53,7 +53,11 @@ fn make(dir: &Path) -> State {
 }
 
 fn harness(state: State, render: bool) -> Harness<'static, State> {
-    let builder = Harness::builder().with_size([1000.0, 720.0]).with_pixels_per_point(1.0);
+    let builder = Harness::builder()
+        .with_size([1000.0, 720.0])
+        .with_pixels_per_point(1.0)
+        // every event is a pass of its own, and two clicks have to be a double click
+        .with_step_dt(1.0 / 60.0);
     let builder = if render && cfg!(target_os = "linux") { builder.wgpu() } else { builder };
     builder.build_ui_state(
         |ui, state: &mut State| {
@@ -108,8 +112,7 @@ fn create_with_a_file(dir: &Path, h: &mut Harness<'_, State>) {
     );
     click(h, "OK");
     wait_for(h, "I have saved it");
-    let key_file = dir.join("data/smoke-vault-out/vault_recovery.key");
-    assert!(std::fs::read_to_string(&key_file).unwrap().starts_with("GHOST VAULT RECOVERY KEY\n"));
+    assert!(!dir.join("data/smoke-vault-out/vault_recovery.key").exists(), "the key is only shown");
     click(h, "I have saved it");
     wait_for(h, "Empty. Drop files below to encrypt them.");
     assert!(h.state().module.window_open());
@@ -168,6 +171,51 @@ fn create_add_lock_and_unlock() {
     let mut cx =
         ModuleCx { settings: &mut state.settings, events: &events, notifier: &LogNotifier, safe_mode: false };
     state.module.stop(&mut cx);
+}
+
+fn double_click(h: &mut Harness<'_, State>, label: &str) {
+    for _ in 0..2 {
+        h.get_by_label(label).click();
+        h.step();
+    }
+}
+
+#[test]
+fn a_double_click_opens_a_folder_and_a_search_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path()), false);
+    create_with_a_file(dir.path(), &mut h);
+    let folder = dir.path().join("a folder");
+    std::fs::create_dir_all(folder.join("inside")).unwrap();
+    std::fs::write(folder.join("inside/deep.xyz"), "deep").unwrap();
+    h.input_mut().dropped_files.push(Arc::new(Dropped(folder)));
+    h.step();
+    wait_for(&mut h, "Copy");
+    click(&mut h, "Copy");
+    wait_for(&mut h, "a folder");
+
+    // both clicks at the same place: what comes up there is ".."
+    let at = h.get_by_label("a folder").rect().center();
+    for _ in 0..2 {
+        h.hover_at(at);
+        for pressed in [true, false] {
+            let modifiers = egui::Modifiers::NONE;
+            let button = egui::PointerButton::Primary;
+            h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers });
+        }
+        h.step();
+    }
+    h.step();
+    assert!(h.query_by_label("inside").is_some(), "still in the folder");
+
+    type_into(&mut h, "Search the vault", "ins");
+    h.step();
+    click(&mut h, "inside");
+    assert!(h.query_by_label("deep.xyz").is_none(), "one click only selects a result");
+    // long enough that the next clicks are a double click of their own
+    h.run_steps(60);
+    double_click(&mut h, "inside");
+    wait_for(&mut h, "deep.xyz");
 }
 
 #[test]

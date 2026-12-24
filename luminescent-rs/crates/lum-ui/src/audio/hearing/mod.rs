@@ -267,7 +267,7 @@ fn two_tone(parts: &[(&str, bool)], px: f32, mono: bool, tokens: &Tokens) -> Lay
 }
 
 fn heading(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(Text::new(text).px(9.5).semibold().mono().spacing(0.12).tone(Tone::Muted))
+    ui.add(Text::new(text).px(10.5).semibold().mono().spacing(0.12).tone(Tone::Muted))
 }
 
 /// A section with a rule along its top, the panel's side margins and its own top and bottom padding.
@@ -393,7 +393,7 @@ impl Body<'_> {
             };
             ui.add(label(volume).px(12.0).tone(Tone::Muted));
             if !device.is_empty() {
-                ui.add(label(device).px(11.0).tone(Tone::Muted).wrap());
+                ui.add(label(device).px(11.0).tone(Tone::Help).wrap());
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -427,7 +427,7 @@ impl Body<'_> {
                 heading(ui, "DOSE");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let listened = format!("LISTENED {}", fmt_duration(self.s.listen_seconds).to_uppercase());
-                    ui.add(Text::new(listened).px(9.5).mono().tone(Tone::Muted));
+                    ui.add(Text::new(listened).px(10.5).mono().tone(Tone::Muted));
                 });
             });
             let dose = self.s.dose;
@@ -486,7 +486,7 @@ impl Body<'_> {
                     let tone = if self.view.tab == i { Tone::Primary } else { Tone::Muted };
                     let response = ui.add(
                         Text::new(*name)
-                            .px(9.5)
+                            .px(10.5)
                             .semibold()
                             .mono()
                             .spacing(0.12)
@@ -499,7 +499,7 @@ impl Body<'_> {
                 }
                 let stats = self.stats();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(Text::new(stats).px(9.5).mono().tone(Tone::Muted));
+                    ui.add(Text::new(stats).px(10.5).mono().tone(Tone::Muted));
                 });
             });
             let w = ui.available_width();
@@ -548,7 +548,7 @@ impl Body<'_> {
                     }
                     Some(Err(e)) => {
                         ui.add(
-                            label(format!("Can't list the programs: {e}")).px(12.0).tone(Tone::Muted).wrap(),
+                            label(format!("Can't list the programs: {e}")).px(12.0).tone(Tone::Help).wrap(),
                         );
                         return;
                     }
@@ -616,7 +616,7 @@ impl Body<'_> {
                 heading(ui, "SAFE TIME PER DAY");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add(
-                        Text::new("NIOSH · 85 dB FOR 8 H, HALF PER +3 dB").px(9.5).mono().tone(Tone::Muted),
+                        Text::new("NIOSH · 85 dB FOR 8 H, HALF PER +3 dB").px(10.5).mono().tone(Tone::Muted),
                     );
                 });
             });
@@ -824,9 +824,6 @@ impl UiModule for HearingModule {
         let busy = self.calibrate.is_some();
         for act in acts {
             self.act(act);
-        }
-        if self.calibrate.is_some() && !self.panel.is_open() {
-            self.calibration(cx.ctx);
         }
         PageFrame { busy }
     }

@@ -12,6 +12,8 @@ use lum_screen::{IRect, Point};
 
 use crate::fonts::Weight;
 use crate::theme::{Tokens, alpha, colour};
+use crate::tools::hint_bar;
+use crate::widgets::key_cap;
 use crate::window::{Edge, Screen};
 
 /// What a stroke under way is.
@@ -115,6 +117,8 @@ pub struct Look<'a> {
     pub spotlight: bool,
     /// Seconds on the app's clock (the size label goes after a second).
     pub now: f64,
+    /// The keys to explain at the top of the screen with the tools, and what they do.
+    pub hints: Vec<(String, String)>,
     /// Stroke smoothing in use, 0 to 1 (its own setting while Performance mode is on).
     pub smoothing: f32,
 }
@@ -164,6 +168,11 @@ impl Overlay {
             hover: None,
             raised: 0,
         }
+    }
+
+    /// Shows the size in the middle of the screen for a second: a key changed it, wherever the mouse is.
+    pub fn show_size(&mut self, now: f64) {
+        self.label = Some((self.free.center(), now + 1.0));
     }
 
     pub fn is_drawing(&self) -> bool {
@@ -265,6 +274,24 @@ impl Overlay {
         }
         if look.clean {
             return;
+        }
+        // a button's name goes where the keys are
+        if self.strip && self.stroke.is_none() && self.hover.is_none() {
+            let keys: Vec<(&str, &str)> = look.hints.iter().map(|(k, d)| (k.as_str(), d.as_str())).collect();
+            // under the tools when they are at the top as well
+            let under = parts.iter().map(|(_, r)| r.bottom()).max().unwrap_or(0) as f32 + 16.0;
+            let at_top = look.settings.strip_edge == strip::Edge::Top && !parts.is_empty();
+            let top = if at_top { under } else { self.free.min.y + hint_bar::TOP };
+            let mut beside = area;
+            if !parts.is_empty() {
+                let tools = strip::frame(&parts);
+                match look.settings.strip_edge {
+                    strip::Edge::Left => beside.min.x += tools.right() as f32,
+                    strip::Edge::Right => beside.max.x = area.min.x + tools.x as f32,
+                    _ => {}
+                }
+            }
+            hint_bar::show(ui, beside, area.min.y + top, &keys);
         }
         self.paint_label(&painter, area, look);
         if look.active
@@ -541,6 +568,7 @@ impl Overlay {
         let rad = tokens.r() + 2.0;
         painter.rect(frame, rad, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
         let small = (tokens.r() - 3.0).max(0.0);
+        let mut pointed = None;
         for (part, r) in parts {
             let b = to_ui(*r);
             let hovered = self.hover == Some(*part);
@@ -611,6 +639,54 @@ impl Overlay {
                 egui::Sense::hover(),
             )
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone()));
+            if hovered {
+                let keys = look.settings.tool_keys;
+                let key = match part {
+                    Part::Tool(t) if keys => Tool::ALL.iter().position(|a| a == t).map(|n| n + 1),
+                    Part::Fill if keys => Some(8),
+                    _ => None,
+                };
+                pointed = Some((b, label, key));
+            }
+        }
+        if let Some((at, label, key)) = pointed {
+            self.paint_tooltip(ui, area, look, (at, frame), &label, key);
+        }
+    }
+
+    /// What the button under the mouse is, on the side of the strip that has room: only screen readers were told.
+    fn paint_tooltip(
+        &self,
+        ui: &Ui,
+        area: Rect,
+        look: &Look<'_>,
+        (button, strip): (Rect, Rect),
+        label: &str,
+        key: Option<usize>,
+    ) {
+        let tokens = Tokens::of(ui.ctx());
+        let pal = &tokens.p;
+        let words = ui.painter().layout_no_wrap(
+            label.to_owned(),
+            tokens.font(12.0, Weight::Regular, false),
+            pal.text_primary,
+        );
+        let cap = if key.is_some() { 28.0 } else { 0.0 };
+        let size = vec2(words.size().x + cap + 20.0, 28.0);
+        let c = button.center();
+        let at = match look.settings.strip_edge {
+            strip::Edge::Top => pos2(c.x - size.x / 2.0, strip.max.y + 6.0),
+            strip::Edge::Bottom => pos2(c.x - size.x / 2.0, strip.min.y - 6.0 - size.y),
+            strip::Edge::Left => pos2(strip.max.x + 6.0, c.y - size.y / 2.0),
+            strip::Edge::Right => pos2(strip.min.x - 6.0 - size.x, c.y - size.y / 2.0),
+        };
+        let at = at.max(area.min + vec2(4.0, 4.0)).min(area.max - size - vec2(4.0, 4.0));
+        let tip = Rect::from_min_size(at, size);
+        ui.painter().rect(tip, 7.0, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+        let y = tip.center().y - words.size().y / 2.0;
+        ui.painter().galley(pos2(tip.min.x + 10.0, y), words, pal.text_primary);
+        if let Some(key) = key {
+            key_cap(ui, pos2(tip.max.x - 28.0, tip.center().y - 9.0), &key.to_string());
         }
     }
 

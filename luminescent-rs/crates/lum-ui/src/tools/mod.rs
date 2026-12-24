@@ -8,6 +8,7 @@ pub mod doodle;
 pub mod draw;
 pub mod edit;
 pub mod frozen;
+pub mod hint_bar;
 pub mod notes;
 pub mod overview;
 pub mod qr;

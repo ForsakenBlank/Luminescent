@@ -33,6 +33,8 @@ pub struct Hold {
     pub clear_on_release: bool,
     /// Keys of the doodle's own shortcuts: they never count as "using an Alt shortcut".
     pub own_keys: Vec<String>,
+    /// Keys that are its own only while drawing is on: before that, Alt+1 is another app's shortcut.
+    pub drawing_keys: Vec<String>,
     active: bool,
     /// Esc or panic while holding: stay off until the key is let go.
     wait_release: bool,
@@ -91,7 +93,8 @@ impl Hold {
         let name = name.strip_prefix("left ").or_else(|| name.strip_prefix("right ")).unwrap_or(&name);
         // Shift with the pen makes a straight line, but before drawing has started it is the start of a hotkey
         let starts_a_hotkey = !self.active && matches!(name, "ctrl" | "shift" | "windows" | "super");
-        if !starts_a_hotkey && self.own_keys.iter().any(|k| k == name) {
+        let own = |keys: &[String]| keys.iter().any(|k| k == name);
+        if (!starts_a_hotkey && own(&self.own_keys)) || (self.active && own(&self.drawing_keys)) {
             return Vec::new();
         }
         self.interrupted = true;

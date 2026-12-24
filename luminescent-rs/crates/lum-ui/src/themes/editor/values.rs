@@ -5,7 +5,7 @@ use lum_theme::theme::RoleValue;
 use lum_theme::{Gradient, Rgb, Role, Section, Theme};
 use serde_json::{Map, Value, json};
 
-use super::ThemeEditor;
+use super::{MODULES, Page, ThemeEditor};
 use crate::picker::Picked;
 
 /// What the text boxes, sliders and ticks of the editor hold; they go back into the theme in `result`.
@@ -51,10 +51,11 @@ impl Fields {
         t.set("background_image", json!(self.background_image.trim()));
         t.set("image_opacity", json!(self.image_opacity / 100.0));
         t.set("icon", json!(self.icon.trim()));
-        if hotkey_ok && !self.hotkey.is_empty() {
-            t.set("hotkey", json!(self.hotkey));
-        } else {
+        // a key that can not be used leaves the one the theme had
+        if hotkey_ok && self.hotkey.is_empty() {
             t.0.remove("hotkey");
+        } else if hotkey_ok {
+            t.set("hotkey", json!(self.hotkey));
         }
         t.set("wallpaper", json!(self.wallpaper.trim()));
         t.set("profile", json!(self.profile));
@@ -90,6 +91,76 @@ fn modules_mut(t: &mut Theme) -> &mut Map<String, Value> {
         *slot = json!({});
     }
     slot.as_object_mut().unwrap_or_else(|| unreachable!("it was just made an object"))
+}
+
+/// Where a desktop page keeps what it sets.
+pub(super) fn parts_of(page: &str) -> &'static [&'static [&'static str]] {
+    match page {
+        "caelestia_colours" => &[&["caelestia", "colours"]],
+        "caelestia_look" => &[&["caelestia", "shell"], &["caelestia", "extras"]],
+        "glass" => &[&["glass"]],
+        "borders" => &[&["borders"]],
+        "terminal" => &[&["terminal"]],
+        "extras" => &[&["cursor"], &["cava"], &["cmatrix"]],
+        _ => &[],
+    }
+}
+
+/// What a step changed, in words, for "Undo corner radius": the one thing that differs, or how many do.
+pub(super) fn step_label(before: &Value, now: &Value) -> String {
+    let empty = Map::new();
+    let map = |v: &Value| v.as_object().cloned().unwrap_or_default();
+    let (old, new) = (map(before), map(now));
+    let differing = |a: &Map<String, Value>, b: &Map<String, Value>| -> Vec<String> {
+        let keys: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+        keys.into_iter().filter(|k| a.get(*k) != b.get(*k)).cloned().collect()
+    };
+    let inner = |key: &str| {
+        let of = |m: &Map<String, Value>| m.get(key).and_then(Value::as_object).unwrap_or(&empty).clone();
+        differing(&of(&old), &of(&new))
+    };
+    let mut names: Vec<String> = Vec::new();
+    for key in differing(&old, &new) {
+        match key.as_str() {
+            "colours" | "gradients" => {
+                for role in inner(&key) {
+                    names.push(Role::from_key(&role).map_or(role, |r| r.label().to_owned()));
+                }
+            }
+            "modules" => names.extend(inner(&key).iter().map(|part| title_of(part))),
+            "name" => names.push("Name".into()),
+            "font_family" => names.push("Font".into()),
+            "radius" => names.push("Corner radius".into()),
+            "glow" => names.push("Accent glow".into()),
+            "background_image" => names.push("Background image".into()),
+            "image_opacity" => names.push("Image opacity".into()),
+            "icon" => names.push("Card icon".into()),
+            "hotkey" => names.push("Hotkey".into()),
+            "wallpaper" => names.push("Wallpaper".into()),
+            "profile" => names.push("Settings profile".into()),
+            "nav" => names.push("Navigation bar".into()),
+            "caelestia" => names.push("Caelestia".into()),
+            "borders" => names.push("Window borders".into()),
+            "cursor" | "cava" | "cmatrix" | "glass" | "terminal" => {
+                names.push(key[..1].to_uppercase() + &key[1..]);
+            }
+            _ => names.push("Change".into()),
+        }
+    }
+    // a colour with a gradient is in both lists
+    names.sort();
+    names.dedup();
+    match names.len() {
+        0 => "Change".into(),
+        1 => names.remove(0),
+        n => format!("{n} changes"),
+    }
+}
+
+fn title_of(part: &str) -> String {
+    let extra = super::EXTRA.iter().find(|e| e.0 == part).map(|e| e.1);
+    let module = MODULES.iter().find(|m| m.0 == part).map(|m| m.2);
+    extra.or(module).unwrap_or(part).to_owned()
 }
 
 impl ThemeEditor {
@@ -177,6 +248,30 @@ impl ThemeEditor {
 
     pub(super) fn set_section_radius(&mut self, key: &str, radius: Option<i64>) {
         self.edit_section(key, |s| s.radius = radius);
+    }
+
+    /// The theme gives this page or part something of its own.
+    pub(super) fn is_marked(&self, page: &Page, saved: &Theme) -> bool {
+        let has = |path: &[&str]| {
+            let mut at = Some(Value::Object(saved.0.clone()));
+            for key in path {
+                at = at.and_then(|v| v.get(*key).cloned());
+            }
+            at.is_some_and(|v| v.as_object().is_some_and(|o| !o.is_empty()))
+        };
+        match page {
+            Page::General | Page::Colours | Page::Applied => false,
+            Page::Bar => has(&["nav"]),
+            Page::Section(key) => has(&["modules", key]),
+            Page::Desktop(key) => parts_of(key).iter().any(|path| has(path)),
+        }
+    }
+
+    /// Takes away everything a desktop page set.
+    pub(super) fn clear_desktop(&mut self, page: &str) {
+        for path in parts_of(page) {
+            self.edit_part(path, Map::clear);
+        }
     }
 
     pub(super) fn clear_section(&mut self, key: &str) {

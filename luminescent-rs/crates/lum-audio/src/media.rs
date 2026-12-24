@@ -5,8 +5,8 @@
 //! back to the media keys when a session can not be told. The questions block for a moment, so they run on the
 //! "media" thread, which asks once a second while something on screen shows the answer and sleeps otherwise.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
@@ -52,12 +52,75 @@ pub struct Player {
     pub cover: Option<Cover>,
 }
 
-/// What the media thread last heard.
+impl Player {
+    fn plays(&self) -> bool {
+        self.status == "Playing"
+    }
+}
+
+/// Which player the buttons and keys go to, from Settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Follow {
+    /// A player picked by hand stays, whatever starts playing after it.
+    pub pinned: bool,
+    /// The name (or a part of it) of the player to use when there is a choice.
+    pub preferred: String,
+}
+
+impl Follow {
+    fn prefers(&self, player: &Player) -> bool {
+        let wanted = self.preferred.trim().to_lowercase();
+        !wanted.is_empty() && player.name.to_lowercase().contains(&wanted)
+    }
+}
+
+/// What the media thread last heard, and which player is meant.
 #[derive(Clone, Debug, Default)]
 pub struct Players {
     pub list: Vec<Player>,
     /// Why nothing could be asked (no session bus, no media sessions).
     pub error: Option<String>,
+    pub follow: Follow,
+    /// The player picked by hand, by id; empty follows whichever plays.
+    pub chosen: String,
+    /// The one that started playing last, so that play goes back to what pause stopped.
+    last: String,
+}
+
+impl Players {
+    /// The picked player, else the one playing, else the one that played last.
+    pub fn current(&self) -> Option<&Player> {
+        let find = |wanted: &dyn Fn(&Player) -> bool| self.list.iter().find(|p| wanted(p));
+        let preferred = |p: &Player| self.follow.prefers(p);
+        find(&|p| p.id == self.chosen)
+            .or_else(|| find(&|p| self.follow.pinned && preferred(p)))
+            .or_else(|| find(&|p| p.plays() && preferred(p)))
+            .or_else(|| find(&|p| p.plays() && p.id == self.last))
+            .or_else(|| find(&Player::plays))
+            .or_else(|| find(&|p| p.id == self.last))
+            .or_else(|| find(&preferred))
+            .or(self.list.first())
+    }
+
+    /// Takes a new answer. A player that starts playing ends the choice of another one.
+    fn hear(&mut self, list: Vec<Player>, error: Option<String>) {
+        let played = |id: &str| self.list.iter().any(|p| p.id == id && p.plays());
+        let started = list.iter().find(|p| p.plays() && !played(&p.id)).map(|p| p.id.clone());
+        // the first answer: which of them started last is not known
+        let first_look = self.last.is_empty();
+        if let Some(id) = started {
+            if !self.follow.pinned && !first_look && id != self.chosen {
+                self.chosen.clear();
+            }
+            self.last = id;
+        } else if let Some(p) = list.iter().find(|p| p.plays())
+            && !list.iter().any(|p| p.id == self.last && p.plays())
+        {
+            self.last.clone_from(&p.id);
+        }
+        self.list = list;
+        self.error = error;
+    }
 }
 
 /// One system's way of reaching its players. Both calls may block for a moment.
@@ -67,6 +130,8 @@ pub trait Backend: Send {
     fn control(&mut self, id: &str, what: Control);
     /// Lets go of connections while nothing is watching.
     fn rest(&mut self) {}
+    /// Where covers from the web are kept, when they may be downloaded.
+    fn web_covers(&mut self, _folder: Option<PathBuf>) {}
 }
 
 /// "1:05", or "1:02:03" from an hour up, from microseconds.
@@ -79,25 +144,7 @@ pub fn clock(us: i64) -> String {
     }
 }
 
-/// The chosen player, else the one playing, else the first.
-pub fn current<'a>(players: &'a [Player], chosen: &str) -> Option<&'a Player> {
-    players
-        .iter()
-        .find(|p| p.id == chosen)
-        .or_else(|| players.iter().find(|p| p.status == "Playing"))
-        .or(players.first())
-}
-
-/// The player after the current one, for a click on the player's name.
-pub fn next_player(players: &[Player], chosen: &str) -> Option<String> {
-    if players.len() < 2 {
-        return None;
-    }
-    let at = current(players, chosen).and_then(|c| players.iter().position(|p| p.id == c.id))?;
-    Some(players[(at + 1) % players.len()].id.clone())
-}
-
-/// Cuts a decoded picture to a square cover, filling it and keeping the top-left corner as Python did.
+/// Cuts a decoded picture to a square cover: the middle of it, since a video's picture is wide.
 pub fn cover_from(key: String, bytes: &[u8]) -> Option<Cover> {
     let picture = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = picture.dimensions();
@@ -110,21 +157,23 @@ pub fn cover_from(key: String, bytes: &[u8]) -> Option<Cover> {
         ((f64::from(h) * scale).round() as u32).max(COVER_PX),
     );
     let scaled = image::imageops::resize(&picture, sw, sh, image::imageops::FilterType::Triangle);
-    let square = image::imageops::crop_imm(&scaled, 0, 0, COVER_PX, COVER_PX).to_image();
+    let (x, y) = ((sw - COVER_PX) / 2, (sh - COVER_PX) / 2);
+    let square = image::imageops::crop_imm(&scaled, x, y, COVER_PX, COVER_PX).to_image();
     Some(Cover { key, side: COVER_PX, rgba: Arc::new(square.into_raw()) })
 }
 
 enum Command {
     Watch(bool),
     Refresh,
-    Control(String, Control),
+    Control(Control),
+    WebCovers(Option<PathBuf>),
 }
 
-/// The "media" thread and what it last heard. Dropping it stops the thread.
+/// The "media" thread and what it last heard. Dropping it ends the thread, once it has its last answer: a player
+/// that hangs must not hold up quitting.
 pub struct Media {
     tx: Sender<Command>,
     players: Arc<Mutex<Players>>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl Media {
@@ -133,8 +182,8 @@ impl Media {
         let (tx, rx) = crossbeam_channel::unbounded();
         let players = Arc::new(Mutex::new(Players::default()));
         let worker = Worker { backend, rx, players: players.clone(), changed, watching: false, asked: None };
-        let thread = std::thread::Builder::new().name("media".into()).spawn(move || worker.run())?;
-        Ok(Media { tx, players, thread: Some(thread) })
+        std::thread::Builder::new().name("media".into()).spawn(move || worker.run())?;
+        Ok(Media { tx, players })
     }
 
     /// Asks once a second while `on` (something shows the players), not at all otherwise.
@@ -147,24 +196,27 @@ impl Media {
         let _ = self.tx.send(Command::Refresh);
     }
 
-    /// Tells the player `chosen`, or the one that plays now when nothing is chosen or it has gone.
-    pub fn control(&self, chosen: &str, what: Control) {
-        let _ = self.tx.send(Command::Control(chosen.to_owned(), what));
+    /// Tells the current player ([`Players::current`]).
+    pub fn control(&self, what: Control) {
+        let _ = self.tx.send(Command::Control(what));
+    }
+
+    /// Picks a player by its id; empty goes back to whichever plays.
+    pub fn choose(&self, id: &str) {
+        id.clone_into(&mut self.players().chosen);
+    }
+
+    pub fn follow(&self, follow: Follow) {
+        self.players().follow = follow;
+    }
+
+    /// Covers that are on the web are downloaded into `folder`; `None` leaves them out.
+    pub fn web_covers(&self, folder: Option<PathBuf>) {
+        let _ = self.tx.send(Command::WebCovers(folder));
     }
 
     pub fn players(&self) -> MutexGuard<'_, Players> {
         self.players.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
-impl Drop for Media {
-    fn drop(&mut self) {
-        let (tx, _) = crossbeam_channel::bounded(0);
-        // dropping the only sender ends the thread's wait
-        drop(std::mem::replace(&mut self.tx, tx));
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 
@@ -207,10 +259,11 @@ impl Worker {
                         due = Some(Instant::now());
                     }
                 }
-                Some(Command::Control(id, what)) => {
+                Some(Command::WebCovers(folder)) => self.backend.web_covers(folder),
+                Some(Command::Control(what)) => {
                     // nothing asks while no player is shown, so what was last heard may be long out of date
                     self.ask();
-                    let id = current(&self.players().list, &id).map(|p| p.id.clone()).unwrap_or_default();
+                    let id = self.players().current().map(|p| p.id.clone()).unwrap_or_default();
                     self.backend.control(&id, what);
                     due = Some(Instant::now() + AFTER_CONTROL);
                 }
@@ -232,13 +285,13 @@ impl Worker {
 
     fn ask(&mut self) {
         self.asked = Some(Instant::now());
-        let answer = match self.backend.query() {
-            Ok(list) => Players { list, error: None },
-            Err(e) => Players { list: Vec::new(), error: Some(e) },
+        let (list, error) = match self.backend.query() {
+            Ok(list) => (list, None),
+            Err(e) => (Vec::new(), Some(e)),
         };
         let mut players = self.players();
-        let new = players.list != answer.list || players.error != answer.error;
-        *players = answer;
+        let new = players.list != list || players.error != error;
+        players.hear(list, error);
         drop(players);
         if new {
             (self.changed)();
@@ -283,31 +336,70 @@ mod tests {
         assert_eq!(clock(-5), "0:00");
     }
 
-    #[test]
-    fn the_current_player_is_chosen_then_playing_then_first() {
-        let players = [player("a", "Paused"), player("b", "Playing"), player("c", "Stopped")];
-        assert_eq!(current(&players, "").map(|p| p.id.as_str()), Some("b"));
-        assert_eq!(current(&players, "c").map(|p| p.id.as_str()), Some("c"));
-        assert_eq!(current(&players, "gone").map(|p| p.id.as_str()), Some("b"));
-        assert_eq!(current(&players[..1], "").map(|p| p.id.as_str()), Some("a"));
-        assert!(current(&[], "").is_none());
-        assert_eq!(next_player(&players, "").as_deref(), Some("c"));
-        assert_eq!(next_player(&players, "c").as_deref(), Some("a"));
-        assert_eq!(next_player(&players[..1], ""), None);
+    fn current(players: &Players) -> Option<&str> {
+        players.current().map(|p| p.id.as_str())
     }
 
     #[test]
-    fn a_cover_is_cut_square_from_the_top_left() {
+    fn the_current_player_is_chosen_then_playing_then_first() {
+        let mut players = Players::default();
+        assert_eq!(current(&players), None);
+        players.hear(vec![player("a", "Paused"), player("b", "Playing"), player("c", "Stopped")], None);
+        assert_eq!(current(&players), Some("b"));
+        players.chosen = "c".into();
+        assert_eq!(current(&players), Some("c"));
+        players.chosen = "gone".into();
+        assert_eq!(current(&players), Some("b"));
+        let mut one = Players::default();
+        one.hear(vec![player("a", "Paused")], None);
+        assert_eq!(current(&one), Some("a"));
+    }
+
+    #[test]
+    fn play_goes_back_to_what_pause_stopped() {
+        let mut players = Players::default();
+        players.hear(vec![player("firefox", "Paused"), player("spotify", "Playing")], None);
+        players.hear(vec![player("firefox", "Paused"), player("spotify", "Paused")], None);
+        assert_eq!(current(&players), Some("spotify"));
+        players.follow.preferred = "Fire".into();
+        assert_eq!(current(&players), Some("spotify"), "what played last comes before the favourite");
+        players.hear(vec![player("firefox", "Playing"), player("spotify", "Playing")], None);
+        assert_eq!(current(&players), Some("firefox"));
+    }
+
+    #[test]
+    fn a_choice_lasts_until_another_player_starts() {
+        let paused = || vec![player("firefox", "Paused"), player("spotify", "Paused")];
+        let mut players = Players::default();
+        players.hear(vec![player("firefox", "Paused"), player("spotify", "Playing")], None);
+        players.chosen = "firefox".into();
+        players.hear(paused(), None);
+        players.hear(vec![player("firefox", "Playing"), player("spotify", "Paused")], None);
+        assert_eq!(players.chosen, "firefox", "it is the one that started");
+        players.hear(paused(), None);
+        players.hear(vec![player("firefox", "Paused"), player("spotify", "Playing")], None);
+        assert_eq!(current(&players), Some("spotify"));
+
+        players.follow.pinned = true;
+        players.chosen = "firefox".into();
+        players.hear(paused(), None);
+        players.hear(vec![player("firefox", "Paused"), player("spotify", "Playing")], None);
+        assert_eq!(current(&players), Some("firefox"), "pinned");
+    }
+
+    #[test]
+    fn a_cover_is_cut_square_from_the_middle() {
         let mut picture = image::RgbaImage::new(40, 20);
         for (x, _, pixel) in picture.enumerate_pixels_mut() {
-            *pixel = image::Rgba([if x < 20 { 255 } else { 0 }, 0, 0, 255]);
+            *pixel = image::Rgba([if (10..30).contains(&x) { 255 } else { 0 }, 0, 0, 255]);
         }
         let mut bytes = std::io::Cursor::new(Vec::new());
         picture.write_to(&mut bytes, image::ImageFormat::Png).expect("png in memory");
         let cover = cover_from("k".into(), bytes.get_ref()).expect("a cover");
         assert_eq!(cover.rgba.len(), (COVER_PX * COVER_PX * 4) as usize);
-        // the left half of the picture was red and fills the square's left side
-        assert_eq!(cover.rgba[0], 255);
+        // the middle of the picture was red and fills the square
+        let row = (COVER_PX * 4) as usize;
+        assert!(cover.rgba[0] > 100 && cover.rgba[row - 4] > 100 && cover.rgba[row / 2] == 255);
         assert!(cover_from("k".into(), b"not a picture").is_none());
     }
 
@@ -338,11 +430,34 @@ mod tests {
         }
         let log = Arc::new(Mutex::new(Vec::new()));
         let media = Media::start(Box::new(Two(log.clone())), Box::new(|| {})).expect("thread");
-        media.control("", Control::PlayPause);
-        media.control("firefox", Control::PlayPause);
-        media.control("a player that has closed", Control::PlayPause);
-        std::thread::sleep(Duration::from_millis(200));
+        for (i, chosen) in ["", "firefox", "a player that has closed"].into_iter().enumerate() {
+            media.choose(chosen);
+            media.control(Control::PlayPause);
+            let start = Instant::now();
+            while log.lock().expect("log").len() <= i && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         assert_eq!(*log.lock().expect("log"), ["spotify", "firefox", "spotify"]);
+    }
+
+    #[test]
+    fn a_player_that_hangs_does_not_hold_up_quitting() {
+        struct Stuck;
+        impl Backend for Stuck {
+            fn query(&mut self) -> Result<Vec<Player>, String> {
+                std::thread::sleep(Duration::from_secs(20));
+                Ok(Vec::new())
+            }
+
+            fn control(&mut self, _id: &str, _what: Control) {}
+        }
+        let media = Media::start(Box::new(Stuck), Box::new(|| {})).expect("thread");
+        media.watch(true);
+        std::thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        drop(media);
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
@@ -356,7 +471,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(150));
         assert_eq!(log.lock().expect("log").len(), 1, "two refreshes within a second ask once");
         assert_eq!(media.players().list.len(), 1);
-        media.control("p", Control::Next);
+        media.control(Control::Next);
         std::thread::sleep(Duration::from_millis(600));
         assert_eq!(log.lock().expect("log")[1..], ["query", "p Next", "query"]);
         media.watch(true);

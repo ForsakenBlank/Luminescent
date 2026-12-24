@@ -19,6 +19,7 @@ use lum_atlas::{Change, Host, Local, Snapshot, Store, SyncError};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_core::settings::Settings;
+use lum_platform::power;
 
 use crate::dialog::AskDialog;
 use crate::fonts::Weight;
@@ -26,7 +27,7 @@ use crate::module::{AtlasCall, AtlasJob};
 use crate::panel::{FloatingPanel, Geometry};
 use crate::text::{Text, caps};
 use crate::theme::{Tokens, Tone};
-use crate::widgets::Button;
+use crate::widgets::{Button, IconButton};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 
 pub const INTRO: &str =
@@ -43,6 +44,7 @@ enum Cmd {
     Show,
     Host,
     Status(String),
+    WrongCode(String),
     Addresses(Vec<String>),
     CalendarChanged,
 }
@@ -71,6 +73,10 @@ impl Local for Bridge {
     fn status(&self, text: &str) {
         self.inbox.push(Cmd::Status(text.to_owned()));
     }
+
+    fn wrong_code(&self, text: &str) {
+        self.inbox.push(Cmd::WrongCode(text.to_owned()));
+    }
 }
 
 pub struct AtlasModule {
@@ -81,7 +87,12 @@ pub struct AtlasModule {
     store: Option<Arc<Mutex<Store>>>,
     host: Option<Host>,
     last_status: String,
-    addresses: Vec<String>,
+    /// `None` while they are looked up.
+    addresses: Option<Vec<String>>,
+    /// Hosting ends by itself after this long without a sync.
+    stop_after: Option<Duration>,
+    /// When hosting began, or Atlas last did something. On the clock that goes on while the computer sleeps.
+    last_used: Instant,
     last_line: String,
     error: Option<AskDialog>,
     notify_calendar: bool,
@@ -110,11 +121,13 @@ impl AtlasModule {
             store: None,
             host: None,
             last_status: String::new(),
-            addresses: Vec::new(),
+            addresses: None,
+            stop_after: Some(Duration::from_secs(10 * 60)),
+            last_used: power::now(),
             last_line: String::new(),
             error: None,
             notify_calendar: true,
-            rules: Rules { lead_minutes: 15, task_hour: 9 },
+            rules: Rules { lead_minutes: 15, task_hour: 9, catch_up_minutes: 120 },
             check_at: None,
         }
     }
@@ -143,13 +156,16 @@ impl AtlasModule {
 
     fn read_settings(&mut self, settings: &Settings) {
         self.notify_calendar = settings.get_bool("atlas_sync.notify_calendar", true);
-        let lead = settings.get_i64("atlas_sync.lead_minutes").unwrap_or(15);
-        let hour = settings.get_i64("atlas_sync.task_hour").unwrap_or(9);
+        let number = |key: &str, unset: i64| settings.get_i64(key).unwrap_or(unset);
+        // 0 is an answer: at the start, at midnight
         self.rules = Rules {
-            lead_minutes: if lead == 0 { 15 } else { lead },
-            task_hour: i8::try_from(if hour == 0 { 9 } else { hour.clamp(0, 23) }).unwrap_or(9),
+            lead_minutes: number("atlas_sync.lead_minutes", 15).max(0),
+            task_hour: i8::try_from(number("atlas_sync.task_hour", 9).clamp(0, 23)).unwrap_or(9),
+            catch_up_minutes: number("reminders.catch_up_minutes", 120).max(0),
         };
-        self.check_at = Some(Instant::now());
+        let minutes = u64::try_from(number("atlas_sync.stop_after_minutes", 10)).unwrap_or(0);
+        self.stop_after = (minutes > 0).then(|| Duration::from_secs(minutes * 60));
+        self.check_at = Some(power::now());
     }
 
     fn show_panel(&mut self, ctx: &egui::Context) {
@@ -205,7 +221,8 @@ impl AtlasModule {
         match Host::start(store, &name, bridge, self.port) {
             Ok(host) => {
                 self.host = Some(host);
-                self.addresses.clear();
+                self.addresses = None;
+                self.last_used = power::now();
                 // the host name's addresses can take a moment to look up
                 let inbox = self.inbox.clone();
                 let looked_up = std::thread::Builder::new()
@@ -232,6 +249,19 @@ impl AtlasModule {
         self.last_status.clear();
     }
 
+    /// Leaving the port open for days because the panel was closed is not what anyone meant.
+    fn stop_when_idle(&mut self, ctx: &egui::Context) {
+        let Some(after) = self.stop_after.filter(|_| self.hosting()) else { return };
+        let idle = power::now().saturating_duration_since(self.last_used);
+        if idle < after {
+            ctx.request_repaint_after(after - idle);
+            return;
+        }
+        self.stop_hosting();
+        self.last_status =
+            format!("Stopped listening after {} minutes without a sync.", after.as_secs() / 60);
+    }
+
     fn set_status(&mut self, text: String) {
         if text.starts_with("Synced") && !text.contains("nothing new") {
             self.services.send(Request::Notify { title: "Atlas Sync".into(), text: text.clone(), ms: 4000 });
@@ -245,7 +275,7 @@ impl AtlasModule {
     /// Desktop notifications for Atlas events about to start and tasks due today.
     fn check_calendar(&mut self, ctx: &egui::Context) {
         let Some(due) = self.check_at else { return };
-        let now = Instant::now();
+        let now = power::now();
         if now < due {
             ctx.request_repaint_after(due - now);
             return;
@@ -286,33 +316,34 @@ impl AtlasModule {
             ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
         let ui = &mut child;
         ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
-        ui.add(Text::new(INTRO).px(12.0).tone(Tone::Muted).wrap());
+        ui.add(Text::new(INTRO).px(12.0).tone(Tone::Help).wrap());
         let on = self.hosting();
         let label = if on { STOP } else { CONNECT };
         if ui.add(Button::primary(label).min_width(ui.available_width())).clicked() {
             *toggle = true;
         }
         if on {
-            ui.add(caps("ADDRESS").px(10.0).semibold().tone(Tone::Muted).spacing(0.1));
-            let address = if self.addresses.is_empty() {
-                "No network found".to_owned()
-            } else {
-                self.addresses.join("\n")
+            let first = self.addresses.as_ref().and_then(|a| a.first());
+            caption(ui, "ADDRESS", first.map(String::as_str));
+            let address = match &self.addresses {
+                None => "Looking…".to_owned(),
+                Some(none) if none.is_empty() => "No network found".to_owned(),
+                Some(some) => some.join("\n"),
             };
             let job = Text::new(address).px(18.0).semibold().job(tokens);
             ui.add(egui::Label::new(job).selectable(true));
-            ui.add(caps("CODE").px(10.0).semibold().tone(Tone::Muted).spacing(0.1));
             let code = self.code().unwrap_or_default();
+            caption(ui, "CODE", Some(code));
             let shown =
                 format!("{} {}", code.get(..3).unwrap_or_default(), code.get(3..).unwrap_or_default());
             ui.add(Text::new(shown).px(34.0).weight(Weight::SemiBold).mono().tone(Tone::Accent));
         }
-        if on || self.last_status.starts_with("Synced") {
+        if !self.last_status.is_empty() {
             ui.add(Text::new(self.last_status.as_str()).px(12.0).wrap());
         }
         let below = 11.0 * 2.6 + 34.0 + 20.0;
         ui.add_space((ui.available_height() - below).max(0.0));
-        ui.add(Text::new(self.last_line.as_str()).px(11.0).tone(Tone::Muted).wrap());
+        ui.add(Text::new(self.last_line.as_str()).px(11.0).tone(Tone::Help).wrap());
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), 34.0),
             Layout::right_to_left(Align::Center),
@@ -323,6 +354,19 @@ impl AtlasModule {
             },
         );
     }
+}
+
+/// The word over the address or the code, with a button that copies it.
+fn caption(ui: &mut Ui, text: &str, copies: Option<&str>) {
+    ui.horizontal(|ui| {
+        ui.add(caps(text).px(10.0).semibold().tone(Tone::Muted).spacing(0.1));
+        if let Some(copies) = copies {
+            let tip = format!("Copy the {}", text.to_lowercase());
+            if ui.add(IconButton::new("📋").size(20.0).font_px(12.0).ghost().tooltip(&tip)).clicked() {
+                crate::tools::clip::copy(copies);
+            }
+        }
+    });
 }
 
 impl Module for AtlasModule {
@@ -339,7 +383,7 @@ impl Module for AtlasModule {
         self.store = Some(Arc::new(Mutex::new(Store::open(&path))));
         self.read_settings(cx.settings);
         // the first look waits a little, so a start-up is not slowed by it
-        self.check_at = Some(Instant::now() + Duration::from_secs(5));
+        self.check_at = Some(power::now() + Duration::from_secs(5));
         Ok(())
     }
 
@@ -379,20 +423,35 @@ impl UiModule for AtlasModule {
         vec![("open".into(), "Sync with Atlas…".into())]
     }
 
+    fn desktop_event(&mut self, event: &lum_platform::desktop::DesktopEvent) {
+        if matches!(event, lum_platform::desktop::DesktopEvent::Woke) && self.store.is_some() {
+            self.check_at = Some(power::now());
+        }
+    }
+
+    fn chips(&self) -> Vec<(String, String)> {
+        if self.hosting() { vec![("⇄".into(), "Listening for Atlas".into())] } else { Vec::new() }
+    }
+
     fn show(&mut self, cx: &mut UiCx<'_>) {
         for cmd in self.inbox.take() {
             match cmd {
                 Cmd::Show => self.show_panel(cx.ctx),
                 Cmd::Host => self.start_hosting(cx.ctx),
-                Cmd::Status(text) => self.set_status(text),
-                Cmd::Addresses(list) => self.addresses = list,
-                Cmd::CalendarChanged => self.check_at = Some(Instant::now()),
+                Cmd::Status(text) => {
+                    self.last_used = power::now();
+                    self.set_status(text);
+                }
+                Cmd::WrongCode(text) => self.last_status = text,
+                Cmd::Addresses(list) => self.addresses = Some(list),
+                Cmd::CalendarChanged => self.check_at = Some(power::now()),
             }
         }
         // too many wrong codes stop the host by itself
         if self.host.as_ref().is_some_and(|h| !h.running()) {
             self.host = None;
         }
+        self.stop_when_idle(cx.ctx);
         self.check_calendar(cx.ctx);
 
         let Some(mut panel) = self.panel.take() else { return };
@@ -434,7 +493,7 @@ mod tests {
         crate::fonts::install(&ctx);
         let _ = crate::headless_pass(&ctx, egui::RawInput::default(), |_| {});
         let font = crate::fonts::font(18.0, Weight::Regular, false);
-        for glyph in ['📅', '✓', '⇄', '…', '·'] {
+        for glyph in ['📅', '✓', '⇄', '…', '·', '📋'] {
             assert!(ctx.fonts_mut(|f| f.has_glyph(&font, glyph)), "{glyph} is missing");
         }
     }

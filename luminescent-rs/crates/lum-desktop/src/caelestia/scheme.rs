@@ -78,6 +78,16 @@ pub fn scheme_id(d: Option<&Map<String, Value>>) -> String {
 /// Puts `changes` into scheme.json the way it already writes colours (with or without the `#`). A copy of the
 /// old file goes to the backups first.
 pub fn write_colours(places: &Places, changes: &[(String, String)]) -> Result<(), String> {
+    write(places, changes, true)
+}
+
+/// The same without a copy: more changes on top of ones just written, as a live preview makes them. A copy of each
+/// would push the older ones out of the backups.
+pub fn write_more_colours(places: &Places, changes: &[(String, String)]) -> Result<(), String> {
+    write(places, changes, false)
+}
+
+fn write(places: &Places, changes: &[(String, String)], copy: bool) -> Result<(), String> {
     let mut d =
         file(places).ok_or("Caelestia's scheme.json was not found (is Caelestia installed and running?).")?;
     let cols = colours_of_mut(&mut d);
@@ -89,7 +99,9 @@ pub fn write_colours(places: &Places, changes: &[(String, String)]) -> Result<()
         }
     }
     let path = path(places);
-    backup(places, &path).map_err(|e| format!("Could not write scheme.json: {e}"))?;
+    if copy {
+        backup(places, &path).map_err(|e| format!("Could not write scheme.json: {e}"))?;
+    }
     let text = pyjson::to_string(&Value::Object(d), Style::COMPACT);
     replace_file(&path, &text).map_err(|e| format!("Could not write scheme.json: {e}"))
 }

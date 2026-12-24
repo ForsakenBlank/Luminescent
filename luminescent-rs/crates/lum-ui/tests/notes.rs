@@ -275,6 +275,45 @@ fn ticking_a_task_and_clearing_the_done_ones_changes_the_file() {
 }
 
 #[test]
+fn cleared_tasks_come_back_with_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, false, &with_open("1")), [420.0, 640.0], false);
+    h.run();
+    let before = h.query_all_by_role(egui::Role::CheckBox).count();
+    h.get_by_label("Clear done").click();
+    h.run();
+    let after = h.query_all_by_role(egui::Role::CheckBox).count();
+    assert!(after < before, "{after} of {before}");
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!(h.query_all_by_role(egui::Role::CheckBox).count(), before);
+    assert!(h.query_by_label("Undo").is_none());
+}
+
+#[test]
+fn one_dialog_makes_a_note_of_either_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, false, SAVED), [900.0, 700.0], false);
+    h.run();
+    h.get_by_label("New note").click();
+    h.run();
+    h.event(egui::Event::Text("Groceries".into()));
+    h.run();
+    h.get_by_label("Text note").click();
+    h.run();
+    h.key_press(egui::Key::ArrowDown);
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_label("OK").click();
+    h.run();
+    finish(h);
+    let notes = saved(dir.path());
+    let made = notes["notes"].as_array().unwrap().iter().find(|n| n["name"] == "Groceries").unwrap().clone();
+    assert_eq!(made["type"], "todo");
+}
+
+#[test]
 fn a_new_task_goes_in_with_enter() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path(), false, false, &with_open("1")), [420.0, 640.0], false);

@@ -58,7 +58,12 @@ impl Server for Conn {
 }
 
 fn stream_of(si: &SinkInputInfo) -> StreamVolume {
-    let app = pulse::prop(&si.props, Prop::ApplicationName).unwrap_or_default();
+    // both: Discord, for one, calls itself after the library that makes its sound
+    let name = pulse::prop(&si.props, Prop::ApplicationName).unwrap_or_default();
+    let app = match pulse::prop(&si.props, Prop::ApplicationProcessBinary) {
+        Some(program) if !program.is_empty() => format!("{name} ({program})"),
+        _ => name,
+    };
     StreamVolume { key: si.index.to_string(), values: pulse::values(&si.cvolume), app }
 }
 

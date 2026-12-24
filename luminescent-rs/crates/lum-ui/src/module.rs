@@ -125,6 +125,12 @@ pub enum Request {
     RunAction(String),
     /// Ignore every hotkey while a new one is being recorded, so the keys reach the recorder.
     SuspendKeys(bool),
+    /// Keys this module has only while it is in use (Doodle's tools while you draw), in place of the ones it had. A key
+    /// something else has is left out without a word.
+    ToolKeys {
+        owner: &'static str,
+        binds: Vec<FixedBind>,
+    },
     /// Tell this module ([`UiModule::keys_released`]) when every key of this combo is let go; `None` stops.
     /// One combo at a time for the whole app, shared with the cheat sheet.
     WatchRelease {
@@ -147,6 +153,8 @@ pub enum CaelestiaAsk {
     Glass,
     /// Colours edited on the Colours page go into scheme.json.
     Colours(Vec<(String, String)>),
+    /// More of them right after others (the live preview): no second backup.
+    MoreColours(Vec<(String, String)>),
     /// The extras (pictures for the lyrics and the lock screen) on or off; Caelestia restarts once.
     Extras(bool),
     LockScreen,
@@ -313,6 +321,18 @@ impl Services {
 
     pub fn data_file(&self, name: &str) -> PathBuf {
         self.data_dir.join(name)
+    }
+
+    /// Puts `text` on the clipboard, on a thread, and says so under `title`.
+    pub fn copy(&self, title: &str, text: String) {
+        let (services, title) = (self.clone(), title.to_owned());
+        std::thread::spawn(move || {
+            let text = match lum_platform::clipboard::set_text(&text) {
+                Ok(()) => format!("Copied: {text}"),
+                Err(e) => format!("Could not copy: {e}"),
+            };
+            services.send(Request::Notify { title, text, ms: 2500 });
+        });
     }
 
     pub fn wake(&self) {

@@ -67,37 +67,35 @@ pub fn hotkey_setting(key: &str) -> String {
     if key == "settings" { "ui.hotkey_settings_page".to_owned() } else { format!("ui.hotkey_{key}") }
 }
 
-/// The page of a module that is turned off: a line in the middle of its space saying so, as Python's message
-/// page did. `module` is the module's title when there is one. The Clipboard page also has Python's
-/// "Turn it on" button; the answer is whether it was clicked.
-pub fn placeholder(ui: &mut egui::Ui, key: &str, module: Option<&str>) -> bool {
-    let rect = ui.max_rect();
-    let tokens = crate::Tokens::of(ui.ctx());
-    let clipboard = key == "clipboard";
-    let text = if clipboard {
-        "The Clipboard (Snippets) module is turned off.".to_owned()
-    } else if MODULE_PAGES.contains(&key) {
-        let title = module.map(str::to_owned).unwrap_or_else(|| capitalised(key));
-        let section = module.unwrap_or(key);
-        format!("{title} is turned off (Settings → {section}).")
-    } else {
-        key.to_owned()
-    };
-    let galley = ui.painter().layout(
-        text,
-        tokens.font(12.0, crate::fonts::Weight::Regular, false),
-        tokens.p.text_muted,
-        (rect.width() - 48.0).max(40.0),
-    );
-    let at = rect.center() - galley.size() / 2.0;
-    let below = at.y + galley.size().y;
-    ui.painter().galley(at, galley, tokens.p.text_muted);
-    if !clipboard {
-        return false;
+/// What was clicked on the page of a module that is off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    TurnOn,
+    Settings,
+}
+
+/// The page of a module that is turned off: what it is, what it does and a button that turns it on. The words come
+/// from the module's section in Settings.
+pub fn placeholder(ui: &mut egui::Ui, key: &str) -> Option<Asked> {
+    use crate::widgets::{Button, EmptyState, IconShape};
+    if key != "clipboard" && !MODULE_PAGES.contains(&key) {
+        ui.centered_and_justified(|ui| ui.add(crate::text::hint(key)));
+        return None;
     }
-    let button =
-        egui::Rect::from_center_size(egui::pos2(rect.center().x, below + 30.0), egui::vec2(120.0, 32.0));
-    ui.put(button, crate::widgets::Button::primary("Turn it on")).clicked()
+    let module = page_module(key);
+    let section = lum_core::settings::Schema::get().sections.iter().find(|s| s.key == module);
+    let name = section.map(|s| s.title.clone()).unwrap_or_else(|| capitalised(key));
+    let does = section.map(|s| first_sentence(&s.description)).unwrap_or_default();
+    let clicked = EmptyState::new(IconShape::of_page(key), format!("{name} is turned off"))
+        .text(does)
+        .button(Button::primary("Turn it on"))
+        .button(Button::ghost("Open its settings"))
+        .show(ui)?;
+    Some(if clicked == 0 { Asked::TurnOn } else { Asked::Settings })
+}
+
+fn first_sentence(text: &str) -> &str {
+    text.find(". ").map_or(text, |end| &text[..=end])
 }
 
 /// The pages a module draws (`_build_page` in Python's overlay).
@@ -143,5 +141,17 @@ mod tests {
         assert!(is_full("automation") && !is_full("themes"));
         assert_eq!(hotkey_setting("settings"), "ui.hotkey_settings_page");
         assert_eq!(hotkey_setting("themes"), "ui.hotkey_themes");
+    }
+
+    #[test]
+    fn every_module_page_has_a_section_that_names_it() {
+        let schema = lum_core::settings::Schema::get();
+        for key in MODULE_PAGES.iter().chain(&["clipboard"]) {
+            let module = page_module(key);
+            let section = schema.sections.iter().find(|s| s.key == module).unwrap_or_else(|| panic!("{key}"));
+            assert!(!first_sentence(&section.description).is_empty(), "{key}");
+        }
+        assert_eq!(first_sentence("One thing. Another."), "One thing.");
+        assert_eq!(first_sentence("Only 1.5 things"), "Only 1.5 things");
     }
 }

@@ -19,6 +19,64 @@ const MAX_ZOOM: f32 = 2.5;
 /// How long a smooth zoom glides after a wheel notch.
 const GLIDE_SECS: f64 = 0.14;
 
+/// How a wire goes from one port to the other (`automation.wire_style`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Wire {
+    #[default]
+    Curved,
+    Angled,
+    Straight,
+}
+
+/// What is drawn behind the nodes (`automation.grid`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Grid {
+    #[default]
+    Dots,
+    Lines,
+    None,
+}
+
+/// How the canvas looks, from Settings → Automation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Style {
+    pub wire: Wire,
+    pub grid: Grid,
+    pub node: node::Card,
+    /// `automation.pulse_text`: a peek at what a pulse carries.
+    pub pulse_text: bool,
+}
+
+impl Default for Style {
+    fn default() -> Style {
+        Style { wire: Wire::Curved, grid: Grid::Dots, node: node::Card::Plain, pulse_text: true }
+    }
+}
+
+impl Style {
+    pub fn from_settings(settings: &lum_core::settings::Settings) -> Style {
+        let text = |key: &str| settings.get_str(key).unwrap_or_default();
+        Style {
+            wire: match text("automation.wire_style") {
+                "angled" => Wire::Angled,
+                "straight" => Wire::Straight,
+                _ => Wire::Curved,
+            },
+            grid: match text("automation.grid") {
+                "lines" => Grid::Lines,
+                "none" => Grid::None,
+                _ => Grid::Dots,
+            },
+            node: match text("automation.node_style") {
+                "compact" => node::Card::Compact,
+                "header" => node::Card::Header,
+                _ => node::Card::Plain,
+            },
+            pulse_text: settings.get_bool("automation.pulse_text", true),
+        }
+    }
+}
+
 /// A zoom on its way: from, to, and the point that stays under the pointer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Glide {
@@ -141,28 +199,37 @@ impl NodeLayout {
 /// Every node's top-left corner and layout, by id.
 pub type Layouts = HashMap<String, (Pos2, NodeLayout)>;
 
-pub fn layouts(painter: &Painter, tokens: &Tokens, nodes: &[Value]) -> Layouts {
+/// `folded` says which nodes show only their ports.
+pub fn layouts(
+    painter: &Painter,
+    tokens: &Tokens,
+    nodes: &[Value],
+    folded: impl Fn(&str) -> bool,
+) -> Layouts {
     let mut out = Layouts::new();
     for n in nodes {
         let spec = spec::spec(doc::str_of(n, "type")).unwrap_or(spec::unknown());
         let at = pos2(n["x"].as_f64().unwrap_or(0.0) as f32, n["y"].as_f64().unwrap_or(0.0) as f32);
-        out.insert(
-            doc::str_of(n, "id").to_owned(),
-            (at, NodeLayout { spec, layout: node::layout(painter, tokens, spec) }),
-        );
+        let id = doc::str_of(n, "id").to_owned();
+        // a note is nothing without its text
+        let layout = node::layout(painter, tokens, spec, spec.id != "comment" && folded(&id));
+        out.insert(id, (at, NodeLayout { spec, layout }));
     }
     out
 }
 
 /// Where a port sits on a node of this type, from its top-left corner.
 pub fn port_offset(painter: &Painter, tokens: &Tokens, spec: &'static NodeSpec, port: &str) -> Option<Pos2> {
-    node::layout(painter, tokens, spec).port(port)
+    node::layout(painter, tokens, spec, false).port(port)
 }
 
 /// The view's see-through backdrop with its dot grid, which thins out as you zoom out.
-pub fn background(painter: &Painter, tokens: &Tokens, rect: Rect, view: &View) {
+pub fn background(painter: &Painter, tokens: &Tokens, rect: Rect, view: &View, grid: Grid) {
     let p = &tokens.p;
     painter.rect_filled(rect, 0.0, p.bg_frame.gamma_multiply(0.72));
+    if grid == Grid::None {
+        return;
+    }
     let mut step = 24.0;
     while step * view.zoom < 12.0 {
         step *= 2.0;
@@ -174,6 +241,23 @@ pub fn background(painter: &Painter, tokens: &Tokens, rect: Rect, view: &View) {
     let x0 = (top_left.x / step).floor() * step;
     let y0 = (top_left.y / step).floor() * step;
     let mut shapes = Vec::new();
+    if grid == Grid::Lines {
+        // every other dot's worth: a line says more than a dot
+        let step = step * 2.0;
+        let line = Stroke::new(1.0, dot.gamma_multiply(0.6));
+        let mut x = (top_left.x / step).floor() * step;
+        while x <= bottom_right.x {
+            shapes.push(Shape::vline(view.to_screen(rect, pos2(x, 0.0)).x, rect.y_range(), line));
+            x += step;
+        }
+        let mut y = (top_left.y / step).floor() * step;
+        while y <= bottom_right.y {
+            shapes.push(Shape::hline(rect.x_range(), view.to_screen(rect, pos2(0.0, y)).y, line));
+            y += step;
+        }
+        painter.extend(shapes);
+        return;
+    }
     let mut y = y0;
     while y <= bottom_right.y {
         let mut x = x0;
@@ -192,8 +276,36 @@ fn bezier(a: Pos2, b: Pos2) -> [Pos2; 4] {
     [a, a + vec2(dx, 0.0), b - vec2(dx, 0.0), b]
 }
 
+/// The corners of a wire that is not curved.
+fn corners(a: Pos2, b: Pos2, wire: Wire) -> Vec<Pos2> {
+    const OUT: f32 = 24.0;
+    if wire == Wire::Straight {
+        return vec![a, b];
+    }
+    if b.x - a.x >= 2.0 * OUT {
+        let x = (a.x + b.x) / 2.0;
+        return vec![a, pos2(x, a.y), pos2(x, b.y), b];
+    }
+    // backwards: out of the port, across between the two, and into the other from its left
+    let y = (a.y + b.y) / 2.0;
+    vec![a, pos2(a.x + OUT, a.y), pos2(a.x + OUT, y), pos2(b.x - OUT, y), pos2(b.x - OUT, b.y), b]
+}
+
 /// A point along the wire, `t` from 0 (its start) to 1.
-pub fn point_on(a: Pos2, b: Pos2, t: f32) -> Pos2 {
+pub fn point_on(a: Pos2, b: Pos2, t: f32, wire: Wire) -> Pos2 {
+    if wire != Wire::Curved {
+        let corners = corners(a, b, wire);
+        let whole: f32 = corners.windows(2).map(|s| s[0].distance(s[1])).sum();
+        let mut left = whole * t.clamp(0.0, 1.0);
+        for s in corners.windows(2) {
+            let part = s[0].distance(s[1]);
+            if left <= part && part > 0.0 {
+                return s[0] + (s[1] - s[0]) * (left / part);
+            }
+            left -= part;
+        }
+        return b;
+    }
     let [p0, p1, p2, p3] = bezier(a, b);
     let u = 1.0 - t;
     let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
@@ -203,8 +315,12 @@ pub fn point_on(a: Pos2, b: Pos2, t: f32) -> Pos2 {
     )
 }
 
-fn points(a: Pos2, b: Pos2) -> Vec<Pos2> {
-    (0..=32).map(|i| point_on(a, b, i as f32 / 32.0)).collect()
+fn points(a: Pos2, b: Pos2, wire: Wire) -> Vec<Pos2> {
+    if wire == Wire::Curved {
+        (0..=32).map(|i| point_on(a, b, i as f32 / 32.0, wire)).collect()
+    } else {
+        corners(a, b, wire)
+    }
 }
 
 /// Both ends of a wire on the canvas.
@@ -224,6 +340,7 @@ pub fn paint_wire(
     layouts: &Layouts,
     selected: bool,
     heat: f32,
+    wire: Wire,
 ) {
     let Some((a, b)) = ends(w, layouts) else { return };
     let value = w["src"][1].as_str().is_some_and(|p| p.starts_with("val:"));
@@ -236,16 +353,18 @@ pub fn paint_wire(
         colour = tokens.p.text_primary;
     }
     if heat > 0.0 {
-        painter.add(Shape::line(points(a, b), Stroke::new(7.0, colour.gamma_multiply(0.35 * heat))));
+        painter.add(Shape::line(points(a, b, wire), Stroke::new(7.0, colour.gamma_multiply(0.35 * heat))));
     }
     let alpha = if heat > 0.0 || selected { 1.0 } else { 0.75 };
     if value {
         painter.extend(Shape::dashed_line(
-            &points(a, b),
+            &points(a, b, wire),
             Stroke::new(1.8, colour.gamma_multiply(alpha)),
             6.0,
             4.0,
         ));
+    } else if wire != Wire::Curved {
+        painter.add(Shape::line(points(a, b, wire), Stroke::new(2.2, colour.gamma_multiply(alpha))));
     } else {
         let shape = CubicBezierShape::from_points_stroke(
             bezier(a, b),
@@ -258,8 +377,8 @@ pub fn paint_wire(
 }
 
 /// The wire being dragged out of a port.
-pub fn dashed_wire(painter: &Painter, a: Pos2, b: Pos2, stroke: Stroke) {
-    painter.extend(Shape::dashed_line(&points(a, b), stroke, 6.0, 4.0));
+pub fn dashed_wire(painter: &Painter, a: Pos2, b: Pos2, stroke: Stroke, wire: Wire) {
+    painter.extend(Shape::dashed_line(&points(a, b, wire), stroke, 6.0, 4.0));
 }
 
 fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
@@ -269,10 +388,10 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 }
 
 /// The wire under `p` (within `tolerance` canvas units), topmost first.
-pub fn wire_at(p: Pos2, wires: &[Value], layouts: &Layouts, tolerance: f32) -> Option<String> {
+pub fn wire_at(p: Pos2, wires: &[Value], layouts: &Layouts, tolerance: f32, wire: Wire) -> Option<String> {
     wires.iter().rev().find_map(|w| {
         let (a, b) = ends(w, layouts)?;
-        let pts = points(a, b);
+        let pts = points(a, b, wire);
         let near = pts.windows(2).any(|s| distance_to_segment(p, s[0], s[1]) <= tolerance);
         near.then(|| doc::str_of(w, "id").to_owned())
     })

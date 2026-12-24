@@ -68,12 +68,33 @@ impl ThemeEditor {
                         paint_luminescent(&Canvas::new(&painter, &base), at, width, lit, &mut reg);
                     }
                     Page::General | Page::Applied | Page::Bar => {
-                        let canvas = Canvas::new(&painter, &base);
+                        let mut canvas = Canvas::new(&painter, &base);
+                        canvas.picture = self
+                            .pictures
+                            .get(ui.ctx(), &base.background_image)
+                            .map(|t| (t.id(), t.size_vec2()));
+                        let font = base.font_family.trim();
+                        if !font.is_empty() && font != crate::widgets::font_picker::DEFAULT {
+                            crate::widgets::font_picker::load_previews(ui.ctx(), &[font.to_owned()]);
+                            canvas.font = Some(font.to_owned());
+                        }
                         let h = (width * 0.6).min(260.0);
                         let bar = crate::themes::previews::bar_of(&self.t);
                         let area = Rect::from_min_size(at, vec2(width, h));
                         paint_overlay(&canvas, area, h / 112.0, bar.as_ref(), &mut reg);
-                        let panel = Rect::from_min_size(at + vec2(0.0, h + 16.0), vec2(width, 250.0));
+                        let panel = Rect::from_min_size(at + vec2(0.0, h + 18.0), vec2(width, 234.0));
+                        // room for the glow, whether it is on or not, so the picture does not jump
+                        let panel = panel.shrink2(vec2(14.0, 0.0));
+                        if base.glow {
+                            crate::paint::glow_rings(
+                                &painter,
+                                panel,
+                                f32::from(base.radius),
+                                base.primary,
+                                0.3,
+                                14.0,
+                            );
+                        }
                         paint_panel(&canvas, panel, "A PANEL", &mut reg);
                     }
                     Page::Desktop(key) => {
@@ -121,7 +142,7 @@ impl ThemeEditor {
                     pos2(at.x, y + 8.0),
                     Align2::LEFT_CENTER,
                     "THE REST OF THE APP",
-                    tokens.font(9.5, Weight::SemiBold, true),
+                    tokens.font(10.5, Weight::SemiBold, true),
                     base.text_muted,
                 );
                 let h = (w * 0.45).min(170.0);

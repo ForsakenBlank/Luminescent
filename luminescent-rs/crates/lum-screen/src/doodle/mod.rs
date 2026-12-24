@@ -124,6 +124,10 @@ pub struct Settings {
     pub strip_edge: strip::Edge,
     /// The tools, the cursor and the tint stay out of Copy screen + drawing.
     pub copy_clean: bool,
+    /// Number keys pick the tool while drawing is on.
+    pub tool_keys: bool,
+    /// Esc takes the blackboard away when nothing is being drawn.
+    pub esc_closes_blackboard: bool,
 }
 
 impl Default for Settings {
@@ -177,6 +181,8 @@ impl Settings {
             strip_on: s("strip_on", "mouse"),
             strip_edge: strip::Edge::from_setting(&s("strip_position", "top")),
             copy_clean: b("copy_clean", true),
+            tool_keys: b("tool_keys", true),
+            esc_closes_blackboard: b("esc_closes_blackboard", true),
         }
     }
 

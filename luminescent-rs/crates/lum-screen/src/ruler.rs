@@ -2,10 +2,6 @@
 
 use crate::{IRect, Point};
 
-/// The hint across the top of the screen.
-pub const HINT: &str =
-    "DRAG TO MEASURE  ·  SHIFT LEVEL  ·  CLICK COPY W×H  ·  CTRL+CLICK COPY DISTANCE  ·  ESC";
-
 /// What a drag measured, in real pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Measure {

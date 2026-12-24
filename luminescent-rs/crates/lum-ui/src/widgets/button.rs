@@ -1,7 +1,9 @@
 //! Buttons in the stylesheet's variants (`QPushButton[variant=...]`) and the round icon button.
 
-use egui::{Color32, Response, Sense, Stroke, StrokeKind, Ui, Vec2, Widget, vec2};
+use egui::{Color32, Response, Sense, Stroke, StrokeKind, Ui, Vec2, Widget, pos2, vec2};
 
+use super::choice::chevron;
+use super::focus;
 use super::icons::IconShape;
 use crate::fonts::Weight;
 use crate::paint;
@@ -33,11 +35,23 @@ pub struct Button {
     variant: Variant,
     checked: bool,
     min_width: f32,
+    menu: bool,
+    name: Option<String>,
 }
+
+/// The room of a menu button's arrow, with the gap before it.
+const ARROW: f32 = 16.0;
 
 impl Button {
     pub fn new(text: impl Into<String>) -> Button {
-        Button { text: text.into(), variant: Variant::Normal, checked: false, min_width: 0.0 }
+        Button {
+            text: text.into(),
+            variant: Variant::Normal,
+            checked: false,
+            min_width: 0.0,
+            menu: false,
+            name: None,
+        }
     }
 
     pub fn primary(text: impl Into<String>) -> Button {
@@ -66,6 +80,47 @@ impl Button {
     pub fn min_width(mut self, width: f32) -> Button {
         self.min_width = width;
         self
+    }
+
+    /// A button that opens a menu: the arrow of a drop-down box after its text.
+    pub fn menu(mut self) -> Button {
+        self.menu = true;
+        self
+    }
+
+    /// What a screen reader calls a button with only an arrow.
+    pub fn name(mut self, name: impl Into<String>) -> Button {
+        self.name = Some(name.into());
+        self
+    }
+
+    fn padding(&self) -> Vec2 {
+        match self.variant {
+            Variant::Pill | Variant::PillAccent => vec2(18.0, 7.0),
+            Variant::Primary => vec2(14.0, 6.0),
+            _ => vec2(12.0, 6.0),
+        }
+    }
+
+    fn size_around(&self, text: Vec2) -> Vec2 {
+        let least = if matches!(self.variant, Variant::Pill | Variant::PillAccent) { 32.0 } else { 30.0 };
+        let padding = self.padding();
+        // without a word there is only the arrow
+        let arrow = match (self.menu, self.text.is_empty()) {
+            (false, _) => 0.0,
+            (true, true) => 8.0,
+            (true, false) => ARROW,
+        };
+        vec2(
+            (text.x + arrow + 2.0 * padding.x + 2.0).max(self.min_width),
+            (text.y + 2.0 * padding.y + 2.0).max(least),
+        )
+    }
+
+    /// How big it will be, for placing it by hand.
+    pub fn size(&self, ui: &Ui) -> Vec2 {
+        let font = Tokens::of(ui.ctx()).font(13.0, Weight::Medium, false);
+        self.size_around(ui.painter().layout_no_wrap(self.text.clone(), font, Color32::PLACEHOLDER).size())
     }
 }
 
@@ -146,16 +201,9 @@ impl Widget for Button {
     fn ui(self, ui: &mut Ui) -> Response {
         let tokens = Tokens::of(ui.ctx());
         let pill = matches!(self.variant, Variant::Pill | Variant::PillAccent);
-        let padding = match self.variant {
-            Variant::Pill | Variant::PillAccent => vec2(18.0, 7.0),
-            Variant::Primary => vec2(14.0, 6.0),
-            _ => vec2(12.0, 6.0),
-        };
         let font = tokens.font(13.0, Weight::Medium, false);
         let galley = ui.painter().layout_no_wrap(self.text.clone(), font, Color32::PLACEHOLDER);
-        let height = (galley.size().y + 2.0 * padding.y + 2.0).max(if pill { 32.0 } else { 30.0 });
-        let size = vec2((galley.size().x + 2.0 * padding.x + 2.0).max(self.min_width), height);
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let (rect, response) = ui.allocate_exact_size(self.size_around(galley.size()), Sense::click());
         if ui.is_rect_visible(rect) {
             let enabled = ui.is_enabled();
             let (fill, border, text) = look(
@@ -168,13 +216,20 @@ impl Widget for Button {
             );
             let radius = if pill { 16.0 } else { tokens.rs() };
             paint_body(ui, rect, radius, fill, border, &tokens);
-            let at = rect.center() - galley.size() / 2.0;
+            let words = galley.size().x;
+            let arrow = if self.menu && words > 0.0 { ARROW } else { 0.0 };
+            let at = rect.center() - vec2(words + arrow, galley.size().y) / 2.0;
             ui.painter().galley(at, galley, text);
+            if self.menu {
+                let x = if words > 0.0 { at.x + words + ARROW - 4.0 } else { rect.center().x };
+                chevron(ui.painter(), pos2(x, rect.center().y + 0.5), vec2(8.0, 5.0), false, text);
+            }
+            focus::ring(ui, &response, rect, radius, &tokens);
         }
         if response.hovered() && ui.is_enabled() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        let (enabled, checked, text) = (ui.is_enabled(), self.checked, self.text);
+        let (enabled, checked, text) = (ui.is_enabled(), self.checked, self.name.unwrap_or(self.text));
         response.widget_info(|| {
             if checked {
                 egui::WidgetInfo::selected(egui::Role::Button, enabled, true, &text)
@@ -183,6 +238,83 @@ impl Widget for Button {
             }
         });
         response
+    }
+}
+
+/// A button with a second half that opens a menu: one outline around both and a line between them.
+#[derive(Debug, Clone)]
+#[must_use = "draw it with show(ui)"]
+pub struct SplitButton {
+    text: String,
+    variant: Variant,
+    min_width: f32,
+    /// What a screen reader calls the half with the arrow.
+    more: String,
+}
+
+impl SplitButton {
+    pub fn new(text: impl Into<String>, more: impl Into<String>) -> SplitButton {
+        SplitButton { text: text.into(), variant: Variant::Normal, min_width: 0.0, more: more.into() }
+    }
+
+    pub fn variant(mut self, variant: Variant) -> SplitButton {
+        self.variant = variant;
+        self
+    }
+
+    /// Of both halves together.
+    pub fn min_width(mut self, width: f32) -> SplitButton {
+        self.min_width = width;
+        self
+    }
+
+    /// Gives back the main half and the one with the arrow.
+    pub fn show(self, ui: &mut Ui) -> (Response, Response) {
+        const HALF: f32 = 26.0;
+        let tokens = Tokens::of(ui.ctx());
+        let main = Button::new(&self.text).variant(self.variant).min_width(self.min_width - HALF);
+        let first = main.size(ui);
+        let (rect, whole) = ui.allocate_exact_size(first + vec2(HALF, 0.0), Sense::hover());
+        let left = egui::Rect::from_min_size(rect.min, first);
+        let right = egui::Rect::from_min_max(left.right_top(), rect.max);
+        let run = ui.interact(left, whole.id.with("run"), Sense::click());
+        let open = ui.interact(right, whole.id.with("open"), Sense::click());
+        let enabled = ui.is_enabled();
+        if ui.is_rect_visible(rect) {
+            let radius = tokens.rs();
+            let (fill, border, text) = look(&tokens, self.variant, false, enabled, false, false);
+            // a ghost has no outline of its own, and without one nothing holds the halves together
+            let border = if border.a() > 0 { border } else { tokens.p.border };
+            paint_body(ui, rect, radius, fill, border, &tokens);
+            for (half, response) in [(left, &run), (right, &open)] {
+                if response.hovered() && enabled {
+                    let (fill, _, _) = look(&tokens, self.variant, false, true, true, false);
+                    let clipped = ui.painter().with_clip_rect(half.intersect(ui.clip_rect()));
+                    match fill {
+                        Fill::Role(role, a) => {
+                            paint::fill(&clipped, rect.shrink(1.0), radius, &tokens, role, a)
+                        }
+                        Fill::Colour(c) => {
+                            clipped.rect_filled(rect.shrink(1.0), radius, c);
+                        }
+                        Fill::None => {}
+                    }
+                }
+            }
+            let painter = ui.painter();
+            painter.vline(right.min.x, rect.y_range().shrink(1.0), Stroke::new(1.0, border));
+            let font = tokens.font(13.0, Weight::Medium, false);
+            painter.text(left.center(), egui::Align2::CENTER_CENTER, &self.text, font, text);
+            chevron(painter, right.center() + vec2(0.0, 0.5), vec2(8.0, 5.0), false, text);
+            focus::ring(ui, &run, left, radius, &tokens);
+            focus::ring(ui, &open, right, radius, &tokens);
+        }
+        if (run.hovered() || open.hovered()) && enabled {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        run.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &self.text));
+        open.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &self.more));
+        (run, open)
     }
 }
 
@@ -263,6 +395,7 @@ impl Widget for IconButton {
                 let font = tokens.font(self.font_px, Weight::Regular, false);
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &self.glyph, font, text);
             }
+            focus::ring(ui, &response, rect, self.size / 2.0, &tokens);
         }
         if response.hovered() && ui.is_enabled() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

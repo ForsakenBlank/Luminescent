@@ -26,6 +26,7 @@ use lum_platform::ipc::{self, CtlEndpoint, CtlRequest};
 use lum_platform::keepawake::KeepAwake;
 use lum_platform::tray::{self, MenuItem, Tray, TrayEvent};
 use lum_theme::{ThemeEvent, ThemeStore};
+use lum_ui::overlay::pages::Asked;
 use lum_ui::overlay::{Config as OverlayConfig, MainOverlay, PageFrame, PageSlot};
 use lum_ui::{Services, Tokens, UiModule};
 use serde_json::json;
@@ -103,7 +104,7 @@ pub enum AppMsg {
     /// The list of releases for Settings → Updates.
     Releases(Result<Vec<lum_update::Release>, String>),
     /// How far a download got, for a notification.
-    UpdateProgress(String),
+    UpdateProgress(lum_update::Step),
     /// An update was downloaded and unpacked (or why not), with the program folder it went into.
     UpdateInstalled(Result<lum_update::Installed, String>, lum_update::Program),
 }
@@ -118,19 +119,50 @@ struct AppNotifier {
     shown: bool,
     /// Settings → General → Notification style is "Luminescent" (cards) rather than the desktop's.
     cards_style: bool,
-    cards: Mutex<Vec<(String, String, u32)>>,
+    cards: Mutex<Vec<CardAsk>>,
     waker: Waker,
 }
 
+/// A card on its way to the screen.
+#[derive(Debug)]
+struct CardAsk {
+    title: String,
+    message: String,
+    ms: u32,
+    /// The key of a card that is written over, and how far along it is.
+    progress: Option<(&'static str, Option<f32>)>,
+}
+
+/// In the data folder while the app restarts with keep awake on.
+const KEPT_AWAKE: &str = "keep-awake";
+
 impl AppNotifier {
     fn card(&self, title: &str, message: &str, ms: u32) {
+        self.put(CardAsk { title: title.to_owned(), message: message.to_owned(), ms, progress: None });
+    }
+
+    fn put(&self, card: CardAsk) {
         if let Ok(mut cards) = self.cards.lock() {
-            cards.push((title.to_owned(), message.to_owned(), ms));
+            cards.push(card);
         }
         self.waker.wake();
     }
 
-    fn take_cards(&self) -> Vec<(String, String, u32)> {
+    /// Something that takes a while: one card, or one desktop notification, that counts up.
+    fn progress(&self, key: &'static str, title: &str, message: &str, done: Option<f32>) {
+        tracing::info!("progress: {title} - {message}");
+        if !self.running || !self.shown {
+            return;
+        }
+        if self.cards_style {
+            let progress = Some((key, done));
+            self.put(CardAsk { title: title.to_owned(), message: message.to_owned(), ms: 4000, progress });
+        } else {
+            lum_platform::notify::replace(key, title, message, 4000);
+        }
+    }
+
+    fn take_cards(&self) -> Vec<CardAsk> {
         self.cards.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default()
     }
 }
@@ -426,6 +458,10 @@ pub struct App {
     pub open_times: Vec<f64>,
     /// When the overlay was last rebuilt after a page failed (at most every few seconds).
     last_repair: Option<Instant>,
+    /// "Run 12 times, last Tue 14:30" for each dashboard item, made as the overlay opens.
+    run_stats: std::collections::HashMap<String, String>,
+    /// The Settings page was on screen on the last frame.
+    on_settings: bool,
     pub palette: lum_ui::palette::Palette,
     pub cheatsheet: lum_ui::cheatsheet::CheatSheet,
     /// The module waiting for its keys to be let go (`Request::WatchRelease`); none means the cheat sheet.
@@ -582,6 +618,8 @@ impl App {
             open_asked: None,
             open_times: Vec::new(),
             last_repair: None,
+            run_stats: Default::default(),
+            on_settings: false,
             palette: lum_ui::palette::Palette::new(paths.data_file("palette.json")),
             cheatsheet: lum_ui::cheatsheet::CheatSheet::default(),
             release_watcher: None,
@@ -767,6 +805,7 @@ impl App {
         let mailbox = self.mailbox.clone();
         self.keep_awake =
             Some(KeepAwake::start(Arc::new(move |on, err| mailbox.send(AppMsg::KeepAwake(on, err)))));
+        self.keep_awake_again();
         let mailbox = self.mailbox.clone();
         let sink: tray::Sink = Arc::new(move |event| mailbox.send(AppMsg::Tray(event)));
         match Tray::start(self.tooltip(), tray::sparkle_icons(self.accent()), self.tray_menu(), sink) {
@@ -793,6 +832,13 @@ impl App {
             && self.settings.get_bool("caelestia.enabled", true);
         let overlap = self.settings.get_f64("ui.edge_overlap").unwrap_or(2.0) as f32;
         lum_ui::window::set_border_fit(fit.then_some(overlap));
+        let size = self.settings.get_str("performance.units").unwrap_or_default();
+        lum_perf::format::set_units(lum_perf::format::Units::from_key(size));
+        lum_ui::system::graph::set_limits(
+            self.settings.get_bool("performance.theme_colours", true),
+            self.settings.get_f64("performance.warm_at").unwrap_or(65.0),
+            self.settings.get_f64("performance.hot_at").unwrap_or(82.0),
+        );
         let rules = lum_ui::panel_places::Rules {
             on_open: lum_ui::panel_places::OnOpen::from_key(
                 self.settings.get_str("ui.panel_place").unwrap_or("centre"),
@@ -1016,8 +1062,10 @@ impl App {
     pub(crate) fn tray_menu(&self) -> Vec<MenuItem> {
         let shown = self.settings.get_str_list("general.tray_items");
         let has = |item: &str| shown.iter().any(|s| s == item);
-        let pretty = |key: &str| {
-            hotkeys::pretty(self.settings.get_str(key).unwrap_or_default(), hotkeys::Os::current())
+        // nothing for a key that is not set: the menu said "Open Luminescent ((none))"
+        let hint = |key: &str| match self.settings.get_str(key).unwrap_or_default() {
+            "" => String::new(),
+            combo => format!("   ({})", hotkeys::pretty(combo, hotkeys::Os::current())),
         };
         let safe = if self.safe_mode { "   (safe mode)" } else { "" };
         let mut menu = vec![MenuItem::Label(format!("{APP_NAME} {VERSION}{safe}"))];
@@ -1026,15 +1074,12 @@ impl App {
             menu.push(MenuItem::action("update-page", "    What changed (release page)"));
         }
         if has("open") {
-            menu.push(MenuItem::action(
-                "open",
-                format!("✦  Open {APP_NAME}   ({})", pretty("ui.overlay_hotkey")),
-            ));
+            menu.push(MenuItem::action("open", format!("✦  Open {APP_NAME}{}", hint("ui.overlay_hotkey"))));
         }
         if has("palette") {
             menu.push(MenuItem::action(
                 "palette",
-                format!("⌕  Command palette   ({})", pretty("ui.palette_hotkey")),
+                format!("⌕  Command palette{}", hint("ui.palette_hotkey")),
             ));
         }
         menu.push(MenuItem::Separator);
@@ -1050,16 +1095,10 @@ impl App {
         menu.extend(self.module_tray_items(has("actions"), has("colours")));
         menu.push(MenuItem::Separator);
         if has("keepawake") {
-            let combo = self.settings.get_str("general.keep_awake_hotkey").unwrap_or_default();
-            let hint = if combo.is_empty() {
-                String::new()
-            } else {
-                format!("   ({})", pretty("general.keep_awake_hotkey"))
-            };
             let checked = self.keep_awake.as_ref().is_some_and(KeepAwake::is_on);
             menu.push(MenuItem::Check {
                 id: "keepawake".into(),
-                text: format!("☕  Keep awake{hint}"),
+                text: format!("☕  Keep awake{}", hint("general.keep_awake_hotkey")),
                 checked,
             });
         }
@@ -1082,7 +1121,7 @@ impl App {
             menu.push(MenuItem::Separator);
             menu.push(MenuItem::action(
                 "quit",
-                format!("⏻  Quit everything  ({})", pretty("general.force_quit_hotkey")),
+                format!("⏻  Quit everything{}", hint("general.force_quit_hotkey")),
             ));
         }
         menu
@@ -1119,6 +1158,7 @@ impl App {
             lum_ui::window::refresh_screens_after(Duration::ZERO, move || waker.wake());
             let host = MainOverlay::host_for(&screens, self.overlay_config.on_cursor_screen);
             self.overlay.open(page, screens, host);
+            self.count_runs();
             let current = self.overlay.current().to_owned();
             self.emit("overlay.opened", &current);
         }
@@ -1353,6 +1393,20 @@ impl App {
         }
     }
 
+    /// Says so once when the Settings page is left with changes that are not saved.
+    fn unsaved_settings(&mut self) {
+        let on = self.overlay.is_open() && self.overlay.current() == "settings";
+        if !std::mem::replace(&mut self.on_settings, on) || on {
+            return;
+        }
+        let n = self.settings_ui.unsaved();
+        if n > 0 {
+            let what = if n == 1 { "1 setting is".to_owned() } else { format!("{n} settings are") };
+            let text = format!("{what} changed but not saved. They wait on the Settings page.");
+            self.notifier.notify("Settings", &text, 5000);
+        }
+    }
+
     /// A page failed while drawing: its state goes and is built again, at most every few seconds.
     fn repair_page(&mut self, key: &str) {
         if self.last_repair.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) {
@@ -1413,6 +1467,29 @@ impl App {
                     }
                 }
             },
+        }
+    }
+
+    /// Keep awake is on again when it was on before a restart (an update too), or always when
+    /// `general.keep_awake_remember` says so.
+    fn keep_awake_again(&mut self) {
+        let flag = self.paths.data_file(KEPT_AWAKE);
+        let restarted = std::fs::remove_file(&flag).is_ok();
+        let remembered = self.settings.get_bool("general.keep_awake_remember", false)
+            && self.settings.get_bool("general.keep_awake_on", false);
+        if (restarted || remembered)
+            && let Some(k) = &mut self.keep_awake
+        {
+            k.set(true, "");
+        }
+    }
+
+    /// Before a restart: a note for [`App::keep_awake_again`].
+    fn note_keep_awake(&self) {
+        if self.keep_awake.as_ref().is_some_and(KeepAwake::is_on)
+            && let Err(e) = std::fs::write(self.paths.data_file(KEPT_AWAKE), "on")
+        {
+            tracing::warn!("could not note that keep awake was on: {e}");
         }
     }
 
@@ -1488,6 +1565,10 @@ impl App {
 
     fn hotkey(&mut self, event: HotkeyEvent) {
         match event {
+            // a tool picked while drawing is part of drawing, not a hotkey for the statistics
+            HotkeyEvent::Fired { owner, id, .. } if hotkeys::in_use_of(&owner).is_some() => {
+                self.module_hotkey(hotkeys::in_use_of(&owner).unwrap_or(&owner), &id);
+            }
             HotkeyEvent::Fired { owner, id, label, combo } => {
                 if combo != "esc" && !combo.ends_with("+esc") {
                     let what = if label.is_empty() { owner.clone() } else { format!("{owner}: {label}") };
@@ -1561,6 +1642,9 @@ impl App {
                     &format!("{list}\nHyprland says: {reason}"),
                     8000,
                 );
+            }
+            HotkeyEvent::Refused { owner, combo, reason } if hotkeys::in_use_of(&owner).is_some() => {
+                tracing::debug!("{owner}: {combo} was refused: {reason}");
             }
             HotkeyEvent::Refused { owner, combo, reason } => {
                 tracing::warn!("{owner}: {combo} was refused: {reason}");
@@ -1716,8 +1800,9 @@ impl App {
                 self.settings_ui.releases_got(got);
                 self.waker.wake();
             }
-            AppMsg::UpdateProgress(text) => {
-                self.notifier.notify(&format!("Updating {APP_NAME}"), &text, 2500)
+            AppMsg::UpdateProgress(step) => {
+                self.notifier.progress("update", &format!("Updating {APP_NAME}"), &step.text, step.done);
+                self.settings_ui.install_step(step);
             }
             AppMsg::UpdateInstalled(done, program) => self.update_installed(done, program),
             AppMsg::AutomationFile(browse, path) => self.automation_ui.file_chosen(&browse, path),
@@ -1729,6 +1814,12 @@ impl App {
                 // the event triggers hear it, as the Python app's keep-awake signal told them
                 if self.auto_keep_awake.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
                     self.emit("keepawake.changed", if on { "on" } else { "off" });
+                    if self.settings.get_bool("general.keep_awake_remember", false) {
+                        self.settings.set("general.keep_awake_on", on.into());
+                        if let Err(e) = self.settings.save_quiet() {
+                            tracing::warn!("could not remember keep awake: {e}");
+                        }
+                    }
                     if error.is_none() && self.settings.get_bool("general.keep_awake_notice", true) {
                         let text = if on {
                             "Keep awake is on: the PC will not sleep."
@@ -1819,8 +1910,14 @@ impl App {
 
     /// Cards, warnings and the quit question, wherever they come from.
     fn show_messages(&mut self, ctx: &egui::Context) {
-        for (title, message, ms) in self.notifier.take_cards() {
-            self.toasts.push(&title, &message, ms, &self.toast_look);
+        for card in self.notifier.take_cards() {
+            let CardAsk { title, message, ms, progress } = card;
+            match progress {
+                Some((key, done)) => {
+                    self.toasts.upsert(key, &title, &message, done, ms, &self.toast_look);
+                }
+                None => self.toasts.push(&title, &message, ms, &self.toast_look),
+            }
         }
         if !self.toasts.is_empty() {
             let screens = lum_ui::window::screens();
@@ -1906,6 +2003,7 @@ impl App {
         // the line "restarting" is written once, when the new copy is started after shutting down
         tracing::debug!("asked to restart{}", if safe { " in safe mode" } else { "" });
         self.restart = Some(safe);
+        self.note_keep_awake();
         self.quitting = true;
         self.waker.wake();
     }
@@ -1926,7 +2024,7 @@ impl App {
         out
     }
 
-    /// "CPU 12 %   RAM 8.1 / 31.2 GiB" for the overlay's element, measured only while that is there to see.
+    /// "CPU 12 %   RAM 8.1 / 31.2 GB" for the overlay's element, measured only while that is there to see.
     fn system_line(&mut self, ctx: &egui::Context, wanted: bool) -> Vec<(String, String)> {
         if wanted != self.overlay_measures {
             self.overlay_measures = wanted;
@@ -1935,10 +2033,8 @@ impl App {
             self.perf.want("overlay", wanted.then(|| lum_perf::Want::every(2.0)), wanted.then_some(waker));
         }
         let Some(sample) = self.perf.latest().filter(|_| wanted) else { return Vec::new() };
-        let gib = |b: u64| b as f64 / f64::from(1 << 30);
-        let mem = &sample.mem;
-        let line =
-            format!("CPU {:.0} %   RAM {:.1} / {:.1} GiB", sample.cpu.usage, gib(mem.used), gib(mem.total));
+        let ram = lum_perf::format::used_of(sample.mem.used, sample.mem.total);
+        let line = format!("CPU {:.0} %   RAM {ram}", sample.cpu.usage);
         vec![("▤".to_owned(), line)]
     }
 
@@ -1987,9 +2083,23 @@ impl App {
         let guides = self.settings.get_bool("dashboard.align_guides", true);
         let lock_screen =
             self.host.is_running("caelestia") && self.settings.get_bool("dashboard.lock_screen_button", true);
+        let single_click = self.settings.get_bool("dashboard.single_click_run", false);
+        let run_stats = std::mem::take(&mut self.run_stats);
+        let (dashboard_hints, automation_hints) =
+            (self.dock_hints("dashboard"), self.dock_hints("automation"));
         let auto_minimap = self.settings.get_bool("automation.minimap", true);
-        let auto_snap = self.settings.get_f64("dashboard.snap").unwrap_or(8.0).max(0.0) as f32;
+        let auto_snap = self.settings.get_f64("automation.snap").unwrap_or(8.0).max(0.0) as f32;
+        let auto_tooltips = self.settings.get_bool("automation.tooltips", true);
+        let auto_style = lum_ui::automation::Style::from_settings(&self.settings);
+        let auto_recent = self.settings.get_str_list("automation.recent_nodes");
+        let map_corner = match self.settings.get_str("automation.minimap_corner").unwrap_or_default() {
+            "bottom_left" => egui::Align2::LEFT_BOTTOM,
+            "top_right" => egui::Align2::RIGHT_TOP,
+            "top_left" => egui::Align2::LEFT_TOP,
+            _ => egui::Align2::RIGHT_BOTTOM,
+        };
         let mut turn_on: Option<String> = None;
+        let mut settings_of: Option<String> = None;
         let out = {
             let App {
                 overlay,
@@ -2025,6 +2135,7 @@ impl App {
                     themes: &theme_list,
                     version: VERSION,
                     today: &today,
+                    now: now.datetime(),
                     can_update,
                 };
                 let dashboard_env = lum_ui::dashboard::Env {
@@ -2037,6 +2148,9 @@ impl App {
                     key_owner: &key_owner,
                     tools: &tools,
                     guides,
+                    single_click,
+                    run_stats: &|id| run_stats.get(id).cloned(),
+                    hints: dashboard_hints,
                     lock_screen,
                 };
                 let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| -> PageFrame {
@@ -2063,6 +2177,11 @@ impl App {
                                     choices: &choices,
                                     snap: auto_snap,
                                     minimap: auto_minimap,
+                                    map_corner,
+                                    tooltips: auto_tooltips,
+                                    style: auto_style,
+                                    recent: &auto_recent,
+                                    hints: automation_hints,
                                 };
                                 automation_ui.page(ui, rect, &env)
                             }
@@ -2082,6 +2201,7 @@ impl App {
                                     atlas_on: settings.get_bool("atlas_sync.enabled", false),
                                     atlas_file: paths.data_file("atlas_sync.json"),
                                     remember_day: settings.get_bool("ui.calendar_remember_day", false),
+                                    daily_dots: settings.get_bool("ui.calendar_daily_dots", false),
                                 };
                                 overview.show(other, ui, rect, &mut page_env)
                             }
@@ -2117,9 +2237,12 @@ impl App {
                                     }
                                     None => {
                                         let module_key = lum_ui::overlay::pages::page_module(other);
-                                        let module = host.title(module_key);
-                                        if lum_ui::overlay::pages::placeholder(ui, other, module) {
-                                            turn_on = Some(module_key.to_owned());
+                                        match lum_ui::overlay::pages::placeholder(ui, other) {
+                                            Some(Asked::TurnOn) => turn_on = Some(module_key.to_owned()),
+                                            Some(Asked::Settings) => {
+                                                settings_of = Some(module_key.to_owned());
+                                            }
+                                            None => {}
                                         }
                                         PageFrame::default()
                                     }
@@ -2139,6 +2262,10 @@ impl App {
         if let Some(key) = turn_on {
             self.set_module_on(&key, true);
         }
+        if let Some(section) = settings_of {
+            self.open_settings(&section);
+        }
+        self.run_stats = run_stats;
         let dashboard_out = self.dashboard_ui.take_out();
         self.dashboard_out(dashboard_out);
         self.automation_page_out();
@@ -2146,6 +2273,7 @@ impl App {
         if self.settings_ui.recording_left() {
             self.hotkeys.set_suspended(false);
         }
+        self.unsaved_settings();
         self.themes_out(themes_out);
         if let Some(section) = self.overview.take_out().open_settings {
             // the Calendar's Sync with Atlas starts hosting when Atlas Sync runs, as Python's page does
@@ -2403,6 +2531,7 @@ struct EnvData {
     profiles: Vec<lum_core::settings::Profile>,
     toast_style: String,
     hyprland: bool,
+    markers: bool,
     desktop: lum_ui::themes::DesktopSettings,
 }
 
@@ -2412,6 +2541,7 @@ impl EnvData {
             profiles: settings.profiles(),
             toast_style: settings.get_str("general.toast_style").unwrap_or("glow").to_owned(),
             hyprland: lum_platform::desktop::places_windows_by_rule(),
+            markers: settings.get_bool("appearance.editor_markers", true),
             desktop: desktop::editor_settings(settings),
         }
     }
@@ -2444,6 +2574,7 @@ impl EnvData {
             hyprland: self.hyprland,
             // Caelestia is a Linux shell; Windows has no pages for it
             caelestia: !cfg!(windows),
+            markers: self.markers,
             desktop: self.desktop.clone(),
             now,
         };

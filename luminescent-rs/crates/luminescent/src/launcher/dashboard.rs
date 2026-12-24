@@ -11,7 +11,8 @@ use lum_core::module::Notifier;
 use lum_platform::hotkeys::{self, Os};
 use lum_platform::runner;
 use lum_platform::tray::MenuItem;
-use lum_ui::dashboard::Out;
+use lum_ui::dashboard::{Hints, Out};
+use serde_json::Value;
 
 use super::App;
 
@@ -19,6 +20,21 @@ use super::App;
 const AFTER_HIDING: Duration = Duration::from_millis(150);
 /// How often running items are checked while any are left.
 const CHECK_EVERY: Duration = Duration::from_millis(1500);
+/// After this many uses the tips of a toolbar go behind a "?".
+const HINT_KNOWN: i64 = 6;
+
+/// "Run 12 times, last Tue 14:30", with the date once that is a week ago.
+fn runs_in_words(n: i64, last: &str, now: jiff::civil::DateTime) -> String {
+    let times = if n == 1 { "Run once".to_owned() } else { format!("Run {n} times") };
+    let Ok(at) = last.parse::<jiff::civil::DateTime>() else { return times };
+    let days = at.date().until(now.date()).map_or(0, |span| span.get_days());
+    let when = match days {
+        0 => at.strftime("today %H:%M"),
+        1..=6 => at.strftime("%a %H:%M"),
+        _ => at.strftime("%-d %B"),
+    };
+    format!("{times}, last {when}")
+}
 
 #[derive(Debug)]
 struct Due {
@@ -126,6 +142,9 @@ impl App {
         let (own_args, group) =
             (item.args().to_owned(), item.group().iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
         self.usage.record("items", iid, &name);
+        if self.overlay.is_open() {
+            self.count_runs();
+        }
         self.usage.activity(
             "run",
             if name.is_empty() { if path.is_empty() { "item" } else { &path } } else { &name },
@@ -313,8 +332,57 @@ impl App {
         )
     }
 
+    /// How often each item was run and when last, for the tips of the rows.
+    pub(super) fn count_runs(&mut self) {
+        self.run_stats.clear();
+        if !self.settings.get_bool("dashboard.run_stats", true) {
+            return;
+        }
+        let ids: Vec<String> = self
+            .dashboard
+            .all_tabs()
+            .flat_map(|(_, tab)| tab.items().map(|i| i.id().to_owned()).collect::<Vec<_>>())
+            .collect();
+        let now = lum_core::clock::Clock::now(&lum_core::clock::SystemClock);
+        for id in ids {
+            if let Some((n, last)) = self.usage.used("items", &id) {
+                self.run_stats.insert(id, runs_in_words(n, &last, now));
+            }
+        }
+    }
+
+    /// `ui.dock_hints`: the tips at the end of a toolbar are written out until the things they are about were done
+    /// a few times.
+    pub(super) fn dock_hints(&self, dock: &str) -> Hints {
+        match self.settings.get_str("ui.dock_hints").unwrap_or("learn") {
+            "always" => Hints::Shown,
+            "never" => Hints::Never,
+            _ if self.hints_used(dock) >= HINT_KNOWN => Hints::Folded,
+            _ => Hints::Shown,
+        }
+    }
+
+    fn hints_used(&self, dock: &str) -> i64 {
+        self.settings.get("ui.dock_hints_used").and_then(|v| v.get(dock)).and_then(Value::as_i64).unwrap_or(0)
+    }
+
+    pub(super) fn hint_used(&mut self, dock: &str) {
+        let n = self.hints_used(dock);
+        if n >= HINT_KNOWN {
+            return;
+        }
+        let mut used =
+            self.settings.get("ui.dock_hints_used").and_then(Value::as_object).cloned().unwrap_or_default();
+        used.insert(dock.to_owned(), (n + 1).into());
+        self.settings.set("ui.dock_hints_used", Value::Object(used));
+        if let Err(e) = self.settings.save_quiet() {
+            tracing::warn!("could not save the toolbar's tips: {e}");
+        }
+    }
+
     /// What the page decided on the last frame: runs, stops, terminals, settings it changed.
     pub(super) fn dashboard_out(&mut self, out: Out) {
+        let locks = out.lock_screen;
         if out.lock_screen {
             // once the overlay has faded out: Caelestia blurs what is on screen behind its lock screen
             let services = self.services.clone();
@@ -365,7 +433,11 @@ impl App {
         if let Some(page) = out.open_page {
             self.open_overlay(&page);
         }
-        if out.hide_overlay {
+        if out.hint_used {
+            self.hint_used("dashboard");
+        }
+        // locking the screen needs the overlay gone whatever the setting says
+        if out.hide_overlay && (locks || self.settings.get_bool("dashboard.close_after_run", true)) {
             self.hide_overlay();
         }
         if self.dashboard.take_hotkeys_stale() {
@@ -487,5 +559,19 @@ impl App {
     /// Saves the dashboard at quit.
     pub(super) fn dashboard_flush(&self) {
         self.dashboard.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runs_in_words;
+
+    #[test]
+    fn runs_say_how_often_and_when() {
+        let now = jiff::civil::date(2026, 12, 23).at(12, 0, 0, 0);
+        assert_eq!(runs_in_words(1, "2026-12-23T09:05:00", now), "Run once, last today 09:05");
+        assert_eq!(runs_in_words(12, "2026-12-22T14:30:00", now), "Run 12 times, last Tue 14:30");
+        assert_eq!(runs_in_words(3, "2026-11-02T14:30:00", now), "Run 3 times, last 2 November");
+        assert_eq!(runs_in_words(3, "", now), "Run 3 times");
     }
 }

@@ -32,7 +32,7 @@ impl Format {
         }
     }
 
-    /// The word on the picker's hint ("CLICK COPY HEX").
+    /// Its short name, for the picker's hint.
     pub fn name(self) -> &'static str {
         match self {
             Format::Hex => "hex",

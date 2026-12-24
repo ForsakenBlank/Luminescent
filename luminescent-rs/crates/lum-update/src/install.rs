@@ -80,6 +80,14 @@ impl Program {
     }
 }
 
+/// How far an update is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub text: String,
+    /// 0 to 1, when the size is known.
+    pub done: Option<f32>,
+}
+
 /// Downloads `asset` (an archive URL from a [`crate::Release`]), unpacks it next to the program folder and
 /// swaps it in (Linux) or writes the script that does so once this process `pid` is gone (Windows, into
 /// `script_dir`). `progress` gets short texts for a notification. Blocks for as long as the download takes.
@@ -89,7 +97,7 @@ pub fn install(
     net: &dyn Net,
     script_dir: &Path,
     pid: u32,
-    progress: &mut dyn FnMut(String),
+    progress: &mut dyn FnMut(Step),
 ) -> Result<Installed, UpdateError> {
     if asset.is_empty() {
         return Err(UpdateError::NoAsset(ASSET));
@@ -100,7 +108,7 @@ pub fn install(
     let zip = program.windows;
     let archive = stage.join(if zip { "Luminescent-windows.zip" } else { "Luminescent-linux.tar.gz" });
     download(net, asset, &archive, progress)?;
-    progress("Unpacking…".to_owned());
+    progress(Step { text: "Unpacking…".to_owned(), done: Some(1.0) });
     let out = stage.join("new");
     if zip { unzip(&archive, &out) } else { untar(&archive, &out) }.map_err(UpdateError::Unpack)?;
     fs::remove_file(&archive)?;
@@ -135,26 +143,21 @@ pub fn install(
     Ok(Installed::Swapped)
 }
 
-fn download(
-    net: &dyn Net,
-    url: &str,
-    to: &Path,
-    progress: &mut dyn FnMut(String),
-) -> Result<(), UpdateError> {
+fn download(net: &dyn Net, url: &str, to: &Path, progress: &mut dyn FnMut(Step)) -> Result<(), UpdateError> {
     let mut file = BufWriter::new(File::create(to)?);
     let mut shown: Option<u64> = None;
     net.download(url, &mut file, &mut |got, total| {
-        // a note every tenth of the way (or every 10 MB when the size is unknown)
-        let (step, text) = match total.filter(|t| *t > 0) {
+        // a note every twentieth of the way (or every 10 MB when the size is unknown)
+        let (step, text, done) = match total.filter(|t| *t > 0) {
             Some(total) => {
                 let pct = got * 100 / total;
-                (pct / 10, format!("Downloading… {pct}%"))
+                (pct / 5, format!("Downloading… {pct} %"), Some(pct as f32 / 100.0))
             }
-            None => (got / 10_000_000, format!("Downloading… {} MB", got / 1_000_000)),
+            None => (got / 10_000_000, format!("Downloading… {} MB", got / 1_000_000), None),
         };
         if shown != Some(step) {
             shown = Some(step);
-            progress(text);
+            progress(Step { text, done });
         }
     })?;
     file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
@@ -332,8 +335,8 @@ mod tests {
         assert!(!program.dir.join("left-from-the-old.txt").exists());
         assert!(program.old().join("left-from-the-old.txt").is_file());
         assert!(!program.stage().exists());
-        assert_eq!(said.first().map(String::as_str), Some("Downloading… 100%"));
-        assert_eq!(said.last().map(String::as_str), Some("Unpacking…"));
+        assert_eq!(said.first().map(|s| s.text.as_str()), Some("Downloading… 100 %"));
+        assert_eq!(said.last().map(|s| s.text.as_str()), Some("Unpacking…"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

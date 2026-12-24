@@ -38,7 +38,7 @@ fn harness(
             state.demo.ready(&ctx);
             let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| {
                 if slot.key != "dashboard" {
-                    pages::placeholder(ui, slot.key, None);
+                    pages::placeholder(ui, slot.key);
                 }
                 PageFrame::default()
             };

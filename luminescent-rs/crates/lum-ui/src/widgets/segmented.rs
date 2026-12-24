@@ -41,6 +41,7 @@ pub fn segmented(ui: &mut Ui, labels: &[&str], selected: usize) -> Option<usize>
             p.text_muted
         };
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, *label, font.clone(), colour);
+        super::focus::ring(ui, &response, rect, 11.0, &tokens);
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }

@@ -123,3 +123,15 @@ fn deleting_one_entry_leaves_every_other_byte_alone() {
         assert_eq!(std::fs::read(&path).unwrap(), now, "{kind:?}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_linked_history_stays_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, link) = (dir.path().join("dotfiles_history"), dir.path().join(".zsh_history"));
+    std::fs::write(&real, "one\ntwo\n").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    history::delete_entries(&link, Kind::Zsh, &[(0, b"one".to_vec())]).unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "two\n");
+}

@@ -31,6 +31,7 @@ mod windows;
 #[cfg(windows)]
 mod winset;
 
+pub use nvidia::stuck as nvidia_stuck;
 pub use sample::{
     Battery, Cpu, Disk, Drive, Gpu, Memory, Net, Priority, Proc, ProcMeta, Sample, Sensor, System,
 };

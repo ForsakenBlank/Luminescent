@@ -129,12 +129,13 @@ pub fn strip_video(src: &Path, dst: &Path) -> Result<(), Error> {
         .args(["-map", "0:V", "-map", "0:a?", "-map", "0:s?"])
         .args(["-map_metadata", "-1", "-map_chapters", "-1", "-c", "copy"])
         .arg(dst);
-    let out = run(command, Duration::from_secs(300))?;
+    // five minutes, and more for a big file on a slow disk
+    let size = std::fs::metadata(src)?.len();
+    let out = run(command, Duration::from_secs(300 + size / 5_000_000))?;
     if out.status.success() {
         // the original may be replaced by this copy
         return match (tracks(src), tracks(dst)) {
             (Some(before), Some(after)) if before != after => {
-                let _ = std::fs::remove_file(dst);
                 Err(Error::Tool("a sound or subtitle track would be lost, so it was left alone".into()))
             }
             _ => Ok(()),

@@ -154,7 +154,11 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
                     core.mode = format!("hidden main window, {} on {}", renderer.name(), gpu.describe());
                     core.software_renderer = gpu.software;
                     core.waker.set(&cc.egui_ctx);
-                    crate::watchdog::start(core.paths.crash_log());
+                    crate::watchdog::start(
+                        core.paths.crash_log(),
+                        core.paths.data_file("hung.json"),
+                        core.safe_mode,
+                    );
                     drop(core);
                     let layers = Layers::new(cc, renderer);
                     Ok(Box::new(Shell { app, layers }))

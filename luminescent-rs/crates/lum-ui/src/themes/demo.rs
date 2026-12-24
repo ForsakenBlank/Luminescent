@@ -152,6 +152,7 @@ fn with_env(f: impl FnOnce(&Env<'_>)) {
         toast_style: "glow".to_owned(),
         hyprland: true,
         caelestia: true,
+        markers: true,
         desktop: crate::themes::DesktopSettings { caelestia_running: true, ..Default::default() },
         now: Some(&demo_now()),
     };

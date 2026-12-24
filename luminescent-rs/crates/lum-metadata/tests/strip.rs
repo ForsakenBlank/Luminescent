@@ -8,6 +8,11 @@ use std::io::Cursor;
 use std::path::Path;
 
 use image::{DynamicImage, ImageFormat, RgbImage};
+use lum_metadata::Options;
+
+fn options(jpeg_quality: u8) -> Options {
+    Options { jpeg_quality, keep_dates: true }
+}
 
 /// A little-endian TIFF block: Make, Orientation 6 and a GPS block saying "N".
 fn exif_block() -> Vec<u8> {
@@ -71,7 +76,7 @@ fn a_photo_shows_its_camera_and_place_and_its_copy_has_neither() {
     assert!(lum_metadata::as_text(&table).contains("EXIF:Make: PhoneCo\n"));
 
     let dst = dir.path().join("clean.jpg");
-    lum_metadata::strip_one(&src, &dst, 90).unwrap();
+    lum_metadata::strip_one(&src, &dst, &options(90)).unwrap();
     let clean = lum_metadata::table(&dst);
     assert!(!clean.keys().any(|k| k.starts_with("EXIF:") || k.starts_with("GPS:") || k == "Image:exif"));
     // turned the way the tag said, so it still shows the right way up without it
@@ -86,7 +91,7 @@ fn rubbish_and_missing_files_say_why() {
     let table = lum_metadata::table(&bad);
     assert!(table["_error"].starts_with("cannot identify image file"));
     assert_eq!(lum_metadata::field_count(&table), 0);
-    assert!(lum_metadata::strip_one(&bad, &dir.path().join("out.png"), 95).is_err());
+    assert!(lum_metadata::strip_one(&bad, &dir.path().join("out.png"), &options(95)).is_err());
     assert!(lum_metadata::table(&dir.path().join("gone.jpg")).contains_key("_error"));
 }
 
@@ -111,7 +116,10 @@ fn a_folder_is_copied_with_its_sub_folders_and_hidden_files_left_out() {
     let out = dir.path().join("out");
     std::fs::create_dir_all(out.join("Trip")).unwrap();
     let mut steps = Vec::new();
-    let (done, errors) = lum_metadata::strip_folder(&folder, Some(&out), 95, &mut |i, n| steps.push((i, n)));
+    let (done, errors) = lum_metadata::strip_folder(&folder, Some(&out), &options(95), &mut |i, n| {
+        steps.push((i, n));
+        true
+    });
     assert_eq!((done, errors.len()), (3, 0));
     assert_eq!(steps.last(), Some(&(3, 3)));
     // "Trip" was taken, so the copies went next to it
@@ -119,7 +127,7 @@ fn a_folder_is_copied_with_its_sub_folders_and_hidden_files_left_out() {
     assert!(!lum_metadata::table(&out.join("Trip_1/b.jpg")).contains_key("EXIF:Make"));
     assert!(lum_metadata::table(&folder.join("b.jpg")).contains_key("EXIF:Make"), "originals untouched");
 
-    let (done, errors) = lum_metadata::strip_folder(&folder, None, 95, &mut |_, _| {});
+    let (done, errors) = lum_metadata::strip_folder(&folder, None, &options(95), &mut |_, _| true);
     assert_eq!((done, errors.len()), (3, 0));
     assert!(!lum_metadata::table(&folder.join("b.jpg")).contains_key("EXIF:Make"), "replaced in place");
     let leftovers: Vec<_> = std::fs::read_dir(&folder)
@@ -138,7 +146,7 @@ fn the_command_line_cleans_into_one_folder_and_says_how_it_went() {
     let text = dir.path().join("readme.txt");
     std::fs::write(&text, "x").unwrap();
     let out = dir.path().join("MetaStripped");
-    let (done, errors) = lum_metadata::strip_paths(&[src.clone(), src.clone(), text], &out, 95);
+    let (done, errors) = lum_metadata::strip_paths(&[src.clone(), src.clone(), text], &out, &options(95));
     assert_eq!(done, 2);
     assert_eq!(errors, ["readme.txt: not an image or video"]);
     assert!(out.join("photo.jpg").is_file() && out.join("photo_1.jpg").is_file());
@@ -148,4 +156,121 @@ fn the_command_line_cleans_into_one_folder_and_says_how_it_went() {
         format!("2 files cleaned into {}\n1 failed: readme.txt: not an image or video", out.display())
     );
     assert_eq!(lum_metadata::summary(1, &[], &out), format!("1 file cleaned into {}", out.display()));
+}
+
+/// A PNG chunk; nothing here looks at the checksum.
+fn chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = (body.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(body);
+    out.extend_from_slice(&[0; 4]);
+    out
+}
+
+#[test]
+fn an_animated_png_keeps_its_frames_and_loses_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, dst) = (dir.path().join("a.png"), dir.path().join("b.png"));
+    png(&src);
+    let still = std::fs::read(&src).unwrap();
+    // after the signature and IHDR
+    let (head, rest) = still.split_at(8 + 25);
+    let mut animated = head.to_vec();
+    animated.extend(chunk(b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]));
+    animated.extend(chunk(b"tEXt", b"Author\0Somebody"));
+    let (idat, end) = rest.split_at(rest.len() - 12);
+    animated.extend_from_slice(idat);
+    animated.extend(chunk(b"fcTL", &[1; 26]));
+    animated.extend(chunk(b"fdAT", &[2; 30]));
+    animated.extend_from_slice(end);
+    animated.extend_from_slice(b"more after the end");
+    std::fs::write(&src, animated).unwrap();
+    lum_metadata::strip_one(&src, &dst, &options(95)).unwrap();
+    let clean = std::fs::read(&dst).unwrap();
+    let kinds: Vec<_> = lum_metadata::container::png_chunks(&clean).iter().map(|(k, _)| *k).collect();
+    assert!(kinds.contains(b"acTL") && kinds.contains(b"fcTL") && kinds.contains(b"fdAT"));
+    assert!(!kinds.contains(b"tEXt") && clean.ends_with(&still[still.len() - 12..]));
+}
+
+#[test]
+fn a_tiff_with_several_pages_is_left_alone() {
+    // two pages of one entry each; the second one's kind says whether it is only a preview of the first
+    let tiff = |second_kind: u32| {
+        let mut t = b"II*\0".to_vec();
+        t.extend_from_slice(&8u32.to_le_bytes());
+        for (kind, next) in [(0u32, 26u32), (second_kind, 0)] {
+            t.extend_from_slice(&1u16.to_le_bytes());
+            t.extend_from_slice(&254u16.to_le_bytes());
+            t.extend_from_slice(&4u16.to_le_bytes());
+            t.extend_from_slice(&1u32.to_le_bytes());
+            t.extend_from_slice(&kind.to_le_bytes());
+            t.extend_from_slice(&next.to_le_bytes());
+        }
+        t
+    };
+    assert_eq!(lum_metadata::container::tiff_pages(&tiff(2)), 2);
+    assert_eq!(lum_metadata::container::tiff_pages(&tiff(1)), 1);
+    assert_eq!(lum_metadata::container::tiff_pages(b"II*\0"), 0);
+    let dir = tempfile::tempdir().unwrap();
+    let scan = dir.path().join("scan.tiff");
+    std::fs::write(&scan, tiff(2)).unwrap();
+    let (done, errors) = lum_metadata::strip_folder(dir.path(), None, &options(95), &mut |_, _| true);
+    assert_eq!(done, 0);
+    assert!(errors[0].starts_with("scan.tiff: it has several pages"), "{errors:?}");
+    assert_eq!(std::fs::read(&scan).unwrap(), tiff(2));
+}
+
+#[test]
+fn a_failure_leaves_nothing_in_the_save_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let (bad, video) = (dir.path().join("bad.jpg"), dir.path().join("bad.mp4"));
+    std::fs::write(&bad, b"not a picture").unwrap();
+    std::fs::write(&video, b"not a video").unwrap();
+    let (done, errors) = lum_metadata::strip_paths(&[bad, video], &out, &options(95));
+    assert_eq!((done, errors.len()), (0, 2));
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+}
+
+#[test]
+fn a_folder_can_be_stopped_half_way() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.png", "b.png", "c.png"] {
+        png(&dir.path().join(name));
+    }
+    let (done, _) = lum_metadata::strip_folder(dir.path(), None, &options(95), &mut |i, _| i < 2);
+    assert_eq!(done, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn links_permissions_and_dates_stay() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Trip");
+    std::fs::create_dir(&folder).unwrap();
+    let (inside, outside) = (folder.join("b.jpg"), dir.path().join("elsewhere.jpg"));
+    photo(&inside);
+    photo(&outside);
+    std::fs::set_permissions(&inside, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::File::options().write(true).open(&inside).unwrap().set_modified(old).unwrap();
+    symlink(&inside, folder.join("a.jpg")).unwrap();
+    symlink(&outside, folder.join("c.jpg")).unwrap();
+
+    let (done, errors) = lum_metadata::strip_folder(&folder, None, &options(95), &mut |_, _| true);
+    assert_eq!(done, 2);
+    assert_eq!(errors, ["c.jpg: a link to a file outside the folder, left alone"]);
+    for link in ["a.jpg", "c.jpg"] {
+        assert!(std::fs::symlink_metadata(folder.join(link)).unwrap().is_symlink(), "{link}");
+    }
+    assert!(!lum_metadata::table(&inside).contains_key("EXIF:Make"));
+    assert!(lum_metadata::table(&outside).contains_key("EXIF:Make"));
+    let meta = std::fs::metadata(&inside).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert_eq!(meta.modified().unwrap(), old);
+
+    let copy = dir.path().join("copy.jpg");
+    lum_metadata::strip_one(&inside, &copy, &Options { jpeg_quality: 95, keep_dates: false }).unwrap();
+    assert!(std::fs::metadata(&copy).unwrap().modified().unwrap() > old);
 }

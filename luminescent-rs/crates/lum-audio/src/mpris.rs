@@ -1,8 +1,10 @@
 //! MPRIS players on the session bus, asked directly instead of through playerctl.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use zbus::names::InterfaceName;
 use zbus::zvariant::{OwnedValue, Value};
 
 use crate::media::{Backend, Control, Cover, Player, cover_from};
@@ -15,9 +17,20 @@ const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 #[derive(Default)]
 pub struct Mpris {
     bus: Option<(tokio::runtime::Runtime, zbus::Connection)>,
-    /// The last cover, so a picture is read and scaled once per track and not every second.
-    cover: Option<Cover>,
+    /// The covers of the last few tracks, the newest last, so a picture is read and scaled once per track and not
+    /// every second. `None` for one that is no picture.
+    covers: Vec<(String, Option<Cover>)>,
+    /// Where covers from the web go, when they may be downloaded.
+    web: Option<PathBuf>,
+    /// The addresses being downloaded, or that did not work.
+    asked: Arc<Mutex<HashSet<String>>>,
 }
+
+/// More than there are players open at once.
+const COVERS: usize = 8;
+const COVER_BYTES: u64 = 10_000_000;
+/// This many downloaded covers stay on the disk.
+const COVERS_KEPT: usize = 200;
 
 impl Mpris {
     fn bus(&mut self) -> Result<&(tokio::runtime::Runtime, zbus::Connection), String> {
@@ -26,8 +39,9 @@ impl Mpris {
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
-            let connection =
-                runtime.block_on(zbus::Connection::session()).map_err(|e| format!("no session bus: {e}"))?;
+            let connect =
+                async { zbus::connection::Builder::session()?.method_timeout(CALLS_WITHIN).build().await };
+            let connection = runtime.block_on(connect).map_err(|e| format!("no session bus: {e}"))?;
             self.bus = Some((runtime, connection));
         }
         Ok(self.bus.as_ref().expect("just made"))
@@ -37,38 +51,137 @@ impl Mpris {
         if url.is_empty() {
             return None;
         }
-        if let Some(cover) = self.cover.as_ref().filter(|c| c.key == url) {
-            return Some(cover.clone());
+        if let Some(at) = self.covers.iter().position(|(key, _)| key == url) {
+            let known = self.covers.remove(at);
+            self.covers.push(known);
+            return self.covers.last().and_then(|(_, cover)| cover.clone());
         }
-        // only local files, as Python: an http cover would mean a download every track
-        let path = file_path(url)?;
-        let bytes = std::fs::read(path).ok().filter(|b| b.len() < 10_000_000)?;
-        self.cover = cover_from(url.to_owned(), &bytes);
-        self.cover.clone()
+        let path = match file_path(url) {
+            Some(path) => path,
+            None => self.downloaded(url)?,
+        };
+        if std::fs::metadata(&path).ok()?.len() > COVER_BYTES {
+            return None;
+        }
+        let cover = cover_from(url.to_owned(), &std::fs::read(path).ok()?);
+        if self.covers.len() >= COVERS {
+            self.covers.remove(0);
+        }
+        self.covers.push((url.to_owned(), cover.clone()));
+        cover
+    }
+
+    /// The file a cover from the web was saved as. When it is not there yet it is fetched on a thread of its own,
+    /// and a later question finds it.
+    fn downloaded(&self, url: &str) -> Option<PathBuf> {
+        let folder = self.web.as_ref().filter(|_| url.starts_with("https://"))?;
+        let file = folder.join(cover_file(url));
+        if file.exists() {
+            return Some(file);
+        }
+        let new = self.asked.lock().is_ok_and(|mut asked| asked.insert(url.to_owned()));
+        if new {
+            let (url, folder, saved, asked) = (url.to_owned(), folder.clone(), file, self.asked.clone());
+            let fetching =
+                std::thread::Builder::new().name("media-cover".into()).spawn(move || {
+                    match fetch(&url, &saved) {
+                        Ok(()) => {
+                            if let Ok(mut asked) = asked.lock() {
+                                asked.remove(&url);
+                            }
+                            keep_newest(&folder, COVERS_KEPT);
+                        }
+                        Err(e) => tracing::info!("could not download a cover: {e}"),
+                    }
+                });
+            if let Err(e) = fetching {
+                tracing::warn!("could not start downloading a cover: {e}");
+            }
+        }
+        None
+    }
+}
+
+/// A name for the file of a cover: the same every run, and nothing of the address itself.
+fn cover_file(url: &str) -> String {
+    // FNV-1a
+    let hash =
+        url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
+}
+
+fn fetch(url: &str, to: &Path) -> Result<(), String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .https_only(true)
+        .build()
+        .into();
+    let bytes = agent
+        .get(url)
+        .header("User-Agent", "Luminescent")
+        .call()
+        .map_err(|e| e.to_string())?
+        .body_mut()
+        .with_config()
+        .limit(COVER_BYTES)
+        .read_to_vec()
+        .map_err(|e| e.to_string())?;
+    if let Some(folder) = to.parent() {
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    }
+    lum_core::store::write_atomically(to, &bytes).map_err(|e| e.to_string())
+}
+
+/// Deletes the oldest files in `folder` until `keep` are left.
+fn keep_newest(folder: &Path, keep: usize) {
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.metadata().ok().filter(|m| m.is_file())?.modified().ok()?, e.path())))
+        .collect();
+    files.sort();
+    let extra = files.len().saturating_sub(keep);
+    for (_, file) in files.into_iter().take(extra) {
+        let _ = std::fs::remove_file(file);
     }
 }
 
 /// A player that hangs must not hold up the key that pauses another one.
-const ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_millis(700);
+const ANSWERS_WITHIN: Duration = Duration::from_millis(700);
+/// Every other question and order: without a limit a stopped player held the thread for good.
+const CALLS_WITHIN: Duration = Duration::from_secs(2);
+
+/// All the properties of one player, `None` when it is going away or never answers.
+async fn properties(bus: zbus::Connection, name: String) -> Option<(String, HashMap<String, OwnedValue>)> {
+    let ask = bus.call_method(
+        Some(name.as_str()),
+        PATH,
+        Some("org.freedesktop.DBus.Properties"),
+        "GetAll",
+        &(PLAYER,),
+    );
+    let reply = tokio::time::timeout(ANSWERS_WITHIN, ask).await.ok()?.ok()?;
+    let values = reply.body().deserialize().ok()?;
+    Some((name, values))
+}
 
 impl Backend for Mpris {
     fn query(&mut self) -> Result<Vec<Player>, String> {
         let (runtime, bus) = self.bus()?;
         let answer = runtime.block_on(async {
             let names = zbus::fdo::DBusProxy::new(bus).await?.list_names().await?;
-            let mut found = Vec::new();
-            for name in names.iter().map(|n| n.as_str()) {
+            // all at once, so that several stuck players take no longer than one
+            let asked: Vec<_> = names
+                .iter()
+                .map(|n| n.as_str())
                 // playerctld stands in for whichever player was used last, which is listed anyway
-                if !name.starts_with(PREFIX) || name == "org.mpris.MediaPlayer2.playerctld" {
-                    continue;
-                }
-                let properties =
-                    zbus::fdo::PropertiesProxy::builder(bus).destination(name)?.path(PATH)?.build().await?;
-                let all = properties.get_all(InterfaceName::from_static_str_unchecked(PLAYER));
-                // a player that is going away or never answers is left out, as playerctl does
-                if let Ok(Ok(values)) = tokio::time::timeout(ANSWERS_WITHIN, all).await {
-                    found.push((name.to_owned(), values));
-                }
+                .filter(|n| n.starts_with(PREFIX) && *n != "org.mpris.MediaPlayer2.playerctld")
+                .map(|n| tokio::spawn(properties(bus.clone(), n.to_owned())))
+                .collect();
+            let mut found = Vec::new();
+            for answer in asked {
+                found.extend(answer.await.ok().flatten());
             }
             Ok::<_, zbus::Error>(found)
         });
@@ -123,6 +236,13 @@ impl Backend for Mpris {
 
     fn rest(&mut self) {
         self.bus = None;
+    }
+
+    fn web_covers(&mut self, folder: Option<PathBuf>) {
+        self.web = folder;
+        if let Ok(mut asked) = self.asked.lock() {
+            asked.clear();
+        }
     }
 }
 
@@ -218,6 +338,31 @@ mod tests {
         assert_eq!(file_path("file:///tmp/a%20b.png"), Some("/tmp/a b.png".into()));
         assert_eq!(file_path("https://i.scdn.co/image/x"), None);
         assert_eq!(file_path("file:///bad%2"), None);
+    }
+
+    #[test]
+    fn covers_are_read_once_and_only_from_the_web_when_allowed() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let mut mpris = Mpris::default();
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(4, 4).write_to(&mut bytes, image::ImageFormat::Png).expect("png");
+        for name in ["a.png", "b.png"] {
+            std::fs::write(dir.path().join(name), bytes.get_ref()).expect("written");
+        }
+        let url = |name: &str| format!("file://{}/{name}", dir.path().display());
+        assert!(mpris.cover(&url("a.png")).is_some() && mpris.cover(&url("b.png")).is_some());
+        std::fs::remove_file(dir.path().join("a.png")).expect("removed");
+        assert!(mpris.cover(&url("a.png")).is_some(), "two players' covers are both remembered");
+
+        let web = "https://i.scdn.co/image/x";
+        assert!(mpris.cover(web).is_none());
+        assert!(mpris.asked.lock().expect("asked").is_empty(), "nothing is downloaded unless it may be");
+        // one that was downloaded before
+        std::fs::write(dir.path().join(cover_file(web)), bytes.get_ref()).expect("written");
+        mpris.web_covers(Some(dir.path().to_path_buf()));
+        assert!(mpris.cover(web).is_some());
+        keep_newest(dir.path(), 1);
+        assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 1);
     }
 
     #[test]

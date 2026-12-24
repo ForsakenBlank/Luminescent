@@ -467,6 +467,8 @@ fn exif_rows(exif: &exif::Exif, meta: &mut Table) {
     for field in exif.fields().filter(|f| f.ifd_num == In::PRIMARY && !pointer(f)) {
         let (prefix, limit) = match field.tag.context() {
             Context::Tiff => ("EXIF", 300),
+            // Pillow leaves these out: when it was taken, the lens, the camera's serial number
+            Context::Exif => ("EXIF", 300),
             Context::Gps => ("GPS", 200),
             _ => continue,
         };

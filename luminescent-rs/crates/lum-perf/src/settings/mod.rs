@@ -67,13 +67,15 @@ pub struct Desk {
     /// A stand-in desktop in a test reads only its pretend Hyprland, so what it shows does not depend on the
     /// machine the test runs on.
     pub system: bool,
+    /// Options for hardware that is not there as well (`syscontrol.show_unused_pages`).
+    pub unused: bool,
 }
 
 impl Desk {
     /// The desktop this session runs in.
     pub fn detect() -> Desk {
         #[cfg(windows)]
-        return Desk { backend: Backend::Windows, system: true };
+        return Desk { backend: Backend::Windows, system: true, unused: false };
         #[cfg(unix)]
         {
             if let Some(hypr) = lum_hypr::Hypr::from_env() {
@@ -89,13 +91,13 @@ impl Desk {
             } else {
                 Backend::None
             };
-            Desk { backend, hypr: None, system: true }
+            Desk { backend, hypr: None, system: true, unused: false }
         }
     }
 
     #[cfg(unix)]
     pub fn hyprland(hypr: lum_hypr::Hypr) -> Desk {
-        Desk { backend: Backend::Hyprland, hypr: Some(hypr), system: true }
+        Desk { backend: Backend::Hyprland, hypr: Some(hypr), system: true, unused: false }
     }
 
     /// A pretend Hyprland and nothing else of the computer (tests).
@@ -111,6 +113,7 @@ impl Desk {
             #[cfg(unix)]
             hypr: None,
             system: true,
+            unused: false,
         }
     }
 

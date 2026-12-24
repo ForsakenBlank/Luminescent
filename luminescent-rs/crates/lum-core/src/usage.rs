@@ -97,6 +97,14 @@ impl Usage {
         self.dirty
     }
 
+    /// How often something was used, and when last (`2026-12-22T14:30:05`); `None` for never.
+    pub fn used(&mut self, kind: &str, key: &str) -> Option<(i64, String)> {
+        let entry = self.data().get(kind)?.get(key)?;
+        let n = entry.get("n").map_or(0, python_int);
+        let last = entry.get("last").and_then(Value::as_str).unwrap_or_default().to_owned();
+        (n > 0).then_some((n, last))
+    }
+
     /// Counts one use. `kind` is `items`, `hotkeys` or `tools`.
     pub fn record(&mut self, kind: &str, key: &str, label: &str) {
         if key.is_empty() {

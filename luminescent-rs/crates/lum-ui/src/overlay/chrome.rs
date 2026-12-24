@@ -178,7 +178,31 @@ fn text(ui: &Ui, tokens: &Tokens, t: Text) -> (Vec2, Part) {
     (galley.size(), Part::Text(galley))
 }
 
-fn lay_out(ui: &Ui, tokens: &Tokens, map: &Map<String, Value>, data: &ChromeData) -> Option<Laid> {
+/// What the elements do while a page's panel is up (`ui.chrome_on_pages`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnPages {
+    /// Chips get shorter beside the panel; what can not get shorter goes away where it would lie on it.
+    #[default]
+    Shrink,
+    Hide,
+    Always,
+}
+
+impl OnPages {
+    pub fn from_key(key: &str) -> OnPages {
+        match key {
+            "hide" => OnPages::Hide,
+            "always" => OnPages::Always,
+            _ => OnPages::Shrink,
+        }
+    }
+}
+
+/// The narrowest chip that still says something; below it only the icon is left.
+const CHIP_LEAST: f32 = 90.0;
+
+/// `most` is the widest a chip can be.
+fn lay_out(ui: &Ui, tokens: &Tokens, map: &Map<String, Value>, data: &ChromeData, most: f32) -> Option<Laid> {
     let kind = get_s(map, "kind");
     let s = get_f(map, "scale", 1.0).clamp(0.25, 4.0);
     let sparkle = (Vec2::splat(30.0 * s), Part::Sparkle(30.0 * s));
@@ -214,13 +238,21 @@ fn lay_out(ui: &Ui, tokens: &Tokens, map: &Map<String, Value>, data: &ChromeData
                 .into_iter()
                 .map(|(icon, words)| {
                     let icon = ui.painter().layout_job(Text::new(icon).px(11.0 * s).job(tokens));
-                    let words = ui.painter().layout_job(
-                        Text::new(words).px(11.5 * s).medium().mono().tone(Tone::Secondary).job(tokens),
-                    );
-                    let size = vec2(
-                        10.0 + icon.size().x + 8.0 + words.size().x + 12.0,
-                        icon.size().y.max(words.size().y) + 10.0,
-                    );
+                    let around = 10.0 + icon.size().x + 8.0 + 12.0;
+                    let mut job =
+                        Text::new(words).px(11.5 * s).medium().mono().tone(Tone::Secondary).job(tokens);
+                    let height = ui.painter().layout_job(job.clone()).size().y.max(icon.size().y) + 10.0;
+                    let bare = most < CHIP_LEAST;
+                    if bare {
+                        job = Text::new("").job(tokens);
+                    } else if most.is_finite() {
+                        job.wrap.max_width = (most - around).max(0.0);
+                        job.wrap.max_rows = 1;
+                        job.wrap.break_anywhere = true;
+                    }
+                    let words = ui.painter().layout_job(job);
+                    let width = if bare { 20.0 + icon.size().x } else { around + words.size().x };
+                    let size = vec2(width, height);
                     (size, Part::Chip(size, icon, words))
                 })
                 .collect();
@@ -272,6 +304,21 @@ pub struct Place<'a> {
     pub snap: f32,
     /// What bars take at the top of the switcher's screen.
     pub top: f32,
+    /// The panel of the page shown on this screen, for a page that has one.
+    pub panel: Option<Rect>,
+    pub on_pages: OnPages,
+}
+
+impl Place<'_> {
+    /// How wide an element's chips can be with its top left corner at `at`.
+    fn room_for_chips(&self, at: Pos2) -> f32 {
+        match self.panel {
+            Some(panel) if self.on_pages == OnPages::Shrink && at.x < panel.min.x => {
+                panel.min.x - at.x - 12.0
+            }
+            _ => f32::INFINITY,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -363,6 +410,9 @@ impl ChromeLayer {
             return false;
         }
         let on_host = Self::screen_of(map, place) == place.host;
+        if on_host && place.panel.is_some() && place.on_pages == OnPages::Hide {
+            return false;
+        }
         !(on_host && place.page == "automation")
     }
 
@@ -376,7 +426,29 @@ impl ChromeLayer {
             if Self::screen_of(map, place) != place.screen || !self.wanted(map, place) {
                 continue;
             }
-            let laid = lay_out(ui, &tokens, map, data);
+            let at = screen.min + vec2(get_f(map, "x", 0.0), get_f(map, "y", 0.0));
+            let inside = at + Vec2::splat(PAD);
+            let mut laid = lay_out(ui, &tokens, map, data, f32::INFINITY);
+            if !self.editing
+                && let Some(panel) = place.panel.filter(|_| place.on_pages == OnPages::Shrink)
+                && let Some(whole) = &laid
+                && inside.x < panel.min.x
+                && Rect::from_min_size(inside, whole.size).intersects(panel)
+            {
+                let full = whole.size.x;
+                laid = lay_out(ui, &tokens, map, data, place.room_for_chips(inside))
+                    .filter(|l| inside.x + l.size.x < panel.min.x);
+                if let Some(short) = laid.as_ref().filter(|l| l.size.x < full) {
+                    let words: Vec<String> = data
+                        .lines(get_s(map, "kind"))
+                        .into_iter()
+                        .map(|(icon, words)| format!("{icon}  {words}"))
+                        .collect();
+                    let id = Id::unique(("lum-chrome-short", get_s(map, "id")));
+                    ui.interact(Rect::from_min_size(inside, short.size), id, Sense::hover())
+                        .on_hover_text(words.join("\n"));
+                }
+            }
             if laid.is_none() && !self.editing {
                 continue;
             }
@@ -387,7 +459,6 @@ impl ChromeLayer {
             });
             let content =
                 laid.as_ref().map_or_else(|| hint.as_ref().map_or(Vec2::ZERO, |h| h.size()), |l| l.size);
-            let at = screen.min + vec2(get_f(map, "x", 0.0), get_f(map, "y", 0.0));
             let frame = Rect::from_min_size(at, content + Vec2::splat(2.0 * PAD));
             let frozen = map.get("frozen").and_then(Value::as_bool).unwrap_or(false);
             if self.editing {
@@ -606,7 +677,8 @@ impl ChromeLayer {
                 continue;
             }
             let status = get_s(map, "kind") == "status";
-            let laid = if self.wanted(map, place) { lay_out(ui, &tokens, map, data) } else { None };
+            let laid =
+                if self.wanted(map, place) { lay_out(ui, &tokens, map, data, f32::INFINITY) } else { None };
             if laid.is_none() && !status {
                 continue;
             }

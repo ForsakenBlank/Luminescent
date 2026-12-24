@@ -56,6 +56,8 @@ fn embedded_schema_is_this_systems_dump() {
             values.retain(|key, _| !Schema::is_rust_only(&format!("{section}.{key}")));
         }
     }
+    // not Ctrl+U any more, which every terminal uses
+    embedded["general"]["force_quit_hotkey"] = "ctrl+u".into();
     assert_eq!(text(&Value::Object(embedded)), text(&lum_fixtures::read_json("settings_defaults.json")[os]));
     let own = Schema::get().sections.iter().filter(|s| Schema::is_rust_only(&s.key)).count();
     assert_eq!(Schema::get().sections.len() - own, schema_for(os).sections.len());
@@ -237,4 +239,29 @@ fn collect_files(root: &Path, dir: &Path, out: &mut BTreeMap<String, Value>) {
             out.insert(rel, lum_fixtures::read_json_file(&path));
         }
     }
+}
+
+#[test]
+fn every_new_wording_finds_its_place() {
+    let own: serde_json::Value =
+        serde_json::from_str(include_str!("../src/settings/rust_only.json")).unwrap();
+    for words in own["words"].as_array().unwrap() {
+        let os = words["os"].as_str().unwrap_or("linux");
+        let schema = schema_for(os);
+        let section = schema.section(words["section"].as_str().unwrap()).expect("the section is there");
+        if let Some(key) = words["key"].as_str() {
+            assert!(section.field(key).is_some(), "{key}");
+        }
+    }
+}
+
+#[test]
+fn every_option_says_what_it_does() {
+    let schema = Schema::get();
+    let fields = schema.sections.iter().flat_map(|s| s.fields.iter().map(move |f| (s, f)));
+    let silent: Vec<String> = fields
+        .filter(|(_, f)| f.kind != lum_core::settings::FieldType::Hidden && f.help.is_empty())
+        .map(|(s, f)| format!("{}.{}", s.key, f.key))
+        .collect();
+    assert!(silent.is_empty(), "{silent:?}");
 }

@@ -134,6 +134,10 @@ fn the_code_does_not_follow_until_typing_pauses() {
     assert!(h.query_by_label("Text, 3 characters. Point a phone camera at it.").is_none(), "not yet");
     settle(&mut h);
     assert!(h.query_by_label("Text, 3 characters. Point a phone camera at it.").is_some());
+    // the code that came has not taken the cursor away
+    h.event(egui::Event::Text("d".into()));
+    settle(&mut h);
+    assert!(h.query_by_label("Text, 4 characters. Point a phone camera at it.").is_some());
 }
 
 #[test]

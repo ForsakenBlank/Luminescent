@@ -317,7 +317,7 @@ pub fn card(
         let done = if state.finished { "  ·  DONE" } else { "" };
         ui.add(
             crate::text::caps(format!("{kind}{label}{done}"))
-                .px(9.5)
+                .px(10.5)
                 .semibold()
                 .spacing(0.12)
                 .tone(Tone::Muted),

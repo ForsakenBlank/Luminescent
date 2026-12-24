@@ -2,11 +2,12 @@
 //! and a bar per core.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 use crate::fonts::Weight;
-use crate::theme::{Tokens, alpha};
+use crate::theme::{Tokens, alpha, contrast_of, mix};
 
 pub const GREEN: Color32 = Color32::from_rgb(0x3D, 0xBE, 0x96);
 pub const ORANGE: Color32 = Color32::from_rgb(0xE0, 0x89, 0x4E);
@@ -16,6 +17,40 @@ pub const YELLOW: Color32 = Color32::from_rgb(0xE5, 0xC1, 0x4B);
 pub const PURPLE: Color32 = Color32::from_rgb(0x9B, 0x6C, 0xF6);
 pub const RED: Color32 = Color32::from_rgb(0xE0, 0x55, 0x55);
 pub const CYAN: Color32 = Color32::from_rgb(0x4F, 0xC3, 0xD9);
+
+/// `performance.theme_colours`, and the temperatures (tenths of a degree) that count as warm and hot.
+static FIT: AtomicBool = AtomicBool::new(true);
+static WARM: AtomicU32 = AtomicU32::new(650);
+static HOT: AtomicU32 = AtomicU32::new(820);
+
+pub fn set_limits(fit: bool, warm: f64, hot: f64) {
+    FIT.store(fit, Ordering::Relaxed);
+    let tenths = |t: f64| (t.clamp(0.0, 200.0) * 10.0) as u32;
+    WARM.store(tenths(warm), Ordering::Relaxed);
+    HOT.store(tenths(hot.max(warm)), Ordering::Relaxed);
+}
+
+/// One of the colours above as it goes with this theme: a touch of its accent, and darker or lighter until a line
+/// in it can be seen on a card.
+pub fn fit(colour: Color32, tokens: &Tokens) -> Color32 {
+    fitted(colour, tokens, 3.0)
+}
+
+fn fitted(colour: Color32, tokens: &Tokens, least: f32) -> Color32 {
+    if !FIT.load(Ordering::Relaxed) {
+        return colour;
+    }
+    let tinted = mix(colour, tokens.p.primary, 0.08);
+    let steps = (0..=10).map(|i| mix(tinted, tokens.p.text_primary, i as f32 / 10.0));
+    let mut last = tinted;
+    for c in steps {
+        last = c;
+        if contrast_of(c, tokens.p.bg_card) >= least {
+            break;
+        }
+    }
+    last
+}
 
 /// How a history is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -216,9 +251,17 @@ pub fn core_bars(painter: &Painter, rect: Rect, values: &[f64], colour: Color32,
 pub fn temp_colour(t: Option<f64>, tokens: &Tokens) -> Color32 {
     match t {
         None => tokens.p.text_secondary,
-        Some(t) if t < 65.0 => GREEN,
-        Some(t) if t < 82.0 => YELLOW,
-        Some(_) => RED,
+        Some(t) => {
+            let t = (t * 10.0) as u32;
+            let colour = if t < WARM.load(Ordering::Relaxed) {
+                GREEN
+            } else if t < HOT.load(Ordering::Relaxed) {
+                YELLOW
+            } else {
+                RED
+            };
+            fitted(colour, tokens, 4.5)
+        }
     }
 }
 
@@ -260,6 +303,18 @@ pub fn hex(text: &str) -> Option<Color32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_can_be_seen_on_the_cards_of_a_light_theme() {
+        for tokens in [Tokens::dark(), Tokens::light()] {
+            for colour in [GREEN, ORANGE, BLUE, PINK, YELLOW, PURPLE, RED, CYAN] {
+                assert!(contrast_of(fit(colour, &tokens), tokens.p.bg_card) >= 3.0);
+            }
+            for t in [40.0, 70.0, 95.0] {
+                assert!(contrast_of(temp_colour(Some(t), &tokens), tokens.p.bg_card) >= 4.5);
+            }
+        }
+    }
 
     #[test]
     fn gpu_names_like_python() {

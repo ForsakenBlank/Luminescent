@@ -42,7 +42,8 @@ fn hang() -> Result<(), String> {
     println!("{}", log.display());
     crate::watchdog::set_on(true);
     crate::watchdog::set_starts_again(false);
-    crate::watchdog::start(log);
+    let hung = log.with_file_name("hung.json");
+    crate::watchdog::start(log, hung, false);
     let _pass = crate::watchdog::pass("the hang check");
     std::thread::sleep(std::time::Duration::from_secs(10));
     Err("still here after 10 s".into())

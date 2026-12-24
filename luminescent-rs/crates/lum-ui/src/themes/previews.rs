@@ -39,11 +39,15 @@ impl Reg {
 pub struct Canvas<'a> {
     pub painter: &'a Painter,
     pub tokens: Tokens,
+    /// The theme's background picture and its size, once it is read.
+    pub picture: Option<(egui::TextureId, egui::Vec2)>,
+    /// The theme's own font instead of the one Luminescent uses now.
+    pub font: Option<String>,
 }
 
 impl<'a> Canvas<'a> {
     pub fn new(painter: &'a Painter, palette: &Palette) -> Canvas<'a> {
-        Canvas { painter, tokens: Tokens::new(palette.clone(), 1.0) }
+        Canvas { painter, tokens: Tokens::new(palette.clone(), 1.0), picture: None, font: None }
     }
 
     fn p(&self) -> &Palette {
@@ -65,7 +69,10 @@ impl<'a> Canvas<'a> {
         weight: Weight,
         mono: bool,
     ) {
-        let font = fonts::font(px, weight, mono);
+        let font = match &self.font {
+            Some(name) if !mono => crate::widgets::font_picker::font_for(self.painter.ctx(), name, px),
+            _ => fonts::font(px, weight, mono),
+        };
         let pos = match align {
             Align2::LEFT_CENTER => rect.left_center(),
             Align2::RIGHT_CENTER => rect.right_center(),
@@ -100,7 +107,20 @@ pub fn paint_overlay(c: &Canvas<'_>, area: Rect, s: f32, bar: Option<&NavStyle>,
     reg.add(area, &[Role::BgBase]);
     let rad = (f32::from(p.radius) - 4.0).max(0.0) * s;
     c.fill(area, rad, Role::BgBase);
-    let clip = Canvas { painter: &c.painter.with_clip_rect(area), tokens: c.tokens.clone() };
+    if let Some((texture, size)) = c.picture.filter(|(_, size)| size.x > 0.0 && size.y > 0.0) {
+        // it covers the whole screen, as behind the overlay
+        let scale = (area.width() / size.x).max(area.height() / size.y);
+        let whole = Rect::from_center_size(area.center(), size * scale);
+        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        let tint = Color32::from_white_alpha((p.image_opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
+        paint::image_rounded(c.painter, texture, whole, uv, tint, area, rad);
+    }
+    let clip = Canvas {
+        painter: &c.painter.with_clip_rect(area),
+        tokens: c.tokens.clone(),
+        picture: None,
+        font: c.font.clone(),
+    };
     let w = area.width();
     // the page switcher pill hanging from the top
     let nav = r(area.min.x + w * 0.28, area.min.y, w * 0.44, 15.0 * s);
@@ -153,13 +173,19 @@ fn paint_rest(clip: &Canvas<'_>, area: Rect, s: f32, nav: Rect, reg: &mut Reg) {
             cw,
             avail * if i == 2 { 0.62 } else { 1.0 },
         );
-        clip.fill(card, 4.0 * s, Role::BgCard);
-        clip.painter.rect_stroke(card, 4.0 * s, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        // as round as the theme's cards are, at this size
+        let round = (f32::from(p.radius) * 0.4).min(10.0) * s;
+        clip.fill(card, round, Role::BgCard);
+        clip.painter.rect_stroke(card, round, Stroke::new(1.0, p.border), StrokeKind::Inside);
         reg.add(card, &[Role::BgCard, Role::Border]);
         let dot = r(card.min.x + 6.0 * s, card.min.y + 6.0 * s, 5.0 * s, 5.0 * s);
         reg.add(dot, &[Role::Primary]);
         clip.painter.circle_filled(dot.center(), 2.5 * s, p.primary);
         for j in 0..3 {
+            // the short card has room for two lines: the third lay on its edge
+            if card.min.y + (19.0 + j as f32 * 8.0 + 5.0) * s > card.max.y {
+                break;
+            }
             let colour = alpha(if j > 0 { p.text_secondary } else { p.text_primary }, 0.7);
             clip.painter.rect_filled(
                 r(
@@ -184,7 +210,12 @@ pub fn paint_panel(c: &Canvas<'_>, area: Rect, title: &str, reg: &mut Reg) {
     c.painter.rect_stroke(area, rad, Stroke::new(1.0, p.border), StrokeKind::Inside);
     // the header: rounded at the top only
     let head = r(area.min.x + 1.0, area.min.y + 1.0, area.width() - 2.0, 34.0);
-    let clip = Canvas { painter: &c.painter.with_clip_rect(head), tokens: c.tokens.clone() };
+    let clip = Canvas {
+        painter: &c.painter.with_clip_rect(head),
+        tokens: c.tokens.clone(),
+        picture: None,
+        font: None,
+    };
     clip.fill(Rect::from_min_max(head.min, head.max + vec2(0.0, rad)), (rad - 1.0).max(0.0), Role::BgHeader);
     reg.add(head, &[Role::BgHeader]);
     c.painter.hline(head.x_range(), head.max.y, Stroke::new(1.0, p.border));

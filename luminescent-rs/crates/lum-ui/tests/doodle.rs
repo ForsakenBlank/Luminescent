@@ -406,6 +406,109 @@ fn the_strip_switches_tools_and_close_stops() {
     assert_eq!(h.state().module.tool(), Tool::Arrow);
 }
 
+/// The combos of the tool keys, each time the app was asked for them.
+fn tool_keys(state: &State) -> Vec<Vec<String>> {
+    state
+        .services
+        .take()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::ToolKeys { owner: "doodle", binds } => {
+                Some(binds.into_iter().map(|b| b.combo).collect())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn number_keys_pick_the_tool_only_while_drawing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[]), false);
+    assert!(tool_keys(h.state()).is_empty(), "nothing is taken from other apps yet");
+    h.state_mut().module.bind_pressed("tool 4");
+    h.run();
+    assert_eq!(h.state().module.tool(), Tool::Pen, "a late press after drawing");
+    hold(&mut h);
+    let asked = tool_keys(h.state());
+    assert_eq!(asked.len(), 1);
+    assert_eq!((asked[0].len(), asked[0][3].as_str(), asked[0][9].as_str()), (10, "alt+4", "alt+]"));
+    for (id, tool) in [("tool 4", Tool::ALL[3]), ("tool 7", Tool::ALL[6]), ("tool 1", Tool::ALL[0])] {
+        h.state_mut().module.bind_pressed(id);
+        h.run();
+        assert_eq!(h.state().module.tool(), tool);
+    }
+    let (size, fill) = (h.state().module.brush_size(), h.state().module.fill());
+    for id in ["bigger", "bigger", "smaller", "fill"] {
+        h.state_mut().module.bind_pressed(id);
+        h.run();
+    }
+    assert_eq!(h.state().module.brush_size(), size + 1);
+    assert_eq!(h.state().module.fill(), !fill);
+    // the number is one of the doodle's own, so it does not count as an Alt shortcut
+    h.state_mut().module.hold_event(HoldEvent::Interrupted("4".into()));
+    h.run();
+    assert!(h.state().module.is_active());
+    let_go(&mut h);
+    assert_eq!(tool_keys(h.state()), [Vec::<String>::new()], "given back");
+}
+
+#[test]
+fn the_tool_keys_are_plain_in_toggle_mode_and_can_be_off_and_go_while_typing() {
+    let dir = tempfile::tempdir().unwrap();
+    let set =
+        [("doodle.mode", serde_json::json!("toggle")), ("doodle.start_tool", serde_json::json!("text"))];
+    let mut h = harness(make(dir.path(), false, &set), false);
+    h.state_mut().module.bind_pressed("toggle");
+    h.run();
+    assert_eq!(tool_keys(h.state())[0][0], "1");
+    h.hover_at(pos2(150.0, 150.0));
+    h.run();
+    button(&mut h, pos2(150.0, 150.0), egui::PointerButton::Primary, true);
+    button(&mut h, pos2(150.0, 150.0), egui::PointerButton::Primary, false);
+    assert_eq!(tool_keys(h.state()), [Vec::<String>::new()], "a 1 is a 1 in the text");
+
+    let mut h = harness(make(dir.path(), false, &[("doodle.tool_keys", serde_json::json!(false))]), false);
+    hold(&mut h);
+    assert!(h.state().module.is_active() && tool_keys(h.state()).is_empty());
+}
+
+#[test]
+fn the_button_under_the_mouse_says_what_it_is_dark() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[]), true);
+    hold(&mut h);
+    let at = h.get_by_label("Arrow").rect().center();
+    h.hover_at(at);
+    photograph(&mut h, "doodle_tooltip_dark");
+}
+
+#[test]
+fn escape_lifts_the_blackboard_when_nothing_is_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, &[]), false);
+    h.state_mut().module.bind_pressed("blackboard");
+    h.step();
+    h.state_mut().module.keys_released("alt+g", true);
+    h.step();
+    assert!(h.query_by_label("Esc: closes the blackboard").is_some());
+    hold(&mut h);
+    h.state_mut().module.bind_pressed("escape");
+    h.run();
+    assert!(!h.state().module.is_active() && h.state().module.blackboard(), "the first one ends the drawing");
+    h.state_mut().module.bind_pressed("escape");
+    h.run();
+    assert!(!h.state().module.blackboard());
+
+    let set = [("doodle.esc_closes_blackboard", serde_json::json!(false))];
+    let mut h = harness(make(dir.path(), false, &set), false);
+    h.state_mut().module.bind_pressed("blackboard");
+    h.step();
+    h.state_mut().module.bind_pressed("escape");
+    h.step();
+    assert!(h.state().module.blackboard());
+}
+
 #[test]
 fn toggle_mode_and_the_keys_it_wants() {
     let dir = tempfile::tempdir().unwrap();

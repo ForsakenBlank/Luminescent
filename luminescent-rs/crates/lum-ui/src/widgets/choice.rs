@@ -11,6 +11,7 @@ use egui::{
     StrokeKind, TextEdit, Ui, Vec2, Widget, pos2, vec2,
 };
 
+use super::focus;
 use crate::anim;
 use crate::fonts::Weight;
 use crate::paint;
@@ -118,6 +119,7 @@ impl Widget for Checkbox<'_> {
                 let border = if response.hovered() && ui.is_enabled() { p.primary } else { p.text_muted };
                 painter.rect_stroke(indicator, 4.0, Stroke::new(2.0, border), StrokeKind::Inside);
             }
+            focus::ring(ui, &response, indicator, 4.0, &tokens);
             if let Some(galley) = galley {
                 let at = pos2(indicator.max.x + 9.0, rect.center().y - galley.size().y / 2.0);
                 painter.galley(at, galley, p.text_primary);
@@ -179,6 +181,7 @@ impl Widget for Switch<'_> {
             let knob_x = track_rect.min.x + 8.0 + t * (track.x - 16.0);
             let knob = crate::theme::mix(p.text_muted, p.on_primary, t);
             painter.circle_filled(pos2(knob_x, track_rect.center().y), 6.0, knob);
+            focus::ring(ui, &response, track_rect, 8.0, &tokens);
             if let Some(galley) = galley {
                 let at = pos2(track_rect.max.x + 9.0, rect.center().y - galley.size().y / 2.0);
                 painter.galley(at, galley, p.text_primary);
@@ -249,6 +252,7 @@ impl Widget for Slider<'_> {
             }
             response.request_focus();
         }
+        focus::keep_arrows(ui, &response, true);
         if response.has_focus() {
             let step = if self.step > 0.0 { self.step } else { span / 100.0 };
             let (left, right) = ui.input(|i| {
@@ -286,6 +290,8 @@ impl Widget for Slider<'_> {
                 );
             }
             painter.circle(pos2(x, cy), knob - 1.0, p.text_primary, Stroke::new(2.0, p.primary));
+            let handle = Rect::from_center_size(pos2(x, cy), Vec2::splat(2.0 * knob - 2.0));
+            focus::ring(ui, &response, handle, knob - 1.0, &tokens);
         }
         pointing(ui, &response);
         let (enabled, value, name) = (ui.is_enabled(), *self.value, self.name);
@@ -534,6 +540,7 @@ impl<S: AsRef<str>> Widget for Combo<'_, S> {
             let galley = ui.painter().layout_job(job);
             painter.galley(pos2(rect.min.x + 10.0, rect.center().y - galley.size().y / 2.0), galley, colour);
             chevron(painter, pos2(rect.max.x - 14.0, rect.center().y), vec2(8.0, 5.0), false, p.text_muted);
+            focus::ring(ui, &response, rect, radius, &tokens);
         }
         pointing(ui, &response);
         let mut picked = None;
@@ -637,6 +644,7 @@ impl Widget for ColourButton {
                 tokens.font(12.0, Weight::Regular, true),
                 p.text_primary,
             );
+            focus::ring(ui, &response, rect, radius, &tokens);
         }
         pointing(ui, &response);
         let enabled = ui.is_enabled();

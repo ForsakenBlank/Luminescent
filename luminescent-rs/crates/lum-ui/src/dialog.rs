@@ -201,6 +201,7 @@ pub struct AskDialog {
     /// The picker of `ask_datetime`.
     when: Option<WhenState>,
     also: Option<String>,
+    markdown: bool,
     focused: bool,
 }
 
@@ -216,6 +217,7 @@ impl AskDialog {
             choice: None,
             when: None,
             also: None,
+            markdown: false,
             focused: false,
         }
     }
@@ -312,6 +314,19 @@ impl AskDialog {
         }
     }
 
+    /// A drop-down under the text box as well, with its entry number `at` picked.
+    pub fn with_choice(mut self, options: &[&str], at: usize) -> AskDialog {
+        let options: Vec<String> = options.iter().map(|o| (*o).to_owned()).collect();
+        self.choice = Some((options, at));
+        self
+    }
+
+    /// The message is Markdown: headings, bold and lists.
+    pub fn markdown(mut self) -> AskDialog {
+        self.markdown = true;
+        self
+    }
+
     /// One more button on the left that closes the box with its own label as the answer; `None` takes it away.
     pub fn set_also(&mut self, label: Option<&str>) {
         self.also = label.map(str::to_owned);
@@ -324,7 +339,8 @@ impl AskDialog {
 
     pub fn show(&mut self, ctx: &Context) -> Outcome {
         let tokens = Tokens::of(ctx);
-        let width = if self.text.chars().count() < 400 { 460.0 } else { 600.0 };
+        let short = self.text.chars().count() < 400 && !self.markdown;
+        let width = if short { 460.0 } else { 600.0 };
         let room = ctx.content_rect().height() * 0.55;
         let mut outcome = Outcome::Open;
         let (_, closed) = rounded(ctx, self.id, &self.title.clone(), width, |ui| {
@@ -348,6 +364,18 @@ impl AskDialog {
                 }
                 // long text scrolls instead of being cut off
                 ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+                    if self.markdown {
+                        // this area stands beside the icon, in a row
+                        let clicked = ui
+                            .vertical(|ui| crate::tools::notes::markdown::show(ui, &self.text, 13.5, false))
+                            .inner;
+                        if let Some(url) = clicked.link
+                            && let Err(e) = lum_platform::runner::open_path(&url)
+                        {
+                            tracing::warn!("could not open {url}: {e}");
+                        }
+                        return;
+                    }
                     ui.add(
                         egui::Label::new(Text::new(&self.text).px(13.5).job(&tokens)).wrap().selectable(true),
                     );

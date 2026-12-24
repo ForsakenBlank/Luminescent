@@ -62,7 +62,7 @@ pub fn segment_meter(painter: &Painter, rect: Rect, db: Option<f64>, limit: f64)
 
 /// Labels spread edge to edge under a bar ("40 70 85 100").
 pub fn scale(painter: &Painter, rect: Rect, labels: &[&str], tokens: &Tokens) {
-    let font = tokens.font(9.5, Weight::Regular, true);
+    let font = tokens.font(10.5, Weight::Regular, true);
     let n = labels.len().max(2) - 1;
     for (i, label) in labels.iter().enumerate() {
         let x = rect.min.x + rect.width() * i as f32 / n as f32;
@@ -101,7 +101,7 @@ fn safe_map(db: f64, secs: f64, r: Rect) -> Pos2 {
 pub fn safe_time(painter: &Painter, rect: Rect, current: Option<f64>, limit: f64, tokens: &Tokens) {
     let p = &tokens.p;
     let r = Rect::from_min_max(rect.min + vec2(46.0, 8.0), rect.max - vec2(10.0, 22.0));
-    let font = tokens.font(9.5, Weight::Regular, true);
+    let font = tokens.font(10.5, Weight::Regular, true);
     let grid = Stroke::new(1.0, p.border);
     for (secs, label) in SAFE_GRID {
         let y = safe_map(SAFE_X0, secs, r).y;
@@ -215,7 +215,7 @@ pub fn today(
     let y = |db: f64| {
         r.max.y - ((db.clamp(TODAY_LO, TODAY_HI) - TODAY_LO) / (TODAY_HI - TODAY_LO)) as f32 * r.height()
     };
-    let font = tokens.font(9.0, Weight::Regular, true);
+    let font = tokens.font(10.5, Weight::Regular, true);
     for db in [40.0, 60.0, 80.0, 100.0] {
         let at = y(db);
         painter.extend(Shape::dashed_line(
@@ -347,7 +347,7 @@ pub fn week(
     let n = days.len().max(1);
     let gap = 8.0;
     let w = (r.width() - gap * (n - 1) as f32) / n as f32;
-    let font = tokens.font(9.0, Weight::Regular, true);
+    let font = tokens.font(10.5, Weight::Regular, true);
     for (i, (day, avg, dose)) in days.iter().enumerate() {
         let x = r.min.x + i as f32 * (w + gap);
         let mut h = 0.0;

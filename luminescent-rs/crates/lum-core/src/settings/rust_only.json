@@ -1,4 +1,804 @@
 {
+  "words": [
+    {
+      "section": "ui",
+      "key": "apps_over_overlay",
+      "os": "linux",
+      "label": "Apps opened while the overlay is up come to the front",
+      "help": "Super+E, a dashboard item...: the overlay makes way for the new window. Where the overlay is a normal window instead, the new window floats above it and goes back into your tiling layout when the overlay closes."
+    },
+    {
+      "section": "media",
+      "os": "linux",
+      "description": "What is playing in any player (Spotify, Firefox, mpv…) with previous / play-pause / next."
+    },
+    {
+      "section": "general",
+      "key": "toast_style",
+      "help": "How a notification shows the theme's accent colour."
+    },
+    {
+      "section": "general",
+      "key": "toast_width",
+      "help": "In pixels. Longer messages get more lines."
+    },
+    {
+      "section": "general",
+      "key": "toast_max",
+      "help": "When another one comes, the oldest goes."
+    },
+    {
+      "section": "general",
+      "key": "toast_text",
+      "help": "On top of the text size in Overlay & Interface."
+    },
+    {
+      "section": "general",
+      "key": "toast_icon",
+      "help": "The spark, or the sign of a warning or an error, left of the title."
+    },
+    {
+      "section": "general",
+      "key": "toast_test",
+      "help": "Shows one with the options above, saved or not."
+    },
+    {
+      "section": "general",
+      "key": "updates",
+      "help": "Look for a new version, or pick any other one from the list."
+    },
+    {
+      "section": "general",
+      "key": "whats_new",
+      "help": "A short list of what changed, once, the first time a new version starts."
+    },
+    {
+      "section": "general",
+      "key": "backup",
+      "help": "Everything Luminescent keeps, in one zip file: settings, themes, notes, dashboards and the rest."
+    },
+    {
+      "section": "general",
+      "key": "quit",
+      "help": "Closing the overlay leaves Luminescent running in the tray. This ends it."
+    },
+    {
+      "section": "ui",
+      "key": "cheatsheet_toggle",
+      "help": "Off: it shows while you hold the hotkey down."
+    },
+    {
+      "section": "ui",
+      "key": "hotkey_dashboard",
+      "help": "Opens the overlay on this page. Empty for none."
+    },
+    {
+      "section": "ui",
+      "key": "hotkey_automation",
+      "help": "Opens the overlay on this page. Empty for none."
+    },
+    {
+      "section": "ui",
+      "key": "hotkey_themes",
+      "help": "Opens the overlay on this page. Empty for none."
+    },
+    {
+      "section": "ui",
+      "key": "hotkey_clipboard",
+      "help": "Opens the overlay on this page. Empty for none."
+    },
+    {
+      "section": "ui",
+      "key": "hotkey_settings_page",
+      "help": "Opens the overlay on this page. Empty for none."
+    },
+    {
+      "section": "ui",
+      "key": "show_clock",
+      "help": "Off takes them away, wherever you moved them to."
+    },
+    {
+      "section": "ui",
+      "key": "show_status",
+      "help": "The little chips under the clock. One with nothing to say is not there."
+    },
+    {
+      "section": "ui",
+      "key": "overlay_dim",
+      "help": "0 % leaves the screen as it is, 100 % is black."
+    },
+    {
+      "section": "animations",
+      "key": "speed",
+      "help": "How long every animation takes."
+    },
+    {
+      "section": "animations",
+      "key": "nav",
+      "help": "The marker moves to the page you pick instead of jumping there."
+    },
+    {
+      "section": "animations",
+      "key": "zoom",
+      "help": "Zooming with the wheel glides instead of going in steps."
+    },
+    {
+      "section": "dashboard",
+      "key": "show_in_tray",
+      "help": "Every dashboard with its items, to start them without the overlay."
+    },
+    {
+      "section": "dashboard",
+      "key": "group_delay_ms",
+      "help": "In milliseconds, so the first app is there before the next one starts."
+    },
+    {
+      "section": "dashboard",
+      "key": "python_path",
+      "help": "Runs your .py files. Blank: python3 from your PATH."
+    },
+    {
+      "section": "dashboard",
+      "key": "tidy_order",
+      "help": "Which box comes first when Tidy up puts them in place."
+    },
+    {
+      "section": "automation",
+      "key": "pause_hotkey",
+      "help": "Nothing starts by itself while they are paused. Empty for none."
+    },
+    {
+      "section": "automation",
+      "key": "command_timeout",
+      "help": "In seconds, for commands an automation runs without a window. 0 lets them run as long as they like."
+    },
+    {
+      "section": "automation",
+      "key": "shell",
+      "help": "The program that reads the commands in your nodes."
+    },
+    {
+      "section": "snippets",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "snippets",
+      "key": "hotkey",
+      "help": "Opens the small Clipboard window over any app. Empty for none."
+    },
+    {
+      "section": "snippets",
+      "key": "window_width",
+      "help": "In pixels, of the window the hotkey opens."
+    },
+    {
+      "section": "snippets",
+      "key": "window_height",
+      "help": "In pixels, of the window the hotkey opens."
+    },
+    {
+      "section": "snippets",
+      "key": "name_limit",
+      "help": "In letters. Longer names are cut off on their card."
+    },
+    {
+      "section": "snippets",
+      "key": "overlay_dim",
+      "help": "While the window is open. 0 % for none."
+    },
+    {
+      "section": "notes",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "notes",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "notes",
+      "key": "bg_opacity",
+      "help": "100 % hides what is behind the panel."
+    },
+    {
+      "section": "notes",
+      "key": "overlay_dim",
+      "help": "While you move the panel about in edit mode. 0 % for none."
+    },
+    {
+      "section": "notes",
+      "key": "font_size",
+      "help": "In pixels, for what you write."
+    },
+    {
+      "section": "notes",
+      "key": "todo_font_size",
+      "help": "In pixels, for the lines of a list."
+    },
+    {
+      "section": "notes",
+      "key": "default_width",
+      "help": "In pixels. You can also drag the edges of the panel."
+    },
+    {
+      "section": "notes",
+      "key": "default_height",
+      "help": "In pixels. You can also drag the edges of the panel."
+    },
+    {
+      "section": "notes",
+      "key": "min_width",
+      "help": "In pixels. The panel can not be dragged smaller than this."
+    },
+    {
+      "section": "notes",
+      "key": "min_height",
+      "help": "In pixels. The panel can not be dragged smaller than this."
+    },
+    {
+      "section": "notes",
+      "key": "anchor_padding",
+      "help": "The room between the panel and the edge it is snapped to."
+    },
+    {
+      "section": "doodle",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "doodle",
+      "key": "mode",
+      "help": "Hold draws only while the key is down. Toggle starts and stops with a press."
+    },
+    {
+      "section": "doodle",
+      "key": "clear_on_release",
+      "help": "Off: the drawing stays on screen until you clear it."
+    },
+    {
+      "section": "doodle",
+      "key": "clear_hotkey",
+      "help": "Wipes the whole drawing. Empty for none."
+    },
+    {
+      "section": "doodle",
+      "key": "undo_hotkey",
+      "help": "Takes the last line back. Empty for none."
+    },
+    {
+      "section": "doodle",
+      "key": "bg_hotkey",
+      "help": "A plain background to draw on instead of your screen. Empty for none."
+    },
+    {
+      "section": "doodle",
+      "key": "save_copies",
+      "help": "As PNG files, named after the date and time."
+    },
+    {
+      "section": "doodle",
+      "key": "highlighter_opacity",
+      "help": "How much of the text under it the highlighter covers."
+    },
+    {
+      "section": "doodle",
+      "key": "text_size",
+      "help": "In pixels, for the text tool."
+    },
+    {
+      "section": "doodle",
+      "key": "wheel_size",
+      "help": "Off: use the size in the toolbar or below."
+    },
+    {
+      "section": "doodle",
+      "key": "brush_style",
+      "help": "What a line looks like. The toolbar changes it too."
+    },
+    {
+      "section": "doodle",
+      "key": "colour",
+      "help": "The colour it starts with. The toolbar changes it too."
+    },
+    {
+      "section": "doodle",
+      "key": "brush_size",
+      "help": "In pixels. It is also the width of shapes and arrows."
+    },
+    {
+      "section": "doodle",
+      "key": "pixel_size",
+      "help": "In pixels, for one square of the pixel brush."
+    },
+    {
+      "section": "doodle",
+      "key": "bg_opacity",
+      "help": "Under 100 % your screen shows through the blackboard."
+    },
+    {
+      "section": "doodle",
+      "key": "undo_levels",
+      "help": "How many steps Undo can go back."
+    },
+    {
+      "section": "timer",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "timer",
+      "key": "new_hotkey",
+      "help": "Asks for a time and starts it. Empty for none."
+    },
+    {
+      "section": "timer",
+      "key": "finish_sound",
+      "help": "Plays once the time is up."
+    },
+    {
+      "section": "timer",
+      "key": "finish_sound_file",
+      "help": "Used when the sound above is your own file."
+    },
+    {
+      "section": "timer",
+      "key": "flash_on_finish",
+      "help": "A few blinks, so you see which one it was."
+    },
+    {
+      "section": "timer",
+      "key": "progress",
+      "help": "How the time that is left is drawn."
+    },
+    {
+      "section": "timer",
+      "key": "restore_on_start",
+      "help": "Off: timers that were open when Luminescent quit do not come back."
+    },
+    {
+      "section": "timer",
+      "key": "bg_opacity",
+      "help": "100 % hides what is behind the panel."
+    },
+    {
+      "section": "timer",
+      "key": "default_width",
+      "help": "In pixels. You can also drag the edges of the panel."
+    },
+    {
+      "section": "timer",
+      "key": "default_height",
+      "help": "In pixels. You can also drag the edges of the panel."
+    },
+    {
+      "section": "timer",
+      "key": "min_width",
+      "help": "In pixels. The panel can not be dragged smaller than this."
+    },
+    {
+      "section": "timer",
+      "key": "min_height",
+      "help": "In pixels. The panel can not be dragged smaller than this."
+    },
+    {
+      "section": "timer",
+      "key": "anchor_padding",
+      "help": "In pixels: the room between the panel and the edge it is snapped to."
+    },
+    {
+      "section": "calculator",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "calculator",
+      "key": "bg_opacity",
+      "help": "100 % hides what is behind the panel."
+    },
+    {
+      "section": "calculator",
+      "key": "decimals",
+      "help": "Longer results are rounded when they are shown. Sums still use all of them."
+    },
+    {
+      "section": "calculator",
+      "key": "thousands",
+      "help": "Only in what you see: a copied result has none."
+    },
+    {
+      "section": "calculator",
+      "key": "angle",
+      "help": "What sin, cos and tan take, and what their inverses give."
+    },
+    {
+      "section": "calculator",
+      "key": "history_limit",
+      "help": "How many sums are kept. Pinned ones always stay."
+    },
+    {
+      "section": "colorpicker",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "colorpicker",
+      "key": "hotkey",
+      "help": "Freezes the screen so you can pick a pixel. Empty for none."
+    },
+    {
+      "section": "colorpicker",
+      "key": "format",
+      "help": "How the colour is written on the clipboard."
+    },
+    {
+      "section": "colorpicker",
+      "key": "uppercase",
+      "help": "#7B6CF6 instead of #7b6cf6."
+    },
+    {
+      "section": "textgrab",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "textgrab",
+      "key": "hotkey",
+      "help": "Then drag a box around the text. Empty for none."
+    },
+    {
+      "section": "textgrab",
+      "key": "keep_lines",
+      "help": "Off joins the lines into one, for a paragraph that was wrapped."
+    },
+    {
+      "section": "textgrab",
+      "key": "upscale",
+      "help": "Small text is read better, a moment slower."
+    },
+    {
+      "section": "promptlog",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "promptlog",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "promptlog",
+      "key": "dedupe",
+      "help": "Only in the list. Your shell's own history is not changed."
+    },
+    {
+      "section": "keybinds",
+      "key": "enabled",
+      "help": "Off takes the panel away, and your own keybinds stop working."
+    },
+    {
+      "section": "keybinds",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "vault",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "vault",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "vault",
+      "key": "decrypt_output",
+      "help": "Files you take out of the vault go here, readable by any app."
+    },
+    {
+      "section": "vault",
+      "key": "lock_minutes",
+      "help": "The vault locks itself when you do nothing in it for this long."
+    },
+    {
+      "section": "vault",
+      "key": "secure_delete_passes",
+      "help": "How often a file is written over before it is deleted. More than one hardly helps on an SSD."
+    },
+    {
+      "section": "metadata",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "metadata",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "metadata",
+      "key": "save_dir",
+      "help": "The clean copies. The files you picked are not touched."
+    },
+    {
+      "section": "metadata",
+      "key": "jpeg_quality",
+      "help": "Higher keeps more detail and makes bigger files."
+    },
+    {
+      "section": "hearing",
+      "key": "enabled",
+      "help": "Off: nothing is measured or turned down."
+    },
+    {
+      "section": "hearing",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "hearing",
+      "key": "mode",
+      "help": "Whether it turns loud sound down or only measures it."
+    },
+    {
+      "section": "hearing",
+      "key": "warn_dose",
+      "help": "A notification when that much of the day's safe listening is used up."
+    },
+    {
+      "section": "reminders",
+      "key": "enabled",
+      "help": "Off: none of them goes off. The list stays."
+    },
+    {
+      "section": "reminders",
+      "key": "items",
+      "help": "Pick one to change it. Save & Apply stores the list."
+    },
+    {
+      "section": "reminders",
+      "key": "popup_position",
+      "help": "Each reminder can have a place of its own."
+    },
+    {
+      "section": "reminders",
+      "key": "popup_screen",
+      "help": "With more than one screen."
+    },
+    {
+      "section": "reminders",
+      "key": "snooze_minutes",
+      "help": "What the Snooze button on a pop-up adds."
+    },
+    {
+      "section": "reminders",
+      "key": "popup_timeout",
+      "help": "In seconds. 0 keeps a pop-up until you close it."
+    },
+    {
+      "section": "reminders",
+      "key": "default_sound",
+      "help": "For reminders without a sound of their own."
+    },
+    {
+      "section": "reminders",
+      "key": "default_sound_file",
+      "help": "Used when the sound above is your own file."
+    },
+    {
+      "section": "snapper",
+      "key": "enabled",
+      "help": "Off: its hotkeys do nothing."
+    },
+    {
+      "section": "snapper",
+      "key": "left_hotkey",
+      "help": "Press it again for the next size."
+    },
+    {
+      "section": "snapper",
+      "key": "right_hotkey",
+      "help": "Press it again for the next size."
+    },
+    {
+      "section": "snapper",
+      "key": "up_hotkey",
+      "help": "Press it again to fill the screen."
+    },
+    {
+      "section": "snapper",
+      "key": "down_hotkey",
+      "help": "Press it again to centre the window."
+    },
+    {
+      "section": "snapper",
+      "key": "top_left_hotkey",
+      "help": "A quarter of the screen. Empty for none."
+    },
+    {
+      "section": "snapper",
+      "key": "top_right_hotkey",
+      "help": "A quarter of the screen. Empty for none."
+    },
+    {
+      "section": "snapper",
+      "key": "bottom_left_hotkey",
+      "help": "A quarter of the screen. Empty for none."
+    },
+    {
+      "section": "snapper",
+      "key": "bottom_right_hotkey",
+      "help": "A quarter of the screen. Empty for none."
+    },
+    {
+      "section": "snapper",
+      "key": "centre_third_hotkey",
+      "help": "The middle of the screen, full height. Empty for none."
+    },
+    {
+      "section": "snapper",
+      "key": "tile_hotkey",
+      "help": "For the active window. Empty for none."
+    },
+    {
+      "section": "snapper",
+      "key": "gap",
+      "help": "In pixels, to the edges of the screen and between windows."
+    },
+    {
+      "section": "ruler",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "ruler",
+      "key": "hotkey",
+      "help": "Freezes the screen so you can measure on it. Empty for none."
+    },
+    {
+      "section": "media",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "media",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "media",
+      "key": "play_hotkey",
+      "help": "Empty for none."
+    },
+    {
+      "section": "media",
+      "key": "next_hotkey",
+      "help": "Empty for none."
+    },
+    {
+      "section": "media",
+      "key": "previous_hotkey",
+      "help": "Empty for none."
+    },
+    {
+      "section": "media",
+      "key": "bg_opacity",
+      "help": "100 % hides what is behind the panel."
+    },
+    {
+      "section": "qr",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "qr",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "sysmon",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "sysmon",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "sysmon",
+      "key": "bg_opacity",
+      "help": "100 % hides what is behind the panel."
+    },
+    {
+      "section": "syscontrol",
+      "key": "enabled",
+      "help": "Off takes its hotkeys, its page and its entries in the menus away. What you saved in it stays."
+    },
+    {
+      "section": "syscontrol",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "syscontrol",
+      "key": "displays_hotkey",
+      "help": "Goes straight to your monitors. Empty for none."
+    },
+    {
+      "section": "syscontrol",
+      "key": "night_hotkey",
+      "help": "Makes the screen warmer, or puts it back. Empty for none."
+    },
+    {
+      "section": "syscontrol",
+      "key": "bg_opacity",
+      "help": "100 % hides what is behind the panel."
+    },
+    {
+      "section": "performance",
+      "key": "enabled",
+      "help": "Off also ends its alerts, rules and automatic Game mode."
+    },
+    {
+      "section": "performance",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "performance",
+      "key": "game_hotkey",
+      "help": "Applies your Game mode, or puts everything back. Empty for none."
+    },
+    {
+      "section": "performance",
+      "key": "hud_hotkey",
+      "help": "The small line of numbers over a game. Empty for none."
+    },
+    {
+      "section": "performance",
+      "key": "bg_opacity",
+      "help": "100 % hides what is behind the panel."
+    },
+    {
+      "section": "atlas_sync",
+      "key": "enabled",
+      "help": "Off: your phone can not connect."
+    },
+    {
+      "section": "atlas_sync",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "atlas_sync",
+      "key": "task_hour",
+      "help": "The hour of the day, 0 to 23."
+    },
+    {
+      "section": "caelestia",
+      "key": "enabled",
+      "help": "Off takes the panel away. What you changed in Caelestia stays."
+    },
+    {
+      "section": "caelestia",
+      "key": "hotkey",
+      "help": "Works in every app. Empty for none."
+    },
+    {
+      "section": "caelestia",
+      "key": "lock_hotkey",
+      "help": "Empty for none."
+    },
+    {
+      "section": "general",
+      "key": "force_quit_hotkey",
+      "default": "",
+      "help": "Asks for confirmation, then closes Luminescent and every module. The ✕ on the overlay only hides it. Ctrl+U, which it was before, also clears the line in a terminal."
+    }
+  ],
   "fields": [
     {
       "section": "general",
@@ -552,7 +1352,7 @@
         "label": "Check my setup",
         "type": "widget",
         "default": null,
-        "help": "",
+        "help": "Looks for missing programs and settings that clash, and says how to put each right.",
         "choices": [],
         "min": 0,
         "max": 9999,
@@ -1221,6 +2021,901 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "media",
+      "before": "bg_opacity",
+      "field": {
+        "key": "follow",
+        "label": "The buttons and keys go to",
+        "type": "choice",
+        "default": "playing",
+        "help": "A player you pick stays until another one starts playing. With \"The player you picked\" it stays until you pick another one.",
+        "choices": [
+          [
+            "playing",
+            "Whichever started playing last"
+          ],
+          [
+            "pinned",
+            "The player you picked"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "media",
+      "before": "bg_opacity",
+      "field": {
+        "key": "preferred_player",
+        "label": "Player to prefer",
+        "type": "text",
+        "default": "",
+        "help": "The name or a part of it, such as spotify. It is used when several players play at once. Empty: the one that started last.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "media",
+      "before": "bg_opacity",
+      "field": {
+        "key": "web_covers",
+        "label": "Download cover art",
+        "type": "bool",
+        "default": false,
+        "help": "Some players, such as Spotify, only give the web address of a cover. With this on the picture is downloaded from there and kept in the data folder. Off: a note is shown instead.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "vault",
+      "before": "thumbnails",
+      "field": {
+        "key": "save_recovery_copy",
+        "label": "Save a copy of the recovery key",
+        "type": "bool",
+        "default": false,
+        "help": "A new vault's recovery key is also written to the decrypted-files folder, as vault_recovery.key. Anyone who finds that file can open the vault, so move it somewhere safe.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "metadata",
+      "before": "dolphin_menu",
+      "field": {
+        "key": "keep_dates",
+        "label": "Keep the file's date",
+        "type": "bool",
+        "default": true,
+        "help": "A cleaned file keeps the date it was last changed, so photos stay in order.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "atlas_sync",
+      "before": "lead_minutes",
+      "field": {
+        "key": "stop_after_minutes",
+        "label": "Stop listening after (minutes)",
+        "type": "int",
+        "default": 10,
+        "help": "Hosting ends by itself when nothing was synced for this long. 0 never ends it.",
+        "choices": [],
+        "min": 0,
+        "max": 240,
+        "step": 5,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "promptlog",
+      "before": "",
+      "field": {
+        "key": "confirm_run",
+        "label": "Ask before running a command",
+        "type": "bool",
+        "default": true,
+        "help": "A command run from the history starts at once, so a slip in the menu could run an old one that deletes things.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "chrome_on_pages",
+        "label": "Clock and chips on pages",
+        "type": "choice",
+        "default": "shrink",
+        "help": "What the clock, the chips and the rest of that layer do while a page is open in its panel. Beside it, chips get shorter; point at one to read all of it. Text that would lie on the page goes away.",
+        "choices": [
+          [
+            "shrink",
+            "Make room for the page"
+          ],
+          [
+            "hide",
+            "Go away"
+          ],
+          [
+            "always",
+            "Stay as they are"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "overlay_open_style",
+        "label": "How the overlay opens",
+        "type": "choice",
+        "default": "auto",
+        "help": "Settings → Animations sets how fast, and turns it off.",
+        "choices": [
+          [
+            "auto",
+            "As the animation style (Caelestia drops, the others fade)"
+          ],
+          [
+            "fade",
+            "It fades in"
+          ],
+          [
+            "drop",
+            "The bar slides in and the page rises"
+          ],
+          [
+            "zoom",
+            "It zooms in a little"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "caelestia",
+      "before": "keep_scheme_colours",
+      "field": {
+        "key": "live_colours",
+        "label": "Live preview on the Colours page",
+        "type": "bool",
+        "default": false,
+        "help": "Caelestia shows a colour while you change it there. Undo changes, or closing the panel without applying them, puts the old ones back.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "settings_search_list",
+        "label": "Search in Settings lists what it finds",
+        "type": "bool",
+        "default": true,
+        "help": "Results from every section under each other. Off: one section at a time, with the matches marked.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "settings_change_marks",
+        "label": "Mark changed settings",
+        "type": "bool",
+        "default": true,
+        "help": "A dot beside each setting you changed and did not save yet, and under the mouse a button that puts its default back. A notification says so when you leave the page with changes that are not saved.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "dock_hints",
+        "label": "Tips in the bottom toolbars",
+        "type": "choice",
+        "default": "learn",
+        "help": "The line at the end of the Dashboard's and the Automation page's toolbar that says what the mouse does.",
+        "choices": [
+          [
+            "learn",
+            "Until I know them, then behind a ?"
+          ],
+          [
+            "always",
+            "Always"
+          ],
+          [
+            "never",
+            "Never"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "dock_hints_used",
+        "label": "",
+        "type": "hidden",
+        "default": {},
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "show_in_tray",
+      "field": {
+        "key": "single_click_run",
+        "label": "Run items with one click",
+        "type": "bool",
+        "default": false,
+        "help": "Off: a double-click runs an item, so you can not start one by accident. With the keyboard the arrows go from item to item, Enter runs one and the menu key opens its menu.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "show_in_tray",
+      "field": {
+        "key": "close_after_run",
+        "label": "Close the overlay after running an item",
+        "type": "bool",
+        "default": true,
+        "help": "Off keeps it open, to start several things one after the other. A new window still closes it when apps opened while the overlay is up come to the front (Overlay & Interface).",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "show_in_tray",
+      "field": {
+        "key": "run_stats",
+        "label": "Say how often an item was run",
+        "type": "bool",
+        "default": true,
+        "help": "In the tip of each item: Run 12 times, last Tue 14:30.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "focus_ring",
+        "label": "Show where the keyboard is",
+        "type": "bool",
+        "default": true,
+        "help": "A ring around the button, tick box or slider that Tab or the arrows have reached. Clicks with the mouse leave none.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "performance",
+      "before": "bg_opacity",
+      "field": {
+        "key": "units",
+        "label": "Memory and disk units",
+        "type": "choice",
+        "default": "gb",
+        "help": "Used everywhere: Performance, System Monitor, the overlay and This computer.",
+        "choices": [
+          [
+            "gb",
+            "GB, as most apps show it (1024 a step)"
+          ],
+          [
+            "gib",
+            "GiB, the same numbers with their proper name"
+          ],
+          [
+            "thousands",
+            "GB in thousands, as on the box of a drive"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "performance",
+      "before": "bg_opacity",
+      "field": {
+        "key": "theme_colours",
+        "label": "Graph colours that suit the theme",
+        "type": "bool",
+        "default": true,
+        "help": "The green, orange and blue of the graphs get darker or lighter until they can be seen well on the theme's cards. Off: always the same colours. A colour you picked for a widget stays as it is.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "performance",
+      "before": "bg_opacity",
+      "field": {
+        "key": "warm_at",
+        "label": "Warm from (°C)",
+        "type": "int",
+        "default": 65,
+        "help": "Temperatures turn yellow from here.",
+        "choices": [],
+        "min": 30,
+        "max": 110,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "performance",
+      "before": "bg_opacity",
+      "field": {
+        "key": "hot_at",
+        "label": "Hot from (°C)",
+        "type": "int",
+        "default": 82,
+        "help": "Temperatures turn red from here.",
+        "choices": [],
+        "min": 30,
+        "max": 120,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "bg_opacity",
+      "field": {
+        "key": "show_unused_pages",
+        "label": "Show pages for hardware that is not there",
+        "type": "bool",
+        "default": false,
+        "help": "The Touchpad page on a computer without a touchpad, for example.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "keep_awake_notice",
+      "field": {
+        "key": "keep_awake_remember",
+        "label": "Keep awake after a restart of the computer",
+        "type": "bool",
+        "default": false,
+        "help": "Keep awake is on again at the next start when it was on before. Restarting Luminescent itself, or updating it, always keeps it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "keep_awake_notice",
+      "field": {
+        "key": "keep_awake_on",
+        "label": "",
+        "type": "hidden",
+        "default": false,
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "keep_awake_notice",
+      "field": {
+        "key": "quit_key_told",
+        "label": "",
+        "type": "hidden",
+        "default": false,
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "shell",
+      "field": {
+        "key": "wire_style",
+        "label": "Wire shape",
+        "type": "choice",
+        "default": "curved",
+        "help": "How a wire runs from one node to the next.",
+        "choices": [
+          [
+            "curved",
+            "Curved"
+          ],
+          [
+            "angled",
+            "With corners"
+          ],
+          [
+            "straight",
+            "Straight"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "shell",
+      "field": {
+        "key": "node_style",
+        "label": "Node look",
+        "type": "choice",
+        "default": "card",
+        "help": "Compact nodes show their fields only while they are selected, for big workspaces.",
+        "choices": [
+          [
+            "card",
+            "Cards"
+          ],
+          [
+            "header",
+            "Cards with a coloured header"
+          ],
+          [
+            "compact",
+            "Compact"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "shell",
+      "field": {
+        "key": "grid",
+        "label": "Background",
+        "type": "choice",
+        "default": "dots",
+        "help": "What is behind the nodes.",
+        "choices": [
+          [
+            "dots",
+            "Dots"
+          ],
+          [
+            "lines",
+            "Lines"
+          ],
+          [
+            "none",
+            "Nothing"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "shell",
+      "field": {
+        "key": "snap",
+        "label": "Snap nodes to",
+        "type": "int",
+        "default": 8,
+        "help": "In steps of this many pixels. 0 moves them freely. The Dashboard has a grid of its own.",
+        "choices": [],
+        "min": 0,
+        "max": 64,
+        "step": 4,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "shell",
+      "field": {
+        "key": "pulse_text",
+        "label": "Show what a pulse carries",
+        "type": "bool",
+        "default": true,
+        "help": "The first words of the text that travels along a wire, beside the dot.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "shell",
+      "field": {
+        "key": "tooltips",
+        "label": "Explain nodes when you point at them",
+        "type": "bool",
+        "default": true,
+        "help": "At the header what a node does, at its foot all of its status and what it sent on last.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "shell",
+      "field": {
+        "key": "minimap_corner",
+        "label": "Where the map sits",
+        "type": "choice",
+        "default": "bottom_right",
+        "help": "The small map of a big workspace.",
+        "choices": [
+          [
+            "bottom_right",
+            "Bottom right"
+          ],
+          [
+            "bottom_left",
+            "Bottom left"
+          ],
+          [
+            "top_right",
+            "Top right"
+          ],
+          [
+            "top_left",
+            "Top left"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "shell",
+      "field": {
+        "key": "recent_nodes",
+        "label": "",
+        "type": "hidden",
+        "default": [],
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "calendar_daily_dots",
+        "label": "Calendar: mark days that only have a daily reminder",
+        "type": "bool",
+        "default": false,
+        "help": "Off: a reminder that comes every day is in the list of the day, but puts no dot on all the days of the month.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "notes",
+      "before": "bg_opacity",
+      "field": {
+        "key": "done_to_bottom",
+        "label": "Finished tasks go to the bottom",
+        "type": "bool",
+        "default": false,
+        "help": "A task moves under the open ones when you tick it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snippets",
+      "before": "name_limit",
+      "field": {
+        "key": "page_card_size",
+        "label": "Card size on the Clipboard page",
+        "type": "choice",
+        "default": "medium",
+        "help": "S, M and L at the top of the page change it as well, and so does Ctrl with the mouse wheel.",
+        "choices": [
+          [
+            "small",
+            "Small"
+          ],
+          [
+            "medium",
+            "Medium"
+          ],
+          [
+            "large",
+            "Large"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "tool_hints",
+        "label": "Show the keys while a screen tool is open",
+        "type": "bool",
+        "default": true,
+        "help": "A small bar at the top of the screen says what the mouse and the keys do in the colour picker, the ruler, Text Grab and Doodle. It fades when the mouse comes near.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ruler",
+      "before": "",
+      "field": {
+        "key": "crosshairs",
+        "label": "Crosshairs",
+        "type": "bool",
+        "default": true,
+        "help": "Lines across the whole screen that follow the mouse, to aim the next measurement.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ruler",
+      "before": "",
+      "field": {
+        "key": "keep_measurements",
+        "label": "Keep earlier measurements on screen",
+        "type": "bool",
+        "default": false,
+        "help": "Every box you measure stays until you close the ruler, to compare them.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "start_tool",
+      "field": {
+        "key": "tool_keys",
+        "label": "Number keys pick the tool",
+        "type": "bool",
+        "default": true,
+        "help": "While you draw, 1 to 7 pick a tool in the order of the strip, 8 fills shapes, and [ and ] change the size. With a draw key that is held they are pressed together with it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "doodle",
+      "before": "exit_hotkey",
+      "field": {
+        "key": "esc_closes_blackboard",
+        "label": "Esc closes the blackboard",
+        "type": "bool",
+        "default": true,
+        "help": "When you are not drawing, Esc takes the blackboard away. Off: only its own hotkey does.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "promptlog",
+      "before": "",
+      "field": {
+        "key": "enter_action",
+        "label": "Enter in the list",
+        "type": "choice",
+        "default": "copy",
+        "help": "What Enter and a double-click do with the selected command. Ctrl+Enter always runs it.",
+        "choices": [
+          [
+            "copy",
+            "Copy"
+          ],
+          [
+            "copy_close",
+            "Copy and close"
+          ],
+          [
+            "run",
+            "Run in a terminal"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "metadata",
+      "before": "dolphin_menu",
+      "field": {
+        "key": "show_technical",
+        "label": "Show file facts too",
+        "type": "bool",
+        "default": false,
+        "help": "Unfolds the size, colour mode and other facts that say nothing about you.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [
@@ -1236,6 +2931,45 @@
           "type": "bool",
           "default": true,
           "help": "When the theme editor makes a whole theme from a few main colours, the lighter and darker shades (headers, frames, hovers, muted text) keep your colour's hue and most of its colourfulness, so a blue background gives dark blue headers, not grey ones. Text stays easy to read. Off gives the older, greyer shades.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "contrast",
+          "label": "Text contrast",
+          "type": "choice",
+          "default": "normal",
+          "help": "How far the grey texts stand out. Normal keeps every explanation readable in any theme, soft is exactly the theme's own grey.",
+          "choices": [
+            [
+              "soft",
+              "Soft"
+            ],
+            [
+              "normal",
+              "Normal"
+            ],
+            [
+              "strong",
+              "Strong"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "editor_markers",
+          "label": "Mark what a theme changes",
+          "type": "bool",
+          "default": true,
+          "help": "In the theme editor, a dot beside each page and part that the theme gives a look of its own.",
           "choices": [],
           "min": 0,
           "max": 9999,

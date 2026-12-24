@@ -37,22 +37,38 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-/// A 40 x 20 JPEG with a camera maker in its EXIF block, put in by hand after the start marker.
+/// A 40 x 20 JPEG with a camera maker and a place in its EXIF block, put in by hand after the start marker.
 fn photo(path: &Path) {
     let mut jpeg = Vec::new();
     let picture = image::RgbImage::from_fn(40, 20, |x, _| image::Rgb([(x * 6) as u8, 80, 160]));
     image::DynamicImage::ImageRgb8(picture)
         .write_to(&mut Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
         .unwrap();
-    let mut tiff = b"II*\0".to_vec();
-    tiff.extend_from_slice(&8u32.to_le_bytes());
-    tiff.extend_from_slice(&1u16.to_le_bytes());
-    tiff.extend_from_slice(&0x010Fu16.to_le_bytes());
-    tiff.extend_from_slice(&2u16.to_le_bytes());
-    tiff.extend_from_slice(&8u32.to_le_bytes());
-    tiff.extend_from_slice(&26u32.to_le_bytes());
-    tiff.extend_from_slice(&0u32.to_le_bytes());
-    tiff.extend_from_slice(b"PhoneCo\0");
+    let entry = |tag: u16, kind: u16, count: u32, value: [u8; 4]| {
+        let mut e = tag.to_le_bytes().to_vec();
+        e.extend_from_slice(&kind.to_le_bytes());
+        e.extend_from_slice(&count.to_le_bytes());
+        e.extend_from_slice(&value);
+        e
+    };
+    let at = |offset: u32| offset.to_le_bytes();
+    // the first block: the camera maker and where the GPS block is
+    let mut tiff = b"II*\0\x08\0\0\0\x02\0".to_vec();
+    tiff.extend(entry(0x010F, 2, 8, at(38)));
+    tiff.extend(entry(0x8825, 4, 1, at(46)));
+    tiff.extend(at(0));
+    tiff.extend(b"PhoneCo\0");
+    // the GPS block: 52 degrees 30 minutes 15.5 seconds north, and 13 degrees 24 minutes east
+    tiff.extend(4u16.to_le_bytes());
+    tiff.extend(entry(1, 2, 2, *b"N\0\0\0"));
+    tiff.extend(entry(2, 5, 3, at(100)));
+    tiff.extend(entry(3, 2, 2, *b"E\0\0\0"));
+    tiff.extend(entry(4, 5, 3, at(124)));
+    tiff.extend(at(0));
+    for (n, of) in [(52u32, 1u32), (30, 1), (155, 10), (13, 1), (24, 1), (0, 1)] {
+        tiff.extend(at(n));
+        tiff.extend(at(of));
+    }
     let mut app1 = b"Exif\0\0".to_vec();
     app1.extend_from_slice(&tiff);
     let mut out = jpeg[..2].to_vec();
@@ -137,8 +153,8 @@ fn open_with_photo(dir: &Path, h: &mut Harness<'_, State>) {
     let src = dir.join("photo.jpg");
     photo(&src);
     drop_path(h, &src);
-    // format, size and mode, the four JFIF rows, the EXIF block and the camera maker
-    wait_for_status(h, "9 metadata fields found.");
+    // of format, size and mode, four JFIF rows, the EXIF block and the GPS pointer nothing is personal
+    wait_for_status(h, "3 of 14 fields say something about you.");
     h.step();
 }
 
@@ -147,7 +163,14 @@ fn a_photo_shows_its_metadata_and_saves_a_clean_copy() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path()), false);
     open_with_photo(dir.path(), &mut h);
-    assert!(h.query_by_label_contains("EXIF:Make: PhoneCo").is_some());
+    assert!(h.query_by_label("Camera make").is_some() && h.query_by_label("PhoneCo").is_some());
+    assert!(h.query_by_label("52° 30' 15.5\" N").is_some());
+    // what the file is like is folded away until asked for
+    assert!(h.query_by_label("40x20").is_none());
+    h.get_by_label("File facts").click();
+    h.step();
+    h.step();
+    assert!(h.query_by_label("40x20").is_some());
 
     h.get_by_label(SAVE_BUTTON).click();
     h.step();

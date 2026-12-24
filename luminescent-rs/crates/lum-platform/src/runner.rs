@@ -742,6 +742,34 @@ pub fn open_terminal(cwd: &Path, command: &str, configured: &str, preferred: &st
     spawn(&full, Some(cwd)).map(reap).map_err(|e| e.to_string())
 }
 
+/// [`open_terminal`] for a command out of a shell's history: `shell` runs it (`fish`, `bash`, `zsh`; empty for the
+/// login shell) with its own aliases and functions, and in its own language.
+pub fn open_terminal_in(shell: &str, cwd: &Path, command: &str, preferred: &str) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let term = terminal::find("", preferred).ok_or("No terminal program found.")?;
+        let argv = shell_argv(shell, std::env::var("SHELL").ok().as_deref(), command);
+        spawn(&terminal::command(&term, "Terminal", cwd, &keep_open(&argv), &[]), Some(cwd))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(windows)]
+    {
+        let _ = shell;
+        open_terminal(cwd, command, "", preferred)
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_argv(shell: &str, login: Option<&str>, command: &str) -> Vec<String> {
+    let there = |s: &&str| !s.is_empty() && (Path::new(s).is_file() || terminal::which(s).is_some());
+    match [shell, login.unwrap_or_default()].iter().find(|s| there(s)) {
+        // interactive, or it does not read the file its aliases are in
+        Some(shell) => vec![(*shell).to_owned(), "-i".into(), "-c".into(), command.to_owned()],
+        None => vec!["sh".into(), "-c".into(), command.to_owned()],
+    }
+}
+
 /// A new terminal window in `cwd`, optionally running a shell command first (then staying open).
 #[cfg(not(windows))]
 pub fn open_terminal(cwd: &Path, command: &str, configured: &str, preferred: &str) -> Result<(), String> {
@@ -809,6 +837,15 @@ mod tests {
             launch(" ", "", "", &opts, &log).err(),
             Some("No file or command is set for this item.".into())
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_history_command_runs_in_its_own_shell() {
+        let line = "set x 1; and echo $x";
+        assert_eq!(shell_argv("no-such-shell", Some("/bin/sh"), line), ["/bin/sh", "-i", "-c", line]);
+        assert_eq!(shell_argv("sh", Some("/bin/none"), line)[0], "sh");
+        assert_eq!(shell_argv("", None, line), ["sh", "-c", line]);
     }
 
     #[cfg(not(windows))]

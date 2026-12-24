@@ -373,7 +373,7 @@ fn my_keybinds_from_the_dialog_to_the_key_press() {
     }
     steps(&mut h, 2);
     type_keys(&mut h, "Hotkey: Not set", "ctrl+mouse:276");
-    type_app(&mut h, "lum-test-app");
+    type_app(&mut h, "sh");
     h.get_by_label(lum_ui::keybinds::ALWAYS).click();
     steps(&mut h, 2);
     h.get_by_label("Save").click();
@@ -382,27 +382,21 @@ fn my_keybinds_from_the_dialog_to_the_key_press() {
     let entry = &custom[0];
     assert_eq!(entry["keys"], "ctrl+mouse:276");
     assert_eq!(entry["does"], "app");
-    assert_eq!(entry["value"], "lum-test-app");
-    assert_eq!(entry["name"], "Open lum-test-app");
+    assert_eq!(entry["value"], "sh");
+    assert_eq!(entry["name"], "Open sh");
     assert_eq!(entry["always"], true);
     assert_eq!(entry["id"].as_str().unwrap().len(), 8);
     let binds = h.state().module.custom_binds();
     assert_eq!(binds.len(), 1);
     assert!(binds[0].always);
     // it shows in the list, under My keybinds
-    assert!(
-        h.state()
-            .module
-            .rows()
-            .iter()
-            .any(|r| r.ends_with("Open lum-test-app |  | Luminescent · My keybinds"))
-    );
+    assert!(h.state().module.rows().iter().any(|r| r.ends_with("Open sh |  | Luminescent · My keybinds")));
 
     // a key already taken is refused, and the dialog comes back
     h.get_by_label(lum_ui::keybinds::NEW).click();
     steps(&mut h, 4);
     type_keys(&mut h, "Hotkey: Not set", "super+c");
-    type_app(&mut h, "lum-test-app");
+    type_app(&mut h, "sh");
     h.get_by_label("Save").click();
     steps(&mut h, 4);
     assert!(h.query_by_label_contains("Super+C is already a Luminescent hotkey (Notes).").is_some());
@@ -485,4 +479,54 @@ fn a_refused_keybind_stays_in_the_list_and_can_be_removed() {
     yes(&mut h, "Remove");
     settle(&mut h);
     assert_eq!(saved(&h, "keybinds.custom"), Some(json!([])));
+}
+
+#[test]
+fn the_list_from_the_keyboard() {
+    let sample = Sample::new();
+    let mut h = open(&sample);
+    // the cursor is in the search box, and the arrows still move through the list
+    for _ in 0..3 {
+        h.key_press(Key::ArrowDown);
+        steps(&mut h, 2);
+    }
+    h.key_press(Key::ArrowUp);
+    steps(&mut h, 2);
+    h.key_press(Key::F2);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Save").is_some(), "F2 edits the one it is on");
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Save").is_none() && h.state().module.is_open());
+    h.key_press(Key::Delete);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Cancel").is_some(), "Delete asks before it removes");
+}
+
+#[test]
+fn a_search_without_a_match_can_be_cleared() {
+    let sample = Sample::new();
+    let mut h = open(&sample);
+    let all = h.state().module.rows();
+    h.event(egui::Event::Text("zzz".into()));
+    steps(&mut h, 3);
+    assert!(h.state().module.rows().is_empty());
+    h.get_by_label("Clear search").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().module.rows(), all);
+}
+
+#[test]
+fn a_third_click_on_a_header_brings_the_config_order_back() {
+    let sample = Sample::new();
+    let mut h = open(&sample);
+    let config = h.state().module.rows();
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        h.get_by_label("Action").click();
+        steps(&mut h, 2);
+        seen.push(h.state().module.rows());
+    }
+    assert!(seen[0] != config && seen[1] != config);
+    assert_eq!(seen[2], config);
 }

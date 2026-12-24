@@ -25,6 +25,8 @@ pub struct Env<'a> {
     pub reminders: Option<&'a [serde_json::Value]>,
     /// Atlas Sync is turned on, so its stored calendar is shown.
     pub atlas_on: bool,
+    /// `ui.calendar_daily_dots`: a dot too for a reminder that comes every day.
+    pub daily_dots: bool,
     /// `atlas_sync.json`.
     pub atlas_file: std::path::PathBuf,
     /// The Calendar opens again on the day it showed last, not on today.

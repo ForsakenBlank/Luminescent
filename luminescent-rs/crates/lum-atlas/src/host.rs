@@ -6,12 +6,12 @@
 //! is shared with the module behind a mutex that is never held while the app is asked for anything.
 
 use std::collections::HashSet;
-use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::io::{self, Read};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -23,6 +23,10 @@ use crate::wire::{self, ERROR, Key, SEALED};
 /// After this many wrong codes hosting stops, so a code can not be guessed.
 const MAX_WRONG: u32 = 10;
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(300);
+/// A device that has not shown the code yet has this long for a whole request of at most this size. Requests are
+/// answered one at a time, so whoever connects and says nothing keeps Atlas waiting.
+const STRANGER_TIMEOUT: Duration = Duration::from_secs(10);
+const STRANGER_FRAME: usize = 64 * 1024;
 
 /// What the app has for a sync: its notes (raw, as in `notes.json`), the activity log's lines and the theme it
 /// sends (`None` when Send my theme to Atlas is off).
@@ -42,6 +46,10 @@ pub trait Local: Send + Sync {
     fn write(&self, change: Change) -> Result<(), SyncError>;
     /// A line for the panel ("Comparing with Pixel…").
     fn status(&self, text: &str);
+    /// The same for a wrong code, which is no sign that anyone syncs.
+    fn wrong_code(&self, text: &str) {
+        self.status(text);
+    }
 }
 
 pub fn lock(store: &Mutex<Store>) -> MutexGuard<'_, Store> {
@@ -144,6 +152,22 @@ struct Session {
     local: Arc<dyn Local>,
     key: Key,
     wrong: u32,
+    /// The devices that have shown the code.
+    known: HashSet<IpAddr>,
+}
+
+/// Reads from a connection until a moment: a read's own timeout starts again with every byte.
+struct Until<'a>(&'a TcpStream, Instant);
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(buf)
+    }
 }
 
 impl Host {
@@ -169,7 +193,13 @@ impl Host {
         let thread = {
             let (code, stopping, stopped) = (code.clone(), stopping.clone(), stopped.clone());
             std::thread::Builder::new().name("atlas-sync".into()).spawn(move || {
-                let mut session = Session { answerer, local, key: wire::derive_key(&code), wrong: 0 };
+                let mut session = Session {
+                    answerer,
+                    local,
+                    key: wire::derive_key(&code),
+                    wrong: 0,
+                    known: HashSet::new(),
+                };
                 serve(&listener, &mut session, &stopping);
                 // the port is free again before anyone is told hosting stopped
                 drop(listener);
@@ -238,7 +268,12 @@ enum Flow {
 
 impl Session {
     fn serve(&mut self, conn: &mut TcpStream) -> Result<Flow, SyncError> {
-        let (kind, body) = wire::read_frame(conn)?;
+        let who = conn.peer_addr()?.ip();
+        let (kind, body) = if self.known.contains(&who) {
+            wire::read_frame(conn)?
+        } else {
+            wire::read_frame_within(&mut Until(conn, Instant::now() + STRANGER_TIMEOUT), STRANGER_FRAME)?
+        };
         if self.wrong >= MAX_WRONG {
             wire::write_frame(
                 conn,
@@ -259,9 +294,16 @@ impl Session {
                 self.local.status("Too many wrong codes, hosting stopped");
                 return Ok(Flow::Stop);
             }
+            let left = MAX_WRONG - self.wrong;
+            self.local
+                .wrong_code(&format!("Wrong code, {left} tr{} left", if left == 1 { "y" } else { "ies" }));
             return Ok(Flow::Go);
         };
-        let reply = self.answerer.answer(&request)?;
+        self.known.insert(who);
+        // Atlas shows the error too, but whoever sits here would go on waiting
+        let reply = self.answerer.answer(&request).inspect_err(|e| {
+            self.local.status(&format!("The sync did not work: {e}"));
+        })?;
         let plain = lum_core::pyjson::to_string(
             &reply,
             lum_core::pyjson::Style { indent: None, ensure_ascii: false },

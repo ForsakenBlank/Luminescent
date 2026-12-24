@@ -77,6 +77,25 @@ const RUST_ONLY_JSON: &str = include_str!("rust_only.json");
 struct RustOnly {
     fields: Vec<RustOnlyField>,
     sections: Vec<RustOnlySection>,
+    /// Texts of the dump that are no longer true of this app.
+    #[serde(default)]
+    words: Vec<Words>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Words {
+    section: String,
+    /// The field, or nothing for the section itself.
+    #[serde(default)]
+    key: String,
+    /// "linux" or "windows" when only that system's text changes.
+    #[serde(default)]
+    os: String,
+    label: Option<String>,
+    help: Option<String>,
+    description: Option<String>,
+    /// Another default than the Python app's, for new installs: what is saved stays.
+    default: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,11 +140,33 @@ impl Schema {
                 s.fields.insert(at, field);
             }
         }
+        for words in extra.words {
+            if words.os.is_empty() || words.os == std::env::consts::OS {
+                self.reword(words);
+            }
+        }
         for RustOnlySection { section, shared } in extra.sections {
             if shared {
                 self.shared_sections.push(section.key.clone());
             }
             self.sections.push(section);
+        }
+    }
+
+    fn reword(&mut self, words: Words) {
+        let Some(section) = self.sections.iter_mut().find(|s| s.key == words.section) else { return };
+        if let Some(text) = words.description {
+            section.description = text;
+        }
+        let Some(field) = section.fields.iter_mut().find(|f| f.key == words.key) else { return };
+        if let Some(text) = words.label {
+            field.label = text;
+        }
+        if let Some(text) = words.help {
+            field.help = text;
+        }
+        if let Some(default) = words.default {
+            field.default = default;
         }
     }
 

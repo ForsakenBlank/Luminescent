@@ -278,7 +278,7 @@ fn paint(ui: &Ui, mons: &[Monitor], current: usize, rect: Rect, view: View, scal
             pos2(rect.left() + 24.0, rect.bottom() - view.off_row - 6.0),
             Align2::LEFT_BOTTOM,
             "SWITCHED OFF",
-            tokens.font(9.0, Weight::SemiBold, true),
+            tokens.font(10.5, Weight::SemiBold, true),
             p.text_muted,
         );
     }

@@ -215,6 +215,15 @@ impl ThemeEditor {
         } else {
             (env.key_owner)(&combo).map_or_else(String::new, |owner| format!("Already used by {owner}"))
         };
+        if !self.key_warning.is_empty() {
+            let kept = self.t.hotkey();
+            let end = if kept.is_empty() {
+                "It will not be saved.".to_owned()
+            } else {
+                format!("It will not be saved: {} stays.", keys::pretty(kept, keys::Os::current()))
+            };
+            self.key_warning = format!("{}. {end}", self.key_warning.trim_end_matches('.'));
+        }
     }
 
     // ── Colours ────────────────────────────────────────────────────────────
@@ -231,7 +240,7 @@ impl ThemeEditor {
             "Colours",
             "Every colour of the theme. Any of them can be a gradient: open one and switch to Gradient. Modules, notifications and warnings use these unless you give them their own (left). Hover a colour to see it in the preview.",
         );
-        ui.add(caps("QUICK TOOLS").px(9.5).semibold().spacing(0.14).tone(Tone::Muted));
+        ui.add(caps("QUICK TOOLS").px(10.5).semibold().spacing(0.14).tone(Tone::Muted));
         self.tool_bar(ui, out);
         self.recent_card(ui);
         let favourites: Vec<Role> = store

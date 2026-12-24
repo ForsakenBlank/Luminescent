@@ -22,6 +22,7 @@ use crate::paint;
 use crate::panel::{FloatingPanel, Geometry};
 use crate::text::{caps, hint, mono};
 use crate::theme::{Gradient, Tokens, Tone, alpha, colour};
+use crate::widgets::focus;
 use crate::widgets::{self, Button, Combo, IconButton, Slider, SpinBox, TextInput};
 use crate::window::Screen;
 
@@ -590,7 +591,7 @@ impl ColourDialog {
                     rect.left_center(),
                     egui::Align2::LEFT_CENTER,
                     name,
-                    tokens.font(9.0, crate::fonts::Weight::SemiBold, true),
+                    tokens.font(10.5, crate::fonts::Weight::SemiBold, true),
                     tokens.p.text_muted,
                 );
                 for c in colours.iter().take(11) {
@@ -711,7 +712,7 @@ impl ColourDialog {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            ui.add(caps("DIRECTION").px(9.5).spacing(0.12).tone(Tone::Muted));
+            ui.add(caps("DIRECTION").px(10.5).spacing(0.12).tone(Tone::Muted));
             ui.add_space(4.0);
             for (arrow, angle) in [
                 ("↑", 0.0),
@@ -739,7 +740,7 @@ impl ColourDialog {
         let mut chosen: Option<EngineGradient> = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add(caps("IDEAS").px(9.5).spacing(0.12).tone(Tone::Muted));
+            ui.add(caps("IDEAS").px(10.5).spacing(0.12).tone(Tone::Muted));
             ui.add_space(4.0);
             for (name, g) in picker::ideas_for(first) {
                 if chip(ui, ChipFill::Gradient(Gradient::from(&g)), 22.0, false, name, tokens).clicked() {
@@ -749,7 +750,7 @@ impl ColourDialog {
         });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add(caps("PRESETS").px(9.5).spacing(0.12).tone(Tone::Muted));
+            ui.add(caps("PRESETS").px(10.5).spacing(0.12).tone(Tone::Muted));
             ui.add_space(4.0);
             let accent = EngineGradient::new(
                 Kind::Linear,
@@ -900,6 +901,8 @@ fn sv_square(ui: &mut Ui, area: Rect, h: f64, s: f64, v: f64, tokens: &Tokens) -
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
+    focus::keep_arrows(ui, &response, true);
+    focus::ring(ui, &response, r, 8.0, tokens);
     let mut out = None;
     if response.is_pointer_button_down_on() || response.dragged() {
         response.request_focus();
@@ -944,7 +947,8 @@ fn hue_strip(ui: &mut Ui, h: f64, tokens: &Tokens) -> Option<f64> {
         Stroke::new(3.0, Color32::from_black_alpha(110)),
     );
     painter.circle_stroke(centre, 8.0, Stroke::new(2.0, Color32::WHITE));
-    let _ = tokens;
+    focus::keep_arrows(ui, &response, false);
+    focus::ring(ui, &response, track, track.height() / 2.0, tokens);
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -993,6 +997,7 @@ pub fn chip(ui: &mut Ui, fill: ChipFill, size: f32, active: bool, tip: &str, tok
         Stroke::new(1.0, tokens.p.border)
     };
     ui.painter().circle_stroke(r.center(), if active { radius + 1.0 } else { radius }, ring);
+    focus::ring(ui, &response, r.shrink(1.0), radius, tokens);
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1135,6 +1140,7 @@ fn gradient_bar(
         *drag = None;
         *removing = false;
     }
+    focus::keep_arrows(ui, &response, false);
     if response.has_focus() {
         let (delete, dx, big) = ui.input(|i| {
             (
@@ -1160,6 +1166,7 @@ fn gradient_bar(
     }
     let painter = ui.painter();
     painter.rect_stroke(track, 6.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+    focus::ring(ui, &response, track, 6.0, tokens);
     for (i, (pos, c)) in stops.iter().enumerate() {
         let x = x_of(*pos);
         let selected = i == *current;
@@ -1235,6 +1242,7 @@ pub fn swatch(ui: &mut Ui, value: Option<&Picked>, unset_text: &str, width: f32,
         tokens.font(11.5, crate::fonts::Weight::Medium, true),
         colour_text,
     );
+    focus::ring(ui, &response, area, radius, &tokens);
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }

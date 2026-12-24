@@ -52,6 +52,8 @@ pub struct Env<'a> {
     pub toast_style: String,
     pub hyprland: bool,
     pub caelestia: bool,
+    /// `appearance.editor_markers`
+    pub markers: bool,
     /// The settings the desktop pages show as what there is now, and their defaults for every theme.
     pub desktop: DesktopSettings,
     /// What the desktop has now, once the desktop thread has read it.

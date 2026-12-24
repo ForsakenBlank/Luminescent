@@ -360,6 +360,62 @@ mod ruler {
         assert_eq!(notes(h.state()), [format!("{w} × {hh} px copied")], "now a card can be seen");
     }
 
+    /// How many pixels of the picture differ between two places of the mouse.
+    fn moved_pixels(set: &[(&str, serde_json::Value)]) -> usize {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(make(dir.path(), false, RulerModule::new, set), true);
+        h.run();
+        h.state_mut().module.bind_pressed("measure");
+        wait_for(&mut h, RulerModule::is_measuring);
+        drag(&mut h, pos2(100.0, 150.0), pos2(200.0, 200.0), egui::Modifiers::NONE);
+        h.hover_at(pos2(400.0, 300.0));
+        h.run();
+        let one = h.render().unwrap();
+        h.hover_at(pos2(450.0, 330.0));
+        h.run();
+        let two = h.render().unwrap();
+        one.pixels().zip(two.pixels()).filter(|(a, b)| a != b).count()
+    }
+
+    #[test]
+    fn crosshairs_follow_the_mouse_after_a_measurement_too() {
+        if cfg!(not(target_os = "linux")) {
+            return;
+        }
+        assert!(moved_pixels(&[]) > 500);
+        // the test's own picture of the mouse is a few pixels too
+        assert!(moved_pixels(&[("ruler.crosshairs", serde_json::json!(false))]) < 400);
+    }
+
+    #[test]
+    fn earlier_measurements_can_stay() {
+        for (keep, shown) in [(true, 2), (false, 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let set = [("ruler.keep_measurements", serde_json::json!(keep))];
+            let mut h = harness(make(dir.path(), false, RulerModule::new, &set), keep);
+            h.run();
+            h.state_mut().module.bind_pressed("measure");
+            wait_for(&mut h, RulerModule::is_measuring);
+            drag(&mut h, pos2(60.0, 120.0), pos2(200.0, 200.0), egui::Modifiers::NONE);
+            drag(&mut h, pos2(300.0, 220.0), pos2(420.0, 330.0), egui::Modifiers::NONE);
+            assert_eq!(h.query_all_by_label_contains(" px").count(), shown, "kept: {keep}");
+            if keep {
+                photograph(&mut h, "ruler_kept_dark");
+            }
+        }
+    }
+
+    #[test]
+    fn the_keys_need_not_be_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = [("ui.tool_hints", serde_json::json!(false))];
+        let mut h = harness(make(dir.path(), false, RulerModule::new, &set), false);
+        h.run();
+        h.state_mut().module.bind_pressed("measure");
+        wait_for(&mut h, RulerModule::is_measuring);
+        assert!(h.query_by_label_contains("Esc: closes").is_none());
+    }
+
     #[test]
     fn a_drag_beyond_the_edge_ends_on_it_and_arrows_stay_on_the_screens() {
         let dir = tempfile::tempdir().unwrap();
@@ -490,7 +546,9 @@ mod text_grab {
     fn the_screens_are_dimmed_until_a_box_is_dragged_dark() {
         let dir = tempfile::tempdir().unwrap();
         let (mut h, _) = opened(dir.path(), false, true, &[], Ok("hi"));
-        assert_eq!(h.query_all_by_label("Drag a box around the text  ·  Esc to cancel").count(), 2);
+        // on the screen with the mouse, not on both
+        let said = "Drag: a box around the text, Esc: closes";
+        assert_eq!(h.query_all_by_label(said).count(), 1);
         press_and_move(&mut h, pos2(W + 100.0, 100.0), pos2(W + 400.0, 220.0));
         photograph(&mut h, "text_grab_selecting_dark");
     }

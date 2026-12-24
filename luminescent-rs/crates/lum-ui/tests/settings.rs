@@ -66,6 +66,7 @@ fn harness_with(state: State, size: [f32; 2], render: bool) -> Harness<'static, 
                 themes: &|| vec![("light".to_owned(), "Light".to_owned())],
                 version: "2.0.0-test",
                 today: "2026-11-27",
+                now: jiff::civil::date(2026, 11, 27).at(14, 30, 0, 0),
                 can_update: false,
             };
             // the overlay's panel is what paints behind the page
@@ -250,7 +251,67 @@ fn undo_puts_back_what_was_saved_and_reset_page_goes_to_the_defaults() {
     h.run();
     h.get_by_label("Reset page").click();
     h.run();
+    assert!(h.query_by_label("1 UNSAVED CHANGE").is_none(), "it asks first");
+    h.query_all_by_label("Reset page").last().unwrap().click();
+    h.run();
     assert!(h.query_by_label("1 UNSAVED CHANGE").is_some(), "the default differs from the stored value");
+}
+
+#[test]
+fn one_setting_goes_back_to_its_default_from_its_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    settle(&mut h);
+    let row = check(&h, "Show notifications").rect();
+    check(&h, "Show notifications").click();
+    h.run();
+    h.get_by_label("Reset Show notifications").click();
+    h.run();
+    assert!(h.query_by_label("ALL SAVED").is_some(), "its default is what was saved");
+    h.hover_at(row.center());
+    h.run();
+    assert!(h.query_by_label("Reset Show notifications").is_none(), "nothing to put back");
+}
+
+#[test]
+fn the_count_lists_the_changes_and_ctrl_s_saves_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    settle(&mut h);
+    check(&h, "Show notifications").click();
+    h.run();
+    h.get_by_label("1 UNSAVED CHANGE").click();
+    h.run();
+    h.get_by_label_contains("Show notifications:  on → off");
+    h.key_press(Key::Escape);
+    h.run();
+    h.key_press_modifiers(Modifiers::CTRL, Key::S);
+    h.run();
+    assert!(h.query_by_label("SAVED AND APPLIED").is_some());
+}
+
+#[test]
+fn a_search_lists_hits_of_every_section_and_enter_goes_to_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::CTRL, Key::F);
+    h.run();
+    // a choice's name, with its words the other way round
+    h.get_by_label("Search settings").type_text("right top");
+    h.run();
+    h.run();
+    let drawn: Vec<String> = h.state().ui.drawn().iter().map(|(k, _)| k.clone()).collect();
+    assert!(drawn.contains(&"general.toast_position".to_owned()), "{drawn:?}");
+    let sections: std::collections::HashSet<&str> =
+        drawn.iter().filter_map(|k| k.split_once('.')).map(|(s, _)| s).collect();
+    assert!(sections.len() > 1, "{sections:?}");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    h.get_by_label_contains("All results").click();
+    h.run();
+    assert!(h.query_by_label_contains("All results").is_none());
 }
 
 #[test]
@@ -278,6 +339,7 @@ fn only_matching_settings_hides_the_other_rows() {
     let mut h = harness(&dir, [1000.0, 700.0]);
     settle(&mut h);
     assert!(h.query_by_label("Notification style").is_some());
+    h.state_mut().settings.set("ui.settings_search_list", serde_json::json!(false));
     h.get_by_label("Only matching settings").click();
     h.run();
     h.get_by_label("Search settings").focus();
@@ -318,6 +380,8 @@ fn open(h: &mut Harness<'_, State>, key: &str) {
 fn recording_a_hotkey_warns_when_another_one_has_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
+    h.state_mut().settings.set("general.force_quit_hotkey", serde_json::json!("ctrl+u"));
+    h.state_mut().settings.save_quiet().unwrap();
     open(&mut h, "general");
     // the settings hotkey is the second hotkey on the page: its Record button
     let records: Vec<_> = h.get_all_by_label_contains("Record").collect();
@@ -447,7 +511,7 @@ fn a_module_that_is_off_offers_turn_it_on_and_one_that_runs_has_its_buttons() {
 #[test]
 fn the_notification_test_and_quit_buttons_ask_the_app() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(&dir, [1000.0, 3200.0]);
+    let mut h = harness(&dir, [1000.0, 4400.0]);
     open(&mut h, "general");
     h.get_by_label("Show a notification").click();
     h.run();
@@ -465,7 +529,7 @@ fn the_notification_test_and_quit_buttons_ask_the_app() {
 #[test]
 fn the_backup_buttons_ask_for_files() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(&dir, [1000.0, 3200.0]);
+    let mut h = harness(&dir, [1000.0, 4400.0]);
     open(&mut h, "general");
     h.get_by_label("Export backup…").click();
     h.run();
@@ -846,4 +910,22 @@ fn a_recording_ends_when_its_field_is_left() {
     h.run();
     assert!(h.state_mut().ui.recording_left(), "and says so, for the keys to work again");
     assert!(!h.state().ui.busy(), "it ended with the section");
+}
+
+#[test]
+fn a_search_across_sections_with_a_changed_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_with(state(dir.path(), Look::Dark, Schema::get()), [980.0, 620.0], true);
+    settle(&mut h);
+    check(&h, "Show notifications").click();
+    h.run();
+    h.get_by_label("Search settings").focus();
+    h.run();
+    h.get_by_label("Search settings").type_text("notifications show");
+    h.run();
+    h.run();
+    if cfg!(target_os = "linux") {
+        let options = egui_kittest::SnapshotOptions::new().threshold(1.5).max_failed_pixels(300);
+        h.snapshot_options("settings_search_dark", &options);
+    }
 }

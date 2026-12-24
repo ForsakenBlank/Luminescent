@@ -23,7 +23,7 @@ use lum_screen::IRect;
 use lum_screen::doodle::compose::{self, Layer};
 use lum_screen::doodle::{Effect, History, Hold, Mark, Settings, Tool};
 
-use crate::tools::frozen;
+use crate::tools::{frozen, hint_bar};
 use crate::window::{self, Keyboard, LayerSpec, Screen};
 use crate::{Bind, FixedBind, HoldEvent, Inbox, Request, Services, UiCx, UiModule};
 use overlay::{Act, Look, Overlay};
@@ -61,7 +61,37 @@ enum Cmd {
     Copied(String),
     /// The blackboard key was let go (`false`: the system could not tell when).
     BlackboardUp(bool),
+    /// One of [`TOOL_KEYS`].
+    ToolKey(&'static str),
 }
+
+/// The keys that pick a tool, fill shapes and change the size while drawing is on, with the ids of their binds. The
+/// first ones are for [`Tool::ALL`] in its order. F for Fill would be Alt+F, which is undo.
+const TOOL_KEYS: [(&str, &str); 10] = [
+    ("1", "tool 1"),
+    ("2", "tool 2"),
+    ("3", "tool 3"),
+    ("4", "tool 4"),
+    ("5", "tool 5"),
+    ("6", "tool 6"),
+    ("7", "tool 7"),
+    ("8", "fill"),
+    ("[", "smaller"),
+    ("]", "bigger"),
+];
+
+/// What a tool key does, for the list of hotkeys.
+fn tool_key_label(at: usize) -> &'static str {
+    match TOOL_KEYS[at].1 {
+        "fill" => "fill shapes on / off",
+        "smaller" => "smaller brush",
+        "bigger" => "bigger brush",
+        _ => Tool::ALL.get(at).map_or("", |t| t.tooltip()),
+    }
+}
+
+/// How long the keys are explained after drawing or the blackboard went on: it may stay on for an hour.
+const HINT_SECS: f64 = 5.0;
 
 pub struct DoodleModule {
     inbox: Inbox<Cmd>,
@@ -100,6 +130,10 @@ pub struct DoodleModule {
     strip_screen: usize,
     /// A picture of the screen is on its way, and what is drawn meanwhile has to be clean.
     picture: Option<Picture>,
+    /// The tool keys are bound, as the app was last asked.
+    keys_bound: bool,
+    /// Until when the keys are explained.
+    hint_until: Option<f64>,
 }
 
 /// Copy screen + drawing, step by step.
@@ -146,6 +180,8 @@ impl DoodleModule {
             spotlight: false,
             strip_screen: 0,
             picture: None,
+            keys_bound: false,
+            hint_until: None,
         }
     }
 
@@ -181,6 +217,100 @@ impl DoodleModule {
 
     pub fn undo_steps(&self) -> usize {
         self.history.len()
+    }
+
+    /// Binds the tool keys for as long as drawing is on and no text is typed: they belong to the other apps otherwise.
+    fn bind_tool_keys(&mut self) {
+        let typing = self.overlays.iter().any(|o| o.text.is_some());
+        let wanted = self.running && self.settings.tool_keys && self.hold.is_active() && !typing;
+        if wanted == self.keys_bound {
+            return;
+        }
+        self.keys_bound = wanted;
+        let hold = hotkeys::normalize(&self.settings.hotkey);
+        // a held draw key is part of every combo while it is down
+        let with = |key: &str| {
+            if self.hold_mode() && hotkeys::keys::is_modifier(&hold) {
+                format!("{hold}+{key}")
+            } else {
+                key.to_owned()
+            }
+        };
+        let binds = if wanted {
+            TOOL_KEYS
+                .iter()
+                .enumerate()
+                .map(|(i, (key, id))| FixedBind {
+                    combo: with(key),
+                    id,
+                    label: tool_key_label(i),
+                    non_consuming: false,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.services.send(Request::ToolKeys { owner: "doodle", binds });
+    }
+
+    fn tool_key(&mut self, ctx: &Context, id: &str) {
+        if !self.hold.is_active() {
+            return;
+        }
+        let act = match id {
+            "fill" => Act::ToggleFill,
+            "smaller" => Act::Size(-1),
+            "bigger" => Act::Size(1),
+            _ => {
+                let n = TOOL_KEYS.iter().position(|(_, i)| *i == id);
+                let Some(tool) = n.and_then(|n| Tool::ALL.get(n)) else { return };
+                Act::Tool(*tool)
+            }
+        };
+        if let Some(o) = self.overlays.get_mut(self.strip_screen)
+            && matches!(act, Act::Size(_))
+        {
+            o.show_size(ctx.input(|i| i.time));
+        }
+        self.act(ctx, self.strip_screen, act);
+        ctx.request_repaint();
+    }
+
+    fn explain_keys(&mut self, ctx: &Context) {
+        self.hint_until = Some(ctx.input(|i| i.time) + HINT_SECS);
+        ctx.request_repaint_after(Duration::from_secs_f64(HINT_SECS));
+    }
+
+    /// The keys to explain now, with what they do.
+    fn hints(&self, now: f64) -> Vec<(String, String)> {
+        if self.hint_until.is_none_or(|until| now >= until) || self.bg_held {
+            return Vec::new();
+        }
+        let pretty = |combo: &str| hotkeys::pretty(&hotkeys::normalize(combo), hotkeys::Os::current());
+        let mut out = Vec::new();
+        let mut add = |keys: String, does: &str| {
+            if !keys.is_empty() {
+                out.push((keys, does.to_owned()));
+            }
+        };
+        if self.hold.is_active() {
+            if self.settings.tool_keys {
+                add("1-7".into(), "tools");
+            }
+            if self.settings.wheel_size {
+                add("Wheel".into(), "size");
+            }
+            add("Right button".into(), "rubs out");
+            add(pretty(&self.settings.undo_hotkey), "undo");
+            add("Esc".into(), "stops");
+        } else if self.show_bg {
+            if self.settings.esc_closes_blackboard {
+                add("Esc".into(), "closes the blackboard");
+            } else {
+                add(pretty(&self.settings.bg_hotkey), "closes the blackboard");
+            }
+        }
+        out
     }
 
     fn hold_mode(&self) -> bool {
@@ -244,6 +374,7 @@ impl DoodleModule {
 
     fn look(&self, now: f64, performance: bool) -> Look<'_> {
         Look {
+            hints: self.hints(now),
             smoothing: self.settings.smoothing_now(performance),
             active: self.hold.is_active(),
             goes_on: self.held || !self.hold_mode(),
@@ -283,6 +414,7 @@ impl DoodleModule {
             self.tool = tool;
         }
         self.ensure_overlays(ctx);
+        self.explain_keys(ctx);
         if crate::overlay::covering() {
             // both are on the overlay layer, where the newest is on top
             for o in &mut self.overlays {
@@ -402,6 +534,7 @@ impl DoodleModule {
             return;
         }
         self.show_bg = true;
+        self.explain_keys(ctx);
         if self.bg_hold_covers {
             self.bg_down_at = Some(ctx.input(|i| i.time));
             let combo = Some(self.settings.bg_hotkey.clone());
@@ -489,6 +622,17 @@ impl DoodleModule {
                     ctx.request_repaint();
                 }
                 Cmd::Copy => self.copy_screen(ctx),
+                Cmd::ToolKey(id) => self.tool_key(ctx, id),
+                Cmd::Escape if !self.hold.is_active() => {
+                    // at full strength it hides the windows it lets clicks through to, and Esc is how one gets out
+                    if self.show_bg && !self.bg_held && self.settings.esc_closes_blackboard {
+                        self.show_bg = false;
+                        self.end_blackboard_hold();
+                        ctx.request_repaint();
+                    }
+                    let effects = self.hold.escape();
+                    self.apply(ctx, effects);
+                }
                 Cmd::Escape => {
                     let mut effects = self.hold.escape();
                     if !self.held {
@@ -757,6 +901,9 @@ impl DoodleModule {
         let own = self.settings.own_keys(hotkeys::normalize);
         let s = &self.settings;
         self.hold = Hold::new(s.hold_mode, s.solo_only, s.solo_delay_ms, s.clear_on_release, own);
+        if s.tool_keys {
+            self.hold.drawing_keys = TOOL_KEYS.iter().map(|(key, _)| (*key).to_owned()).collect();
+        }
         self.hold_refused = false;
         self.held = false;
     }
@@ -804,6 +951,7 @@ impl Module for DoodleModule {
             self.services.send(Request::SetSetting { key, value: self.settings.effective_size().into() });
         }
         self.running = false;
+        self.bind_tool_keys();
     }
 
     fn actions(&self) -> Vec<Action> {
@@ -881,7 +1029,10 @@ impl UiModule for DoodleModule {
             "panic" => Cmd::Panic,
             "copy" => Cmd::Copy,
             "escape" => Cmd::Escape,
-            _ => return,
+            _ => match TOOL_KEYS.iter().find(|(_, i)| *i == id) {
+                Some((_, id)) => Cmd::ToolKey(id),
+                None => return,
+            },
         };
         self.inbox.push(cmd);
     }
@@ -897,6 +1048,7 @@ impl UiModule for DoodleModule {
         let ctx = cx.ctx.clone();
         self.over_bars = cx.settings.get_bool("ui.overlay_over_bars", false);
         self.bg_hold_covers = cx.settings.get_bool("doodle.bg_hold_covers", true);
+        hint_bar::read(&ctx, cx.settings);
         for event in std::mem::take(&mut self.pending_hold) {
             let effects = match event {
                 HoldEvent::Down => self.hold.pressed(),
@@ -923,6 +1075,7 @@ impl UiModule for DoodleModule {
             }
         }
         self.draw(&ctx);
+        self.bind_tool_keys();
         match self.picture {
             Some(Picture::Waiting(0)) => self.copy_screen(&ctx),
             Some(Picture::Waiting(n)) => {

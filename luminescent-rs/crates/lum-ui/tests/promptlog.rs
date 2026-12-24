@@ -29,12 +29,19 @@ struct State {
 const HISTORY: &str = "#1700000000\nls -la\necho hi\nls -la\ngit status\n";
 
 fn make(dir: &Path) -> State {
+    make_with(dir, &[])
+}
+
+fn make_with(dir: &Path, set: &[(&str, serde_json::Value)]) -> State {
     let paths = Paths::custom(dir.join("lum"));
     paths.create_dirs().unwrap();
     let home = dir.join("home");
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join(".bash_history"), HISTORY).unwrap();
     let mut settings = Settings::load(&paths);
+    for (key, value) in set {
+        settings.set(key, value.clone());
+    }
     let services = Services::detached(paths.data.clone());
     let places = Places { home, command_log: paths.data.join("command_log.txt"), ..Places::default() };
     let mut module = PromptLogModule::with_places(&services, places);
@@ -57,7 +64,9 @@ fn answer(state: &mut State) {
 }
 
 fn harness(state: State) -> Harness<'static, State> {
-    Harness::builder().with_size([900.0, 700.0]).with_pixels_per_point(1.0).build_ui_state(
+    let builder = Harness::builder().with_size([900.0, 700.0]).with_pixels_per_point(1.0);
+    let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+    builder.build_ui_state(
         |ui, state: &mut State| {
             if !state.ready {
                 lum_ui::fonts::install(ui.ctx());
@@ -170,8 +179,100 @@ fn browse_delete_pin_and_save_to_dashboard() {
             .any(|r| matches!(r, Request::Notify { text, .. } if text == "Added “echo hi” to Apps."))
     );
 
+    // a pinned row stands for its hidden copies in the file
+    h.get_by_label("📌  git status").click();
+    h.step();
+    h.get_by_label(DELETE).click();
+    for _ in 0..4 {
+        h.step();
+    }
+    h.get_by_label("Delete and unpin").click();
+    settle(&mut h);
+    assert_eq!(h.state().module.rows(), ["echo hi"]);
+    assert_eq!(fs::read_to_string(&history).unwrap(), "echo hi\n");
+    assert!(!fs::read_to_string(&pins).unwrap().contains("git"));
+
     h.state_mut().module.bind_pressed("open");
     h.step();
     h.step();
     assert!(!h.state().module.is_open());
+}
+
+fn press(h: &mut Harness<'_, State>, modifiers: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(modifiers, key);
+    for _ in 0..3 {
+        h.step();
+    }
+}
+
+#[test]
+fn find_and_copy_a_command_without_the_mouse() {
+    use egui::{Key, Modifiers};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path()));
+    h.state_mut().module.bind_pressed("open");
+    settle(&mut h);
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(h.state().module.count().contains("shown"), "nothing is chosen yet");
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(h.state().module.selected(), ["git status"]);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    press(&mut h, Modifiers::SHIFT, Key::ArrowDown);
+    assert_eq!(h.state().module.selected(), ["ls -la", "echo hi"]);
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(h.state().module.count(), "Copied 2 commands.");
+    if cfg!(target_os = "linux") {
+        let options = egui_kittest::SnapshotOptions::new().threshold(1.5).max_failed_pixels(300);
+        h.snapshot_options("promptlog_dark", &options);
+    }
+
+    // typing goes on in the search box, and what it finds is ready
+    h.event(egui::Event::Text("LS".into()));
+    h.step();
+    h.step();
+    assert_eq!(h.state().module.selected(), ["ls -la"]);
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(h.state().module.count(), "Copied.");
+
+    // pinned and unpinned, it stays chosen
+    press(&mut h, Modifiers::COMMAND, Key::P);
+    assert_eq!(h.state().module.rows(), ["📌  ls -la"]);
+    assert_eq!(h.state().module.selected(), ["ls -la"]);
+    press(&mut h, Modifiers::COMMAND, Key::P);
+    assert_eq!(h.state().module.rows(), ["ls -la"]);
+
+    // Ctrl+Enter asks before it runs, Esc goes back to the list and the keys
+    press(&mut h, Modifiers::COMMAND, Key::Enter);
+    assert!(h.query_by_label_contains("Run this in a terminal?").is_some());
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().module.is_open());
+
+    // Del in the middle of the search is the box's own
+    press(&mut h, Modifiers::NONE, Key::Home);
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    assert!(h.query_by_label_contains("Delete ").is_none_or(|n| n.rect().height() < 60.0));
+    assert_eq!(h.state().module.rows(), ["git status", "ls -la"], "only the S is left");
+    press(&mut h, Modifiers::NONE, Key::End);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    assert!(h.query_by_label_contains("Delete 2 entries from .bash_history?").is_some());
+    h.get_by_label("Delete").click();
+    settle(&mut h);
+    let history = dir.path().join("home").join(".bash_history");
+    assert_eq!(fs::read_to_string(history).unwrap(), "echo hi\ngit status\n");
+}
+
+#[test]
+fn enter_can_copy_and_close_or_run() {
+    use egui::{Key, Modifiers};
+    for (choice, open) in [("copy_close", false), ("run", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(make_with(dir.path(), &[("promptlog.enter_action", json!(choice))]));
+        h.state_mut().module.bind_pressed("open");
+        settle(&mut h);
+        press(&mut h, Modifiers::NONE, Key::ArrowDown);
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        assert_eq!(h.state().module.is_open(), open, "{choice}");
+        assert_eq!(h.query_by_label_contains("Run this in a terminal?").is_some(), open);
+    }
 }

@@ -202,7 +202,7 @@ fn name_list(
             });
         });
         ui.horizontal(|ui| {
-            let add = ui.add(Button::new("+ Running app ▾"));
+            let add = ui.add(Button::new("+ Running app").menu());
             match apps {
                 Some(apps) if !apps.is_empty() => {
                     egui::Popup::menu(&add).show(|ui| {

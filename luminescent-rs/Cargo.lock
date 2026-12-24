@@ -2677,6 +2677,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "ureq",
  "windows",
  "windows-future",
  "zbus 5.19.0",

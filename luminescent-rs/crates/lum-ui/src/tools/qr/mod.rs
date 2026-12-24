@@ -17,7 +17,7 @@ use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::tools::edit::cursor_screen_rect;
 use crate::tools::{dialog_id, dialog_window};
-use crate::widgets::{Button, TextArea};
+use crate::widgets::{Button, EmptyState, IconShape, TextArea};
 use crate::{Bind, Inbox, Services, UiCx, UiModule};
 
 const SIZE: (f32, f32) = (380.0, 540.0);
@@ -192,10 +192,16 @@ impl QrModule {
             paint_code(ui, area, code.as_ref().ok());
 
             let mut at = ui.new_child(UiBuilder::new().max_rect(info));
-            at.add(Text::new(line.clone()).px(11.0).tone(Tone::Muted).wrap());
+            at.add(Text::new(line.clone()).px(11.0).tone(Tone::Help).wrap());
 
             let mut field = ui.new_child(UiBuilder::new().max_rect(box_));
-            let edit = field.add(TextArea::new(text).hint("Text or a link to turn into a QR code").rows(3));
+            let edit = field.add(
+                TextArea::new(text)
+                    .hint("Text or a link to turn into a QR code")
+                    .rows(3)
+                    // its own: the empty picture above has more in it than a code, which would shift a counted one
+                    .id(Id::unique("lum-qr-text")),
+            );
             edited = edit.changed();
 
             let mut buttons = ui.new_child(
@@ -207,10 +213,11 @@ impl QrModule {
             }
             buttons.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if ui.add(Button::new("Save as…")).clicked() {
+                let there = code.is_ok();
+                if ui.add_enabled(there, Button::new("Save as…")).clicked() {
                     wanted = Some(Cmd::SaveAs);
                 }
-                if ui.add(Button::primary("Copy image")).clicked() {
+                if ui.add_enabled(there, Button::primary("Copy image")).clicked() {
                     wanted = Some(Cmd::CopyImage);
                 }
             });
@@ -239,13 +246,18 @@ impl QrModule {
 /// The code on a white card, as big as the room allows, drawn module by module.
 fn paint_code(ui: &mut egui::Ui, area: Rect, code: Option<&Qr>) {
     let tokens = Tokens::of(ui.ctx());
+    let Some(code) = code else {
+        let mut outline = crate::paint::rounded_outline(area.shrink(0.5), 8.0);
+        outline.extend(outline.first().copied());
+        let line = Stroke::new(1.0, tokens.p.border);
+        ui.painter().add(egui::Shape::dashed_line(&outline, line, 5.0, 4.0));
+        let mut room = ui.new_child(UiBuilder::new().max_rect(area));
+        EmptyState::new(IconShape::Qr, "No code yet").show(&mut room);
+        return;
+    };
     let response = ui.interact(area, Id::unique("lum-qr-code"), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Image, true, "QR code"));
     ui.painter().rect_filled(area, 8.0, Color32::WHITE);
-    let Some(code) = code else {
-        ui.painter().rect_stroke(area, 8.0, Stroke::new(1.0, tokens.p.border), egui::StrokeKind::Inside);
-        return;
-    };
     let side = (area.width().min(area.height()) - 16.0).max(40.0);
     let modules = (code.width() + 2 * qr::BORDER) as f32;
     let each = side / modules;

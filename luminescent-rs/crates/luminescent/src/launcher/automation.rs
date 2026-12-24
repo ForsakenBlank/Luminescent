@@ -225,6 +225,18 @@ impl App {
             self.automation_ui.hidden();
         }
         let out = self.automation_ui.take_out();
+        if let Some(text) = out.copy {
+            self.services.copy("Automation", text);
+        }
+        if let Some(recent) = out.recent {
+            self.settings.set("automation.recent_nodes", serde_json::json!(recent));
+            if let Err(e) = self.settings.save_quiet() {
+                tracing::warn!("could not store the nodes used last: {e}");
+            }
+        }
+        if out.hint_used {
+            self.hint_used("automation");
+        }
         if out.start && self.automation.is_none() {
             self.start_automation(self.mailbox.clone());
         }

@@ -48,6 +48,8 @@ enum Stage {
     AskRecovery(DialogWindow),
     Recovering(DialogWindow),
     NewPassword(PasswordDialog),
+    /// Waiting for the vault thread to save it.
+    Resetting(PasswordDialog),
     Open,
 }
 
@@ -59,6 +61,8 @@ enum Then {
     Unlock(u32),
     /// Ask for the recovery key.
     Recover,
+    /// Ask for the new password (again).
+    NewPassword,
     /// Show this recovery key, then the window.
     Key(Box<RecoveryKeyDialog>),
 }
@@ -98,6 +102,7 @@ pub struct VaultModule {
 #[derive(Debug, Clone, Copy, Default)]
 struct Options {
     save_edits: bool,
+    save_recovery_copy: bool,
     lock_on_sleep: bool,
     lock_on_screen_lock: bool,
     dim: bool,
@@ -131,6 +136,10 @@ fn recovery_question(screen: Option<crate::window::Screen>) -> DialogWindow {
         "",
     );
     DialogWindow::new(ask, screen)
+}
+
+fn new_password(screen: Option<crate::window::Screen>) -> PasswordDialog {
+    PasswordDialog::new("Set a new password", "New password:").confirm().on_screen(screen)
 }
 
 impl VaultModule {
@@ -237,6 +246,7 @@ impl VaultModule {
         }
         let mut store = VaultStore::new(&self.folder, &self.out, self.passes).with_journal(self.journal());
         store.save_edits = self.options.save_edits;
+        store.save_recovery_copy = self.options.save_recovery_copy;
         if CLOSING.lock().is_ok_and(|mut all| {
             all.retain(|t| !t.is_finished());
             !all.is_empty()
@@ -301,7 +311,11 @@ impl VaultModule {
 
     fn open_window(&mut self, ctx: &Context, mode: lum_vault::Mode) {
         let screen = self.screen.clone().unwrap_or_else(|| crate::window::fallback_screen(ctx));
-        self.window = Some(VaultWindow::new(mode, screen.work, self.lock_minutes, self.thumbnails));
+        let mut window = VaultWindow::new(mode, screen.work, self.lock_minutes, self.thumbnails);
+        if let Some(copy) = self.vault.as_ref().and_then(|v| v.snapshot().recovery_copy.clone()) {
+            window.warn_of_recovery_copy(&copy);
+        }
+        self.window = Some(window);
         self.stage = Stage::Open;
         self.watch_lock_screen();
     }
@@ -314,6 +328,7 @@ impl VaultModule {
                 Some(mode) => self.open_window(ctx, mode),
                 None => self.close(),
             },
+            Then::NewPassword => self.stage = Stage::NewPassword(new_password(self.screen.clone())),
             Then::Recover => self.stage = Stage::AskRecovery(recovery_question(self.screen.clone())),
             Then::Unlock(tries) => self.stage = self.unlock_dialog(tries, &snap),
             Then::Key(dialog) => self.stage = Stage::Recovery(*dialog, Then::Window),
@@ -391,6 +406,10 @@ impl VaultModule {
             },
             Stage::Decoy(mut d, password) => match d.show(ctx) {
                 Answer::Open => Stage::Decoy(d, password),
+                Answer::Ok(decoy) if decoy == password => {
+                    d.set_error(&lum_vault::VaultError::SamePassword.to_string());
+                    Stage::Decoy(d, password)
+                }
                 answer => {
                     let decoy = match answer {
                         Answer::Ok(decoy) if !decoy.is_empty() => Some(decoy),
@@ -486,9 +505,7 @@ impl VaultModule {
             Stage::Recovering(d) => {
                 match events.into_iter().find(|e| matches!(e, Event::Recovered | Event::RecoveryRefused | Event::Failed(_)))
                 {
-                    Some(Event::Recovered) => Stage::NewPassword(
-                        PasswordDialog::new("Set a new password", "New password:").confirm().on_screen(screen),
-                    ),
+                    Some(Event::Recovered) => Stage::NewPassword(new_password(screen)),
                     Some(Event::RecoveryRefused) => Stage::Message(
                         message("Ghost Vault", "That recovery key is not valid for this vault.", Icon::Critical, screen),
                         Then::Close,
@@ -503,10 +520,8 @@ impl VaultModule {
                 Answer::Open => Stage::NewPassword(d),
                 Answer::Ok(password) => {
                     self.send(Job::SetPassword(password));
-                    Stage::Message(
-                        message("Ghost Vault", "Password reset. The vault is unlocked.", Icon::Information, screen),
-                        Then::Window,
-                    )
+                    d.set_busy(Some("Saving the password…"));
+                    Stage::Resetting(d)
                 }
                 // as in Python, the vault is unlocked by the key whether or not a new password is set
                 _ => {
@@ -514,6 +529,20 @@ impl VaultModule {
                     return;
                 }
             },
+            Stage::Resetting(mut d) => {
+                d.show(ctx);
+                match events.into_iter().find(|e| matches!(e, Event::PasswordChanged | Event::Failed(_))) {
+                    Some(Event::PasswordChanged) => Stage::Message(
+                        message("Ghost Vault", "Password reset. The vault is unlocked.", Icon::Information, screen),
+                        Then::Window,
+                    ),
+                    Some(Event::Failed(e)) => Stage::Message(
+                        message("Ghost Vault", &format!("The password was not changed:\n{e}"), Icon::Critical, screen),
+                        Then::NewPassword,
+                    ),
+                    _ => Stage::Resetting(d),
+                }
+            }
             Stage::Open => Stage::Open,
             Stage::Closed => Stage::Closed,
         };
@@ -561,7 +590,7 @@ impl VaultModule {
                 Event::Failed(e) => window.show_message("Vault", &format!("Operation failed:\n{e}"), true),
                 Event::PasswordChanged => window.show_message("Vault", "Password changed.", false),
                 Event::DecoySet => window.show_message("Vault", "Decoy password set.", false),
-                Event::RecoveryKey(key) => window.show_recovery_key(&key),
+                Event::RecoveryKey { key, saved_to } => window.show_recovery_key(&key, &saved_to),
                 _ => {}
             }
         }
@@ -695,6 +724,7 @@ impl VaultModule {
         self.passes = s.get_i64("vault.secure_delete_passes").unwrap_or(3).clamp(1, 10) as u32;
         self.options = Options {
             save_edits: s.get_bool("vault.save_edits_on_lock", true),
+            save_recovery_copy: s.get_bool("vault.save_recovery_copy", false),
             lock_on_sleep: s.get_bool("vault.lock_on_sleep", true),
             lock_on_screen_lock: s.get_bool("vault.lock_on_screen_lock", true),
             dim: s.get_bool("vault.dim", true),

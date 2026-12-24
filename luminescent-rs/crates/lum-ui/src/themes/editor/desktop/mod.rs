@@ -322,7 +322,7 @@ pub(super) fn note(ui: &mut Ui, text: &str) {
 
 pub(super) fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
-    ui.add(crate::text::caps(text).px(9.5).semibold().spacing(0.14).tone(Tone::Muted));
+    ui.add(crate::text::caps(text).px(10.5).semibold().spacing(0.14).tone(Tone::Muted));
 }
 
 pub(super) fn row_label(ui: &mut Ui, text: &str) {

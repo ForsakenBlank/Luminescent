@@ -112,6 +112,30 @@ fn arrows_move_tab_fills_and_esc_closes() {
 }
 
 #[test]
+fn a_search_without_a_match_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = palette(&dir, false, "zzqx");
+    harness.run();
+    harness.get_by_label_contains("Nothing matches");
+}
+
+#[test]
+fn the_selection_follows_a_mouse_that_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = palette(&dir, false, "");
+    harness.run();
+    let rows = harness.state().palette.results().to_vec();
+    let at = harness.get_by_label(&rows[3].label).rect().center();
+    harness.hover_at(at);
+    harness.run();
+    harness.hover_at(at + egui::vec2(3.0, 2.0));
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().ran[0].id, rows[3].id);
+}
+
+#[test]
 fn the_recent_come_back_first() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("palette.json"), r#"{"recent": ["theme:light"]}"#).unwrap();
@@ -373,4 +397,41 @@ fn keys_do_not_close_a_warning_that_just_came_up() {
     harness.key_press(Key::Space);
     harness.run_steps(2);
     assert!(harness.state().is_empty());
+}
+
+#[test]
+fn an_update_counts_up_on_one_card() {
+    let mut harness = messages(false);
+    harness.state_mut().toasts.clear();
+    harness.state_mut().alerts = Default::default();
+    for (text, done) in [("Getting 2.0.7…", 0.0), ("Downloading… 65 %", 0.65)] {
+        let look = harness.state().look.clone();
+        let toasts = &mut harness.state_mut().toasts;
+        toasts.upsert("update", "Updating Luminescent", text, Some(done), 3000, &look);
+    }
+    photograph(&mut harness, "update_card_dark");
+}
+
+#[test]
+fn what_is_new_is_drawn_as_the_changelog_is_meant() {
+    use lum_ui::dialog::{AskDialog, Icon, Outcome};
+    let log = "# Changelog\n\n## 2.0.6\n\n* **One thing** that is new and that\n  goes on over two lines in the \
+               file, as\n  every line there does.\n* **Another.** With a word on it.\n\n## 2.0.5\n\n* An older one.\n";
+    let text = lum_update::changes_markdown(log, "2.0.4");
+    let id = egui::Id::unique("news");
+    let mut dialog = AskDialog::message(id, "What is new in Luminescent 2.0.6", &text, Icon::None).markdown();
+    let mut ready = false;
+    let builder = Harness::builder().with_size([760.0, 460.0]).with_pixels_per_point(1.0);
+    let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+    let mut harness = builder.build_ui(move |ui| {
+        if !std::mem::replace(&mut ready, true) {
+            setup(ui.ctx(), false);
+        }
+        assert_eq!(dialog.show(ui.ctx()), Outcome::Open);
+    });
+    harness.run();
+    if cfg!(target_os = "linux") {
+        let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(300);
+        harness.snapshot_options("whats_new_dark", &options);
+    }
 }

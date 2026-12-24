@@ -194,6 +194,9 @@ pub fn paint_card(
 
 struct Card {
     serial: u64,
+    /// Set for a card that is written over (progress), and how far along it is.
+    key: String,
+    progress: Option<f32>,
     title: String,
     message: String,
     level: Level,
@@ -258,6 +261,8 @@ impl Toasts {
         let ms = (f64::from(ms) * f64::from(look.time)).max(1500.0) + words.saturating_sub(12) as f64 * 70.0;
         self.cards.push(Card {
             serial: self.serial,
+            key: String::new(),
+            progress: None,
             title: title.to_owned(),
             message: message.chars().take(6000).collect(),
             level: level_of(title),
@@ -268,6 +273,32 @@ impl Toasts {
             copied: false,
             height: 46.0,
         });
+    }
+
+    /// Writes over the card with this `key`, or adds it. `progress` (0 to 1) draws a bar along its foot.
+    pub fn upsert(
+        &mut self,
+        key: &str,
+        title: &str,
+        message: &str,
+        progress: Option<f32>,
+        ms: u32,
+        look: &Look,
+    ) {
+        if !self.cards.iter().any(|c| c.key == key && !c.closing) {
+            self.push(title, message, ms, look);
+        }
+        let at = self.cards.iter().position(|c| c.key == key && !c.closing);
+        // the one just added is the last
+        let at = at.unwrap_or(self.cards.len().saturating_sub(1));
+        let Some(card) = self.cards.get_mut(at) else { return };
+        key.clone_into(&mut card.key);
+        title.clone_into(&mut card.title);
+        message.clone_into(&mut card.message);
+        card.level = level_of(title);
+        card.progress = progress;
+        // it stays as long as something comes
+        card.until = None;
     }
 
     pub fn clear(&mut self) {
@@ -459,7 +490,8 @@ fn lay_out(ui: &Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f32) ->
     let icon = if look.icon { 30.0 } else { 0.0 };
     let width = look.width - 16.0 - 12.0 - icon - 12.0 - 20.0;
     let painter = ui.painter();
-    let mut job = Text::new(&card.title).px(13.0 * s).semibold().job(tokens);
+    let named = if look.icon { crate::text::without_sign(&card.title) } else { &card.title };
+    let mut job = Text::new(named).px(13.0 * s).semibold().job(tokens);
     job.wrap.max_width = width;
     let title = painter.layout_job(job);
     let (mut message, mut more) = (None, None);
@@ -508,7 +540,7 @@ fn lay_out(ui: &Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f32) ->
     if let Some(m) = &more {
         h += 3.0 + m.size().y;
     }
-    h += 13.0;
+    h += if card.progress.is_some() { 20.0 } else { 13.0 };
     Laid { title, message, more, size: vec2(look.width, h.min(screen_h * 0.9).max(46.0)) }
 }
 
@@ -549,6 +581,12 @@ fn draw_card(ui: &mut Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f
         painter.galley(pos2(x, y), m.clone(), tokens.p.text_secondary);
         y += m.size().y;
     }
+    if let Some(progress) = card.progress {
+        let bar = Rect::from_min_max(pos2(x, rect.max.y - 10.0), pos2(rect.max.x - 16.0, rect.max.y - 7.0));
+        painter.rect_filled(bar, 1.5, tokens.p.border);
+        let done = Rect::from_min_size(bar.min, vec2(bar.width() * progress.clamp(0.0, 1.0), bar.height()));
+        paint::fill(painter, done, 1.5, tokens, Role::Primary, 1.0);
+    }
     let mut expand = false;
     if let Some(m) = laid.more {
         y += 3.0;
@@ -579,6 +617,21 @@ fn draw_card(ui: &mut Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_is_one_card_that_counts_up() {
+        let look = Look::default();
+        let mut toasts = Toasts::default();
+        toasts.push("Notes", "copied", 3000, &look);
+        for i in 0..10 {
+            toasts.upsert("update", "Updating", &format!("{i}0 %"), Some(i as f32 / 10.0), 3000, &look);
+        }
+        assert_eq!(toasts.len(), 2);
+        assert_eq!(toasts.cards[1].message, "90 %");
+        toasts.cards[1].closing = true;
+        toasts.upsert("update", "Updating", "100 %", Some(1.0), 3000, &look);
+        assert_eq!(toasts.len(), 3, "one that is on its way out is not brought back");
+    }
 
     #[test]
     fn a_card_as_a_layer_sits_where_its_window_would() {

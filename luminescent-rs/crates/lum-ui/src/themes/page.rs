@@ -177,7 +177,9 @@ impl ThemesPage {
             |ui| {
                 ui.add_space(24.0);
                 ui.spacing_mut().item_spacing.x = 12.0;
-                ui.add(Text::new("Themes").px(15.0).semibold());
+                if !crate::panel::is_named(ui) {
+                    ui.add(Text::new("Themes").px(15.0).semibold());
+                }
                 let active = cx.store.active().name().to_uppercase();
                 ui.add(
                     Text::new(format!("ACTIVE: {active}"))
@@ -462,6 +464,7 @@ impl ThemesPage {
         let border = if active { Stroke::new(2.0, p.primary) } else { Stroke::new(1.0, p.border) };
         painter.rect_stroke(rect, radius, border, StrokeKind::Inside);
 
+        widgets::focus::ring(ui, &response, rect, radius, tokens);
         let inner = rect.shrink(9.0);
         let picture = Rect::from_min_size(inner.min, vec2(inner.width(), PREVIEW_HEIGHT));
         self.picture(ui, picture, t);

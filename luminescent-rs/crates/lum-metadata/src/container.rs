@@ -61,6 +61,68 @@ pub fn png_chunks(data: &[u8]) -> Vec<([u8; 4], &[u8])> {
     out
 }
 
+/// The chunks a PNG needs to look the same: its pixels, its colours and the frames of an animation. Anything else
+/// (text, EXIF, the time, a colour profile with its maker's name) is left out.
+const PNG_KEPT: [&[u8; 4]; 15] = [
+    b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"bKGD", b"sBIT", b"gAMA", b"cHRM", b"sRGB", b"cICP",
+    b"acTL", b"fcTL", b"fdAT", b"mDCV",
+];
+
+/// The PNG without its metadata, pixels and frames untouched (an animation stays one). `None` when it is damaged.
+pub fn png_without_metadata(data: &[u8]) -> Option<Vec<u8>> {
+    if !data.starts_with(PNG_SIGNATURE) {
+        return None;
+    }
+    let mut out = PNG_SIGNATURE.to_vec();
+    let mut at = PNG_SIGNATURE.len();
+    loop {
+        let head = data.get(at..at + 8)?;
+        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        // with its length, type and checksum
+        let whole = data.get(at..at.checked_add(len)?.checked_add(12)?)?;
+        if PNG_KEPT.iter().any(|kind| head[4..8] == kind[..]) {
+            out.extend_from_slice(whole);
+        }
+        if &head[4..8] == b"IEND" {
+            return Some(out);
+        }
+        at += whole.len();
+    }
+}
+
+/// How many pages a TIFF has, small previews of a page not counted.
+pub fn tiff_pages(data: &[u8]) -> usize {
+    let little = data.starts_with(b"II");
+    let number = |at: usize, bytes: usize| -> Option<usize> {
+        let raw = data.get(at..at.checked_add(bytes)?)?;
+        let add = |n: usize, b: &u8| (n << 8) | usize::from(*b);
+        Some(if little { raw.iter().rev().fold(0, add) } else { raw.iter().fold(0, add) })
+    };
+    // BigTIFF has wider numbers in the same places
+    let big = number(2, 2) == Some(43);
+    let (count, entry, offset) = if big { (8, 20, 8) } else { (2, 12, 4) };
+    let mut next = number(if big { 8 } else { 4 }, offset);
+    let mut pages = 0;
+    let mut seen = Vec::new();
+    while let Some(at) = next.filter(|at| *at != 0 && !seen.contains(at)) {
+        seen.push(at);
+        let Some(entries) = number(at, count) else { break };
+        if entries > data.len() / entry {
+            break;
+        }
+        let first = at + count;
+        // NewSubfileType, whose lowest bit marks a smaller version of another page
+        let is_preview = (0..entries).map(|i| first + i * entry).any(|e| {
+            number(e, 2) == Some(254) && number(e + entry - offset, 4).is_some_and(|flags| flags & 1 == 1)
+        });
+        if !is_preview {
+            pages += 1;
+        }
+        next = number(first + entries * entry, offset);
+    }
+    pages
+}
+
 /// The chunks of a WebP file: (fourcc, data).
 pub fn webp_chunks(data: &[u8]) -> Vec<([u8; 4], &[u8])> {
     let mut out = Vec::new();

@@ -11,7 +11,7 @@
 
 mod boxes;
 mod dialogs;
-mod icons;
+pub(crate) mod icons;
 mod menus;
 pub mod tidy;
 
@@ -55,13 +55,45 @@ pub struct Env<'a> {
     /// `dashboard.align_guides`: with the grid off, moved boxes line up with the others (Alt to skip), Shift
     /// keeps them on one axis and the arrow keys nudge the selected ones.
     pub guides: bool,
+    /// `dashboard.single_click_run`
+    pub single_click: bool,
+    /// "Run 12 times, last Tue 14:30" for an item that has been run (`dashboard.run_stats`).
+    pub run_stats: &'a dyn Fn(&str) -> Option<String>,
+    /// The tips at the end of the toolbar are written out, not behind a "?" (`ui.dock_hints`).
+    pub hints: Hints,
     /// Caelestia can lock the screen, and `dashboard.lock_screen_button` wants a button for it on the toolbar.
     pub lock_screen: bool,
+}
+
+/// How a toolbar shows its tips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hints {
+    #[default]
+    Shown,
+    /// Behind a "?".
+    Folded,
+    Never,
+}
+
+/// The tip at the end of a toolbar, with as much air to its right as the first button has inside it.
+pub(crate) fn dock_hint(ui: &mut Ui, text: &str, hints: Hints) {
+    match hints {
+        Hints::Shown => {
+            ui.add(crate::text::Text::new(text).px(12.0).tone(Tone::Muted));
+            ui.add_space(3.0);
+        }
+        Hints::Folded => {
+            ui.add(crate::widgets::IconButton::new("?").size(24.0).font_px(12.0).ghost().tooltip(text));
+        }
+        Hints::Never => {}
+    }
 }
 
 /// What the app has to do after a frame of the page.
 #[derive(Debug, Default)]
 pub struct Out {
+    /// Something the toolbar's tips are about was done: a box moved, a menu opened.
+    pub hint_used: bool,
     /// Items to run, with arguments that replace their own ("Run with arguments…").
     pub run: Vec<(String, Option<String>)>,
     /// Items to run at once, without hiding the overlay: the arguments an item asked for.
@@ -201,6 +233,15 @@ pub struct DashboardUi {
     gifs: crate::gif::Gifs,
     icons: icons::Icons,
     glides: HashMap<String, (Vec2, f64)>,
+    /// The screen each box was on last, and since when a box that came later has been there: those fade in.
+    known: HashMap<String, String>,
+    appeared: HashMap<String, f64>,
+    /// Frames drawn since the overlay opened.
+    frames: u64,
+    /// The item whose menu was opened from the keyboard, beside its row and not at the mouse.
+    key_menu: Option<String>,
+    /// The item to give the focus on this frame.
+    focus_row: Option<String>,
     resize: Option<boxes::Resize>,
     /// Screen name to the board pinned to it, for boxes added there.
     pins: HashMap<String, String>,
@@ -235,6 +276,12 @@ impl DashboardUi {
         self.drag = None;
         self.row_drag = None;
         self.band = None;
+        self.selected.clear();
+        self.resize = None;
+        self.known.clear();
+        self.appeared.clear();
+        self.frames = 0;
+        self.key_menu = None;
         self.forget_drag_place();
         self.icons.forget_facts();
         self.item_dialog.as_mut().is_some_and(|d| std::mem::take(&mut d.recording))
@@ -293,6 +340,7 @@ impl DashboardUi {
             self.draw_box(ui, store, &mut cx, sub, id);
         }
         self.paint_guides(ui, &cx);
+        self.paint_band(ui, slot);
         if ids.is_empty() && host {
             self.empty_notice(ui, store, slot);
         }
@@ -303,6 +351,7 @@ impl DashboardUi {
         }
         bg.context_menu(|ui| {
             let mut acts = Vec::new();
+            self.out.hint_used |= bg.secondary_clicked();
             self.canvas_menu(ui, store, &cx, &mut acts);
             self.acts.extend(acts);
         });
@@ -326,7 +375,10 @@ impl DashboardUi {
         let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
         if frame != self.frame {
             self.frame = frame;
+            self.frames += 1;
             self.drawn = std::mem::take(&mut self.drawn_now);
+            let drawn = &self.drawn;
+            self.known.retain(|id, _| drawn.iter().any(|d| d.id == *id));
         }
         if host {
             self.page_busy = false;
@@ -503,9 +555,6 @@ impl DashboardUi {
         }
         let Some(to) = ui.input(|i| i.pointer.interact_pos()) else { return };
         let band = Rect::from_two_pos(from, to);
-        let tokens = Tokens::of(ui.ctx());
-        ui.painter().rect_filled(band, 4.0, alpha(tokens.p.primary, 0.14));
-        ui.painter().rect_stroke(band, 4.0, Stroke::new(1.0, tokens.p.primary), StrokeKind::Inside);
         let mut picked = base;
         for d in self.drawn.iter().filter(|d| d.screen == slot.screen && d.rect.intersects(band)) {
             if !picked.contains(&d.id) {
@@ -513,6 +562,47 @@ impl DashboardUi {
             }
         }
         self.selected = picked;
+    }
+
+    /// After the boxes, or it went under them.
+    fn paint_band(&self, ui: &Ui, slot: &PageSlot<'_>) {
+        let Some((_, from, _)) = self.band.as_ref().filter(|(screen, _, _)| screen == slot.screen) else {
+            return;
+        };
+        let Some(to) = ui.input(|i| i.pointer.interact_pos()) else { return };
+        let band = Rect::from_two_pos(*from, to);
+        let tokens = Tokens::of(ui.ctx());
+        ui.painter().rect_filled(band, 4.0, alpha(tokens.p.primary, 0.14));
+        ui.painter().rect_stroke(band, 4.0, Stroke::new(1.0, tokens.p.primary), StrokeKind::Inside);
+    }
+
+    /// An arrow with nothing chosen goes to the first item; from there the arrows go from row to row.
+    fn first_row(&mut self, ui: &mut Ui, store: &DashboardStore, slot: &PageSlot<'_>) {
+        let arrows = [Key::ArrowDown, Key::ArrowRight, Key::ArrowUp, Key::ArrowLeft];
+        if let Some(id) = self.focus_row.take() {
+            ui.memory_mut(|m| m.request_focus(boxes::row_id(&id)));
+            return;
+        }
+        if !self.selected.is_empty() || !ui.input(|i| arrows.iter().any(|k| i.key_pressed(*k))) {
+            return;
+        }
+        let mut boxes: Vec<&Drawn> =
+            self.drawn_now.iter().filter(|d| d.items && !d.collapsed && d.screen == slot.screen).collect();
+        boxes.sort_by_key(|d| (d.rect.min.y as i64 / 40, d.rect.min.x as i64));
+        let mut items = boxes
+            .iter()
+            .filter_map(|d| store.tab(&d.id))
+            .flat_map(|t| t.items().filter(|i| i.runnable()).map(|i| i.id().to_owned()).collect::<Vec<_>>());
+        if let Some(id) = items.next() {
+            ui.input_mut(|i| {
+                for key in arrows {
+                    i.consume_key(Modifiers::NONE, key);
+                }
+            });
+            // on the next frame: egui moves the focus on by this same key press at the end of this one
+            self.focus_row = Some(id);
+            ui.ctx().request_repaint();
+        }
     }
 
     fn keys(&mut self, ui: &mut Ui, store: &DashboardStore, nudge_on: bool, grid: i64, slot: &PageSlot<'_>) {
@@ -527,6 +617,9 @@ impl DashboardUi {
                 !self.selected.is_empty() && i.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
+        if slot.extra_screen.is_none() {
+            self.first_row(ui, store, slot);
+        }
         if nudge_on && !self.selected.is_empty() && self.drag.is_none() {
             self.nudge(ui, store, grid, slot);
         }
@@ -618,13 +711,15 @@ impl DashboardUi {
     }
 
     fn dock_items(&mut self, ui: &mut Ui, store: &DashboardStore, cx: &Cx<'_>, acts: &mut Vec<Act>) {
-        use crate::widgets::{Button, TextInput, tip};
+        use crate::widgets::{Button, SplitButton, TextInput, tip};
         let locked = cx.locked;
         self.boards_bar(ui, store, cx, acts);
         let add = ui.add(Button::new("+ Add"));
         tip(add.clone(), "A new tab of items, or a page (Themes, Settings, Clipboard…) as a box");
         egui::Popup::menu(&add).show(|ui| self.add_menu(ui, store, cx, None, acts));
-        let tidy = ui.add(Button::ghost("Tidy up"));
+        let (tidy, more) = SplitButton::new("Tidy up", "How Tidy up arranges the boxes")
+            .variant(crate::widgets::Variant::Ghost)
+            .show(ui);
         tip(
             tidy.clone(),
             "Line the boxes up (only the selected ones if any are selected). The arrow next to it picks how; Ctrl+Z puts them back.",
@@ -632,7 +727,6 @@ impl DashboardUi {
         if tidy.clicked() {
             acts.push(Act::Tidy(None));
         }
-        let more = ui.add(Button::ghost("▾").min_width(28.0));
         tip(more.clone(), "How Tidy up arranges the boxes");
         egui::Popup::menu(&more).show(|ui| self.tidy_menu(ui, store, cx, acts));
         if self.undo.is_some() {
@@ -686,7 +780,8 @@ impl DashboardUi {
         } else {
             "Drag headers and items · drop files on a box".to_owned()
         };
-        ui.add(crate::text::Text::new(hint).px(12.0).tone(Tone::Muted));
+        // what the search found is an answer, not a tip
+        dock_hint(ui, &hint, if q.is_empty() { cx.env.hints } else { Hints::Shown });
         if cx.env.lock_screen {
             crate::widgets::vrule(ui, 18.0);
             let button = ui.add(Button::ghost("Lock screen"));

@@ -89,7 +89,19 @@ fn editor_height(spec: &NodeSpec, f: &FieldSpec) -> f32 {
     }
 }
 
-pub fn layout(painter: &Painter, tokens: &Tokens, spec: &'static NodeSpec) -> Layout {
+/// How nodes look (`automation.node_style`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Card {
+    #[default]
+    Plain,
+    /// The fields only while the node is selected.
+    Compact,
+    /// The header in the colour of the node's kind.
+    Header,
+}
+
+/// `folded`: without its fields, whose ports then share the header's left edge.
+pub fn layout(painter: &Painter, tokens: &Tokens, spec: &'static NodeSpec, folded: bool) -> Layout {
     let w = spec.width as f32;
     let left: Vec<String> = spec.ins.iter().map(|p| format!("in:{p}")).collect();
     let mut right: Vec<String> = spec.outs.iter().map(|p| format!("out:{p}")).collect();
@@ -105,7 +117,11 @@ pub fn layout(painter: &Painter, tokens: &Tokens, spec: &'static NodeSpec) -> La
     }
     let mut y = y0 + rows as f32 * ROW + if rows > 0 { 6.0 } else { 0.0 };
     let mut fields = Vec::new();
-    if !spec.fields.is_empty() {
+    if folded {
+        for f in spec.fields.iter().filter(|f| f.pin) {
+            ports.push((format!("field:{}", f.key), pos2(0.0, HEAD / 2.0)));
+        }
+    } else if !spec.fields.is_empty() {
         let inner = w - 2.0 * PAD;
         let label_font = tokens.font(10.5, Weight::Regular, false);
         for (i, f) in spec.fields.iter().enumerate() {
@@ -141,6 +157,7 @@ pub struct Look<'a> {
     /// It glows for a moment after a pulse: how much (0 to 1).
     pub flash: f32,
     pub status: Status,
+    pub card: Card,
     /// Which of its ports have a wire.
     pub wired: &'a dyn Fn(&str) -> bool,
 }
@@ -163,7 +180,8 @@ pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, 
     let fill = if look.selected { theme::mix(p.bg_card, p.primary, 0.07) } else { p.bg_card };
     painter.rect_filled(r, 10.0, fill);
     let head = Rect::from_min_size(origin, vec2(w, HEAD));
-    painter.rect_filled(head.shrink(0.5), egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, p.bg_header);
+    let header = if look.card == Card::Header { theme::mix(p.bg_header, colour, 0.38) } else { p.bg_header };
+    painter.rect_filled(head.shrink(0.5), egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, header);
     painter.line_segment(
         [pos2(r.min.x + 0.5, head.max.y), pos2(r.max.x - 0.5, head.max.y)],
         Stroke::new(1.0, p.border),
@@ -200,8 +218,11 @@ pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, 
         let x = if port.starts_with("in:") { origin.x + 12.0 } else { origin.x + w - 12.0 - g.size().x };
         painter.galley(pos2(x, y), g, p.text_secondary);
     }
-    for (port, at) in &layout.ports {
-        paint_port(painter, tokens, port, origin + at.to_vec2(), colour, (look.wired)(port));
+    // the ones with a wire last: folded fields share one place
+    for wired in [false, true] {
+        for (port, at) in layout.ports.iter().filter(|(port, _)| (look.wired)(port) == wired) {
+            paint_port(painter, tokens, port, origin + at.to_vec2(), colour, wired);
+        }
     }
 
     for row in &layout.fields {

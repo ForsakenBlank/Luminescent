@@ -16,7 +16,7 @@ use super::data;
 use crate::fonts::Weight;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone, alpha};
-use crate::widgets::{Button, Checkbox, TextInput, menu};
+use crate::widgets::{Button, Checkbox, EmptyState, IconShape, TextInput, menu};
 
 /// Key, heading and width of every column; the name column takes what is left.
 pub const COLUMNS: &[(&str, &str, f32)] = &[
@@ -305,7 +305,9 @@ pub fn page(
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.horizontal(|ui| {
         ui.add(Text::new("Processes").px(18.0).semibold());
-        ui.add(Text::new(summary).px(11.0).mono().tone(Tone::Muted));
+        if sample.is_some_and(|s| s.procs.is_some()) {
+            ui.add(Text::new(summary).px(11.0).mono().tone(Tone::Muted));
+        }
     });
     let selected_pids = |state: &State, lines: &[Line]| -> Vec<(u32, String)> {
         let mut seen = HashSet::new();
@@ -331,7 +333,7 @@ pub fn page(
     ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let end_task = ui.add(Button::danger("End task")).clicked();
-        let cols = ui.add(Button::new("Columns ▾"));
+        let cols = ui.add(Button::new("Columns").menu());
         egui::Popup::menu(&cols).show(|ui| {
             for (key, title, _) in &COLUMNS[1..] {
                 let mut on = shown.iter().any(|s| s == key);
@@ -451,6 +453,23 @@ pub fn page(
         let vram_total =
             sample.and_then(|s| s.gpus.iter().filter_map(|g| g.vram_total).max()).unwrap_or(0).max(1) as f64;
         let mut list = ui.new_child(UiBuilder::new().max_rect(body));
+        if rows.is_empty() {
+            // the table can be wider than what is in sight
+            let seen = body.intersect(ui.clip_rect());
+            let mut room = ui.new_child(UiBuilder::new().max_rect(seen));
+            if sample.is_none_or(|s| s.procs.is_none()) {
+                EmptyState::new(IconShape::Gauge, "Reading running apps…").show(&mut room);
+            } else if query.is_empty() {
+                EmptyState::new(IconShape::Gauge, "Nothing to show").show(&mut room);
+            } else {
+                let title = format!("Nothing matches “{}”", state.search.trim());
+                let clear = EmptyState::new(IconShape::Search, title).button(Button::new("Clear"));
+                if clear.show(&mut room).is_some() {
+                    state.search.clear();
+                }
+            }
+            return;
+        }
         egui::ScrollArea::vertical().id_salt("perf-procs").auto_shrink([false, false]).show_rows(
             &mut list,
             ROW,

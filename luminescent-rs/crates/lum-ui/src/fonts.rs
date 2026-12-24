@@ -138,6 +138,7 @@ pub fn generation(ctx: &egui::Context) -> u64 {
 }
 
 pub fn install(ctx: &egui::Context) {
+    crate::widgets::focus::watch(ctx);
     set_all(ctx, definitions());
 }
 

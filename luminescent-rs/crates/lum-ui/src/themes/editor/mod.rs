@@ -104,8 +104,15 @@ pub struct ThemeEditor {
     /// The theme as it was when the editor opened.
     saved: Value,
     history: History,
+    /// The theme as the last step left it.
+    stepped: Value,
     recents: Vec<Recent>,
     page: Page,
+    /// The filter over the pages, and "Only changed".
+    page_search: String,
+    only_changed: bool,
+    /// The background picture and the font, for the preview.
+    pictures: crate::themes::pictures::Pictures,
     /// The colour the pointer is on (lit up in the preview), and one the preview was clicked on (its row
     /// scrolls into view and flashes).
     hover: Option<Role>,
@@ -204,8 +211,12 @@ impl ThemeEditor {
             fields,
             saved: Value::Null,
             history: History::new(&Value::Null),
+            stepped: Value::Null,
             recents,
             page: Page::General,
+            page_search: String::new(),
+            only_changed: false,
+            pictures: crate::themes::pictures::Pictures::with_largest(640),
             hover: None,
             jump: None,
             flash: None,
@@ -238,6 +249,7 @@ impl ThemeEditor {
         };
         let first = editor.snapshot();
         editor.saved = first.clone();
+        editor.stepped = first.clone();
         editor.history = History::new(&first);
         editor.panel.open();
         editor
@@ -302,10 +314,18 @@ impl ThemeEditor {
         self.edited_at = None;
         let now = self.snapshot();
         self.history.record(&now, label);
+        self.stepped = now;
+    }
+
+    /// The edits since the last step, named after what they changed.
+    fn commit_step(&mut self) {
+        let now = self.snapshot();
+        let label = values::step_label(&self.stepped, &now);
+        self.commit(&label);
     }
 
     fn undo(&mut self) {
-        self.commit("Change");
+        self.commit_step();
         if let Some((label, value)) = self.history.undo() {
             self.restore(value);
             self.status = format!("UNDID: {}", label.to_uppercase());
@@ -313,7 +333,7 @@ impl ThemeEditor {
     }
 
     fn redo(&mut self) {
-        self.commit("Change");
+        self.commit_step();
         if let Some((label, value)) = self.history.redo() {
             self.restore(value);
             self.status = format!("REDID: {}", label.to_uppercase());
@@ -330,6 +350,7 @@ impl ThemeEditor {
         self.wallpaper_missing = false;
         self.checked_wallpaper = false;
         self.key_warning.clear();
+        self.stepped = self.snapshot();
         self.change();
     }
 
@@ -341,14 +362,14 @@ impl ThemeEditor {
             return;
         }
         if scope != "lum" {
-            self.commit("Change");
+            self.commit_step();
             self.close_recent();
             self.edit_desktop_colours(scope, changes, label);
             self.close_recent();
             self.commit(label);
             return;
         }
-        self.commit("Change");
+        self.commit_step();
         let old: Map<String, Value> = changes
             .keys()
             .filter_map(|k| Some((k.clone(), value_of(&self.global(Role::from_key(k)?)))))
@@ -460,6 +481,8 @@ impl ThemeEditor {
         }
         if matches!(event.kind, PickerKind::Done(_)) {
             self.picking = None;
+            // the next pick of the same colour is a change of its own
+            self.close_recent();
         }
         true
     }
@@ -735,6 +758,7 @@ impl ThemeEditor {
                     self.finished = true;
                     self.next = Some(id);
                 }
+                Ask::Reset(key) if DESKTOP.iter().any(|d| d.0 == key) => self.clear_desktop(&key),
                 Ask::Reset(key) => self.clear_section(&key),
                 Ask::Discard => {
                     self.panel.close();
@@ -762,7 +786,7 @@ impl ThemeEditor {
         }
         if let Some(at) = self.edited_at {
             if now - at >= BURST {
-                self.commit("Change");
+                self.commit_step();
                 ctx.request_repaint();
             } else {
                 ctx.request_repaint_after_secs((BURST - (now - at)) as f32);
@@ -876,16 +900,7 @@ impl ThemeEditor {
                 if let Page::Section(key) = self.page.clone() {
                     let reset = ui.add(Button::danger("Reset this part"));
                     if tip(reset, "Everything on this page back to the theme's own look").clicked() {
-                        let text = format!("Put {} back to the theme's own look?", self.section_title(&key));
-                        let dialog = AskDialog::confirm(
-                            Id::unique("theme-editor-ask"),
-                            "Reset",
-                            &text,
-                            "Reset",
-                            "Cancel",
-                            true,
-                        );
-                        self.ask = Some((Ask::Reset(key), dialog));
+                        self.ask_reset(key);
                     }
                 }
                 let undo = IconButton::new("↶").size(30.0).font_px(14.0).ghost();
@@ -924,37 +939,92 @@ impl ThemeEditor {
         );
     }
 
+    fn ask_reset(&mut self, key: String) {
+        let text = format!("Put {} back to the theme's own look?", self.section_title(&key));
+        let id = Id::unique("theme-editor-ask");
+        self.ask = Some((Ask::Reset(key), AskDialog::confirm(id, "Reset", &text, "Reset", "Cancel", true)));
+    }
+
     // ── the left column ────────────────────────────────────────────────────
 
     fn sidebar(&mut self, ui: &mut Ui, env: &Env<'_>) {
+        ui.add_space(12.0);
+        let width = ui.available_width();
+        let search = crate::widgets::TextInput::new(&mut self.page_search).search();
+        ui.add(search.hint("Find a page…").width(width).name("Find a page"));
+        ui.add_space(6.0);
+        if env.markers {
+            ui.add(crate::widgets::Checkbox::new(&mut self.only_changed, "Only changed"));
+        } else {
+            self.only_changed = false;
+        }
+        let there = |key: &str| match key {
+            "caelestia_colours" | "caelestia_look" | "glass" => env.caelestia && !cfg!(windows),
+            "borders" => env.hyprland && !cfg!(windows),
+            _ => true,
+        };
+        let theme = [
+            (Page::General, "General"),
+            (Page::Colours, "Colours"),
+            (Page::Applied, "When it is applied"),
+            (Page::Bar, "Navigation bar"),
+        ];
+        let desktop = DESKTOP.iter().filter(|(key, _, _)| there(key));
+        let groups: [(&str, Vec<(Page, String)>); 4] = [
+            ("THEME", theme.into_iter().map(|(page, title)| (page, title.to_owned())).collect()),
+            (
+                "DESKTOP",
+                desktop.map(|(key, icon, title)| (Page::Desktop(key), format!("{icon}  {title}"))).collect(),
+            ),
+            (
+                "PARTS",
+                EXTRA
+                    .iter()
+                    .map(|(key, title, icon, _)| {
+                        (Page::Section((*key).to_owned()), format!("{icon}  {title}"))
+                    })
+                    .collect(),
+            ),
+            (
+                "MODULES",
+                MODULES
+                    .iter()
+                    .map(|(key, icon, title)| (Page::Section((*key).to_owned()), format!("{icon}  {title}")))
+                    .collect(),
+            ),
+        ];
+        let now = self.result();
+        let q = self.page_search.trim().to_lowercase();
         egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("theme-editor-side").show(
             ui,
             |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add_space(12.0);
-                self.heading(ui, "THEME");
-                self.side_button(ui, Page::General, "General");
-                self.side_button(ui, Page::Colours, "Colours");
-                self.side_button(ui, Page::Applied, "When it is applied");
-                self.side_button(ui, Page::Bar, "Navigation bar");
-                self.heading(ui, "DESKTOP");
-                for (key, icon, title) in DESKTOP {
-                    let shown = match key {
-                        "caelestia_colours" | "caelestia_look" | "glass" => env.caelestia && !cfg!(windows),
-                        "borders" => env.hyprland && !cfg!(windows),
-                        _ => true,
-                    };
-                    if shown {
-                        self.side_button(ui, Page::Desktop(key), &format!("{icon}  {title}"));
+                let mut any = false;
+                for (heading, pages) in groups {
+                    let shown: Vec<(Page, String, bool)> = pages
+                        .into_iter()
+                        .map(|(page, title)| {
+                            let marked = env.markers && self.is_marked(&page, &now);
+                            (page, title, marked)
+                        })
+                        .filter(|(_, title, marked)| {
+                            title.to_lowercase().contains(&q) && (*marked || !self.only_changed)
+                        })
+                        .collect();
+                    if shown.is_empty() {
+                        continue;
+                    }
+                    any = true;
+                    self.heading(ui, heading);
+                    for (page, title, marked) in shown {
+                        self.side_button(ui, page, &title, marked);
                     }
                 }
-                self.heading(ui, "PARTS");
-                for (key, title, icon, _) in EXTRA {
-                    self.side_button(ui, Page::Section(key.to_owned()), &format!("{icon}  {title}"));
-                }
-                self.heading(ui, "MODULES");
-                for (key, icon, title) in MODULES {
-                    self.side_button(ui, Page::Section((*key).to_owned()), &format!("{icon}  {title}"));
+                if !any {
+                    ui.add_space(12.0);
+                    let words =
+                        if self.only_changed { "Nothing is changed here." } else { "No page matches." };
+                    ui.add(crate::text::hint(words).wrap());
                 }
                 ui.add_space(12.0);
             },
@@ -965,12 +1035,12 @@ impl ThemeEditor {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.add_space(10.0);
-            ui.add(caps(text).px(9.5).semibold().spacing(0.14).tone(Tone::Muted));
+            ui.add(caps(text).px(10.5).semibold().spacing(0.14).tone(Tone::Muted));
         });
         ui.add_space(4.0);
     }
 
-    fn side_button(&mut self, ui: &mut Ui, page: Page, text: &str) {
+    fn side_button(&mut self, ui: &mut Ui, page: Page, text: &str, marked: bool) {
         let tokens = Tokens::of(ui.ctx());
         let selected = self.page == page;
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
@@ -984,6 +1054,7 @@ impl ThemeEditor {
         if let Some(role) = role {
             crate::paint::fill(ui.painter(), rect, tokens.rs(), &tokens, role, 1.0);
         }
+        crate::widgets::focus::inner_ring(ui, &response, rect, tokens.rs(), &tokens);
         let colour = if selected { tokens.p.primary_text } else { tokens.p.text_secondary };
         ui.painter().text(
             pos2(rect.min.x + 10.0, rect.center().y),
@@ -997,6 +1068,23 @@ impl ThemeEditor {
         }
         let name = text.to_owned();
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
+        if marked {
+            let dot = pos2(rect.max.x - 10.0, rect.center().y);
+            ui.painter().circle_filled(dot, 3.0, tokens.p.primary);
+            let key = match &page {
+                Page::Desktop(key) => (*key).to_owned(),
+                Page::Section(key) => key.clone(),
+                _ => String::new(),
+            };
+            if !key.is_empty() {
+                response.context_menu(|ui| {
+                    if crate::widgets::menu::item(ui, "Reset this part…").clicked() {
+                        self.ask_reset(key.clone());
+                    }
+                });
+            }
+            tip(response.clone(), "This theme gives it a look of its own");
+        }
         if response.clicked() {
             self.page = page;
         }
@@ -1043,6 +1131,66 @@ mod tests {
 
     fn shade(n: u32) -> Picked {
         Picked::Colour(Rgb::from_u32(0x203040 + n))
+    }
+
+    #[test]
+    fn steps_are_named_after_what_they_changed() {
+        let mut e = editor();
+        e.fields.radius = 22.0;
+        e.commit_step();
+        assert_eq!(e.history.undo_label(), Some("Corner radius"));
+        e.set_section_accent("notes", Some(Rgb::from_u32(0x00FF_8800)));
+        e.commit_step();
+        assert_eq!(e.history.undo_label(), Some("Notes"));
+        e.undo();
+        assert_eq!(e.history.undo_label(), Some("Corner radius"));
+        assert_eq!(e.history.redo_label(), Some("Notes"));
+        e.set_global(Role::Primary, &Picked::Colour(Rgb::from_u32(0x0012_3456)));
+        e.fields.glow = !e.fields.glow;
+        e.commit_step();
+        assert_eq!(e.history.undo_label(), Some("2 changes"));
+    }
+
+    #[test]
+    fn the_second_pick_of_a_colour_is_a_change_of_its_own() {
+        let mut e = editor();
+        for n in [0x0011_1111, 0x0022_2222] {
+            e.set_by_target("role:primary", Some(Picked::Colour(Rgb::from_u32(n))));
+            say(&mut e, "editor:role:primary", PickerKind::Done(Picked::Colour(Rgb::from_u32(n))));
+        }
+        assert_eq!(e.recents.len(), 2);
+    }
+
+    #[test]
+    fn a_key_that_can_not_be_used_leaves_the_old_one() {
+        let mut theme = Theme::builtin("dark", "Dark");
+        theme.set("hotkey", json!("ctrl+1"));
+        let near = Rect::from_min_size(pos2(0.0, 0.0), vec2(1360.0, 900.0));
+        let mut e = ThemeEditor::new(&theme, Vec::new(), near);
+        e.fields.hotkey = "ctrl+2".to_owned();
+        e.key_warning = "Already used by Notes".to_owned();
+        assert_eq!(e.result().hotkey(), "ctrl+1");
+        e.key_warning.clear();
+        assert_eq!(e.result().hotkey(), "ctrl+2");
+        e.fields.hotkey.clear();
+        assert_eq!(e.result().hotkey(), "");
+    }
+
+    #[test]
+    fn parts_with_a_look_of_their_own_are_marked_until_they_are_reset() {
+        let mut e = editor();
+        let notes = Page::Section("notes".to_owned());
+        assert!(!e.is_marked(&notes, &e.result()));
+        e.set_section_accent("notes", Some(Rgb::from_u32(0x00FF_8800)));
+        assert!(e.is_marked(&notes, &e.result()));
+        e.clear_section("notes");
+        assert!(!e.is_marked(&notes, &e.result()));
+        e.edit_part(&["borders"], |b| {
+            b.insert("active".to_owned(), json!("#FF0000"));
+        });
+        assert!(e.is_marked(&Page::Desktop("borders"), &e.result()));
+        e.clear_desktop("borders");
+        assert!(!e.is_marked(&Page::Desktop("borders"), &e.result()));
     }
 
     #[test]

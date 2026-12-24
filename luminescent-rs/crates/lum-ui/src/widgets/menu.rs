@@ -197,7 +197,7 @@ pub fn heading(ui: &mut Ui, text: &str) {
     let tokens = Tokens::of(ui.ctx());
     ui.spacing_mut().item_spacing.y = 0.0;
     let galley =
-        ui.painter().layout_job(crate::text::caps(text).px(9.5).tone(crate::Tone::Muted).job(&tokens));
+        ui.painter().layout_job(crate::text::caps(text).px(10.5).tone(crate::Tone::Muted).job(&tokens));
     let (rect, _) =
         ui.allocate_at_least(vec2(galley.size().x + 24.0, galley.size().y + 10.0), Sense::hover());
     ui.painter().galley(

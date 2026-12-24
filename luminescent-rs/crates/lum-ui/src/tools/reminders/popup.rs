@@ -15,7 +15,7 @@ use crate::paint;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone, alpha};
 use crate::toast::paint_card;
-use crate::widgets::{Button, IconButton, Variant, menu};
+use crate::widgets::{Button, IconButton, SplitButton, Variant, menu};
 use crate::window::{Input, Keyboard, Layer, LayerSpec, Screen};
 use lum_calc::reminder::{SNOOZE_CHOICES, describe};
 
@@ -208,7 +208,7 @@ fn content(
             ui.set_width(WIDTH - 16.0 - 12.0 - 38.0 - 12.0 - 24.0 - 12.0);
             ui.add(
                 Text::new(format!("REMINDER  \u{b7}  {}", popup.time))
-                    .px(9.5)
+                    .px(10.5)
                     .semibold()
                     .mono()
                     .spacing(0.14)
@@ -245,17 +245,13 @@ fn content(
         ui.add_space(indent);
         ui.spacing_mut().item_spacing.x = 8.0;
         // Snooze and its arrow belong together; Done ends where the card's inside does
-        let (arrow, joined) = (34.0, 2.0);
-        let wide = ((ui.available_width() - arrow - joined - 8.0) / 2.0).floor();
-        ui.spacing_mut().item_spacing.x = joined;
+        let wide = ((ui.available_width() - 8.0) * 0.55).floor();
         let label = format!("Snooze {} min", popup.snooze_minutes);
-        let snooze = ui.add(Button::new(label).variant(Variant::Outline).min_width(wide));
+        let (snooze, more) =
+            SplitButton::new(label, "Snooze for…").variant(Variant::Outline).min_width(wide).show(ui);
         if snooze.clicked() {
             *answer = Some(Answer::Snooze(popup.snooze_minutes));
         }
-        let more = ui.add(Button::new("\u{25be}").variant(Variant::Outline).min_width(arrow));
-        more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Snooze for…"));
-        ui.spacing_mut().item_spacing.x = 8.0;
         egui::Popup::menu(&more).show(|ui| {
             for n in SNOOZE_CHOICES {
                 let label = if n < 60 { format!("{n} minutes") } else { "1 hour".to_owned() };
@@ -264,7 +260,6 @@ fn content(
                 }
             }
         });
-        ui.add_space(8.0 - joined);
         if ui.add(Button::primary("Done").min_width(ui.available_width())).clicked() {
             *answer = Some(Answer::Done);
         }

@@ -94,8 +94,11 @@ enum Dialog {
     RemoveDecoy(AskDialog),
     NewRecovery(AskDialog),
     RecoveryKey(RecoveryKeyDialog),
+    RecoveryCopy(AskDialog),
 }
 
+/// As long as egui takes two clicks for a double click, in seconds.
+const SETTLES: f64 = 0.35;
 /// How long before the vault locks by itself it says so, while files of it are open elsewhere.
 const WARN_BEFORE: Duration = Duration::from_secs(30);
 
@@ -104,6 +107,11 @@ pub struct VaultWindow {
     path: Vec<String>,
     selected: BTreeSet<String>,
     search: String,
+    /// The search result clicked on: its folder and name.
+    picked: Option<(Vec<String>, String)>,
+    /// When another folder was opened (egui's time).
+    entered: Option<f64>,
+    now: f64,
     /// On the clock that goes on while the computer sleeps.
     touched: Instant,
     /// "Locks in 30 seconds" was said since the last touch.
@@ -134,6 +142,9 @@ enum CardAct {
     Double(String),
     Menu(String, MenuAct),
     MoveInto(String, Option<String>),
+    /// Select a search result.
+    Pick(Vec<String>, String),
+    /// Go to a search result; the last is whether to open it too.
     Reveal(Vec<String>, String, bool),
     Up,
 }
@@ -163,6 +174,9 @@ impl VaultWindow {
             path: Vec::new(),
             selected: BTreeSet::new(),
             search: String::new(),
+            picked: None,
+            entered: None,
+            now: 0.0,
             touched: power::now(),
             warned: false,
             opened: false,
@@ -196,8 +210,20 @@ impl VaultWindow {
         self.dialog = Some(Dialog::Message(dialog));
     }
 
-    pub fn show_recovery_key(&mut self, key: &str) {
-        self.dialog = Some(Dialog::RecoveryKey(RecoveryKeyDialog::new(key, "", None)));
+    pub fn show_recovery_key(&mut self, key: &str, saved_to: &str) {
+        self.dialog = Some(Dialog::RecoveryKey(RecoveryKeyDialog::new(key, saved_to, None)));
+    }
+
+    /// The vault was opened, and a recovery key lies in the decrypted-files folder.
+    pub fn warn_of_recovery_copy(&mut self, file: &std::path::Path) {
+        let text = format!(
+            "A copy of a recovery key is in\n{}\n\nAnyone who finds it can open this vault. Once you have the key \
+             somewhere safe, delete the copy.",
+            file.display()
+        );
+        let id = egui::Id::unique("vault-recovery-copy");
+        let ask = AskDialog::confirm(id, "Recovery key", &text, "Delete the copy", "Keep it", true);
+        self.dialog = Some(Dialog::RecoveryCopy(ask));
     }
 
     /// Files dropped or picked: ask whether to move or copy them in.
@@ -241,11 +267,20 @@ impl VaultWindow {
         self.touch();
         self.path = path;
         self.selected.clear();
+        self.picked = None;
+        self.entered = Some(self.now);
+    }
+
+    /// Another folder was opened a moment ago: the second click of a double click lands on whatever came up under the
+    /// mouse, and is not meant for it.
+    fn settling(&self) -> bool {
+        self.entered.is_some_and(|at| self.now - at < SETTLES)
     }
 
     /// Draws the window for this frame and gives back what it wants done.
     pub fn show(&mut self, ctx: &egui::Context, snap: &Snapshot, acts: &mut Vec<Act>) {
         let now = power::now();
+        self.now = ctx.input(|i| i.time);
         // the folder shown may have gone (deleted, moved): go up until one is there
         while !self.path.is_empty() && snap.index.node(&self.path).is_err() {
             self.path.pop();
@@ -473,6 +508,7 @@ impl VaultWindow {
             if before != self.search {
                 self.touch();
                 self.selected.clear();
+                self.picked = None;
             }
         });
         if let Some(path) = jump {
@@ -499,6 +535,12 @@ impl VaultWindow {
         let query = self.search.trim().to_owned();
         if !query.is_empty() {
             let found = snap.index.find(&query, 300);
+            if let Some((path, name)) = self.picked.clone()
+                && self.dialog.is_none()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            {
+                acts.push(CardAct::Reveal(path, name, true));
+            }
             for (path, name, is_dir) in &found {
                 let where_ = if path.is_empty() { "the top".to_owned() } else { path.join("/") };
                 let rect = place(ui);
@@ -507,7 +549,7 @@ impl VaultWindow {
                     is_dir: *is_dir,
                     kept: None,
                     up: false,
-                    selected: false,
+                    selected: self.picked.as_ref().is_some_and(|(p, n)| p == path && n == name),
                     where_: Some(&where_),
                     thumb: None,
                 };
@@ -515,8 +557,21 @@ impl VaultWindow {
                 if r.double_clicked() {
                     acts.push(CardAct::Reveal(path.clone(), name.clone(), true));
                 } else if r.clicked() {
-                    acts.push(CardAct::Reveal(path.clone(), name.clone(), false));
+                    acts.push(CardAct::Pick(path.clone(), name.clone()));
                 }
+                let kept = !is_dir && snap.index.perm_copy(path, name).is_some();
+                r.context_menu(|ui| {
+                    let mut chosen = Vec::new();
+                    if menu::item(ui, "Show in its folder").clicked() {
+                        acts.push(CardAct::Reveal(path.clone(), name.clone(), false));
+                    }
+                    self.card_menu(ui, name, *is_dir, kept, true, &mut chosen);
+                    if !chosen.is_empty() {
+                        // the menu's entries work on the folder shown
+                        acts.push(CardAct::Reveal(path.clone(), name.clone(), false));
+                        acts.append(&mut chosen);
+                    }
+                });
             }
             if found.is_empty() {
                 ui.add_space(4.0);
@@ -532,6 +587,7 @@ impl VaultWindow {
             return;
         }
         let Ok(folder) = snap.index.node(&self.path) else { return };
+        let settling = self.settling();
         if !self.path.is_empty() {
             let rect = place(ui);
             let card = Card {
@@ -546,7 +602,7 @@ impl VaultWindow {
             let r = card.draw(ui, rect, tokens);
             if let Some(dragged) = r.dnd_release_payload::<String>() {
                 acts.push(CardAct::MoveInto((*dragged).clone(), None));
-            } else if r.clicked() {
+            } else if r.clicked() && !settling {
                 acts.push(CardAct::Up);
             }
         }
@@ -574,12 +630,14 @@ impl VaultWindow {
             {
                 acts.push(CardAct::MoveInto((*dragged).clone(), Some(name.clone())));
             }
-            if r.double_clicked() {
+            if settling {
+                // the end of the double click that opened this folder
+            } else if r.double_clicked() {
                 acts.push(CardAct::Double(name.clone()));
             } else if r.clicked() {
                 acts.push(CardAct::Click(name.clone(), ui.input(|i| i.modifiers.command)));
             }
-            r.context_menu(|ui| self.card_menu(ui, name, is_dir, kept == Some(true), acts));
+            r.context_menu(|ui| self.card_menu(ui, name, is_dir, kept == Some(true), false, acts));
         }
         if folder.is_empty() {
             ui.horizontal(|ui| {
@@ -590,9 +648,18 @@ impl VaultWindow {
         ui.add_space(4.0);
     }
 
-    fn card_menu(&self, ui: &mut Ui, name: &str, is_dir: bool, kept: bool, acts: &mut Vec<CardAct>) {
+    /// `found`: a search result, which is selected where it is.
+    fn card_menu(
+        &self,
+        ui: &mut Ui,
+        name: &str,
+        is_dir: bool,
+        kept: bool,
+        found: bool,
+        acts: &mut Vec<CardAct>,
+    ) {
         let mut act = |a: MenuAct| acts.push(CardAct::Menu(name.to_owned(), a));
-        if menu::item(ui, "☑ Select / deselect").clicked() {
+        if !found && menu::item(ui, "☑ Select / deselect").clicked() {
             act(MenuAct::Toggle);
         }
         if menu::item(ui, "✎ Rename…").clicked() {
@@ -665,7 +732,7 @@ impl VaultWindow {
             tokens.font(11.0, Weight::Regular, false),
             tokens.p.text_muted,
         );
-        if r.clicked() {
+        if r.clicked() && !self.settling() {
             self.touch();
             acts.push(Act::Browse);
         }
@@ -790,6 +857,7 @@ impl VaultWindow {
                     acts.push(Act::Job(Job::Open { at: self.path.clone(), name }));
                 }
             }
+            CardAct::Pick(path, name) => self.picked = Some((path, name)),
             CardAct::Reveal(path, name, open_it) => {
                 self.search.clear();
                 self.jump(path);
@@ -958,10 +1026,14 @@ impl VaultWindow {
                 Outcome::Open => true,
                 Outcome::Accepted(_) => {
                     let name = d.text().trim().to_owned();
-                    if !name.is_empty() {
-                        acts.push(Act::Job(Job::NewFolder { at: path, name }));
+                    if bad_name(d, &name, "Folder name:") {
+                        true
+                    } else {
+                        if !name.is_empty() {
+                            acts.push(Act::Job(Job::NewFolder { at: path, name }));
+                        }
+                        false
                     }
-                    false
                 }
                 Outcome::Cancelled => false,
             },
@@ -969,10 +1041,14 @@ impl VaultWindow {
                 Outcome::Open => true,
                 Outcome::Accepted(_) => {
                     let new_name = d.text().trim().to_owned();
-                    if !new_name.is_empty() {
-                        acts.push(Act::Job(Job::Rename { at: path, name: old.clone(), new_name }));
+                    if bad_name(d, &new_name, "New name:") {
+                        true
+                    } else {
+                        if !new_name.is_empty() {
+                            acts.push(Act::Job(Job::Rename { at: path, name: old.clone(), new_name }));
+                        }
+                        false
                     }
-                    false
                 }
                 Outcome::Cancelled => false,
             },
@@ -1020,6 +1096,14 @@ impl VaultWindow {
                 }
                 Outcome::Cancelled => false,
             },
+            Dialog::RecoveryCopy(d) => match d.show(ctx) {
+                Outcome::Open => true,
+                Outcome::Accepted(_) => {
+                    acts.push(Act::Job(Job::DeleteRecoveryCopy));
+                    false
+                }
+                Outcome::Cancelled => false,
+            },
             Dialog::NewRecovery(d) => match d.show(ctx) {
                 Outcome::Open => true,
                 Outcome::Accepted(_) => {
@@ -1037,6 +1121,15 @@ impl VaultWindow {
     pub fn has_dialog(&self) -> bool {
         self.dialog.is_some()
     }
+}
+
+/// Says in the dialog itself why a name will not do; what was typed stays.
+fn bad_name(dialog: &mut AskDialog, name: &str, label: &str) -> bool {
+    if name.is_empty() || lum_vault::files::is_name(name) {
+        return false;
+    }
+    dialog.set_message(&format!("{}\n\n{label}", lum_vault::VaultError::BadName(name.to_owned())));
+    true
 }
 
 enum Opt {

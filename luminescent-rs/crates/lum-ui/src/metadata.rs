@@ -4,11 +4,14 @@
 //! thread per job (as Python's worker), so the panel never waits on a big file or on ffmpeg.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use egui::{Align, Align2, Color32, CursorIcon, Layout, Rect, ScrollArea, Sense, TextureHandle, Ui, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
-use lum_metadata::Table;
+use lum_metadata::personal::{Row, Sorted};
+use lum_metadata::{Options, Table};
 
 use crate::dialog::{AskDialog, Outcome};
 use crate::fonts::Weight;
@@ -20,12 +23,17 @@ use crate::{Bind, Inbox, Services, UiCx, UiModule};
 
 pub const DROP_HINT: &str = "Drop an image, video or a whole folder here, or click to browse";
 pub const PLACEHOLDER: &str = "Metadata will appear here after loading a file…";
-pub const FOLDER_BUTTON: &str = "📁 Strip a whole folder…";
-pub const COPY_BUTTON: &str = "✨ Strip & copy to clipboard";
-pub const SAVE_BUTTON: &str = "💾 Strip & save file";
+pub const FOLDER_BUTTON: &str = "Strip a whole folder…";
+pub const COPY_BUTTON: &str = "Strip & copy to clipboard";
+pub const SAVE_BUTTON: &str = "Strip & save file";
 pub const AGAIN_BUTTON: &str = "← Load another file";
-pub const COPY_TEXT_BUTTON: &str = "📋 Copy as text";
+pub const COPY_TEXT_BUTTON: &str = "Copy as text";
 const PREVIEW_HEIGHT: f32 = 130.0;
+/// Between the frame of the preview and the picture.
+const PREVIEW_INSET: f32 = 8.0;
+/// The column with the names of the fields.
+const NAMES: f32 = 170.0;
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Debug)]
 enum Cmd {
@@ -36,6 +44,10 @@ enum Cmd {
     Folder(PathBuf),
     Loaded(Box<Loaded>),
     Counted(PathBuf, usize),
+    /// How many files of how many are through.
+    Progress(usize, usize),
+    /// The metadata was copied as text; anything still running goes on.
+    Copied(String),
     Finished {
         text: String,
         error: bool,
@@ -62,6 +74,7 @@ enum Act {
     PickFolder,
     Again,
     CopyText,
+    Cancel,
     StripCopy,
     StripSave,
 }
@@ -74,14 +87,20 @@ pub struct MetadataModule {
     file: Option<PathBuf>,
     label: String,
     table: Table,
-    text: String,
+    sorted: Sorted,
+    /// The file facts are unfolded, from `metadata.show_technical` for every new file.
+    facts_open: bool,
+    show_facts: bool,
     preview: Option<TextureHandle>,
     status: String,
     error: bool,
     busy: bool,
+    /// How far a folder is, and what stops it.
+    progress: Option<(usize, usize)>,
+    cancel: Arc<AtomicBool>,
     ask: Option<Ask>,
     save_dir: PathBuf,
-    jpeg_quality: u8,
+    options: Options,
 }
 
 impl std::fmt::Debug for MetadataModule {
@@ -113,10 +132,15 @@ fn name_of(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The picture scaled to fit `width` by the preview's height, as the panel shows it.
+/// The picture the right way up, scaled to fit `width` by the preview's height, as the panel shows it.
 fn preview_of(path: &Path, width: u32) -> Option<egui::ColorImage> {
-    let picture = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
-    let small = picture.resize(width.max(1), PREVIEW_HEIGHT as u32, image::imageops::FilterType::Triangle);
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let turned = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut picture = image::DynamicImage::from_decoder(decoder).ok()?;
+    picture.apply_orientation(turned);
+    let height = (PREVIEW_HEIGHT - 2.0 * PREVIEW_INSET) as u32;
+    let small = picture.resize(width.max(1), height, image::imageops::FilterType::Triangle);
     let rgba = small.into_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba))
 }
@@ -132,14 +156,18 @@ impl MetadataModule {
             file: None,
             label: "No file loaded".into(),
             table: Table::new(),
-            text: String::new(),
+            sorted: Sorted::default(),
+            facts_open: false,
+            show_facts: false,
             preview: None,
             status: String::new(),
             error: false,
             busy: false,
+            progress: None,
+            cancel: Arc::default(),
             ask: None,
             save_dir: PathBuf::new(),
-            jpeg_quality: 95,
+            options: Options { jpeg_quality: 95, keep_dates: true },
         }
     }
 
@@ -196,12 +224,15 @@ impl MetadataModule {
         self.file = None;
         self.label = "No file loaded".into();
         self.table.clear();
-        self.text.clear();
+        self.sorted = Sorted::default();
         self.preview = None;
         self.set_status("", false);
     }
 
     fn load(&mut self, path: PathBuf, width: f32) {
+        if self.busy {
+            return;
+        }
         if path.is_dir() {
             self.count_folder(path);
             return;
@@ -233,25 +264,24 @@ impl MetadataModule {
             return;
         }
         self.label = loaded.label;
-        self.text = if loaded.table.is_empty() {
-            "No metadata found.".into()
-        } else {
-            lum_metadata::as_text(&loaded.table)
-        };
+        self.sorted = lum_metadata::personal::sort(&loaded.table);
+        self.facts_open = self.show_facts;
         self.preview = loaded
             .preview
             .map(|image| ctx.load_texture("metadata-preview", image, egui::TextureOptions::LINEAR));
         match loaded.table.get("_error") {
             Some(e) => self.set_status(e.clone(), true),
-            None => {
-                let n = lum_metadata::field_count(&loaded.table);
-                self.set_status(format!("{n} metadata fields found."), false);
-            }
+            None => self.set_status(self.sorted.summary(), false),
         }
         self.table = loaded.table;
     }
 
     fn count_folder(&mut self, folder: PathBuf) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.set_status("Counting files…", false);
         self.spawn("metadata-count", move || {
             let n = lum_metadata::media_in(&folder).len();
             Cmd::Counted(folder, n)
@@ -259,6 +289,8 @@ impl MetadataModule {
     }
 
     fn counted(&mut self, folder: PathBuf, n: usize) {
+        self.busy = false;
+        self.set_status("", false);
         if n == 0 {
             self.set_status(format!("No images or videos in {}.", name_of(&folder)), true);
             return;
@@ -284,22 +316,35 @@ impl MetadataModule {
     /// Strips the folder into the save folder (`copies`) or in place.
     fn strip_folder(&mut self, folder: PathBuf, n: usize, copies: bool) {
         self.busy = true;
-        self.set_status(format!("Stripping {n} files…"), false);
+        self.progress = Some((0, n));
+        self.set_status(format!("Stripping {n} {}…", plural(n, "file")), false);
         let target = copies.then(|| self.save_dir.clone());
-        let quality = self.jpeg_quality;
+        let options = self.options;
+        self.cancel = Arc::default();
+        let (cancel, inbox) = (self.cancel.clone(), self.inbox.clone());
         self.spawn("metadata-strip", move || {
             if let Some(target) = &target
                 && let Err(e) = std::fs::create_dir_all(target)
             {
                 return Cmd::Finished { text: format!("Error: {e}"), error: true };
             }
+            let (mut stopped, mut said) = (false, std::time::Instant::now());
             let (done, errors) =
-                lum_metadata::strip_folder(&folder, target.as_deref(), quality, &mut |_, _| {});
+                lum_metadata::strip_folder(&folder, target.as_deref(), &options, &mut |i, n| {
+                    // small pictures take a millisecond each
+                    if said.elapsed() >= PROGRESS_EVERY {
+                        said = std::time::Instant::now();
+                        inbox.push(Cmd::Progress(i, n));
+                    }
+                    stopped = i < n && cancel.load(Ordering::Relaxed);
+                    !stopped
+                });
             let place = match &target {
                 None => "in place".to_owned(),
                 Some(t) => format!("into {}", t.join(name_of(&folder)).display()),
             };
-            let mut text = format!("Cleaned {done} {} {place}.", plural(done, "file"));
+            let start = if stopped { "Stopped. " } else { "" };
+            let mut text = format!("{start}Cleaned {done} {} {place}.", plural(done, "file"));
             if !errors.is_empty() {
                 let first: Vec<&str> = errors.iter().take(3).map(String::as_str).collect();
                 text.push_str(&format!(" {} failed: {}", errors.len(), first.join("; ")));
@@ -311,7 +356,7 @@ impl MetadataModule {
     fn strip_file(&mut self, to_clipboard: bool) {
         let Some(src) = self.file.clone() else { return };
         self.busy = true;
-        let quality = self.jpeg_quality;
+        let options = self.options;
         let save_dir = self.save_dir.clone();
         let label = if to_clipboard { "Stripping metadata…" } else { "Stripping and saving…" };
         self.set_status(label, false);
@@ -321,7 +366,7 @@ impl MetadataModule {
                 let dst = dir.join(name_of(&src));
                 std::fs::create_dir_all(&dir)
                     .map_err(lum_metadata::Error::from)
-                    .and_then(|()| lum_metadata::strip_one(&src, &dst, quality))
+                    .and_then(|()| lum_metadata::strip_one(&src, &dst, &options))
                     .map_err(|e| e.to_string())
                     .and_then(|()| lum_platform::clipboard::set_files(&[&dst]))
                     .map(|()| "Clean file copied to clipboard: paste it anywhere.".to_owned())
@@ -330,7 +375,7 @@ impl MetadataModule {
                     .map_err(lum_metadata::Error::from)
                     .and_then(|()| {
                         let dst = lum_metadata::free_path(&save_dir.join(name_of(&src)));
-                        lum_metadata::strip_one(&src, &dst, quality).map(|()| dst)
+                        lum_metadata::strip_one(&src, &dst, &options).map(|()| dst)
                     })
                     .map(|dst| format!("Saved clean file to: {}", dst.display()))
                     .map_err(|e| e.to_string())
@@ -372,11 +417,15 @@ impl MetadataModule {
             Act::CopyText => {
                 let text = lum_metadata::as_text(&self.table);
                 self.spawn("metadata-copy", move || {
-                    if let Err(e) = lum_platform::clipboard::set_text(&text) {
-                        tracing::warn!("could not copy the metadata: {e}");
-                    }
-                    Cmd::Finished { text: "Metadata copied to clipboard as text.".into(), error: false }
+                    Cmd::Copied(match lum_platform::clipboard::set_text(&text) {
+                        Ok(()) => "Metadata copied to clipboard as text.".into(),
+                        Err(e) => format!("Could not copy the metadata: {e}"),
+                    })
                 });
+            }
+            Act::Cancel => {
+                self.cancel.store(true, Ordering::Relaxed);
+                self.set_status("Stopping after this file…", false);
             }
             Act::StripCopy => self.strip_file(true),
             Act::StripSave => self.strip_file(false),
@@ -395,15 +444,6 @@ impl MetadataModule {
         if !loaded && drop_zone(ui, tokens).clicked() {
             acts.push(Act::Browse);
         }
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 30.0),
-            Layout::right_to_left(Align::Center),
-            |ui| {
-                if ui.add_enabled(!self.busy, Button::ghost(FOLDER_BUTTON)).clicked() {
-                    acts.push(Act::PickFolder);
-                }
-            },
-        );
         if let Some(preview) = &self.preview {
             let (frame, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), PREVIEW_HEIGHT), Sense::hover());
@@ -415,13 +455,19 @@ impl MetadataModule {
                 egui::StrokeKind::Inside,
             );
             let size = preview.size_vec2();
-            let scale = (frame.width() / size.x).min(frame.height() / size.y).min(1.0);
+            let room = frame.shrink(PREVIEW_INSET);
+            let scale = (room.width() / size.x).min(room.height() / size.y).min(1.0);
             let picture = Rect::from_center_size(frame.center(), size * scale);
-            ui.painter().image(
+            let whole = Rect::from_min_max([0.0, 0.0].into(), [1.0, 1.0].into());
+            let round = (tokens.r() - 4.0).max(0.0);
+            crate::paint::image_rounded(
+                ui.painter(),
                 preview.id(),
                 picture,
-                Rect::from_min_max([0.0, 0.0].into(), [1.0, 1.0].into()),
+                whole,
                 Color32::WHITE,
+                picture,
+                round,
             );
         }
         ui.allocate_ui_with_layout(
@@ -458,7 +504,7 @@ impl MetadataModule {
         );
 
         // the table takes what the status line and the buttons leave
-        let below = if loaded { 34.0 + 10.0 } else { 0.0 } + 18.0 + 10.0;
+        let below = 34.0 + 10.0 + if self.progress.is_some() { 30.0 + 10.0 } else { 0.0 } + 18.0 + 10.0;
         let height = (ui.available_height() - below).max(60.0);
         let (view, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         ui.painter().rect_filled(view, tokens.r(), tokens.p.bg_frame);
@@ -471,27 +517,40 @@ impl MetadataModule {
         let mut view_ui = ui.new_child(
             egui::UiBuilder::new().max_rect(view.shrink(8.0)).layout(Layout::top_down(Align::Min)),
         );
-        ScrollArea::both().id_salt("metadata-view").auto_shrink([false, false]).show(&mut view_ui, |ui| {
-            if self.text.is_empty() {
-                ui.add(Text::new(PLACEHOLDER).mono().px(11.0).tone(Tone::Muted));
-            } else {
-                let job = Text::new(self.text.as_str()).mono().px(11.0).job(tokens);
-                ui.add(egui::Label::new(job).selectable(true));
-            }
-        });
+        let (sorted, facts_open) = (&self.sorted, &mut self.facts_open);
+        ScrollArea::vertical().id_salt("metadata-view").auto_shrink([false, false]).show(
+            &mut view_ui,
+            |ui| {
+                if self.table.is_empty() {
+                    ui.add(Text::new(PLACEHOLDER).px(12.0).tone(Tone::Muted));
+                } else {
+                    fields(ui, tokens, sorted, facts_open);
+                }
+            },
+        );
 
         let tone = if self.error { Tone::Danger } else { Tone::Muted };
         ui.add(Text::new(self.status.as_str()).tone(tone).wrap());
-        if loaded {
-            ui.horizontal(|ui| {
+        if let Some((done, of)) = self.progress
+            && progress_row(ui, tokens, done, of).clicked()
+        {
+            acts.push(Act::Cancel);
+        }
+        ui.horizontal(|ui| {
+            if loaded {
                 if ui.add_enabled(!self.busy, Button::primary(COPY_BUTTON)).clicked() {
                     acts.push(Act::StripCopy);
                 }
                 if ui.add_enabled(!self.busy, Button::new(SAVE_BUTTON)).clicked() {
                     acts.push(Act::StripSave);
                 }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(!self.busy, Button::ghost(FOLDER_BUTTON)).clicked() {
+                    acts.push(Act::PickFolder);
+                }
             });
-        }
+        });
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
@@ -532,7 +591,11 @@ impl MetadataModule {
     }
 
     fn read_settings(&mut self, cx: &ModuleCx<'_>) {
-        self.jpeg_quality = cx.settings.get_i64("metadata.jpeg_quality").unwrap_or(95).clamp(50, 100) as u8;
+        self.options = Options {
+            jpeg_quality: cx.settings.get_i64("metadata.jpeg_quality").unwrap_or(95).clamp(50, 100) as u8,
+            keep_dates: cx.settings.get_bool("metadata.keep_dates", true),
+        };
+        self.show_facts = cx.settings.get_bool("metadata.show_technical", false);
         self.save_dir = if self.live {
             let dir = cx.settings.get_str("metadata.save_dir").unwrap_or_default();
             PathBuf::from(lum_platform::runner::expand(dir))
@@ -540,6 +603,63 @@ impl MetadataModule {
             self.services.data_file("smoke-metadata")
         };
     }
+}
+
+/// What the file says about you, in the danger tone, and under a fold what it says about itself.
+fn fields(ui: &mut Ui, tokens: &Tokens, sorted: &Sorted, facts_open: &mut bool) {
+    ui.spacing_mut().item_spacing.y = 5.0;
+    if !sorted.personal.is_empty() {
+        ui.add(Text::new("Personal").px(11.0).semibold().tone(Tone::Danger));
+        for row in &sorted.personal {
+            field(ui, tokens, row, Tone::Danger);
+        }
+        ui.add_space(6.0);
+    }
+    if sorted.facts.is_empty() {
+        return;
+    }
+    let arrow = if *facts_open { "▾" } else { "▸" };
+    let title = Text::new(format!("{arrow}  File facts ({})", sorted.facts.len())).px(11.0).semibold();
+    let fold = ui.add(title.tone(Tone::Secondary).sense(Sense::click()));
+    fold.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, *facts_open, "File facts"));
+    if fold.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        *facts_open = !*facts_open;
+    }
+    if *facts_open {
+        for row in &sorted.facts {
+            field(ui, tokens, row, Tone::Muted);
+        }
+    }
+}
+
+/// A name and its value side by side; a long value goes on under itself.
+fn field(ui: &mut Ui, tokens: &Tokens, row: &Row, tone: Tone) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.allocate_ui_with_layout(vec2(NAMES, 16.0), Layout::left_to_right(Align::Min), |ui| {
+            ui.set_width(NAMES);
+            ui.add(Text::new(row.label.as_str()).px(12.0).tone(tone).elide());
+        });
+        let job = Text::new(row.value.as_str()).px(12.0).job(tokens);
+        ui.add(egui::Label::new(job).wrap().selectable(true));
+    });
+}
+
+/// `12 of 340`, a bar and a Cancel button, which is given back.
+fn progress_row(ui: &mut Ui, tokens: &Tokens, done: usize, of: usize) -> egui::Response {
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::right_to_left(Align::Center), |ui| {
+        let cancel = ui.add(Button::ghost("Cancel"));
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add(Text::new(format!("{done} of {of}")).px(11.0).tone(Tone::Secondary));
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
+            ui.painter().rect_filled(row, 2.5, tokens.p.border);
+            let share = done as f32 / of.max(1) as f32;
+            let filled = Rect::from_min_size(row.min, vec2(row.width() * share, row.height()));
+            ui.painter().rect_filled(filled, 2.5, tokens.p.primary);
+        });
+        cancel
+    })
+    .inner
 }
 
 /// The dashed box that takes drops and opens the file dialog on a click.
@@ -587,6 +707,7 @@ impl Module for MetadataModule {
     fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
         self.panel = None;
         self.ask = None;
+        self.cancel.store(true, Ordering::Relaxed);
         self.reset();
     }
 
@@ -624,8 +745,12 @@ impl UiModule for MetadataModule {
                 Cmd::Folder(path) => self.count_folder(path),
                 Cmd::Loaded(loaded) => self.loaded(cx.ctx, *loaded),
                 Cmd::Counted(folder, n) => self.counted(folder, n),
+                Cmd::Progress(done, of) => self.progress = self.progress.map(|_| (done, of)),
+                Cmd::Copied(text) if !self.busy => self.set_status(text, false),
+                Cmd::Copied(_) => {}
                 Cmd::Finished { text, error } => {
                     self.busy = false;
+                    self.progress = None;
                     self.set_status(text, error);
                 }
             }
@@ -652,6 +777,7 @@ impl UiModule for MetadataModule {
         self.panel = Some(panel);
         if let Some(path) = dropped
             && self.ask.is_none()
+            && !self.busy
         {
             self.load(path, width);
         }
@@ -664,6 +790,24 @@ impl UiModule for MetadataModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_portrait_photo_is_shown_upright() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("phone.jpg");
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(40, 20).write_to(&mut jpeg, image::ImageFormat::Jpeg).expect("a jpeg");
+        // an EXIF block that only says "turn me by a quarter"
+        let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0".to_vec();
+        exif.extend_from_slice(b"\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0");
+        let mut photo = jpeg.get_ref()[..2].to_vec();
+        photo.extend_from_slice(&[0xFF, 0xE1, 0, exif.len() as u8 + 2]);
+        photo.extend_from_slice(&exif);
+        photo.extend_from_slice(&jpeg.get_ref()[2..]);
+        std::fs::write(&path, photo).expect("written");
+        let [w, h] = preview_of(&path, 600).expect("a preview").size;
+        assert!(h > w, "{w}x{h}");
+    }
 
     #[test]
     fn sizes_and_plurals_read_like_python() {
@@ -680,7 +824,7 @@ mod tests {
         crate::fonts::install(&ctx);
         let _ = crate::headless_pass(&ctx, egui::RawInput::default(), |_| {});
         let font = crate::fonts::font(18.0, Weight::Regular, false);
-        for glyph in ['📁', '✨', '💾', '←', '📋', '🎬', '🖼', '⬆'] {
+        for glyph in ['←', '🎬', '🖼', '⬆', '▸', '▾', '°'] {
             assert!(ctx.fonts_mut(|f| f.has_glyph(&font, glyph)), "{glyph} is missing");
         }
     }

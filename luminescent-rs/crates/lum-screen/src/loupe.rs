@@ -1,9 +1,8 @@
 //! The colour picker's loupe: 11 x 11 real pixels at 13 times their size on a card that follows the mouse,
-//! the hex and RGB of the centre pixel under it, and the hint at the top of the screen.
+//! the hex and RGB of the centre pixel under it.
 
 use lum_theme::colour::Rgb;
 
-use crate::colour::Format;
 use crate::{Frame, IRect, Point};
 
 /// How many times bigger a pixel is drawn.
@@ -59,21 +58,6 @@ pub fn cells(frame: &Frame, p: Point, ratio: f64) -> Vec<Option<Rgb>> {
     out
 }
 
-/// The hint at the top of the screen.
-pub fn hint_rect(screen_w: i32) -> IRect {
-    IRect::new((screen_w - 460) / 2, 22, 460, 32)
-}
-
-/// The hint's parts, drawn with dots between them.
-pub fn hint_parts(format: Format) -> [String; 4] {
-    [
-        format!("CLICK COPY {}", format.name().to_uppercase()),
-        "ARROWS NUDGE".to_owned(),
-        "ENTER PICK".to_owned(),
-        "ESC".to_owned(),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +81,5 @@ mod tests {
         assert_eq!(c.len(), 121);
         assert_eq!(c[60], Some(Rgb::new(255, 0, 0)));
         assert_eq!(cells(&f, Point::new(0, 0), 1.0)[0], None);
-        assert_eq!(hint_parts(Format::Rgb)[0], "CLICK COPY RGB");
     }
 }

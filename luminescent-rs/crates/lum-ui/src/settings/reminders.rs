@@ -64,6 +64,34 @@ fn flag(map: &Value, key: &str, default: bool) -> bool {
     map.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
 
+/// When it fires next, and whether that is never: a date that has passed was saved, stayed on and did nothing.
+fn next_in_words(rem: &Value, now: jiff::civil::DateTime) -> (String, bool) {
+    let schedule = rem.get("schedule").cloned().unwrap_or_else(|| json!({}));
+    let kind = text(&schedule, "type", "daily");
+    if kind == "startup" {
+        return (String::new(), false);
+    }
+    if !flag(rem, "enabled", true) {
+        return ("Switched off: it does not fire.".to_owned(), false);
+    }
+    let Some(due) = lum_calc::reminder::next_due(rem, now) else {
+        let why = match kind {
+            "once" => "the date and time have passed",
+            "weekly" => "no day is ticked",
+            _ => "its schedule has no next time",
+        };
+        return (format!("This will never fire: {why}."), true);
+    };
+    let minutes = (due - now).total(jiff::SpanTotal::from(jiff::Unit::Minute).days_are_24_hours());
+    let away = match minutes.unwrap_or(0.0).round() as i64 {
+        m if m < 1 => "in less than a minute".to_owned(),
+        m if m < 60 => format!("in {m} min"),
+        m if m < 48 * 60 => format!("in {} h", (m + 30) / 60),
+        m => format!("in {} days", (m + 720) / 1440),
+    };
+    (format!("Next: {} ({away})", due.strftime("%a %-d %b %H:%M")), false)
+}
+
 /// One line of the list: a dot for on or off, the title and the schedule in words.
 fn line(rem: &Value) -> (String, String) {
     let dot = if flag(rem, "enabled", true) { "\u{25cf}" } else { "\u{25cb}" };
@@ -124,7 +152,7 @@ fn form_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 fn heading(ui: &mut Ui, title: &str) {
-    ui.add(caps(title).px(9.5).spacing(0.12).tone(Tone::Muted));
+    ui.add(caps(title).px(10.5).spacing(0.12).tone(Tone::Muted));
 }
 
 impl SettingsUi {
@@ -441,6 +469,12 @@ fn form(
         }
     });
 
+    let (words, never) = next_in_words(rem, env.now);
+    if !words.is_empty() {
+        let tone = if never { Tone::Danger } else { Tone::Help };
+        ui.add(Text::new(words).px(12.0).tone(tone).wrap());
+    }
+
     card(ui, |ui| {
         ui.set_width(ui.available_width());
         heading(ui, "HOW IT TELLS YOU");
@@ -537,4 +571,22 @@ fn form(
             *preview = Some(rem.clone());
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reminder_says_when_it_fires_next_or_that_it_never_will() {
+        let now = jiff::civil::date(2026, 12, 22).at(19, 0, 0, 0);
+        let rem = |schedule: Value| json!({"enabled": true, "schedule": schedule});
+        let words = |schedule: Value| next_in_words(&rem(schedule), now);
+        let daily = words(json!({"type": "daily", "time": "09:00"}));
+        assert_eq!(daily, ("Next: Wed 23 Dec 09:00 (in 14 h)".to_owned(), false));
+        assert!(words(json!({"type": "once", "date": "2026-12-22", "time": "09:00"})).1);
+        assert!(words(json!({"type": "weekly", "days": [], "time": "09:00"})).1);
+        assert!(!words(json!({"type": "once", "date": "2026-12-31", "time": "09:00"})).1);
+        assert_eq!(words(json!({"type": "startup"})).0, "");
+    }
 }

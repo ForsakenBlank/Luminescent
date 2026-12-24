@@ -1,6 +1,7 @@
 //! This computer: what it is, for the About page and its Copy all.
 
 use super::Desk;
+use crate::format::bytes;
 
 /// (what, value) describing this computer, in Python's order.
 pub fn about(desk: &Desk) -> Vec<(String, String)> {
@@ -24,11 +25,11 @@ pub fn about(desk: &Desk) -> Vec<(String, String)> {
         put("Graphics", g);
     }
     if let Some((used, total)) = memory() {
-        put("Memory", format!("{total:.1} GiB ({used:.1} GiB in use)"));
+        put("Memory", format!("{} ({} in use)", bytes(total), bytes(used)));
     }
     if let Some((free, total)) = home_drive() {
-        const GIB: f64 = 1073741824.0;
-        put("Home drive", format!("{:.0} GiB free of {:.0} GiB", free as f64 / GIB, total as f64 / GIB));
+        let size = |n| crate::format::human_bytes(Some(n as f64), 0);
+        put("Home drive", format!("{} free of {}", size(free), size(total)));
     }
     put("Computer name", computer_name());
     let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "?".into());
@@ -134,9 +135,8 @@ fn graphics() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// (used, total) in GiB.
-fn memory() -> Option<(f64, f64)> {
-    const GIB: f64 = 1073741824.0;
+/// (used, total) in bytes.
+fn memory() -> Option<(u64, u64)> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -147,7 +147,7 @@ fn memory() -> Option<(f64, f64)> {
         if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
             return None;
         }
-        Some(((m.ullTotalPhys - m.ullAvailPhys) as f64 / GIB, m.ullTotalPhys as f64 / GIB))
+        Some((m.ullTotalPhys - m.ullAvailPhys, m.ullTotalPhys))
     }
     #[cfg(not(windows))]
     {
@@ -157,7 +157,7 @@ fn memory() -> Option<(f64, f64)> {
             line.split_whitespace().nth(1)?.parse::<f64>().ok()
         };
         let (total, free) = (kib("MemTotal:")? * 1024.0, kib("MemAvailable:")? * 1024.0);
-        Some(((total - free) / GIB, total / GIB))
+        Some(((total - free) as u64, total as u64))
     }
 }
 

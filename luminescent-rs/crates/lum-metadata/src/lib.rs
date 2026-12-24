@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub mod container;
+pub mod personal;
 mod pyfmt;
 pub mod read;
 pub mod strip;
 pub mod video;
 
-pub use strip::{free_path, media_in, strip_folder, strip_one, strip_paths, summary};
+pub use strip::{Options, free_path, media_in, strip_folder, strip_one, strip_paths, summary};
 
 /// Key to value, sorted by key as the Python app sorted them for the table. `_error` holds what went wrong.
 pub type Table = BTreeMap<String, String>;
@@ -27,6 +28,10 @@ pub enum Error {
     Image(#[from] image::ImageError),
     #[error("the file is damaged")]
     Damaged,
+    #[error("it has several pages and only the first would be left, so it was left alone")]
+    Pages,
+    #[error("a link to a file outside the folder, left alone")]
+    Link,
     #[error("{0}")]
     Tool(String),
 }

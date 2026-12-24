@@ -339,17 +339,19 @@ pub fn write_entries(path: &Path, raw: &[Vec<u8>]) -> io::Result<()> {
     if !raw.is_empty() {
         text.push(b'\n');
     }
+    // a history that is a link into a folder of dotfiles stays one
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
     let mut file = fs::File::create(&tmp)?;
-    if let Ok(meta) = fs::metadata(path) {
+    if let Ok(meta) = fs::metadata(&path) {
         // before anything is in it
         let _ = fs::set_permissions(&tmp, meta.permissions());
     }
     file.write_all(&text)?;
     file.sync_all()?;
-    fs::rename(&tmp, path)
+    fs::rename(&tmp, &path)
 }
 
 /// Where to look for history files.

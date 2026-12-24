@@ -21,6 +21,8 @@ pub mod pages;
 
 use std::panic::AssertUnwindSafe;
 
+use egui::emath::TSTransform;
+use egui::layers::ShapeIdx;
 use egui::{
     Align, Area, Color32, Context, Event, Id, Key, Layout, Modifiers, Order, Rect, Sense, Ui, UiBuilder,
     Vec2, ViewportBuilder, ViewportId, pos2, vec2,
@@ -153,7 +155,43 @@ pub struct Config {
     pub over_bars: bool,
     /// `ui.chrome_backing`: what is behind words drawn straight on the overlay.
     pub backing: Backing,
+    pub chrome_on_pages: chrome::OnPages,
+    pub open_style: OpenStyle,
 }
+
+/// How the overlay comes and goes (`ui.overlay_open_style`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OpenStyle {
+    /// It drops with the Caelestia animation style and fades with the others.
+    #[default]
+    Auto,
+    Fade,
+    /// The bar slides in from its edge and the page rises.
+    Drop,
+    Zoom,
+}
+
+impl OpenStyle {
+    fn from_key(key: &str) -> OpenStyle {
+        match key {
+            "fade" => OpenStyle::Fade,
+            "drop" => OpenStyle::Drop,
+            "zoom" => OpenStyle::Zoom,
+            _ => OpenStyle::Auto,
+        }
+    }
+
+    fn now(self, ctx: &Context) -> OpenStyle {
+        match self {
+            OpenStyle::Auto if anim::Motion::of(ctx).style == anim::Style::Caelestia => OpenStyle::Drop,
+            OpenStyle::Auto => OpenStyle::Fade,
+            other => other,
+        }
+    }
+}
+
+/// How far a page comes up as the overlay drops in, in pixels.
+const RISE: f32 = 28.0;
 
 impl Default for Config {
     /// The settings' defaults.
@@ -181,8 +219,21 @@ impl Default for Config {
             snap: 8.0,
             over_bars: false,
             backing: Backing::default(),
+            chrome_on_pages: chrome::OnPages::default(),
+            open_style: OpenStyle::default(),
         }
     }
+}
+
+fn next_shape(ui: &Ui) -> ShapeIdx {
+    ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx())
+}
+
+/// Moves what was drawn already, for the overlay's opening. Clicks still land where things come to rest.
+fn move_shapes(ui: &Ui, shapes: std::ops::Range<ShapeIdx>, by: TSTransform) {
+    ui.ctx().graphics_mut(|g| {
+        g.entry(ui.layer_id()).transform_after_rounding_range(shapes.start, shapes.end, by);
+    });
 }
 
 /// The switcher's entries: key, name and a tooltip with Ctrl+1…9 and the page's own hotkey, if it has one.
@@ -242,6 +293,10 @@ impl Config {
             snap: settings.get_f64("dashboard.snap").unwrap_or(8.0).max(1.0) as f32,
             over_bars: settings.get_bool("ui.overlay_over_bars", false),
             backing: Backing::from_key(settings.get_str("ui.chrome_backing").unwrap_or_default()),
+            chrome_on_pages: chrome::OnPages::from_key(
+                settings.get_str("ui.chrome_on_pages").unwrap_or_default(),
+            ),
+            open_style: OpenStyle::from_key(settings.get_str("ui.overlay_open_style").unwrap_or_default()),
         }
     }
 
@@ -464,9 +519,12 @@ impl MainOverlay {
         }
         self.screens = screens;
         self.host = host.min(self.screens.len().saturating_sub(1));
-        self.state = State::Open;
         self.at_once = false;
-        self.serial += 1;
+        // opened again while it fades: it comes back from where it is
+        if self.state != State::Closing {
+            self.serial += 1;
+        }
+        self.state = State::Open;
         self.switches = 0;
         self.focus_pending = true;
         self.first_frame_pending = true;
@@ -561,33 +619,16 @@ impl MainOverlay {
         if self.screens.is_empty() {
             self.screens.push(window::fallback_screen(ctx));
         }
-        let reveal = match self.state {
-            State::Closing => anim::value_from(
-                ctx,
-                base_id().with(("hide", self.serial)),
-                1.0,
-                0.0,
-                Kind::Overlay,
-                120.0,
-                Ease::In,
-            ),
-            _ => anim::value_from(
-                ctx,
-                base_id().with(("show", self.serial)),
-                0.0,
-                1.0,
-                Kind::Overlay,
-                150.0,
-                Ease::Out,
-            ),
-        };
+        let reveal_id = base_id().with(("reveal", self.serial));
+        let (target, ms, ease) =
+            if self.state == State::Closing { (0.0, 120.0, Ease::In) } else { (1.0, 150.0, Ease::Out) };
+        let reveal = anim::value_from(ctx, reveal_id, 0.0, target, Kind::Overlay, ms, ease);
         if self.state == State::Closing && (reveal <= 0.0 || self.at_once) {
             self.state = State::Closed;
             // nobody calls this again until it opens, and cards went over games and videos until then
             COVERING.store(false, std::sync::atomic::Ordering::Relaxed);
             window::set_overlay_up(false);
-            anim::forget(ctx, base_id().with(("show", self.serial)));
-            anim::forget(ctx, base_id().with(("hide", self.serial)));
+            anim::forget(ctx, reveal_id);
             out.closed = true;
             ctx.request_repaint();
             return out;
@@ -706,6 +747,7 @@ impl MainOverlay {
             // from the monitor's edge, also where a bar covers its first pixels
             paint::top_halo(ui.painter(), Rect::from_x_y_ranges(area.x_range(), whole.y_range()), &tokens);
         }
+        let from = next_shape(ui);
         // the dimmed screen goes first, so everything drawn on it takes clicks before it does
         let background = ui.interact(edge.free, base_id().with(("backdrop", index)), Sense::click());
         let full = pages::is_full(&self.current);
@@ -722,7 +764,7 @@ impl MainOverlay {
         let host_top = window::Edge::of(&self.screens[self.host], config.over_bars).free.min.y;
         let current = self.current.clone();
         let screens = self.screens.clone();
-        let place = chrome::Place {
+        let mut place = chrome::Place {
             screen: &screen.name,
             host: &host_name,
             screens: &names,
@@ -731,6 +773,8 @@ impl MainOverlay {
             show_status: config.show_status,
             snap: config.snap,
             top: host_top,
+            panel: None,
+            on_pages: config.chrome_on_pages,
         };
         config.backing.install(ui.ctx());
         let bar_id = base_id().with("switcher");
@@ -745,6 +789,7 @@ impl MainOverlay {
             menu_open: self.menu_open,
             start_page: &config.first_page,
         };
+        let (mut page_shapes, mut bar_shapes) = (from..from, from..from);
         let bar = host.then(|| {
             let style = config.bar_with(&tokens);
             // the ✕ and ✎ stay in their corner
@@ -783,6 +828,7 @@ impl MainOverlay {
                 frame = self.draw_page(ui, surface, &slot, false, page, out);
             } else {
                 let panel = backdrop::panel_rect(area, &panel_room);
+                place.panel = Some(panel);
                 let fade = self.page_fade(ui.ctx(), self.from_full);
                 ui.scope(|ui| {
                     ui.multiply_opacity(fade);
@@ -804,8 +850,10 @@ impl MainOverlay {
                 };
                 frame = self.draw_page(ui, inner, &slot, true, page, out);
             }
+            page_shapes = from..next_shape(ui);
             self.chrome.show(ui, &place, data);
             if let Some(bar) = &bar {
+                let bar_from = next_shape(ui);
                 let shown = nav::Shown { editing: self.chrome.editing, ..bar_pages };
                 for act in self.nav.show(ui, bar_id, bar, &shown) {
                     match act {
@@ -816,6 +864,7 @@ impl MainOverlay {
                         other => out.nav.push(other),
                     }
                 }
+                bar_shapes = bar_from..next_shape(ui);
                 let (clicked, corner) = self.top_right(ui, area, config, bar);
                 self.keep = vec![corner.translate(to_desktop), bar.layout.dock.translate(to_desktop)];
                 match clicked {
@@ -838,9 +887,35 @@ impl MainOverlay {
                 bar_below: 0.0,
             };
             frame = self.draw_page(ui, surface, &slot, false, page, out);
+            page_shapes = from..next_shape(ui);
         }
         if !host {
             self.chrome.show(ui, &place, data);
+        }
+        let left = 1.0 - pass.reveal;
+        if left > 0.0 {
+            match config.open_style.now(ui.ctx()) {
+                OpenStyle::Drop => {
+                    move_shapes(ui, page_shapes, TSTransform::from_translation(vec2(0.0, RISE * left)));
+                    if let Some(bar) = &bar {
+                        let dock = bar.layout.dock;
+                        let away = match bar.style.side {
+                            Side::Top => vec2(0.0, whole.min.y - dock.max.y),
+                            Side::Bottom => vec2(0.0, whole.max.y - dock.min.y),
+                            Side::Left => vec2(whole.min.x - dock.max.x, 0.0),
+                            Side::Right => vec2(whole.max.x - dock.min.x, 0.0),
+                        };
+                        move_shapes(ui, bar_shapes, TSTransform::from_translation(away * left));
+                    }
+                }
+                OpenStyle::Zoom => {
+                    let scale = 1.0 - 0.05 * left;
+                    let middle = whole.center().to_vec2();
+                    let zoom = TSTransform::new(middle * (1.0 - scale), scale);
+                    move_shapes(ui, from..next_shape(ui), zoom);
+                }
+                OpenStyle::Auto | OpenStyle::Fade => {}
+            }
         }
 
         // the Dashboard works like a desktop: clicking it never closes the overlay

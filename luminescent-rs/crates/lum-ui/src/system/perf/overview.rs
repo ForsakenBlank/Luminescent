@@ -127,7 +127,24 @@ fn row(label: &str, value: impl Into<String>) -> Part {
 
 /// Why a graphics card's widget is empty.
 fn no_gpu() -> &'static str {
-    if lum_perf::reads::gpu() { "No GPU found" } else { "Off: Settings → Performance" }
+    let left_out = lum_perf::reads::skipped().iter().any(|name| name.to_lowercase().starts_with("nvidia"));
+    why_no_gpu(lum_perf::reads::gpu(), lum_perf::nvidia_stuck(), left_out)
+}
+
+fn why_no_gpu(wanted: bool, stuck: bool, left_out: bool) -> &'static str {
+    match (wanted, stuck, left_out) {
+        (false, _, _) => "Off: Settings → Performance",
+        (_, true, _) => "The graphics driver stopped answering. Restart Luminescent to try again.",
+        (_, _, true) => "Left out after a freeze: Performance → Options",
+        _ => "No GPU found",
+    }
+}
+
+/// How old the newest reading is, when it is older than it should be: a reading that hangs left the old numbers
+/// on screen without a word.
+fn stopped_for(env: &Env<'_>, now: f64) -> Option<f64> {
+    let age = now - env.sample?.time;
+    (age > (env.interval * 3.0).max(4.0)).then_some(age)
 }
 
 fn temp_text(t: Option<f64>) -> String {
@@ -138,7 +155,11 @@ impl<'a> Builder<'a> {
     fn new(cfg: &'a Value, env: &'a Env<'a>) -> Builder<'a> {
         let kind = cfg["type"].as_str().unwrap_or("cpu");
         let (_, title, colour, _) = data::type_of(kind);
-        let colour = cfg["colour"].as_str().and_then(graph::hex).or(colour).unwrap_or(env.tokens.p.primary);
+        let colour = cfg["colour"]
+            .as_str()
+            .and_then(graph::hex)
+            .or(colour.map(|c| graph::fit(c, env.tokens)))
+            .unwrap_or(env.tokens.p.primary);
         let title = cfg["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(title).to_uppercase();
         Builder {
             cfg,
@@ -216,6 +237,8 @@ impl<'a> Builder<'a> {
                 "system" => self.system(d),
                 _ => self.cpu(d),
             }
+        } else {
+            self.parts.push(Part::Name("Reading…".into()));
         }
         Card { title: self.title, big: self.big, colour: self.colour, parts: self.parts }
     }
@@ -280,9 +303,7 @@ impl<'a> Builder<'a> {
 
     fn gpu_card(&mut self, d: &'a Sample) {
         let Some(g) = self.gpu(d) else {
-            if self.on("name") {
-                self.parts.push(Part::Name(no_gpu().into()));
-            }
+            self.parts.push(Part::Name(no_gpu().into()));
             return;
         };
         if self.cfg["title"].as_str().is_none_or(str::is_empty) {
@@ -445,13 +466,13 @@ impl<'a> Builder<'a> {
             self.parts.push(row("Write", human_rate(Some(dk.write))));
         }
         if self.on("graph") {
-            self.graph(&[("disk:read", self.colour), ("disk:write", RED)], None);
+            self.graph(&[("disk:read", self.colour), ("disk:write", graph::fit(RED, self.env.tokens))], None);
         }
         if self.on("drives") {
             for dr in dk.drives.iter() {
                 let free = dr.total.saturating_sub(dr.used);
                 let text = format!("{} free of {}", bytes(free), human_bytes(Some(dr.total as f64), 0));
-                let colour = if dr.percent >= 90.0 { RED } else { self.colour };
+                let colour = if dr.percent >= 90.0 { graph::fit(RED, self.env.tokens) } else { self.colour };
                 self.parts.push(Part::Drive {
                     mount: dr.mount.clone(),
                     text,
@@ -470,7 +491,10 @@ impl<'a> Builder<'a> {
             self.parts.push(row("↑ Upload", human_rate(Some(n.up))));
         }
         if self.on("graph") {
-            self.graph(&[("net:down", self.colour), ("net:up", graph::PINK)], None);
+            self.graph(
+                &[("net:down", self.colour), ("net:up", graph::fit(graph::PINK, self.env.tokens))],
+                None,
+            );
         }
         if self.on("totals") {
             self.parts.push(row("Downloaded", bytes(n.recv)));
@@ -535,7 +559,7 @@ impl<'a> Builder<'a> {
             self.parts.push(row("Time left", b.secs_left.filter(|s| *s > 0.0).map_or("–".into(), duration)));
         }
         if self.on("bar") {
-            let colour = if b.percent < 20.0 { RED } else { self.colour };
+            let colour = if b.percent < 20.0 { graph::fit(RED, self.env.tokens) } else { self.colour };
             self.parts.push(Part::Meter { frac: b.percent / 100.0, colour, height: 8.0 });
         }
     }
@@ -612,6 +636,16 @@ fn kv(ui: &Ui, rect: Rect, label: &str, value: &str, colour: Option<Color32>, to
     );
 }
 
+/// The room one value of an app takes, and the least its icon and name keep.
+const COLUMN: f32 = 68.0;
+const NAME_LEAST: f32 = 120.0;
+
+fn columns_that_fit(columns: usize, width: f32) -> usize {
+    let room = ((width - 8.0 - NAME_LEAST) / COLUMN).floor().max(0.0) as usize;
+    // one value always stays: it is what the list is sorted by
+    columns.min(room.max(1))
+}
+
 fn draw_part(ui: &mut Ui, rect: Rect, part: &Part, colour: Color32, tokens: &Tokens, icons: &mut Icons) {
     match part {
         Part::Name(text) => {
@@ -643,13 +677,13 @@ fn draw_part(ui: &mut Ui, rect: Rect, part: &Part, colour: Color32, tokens: &Tok
                 rect.left_center(),
                 egui::Align2::LEFT_CENTER,
                 text.to_uppercase(),
-                tokens.font(9.5, Weight::SemiBold, true),
+                tokens.font(10.5, Weight::SemiBold, true),
                 tokens.p.text_muted,
             );
         }
         Part::AppHead(head) => {
             let p = ui.painter();
-            let font = tokens.font(9.5, Weight::SemiBold, true);
+            let font = tokens.font(10.5, Weight::SemiBold, true);
             p.text(
                 rect.left_center() + vec2(4.0, 0.0),
                 egui::Align2::LEFT_CENTER,
@@ -657,8 +691,9 @@ fn draw_part(ui: &mut Ui, rect: Rect, part: &Part, colour: Color32, tokens: &Tok
                 font.clone(),
                 tokens.p.text_muted,
             );
+            let shown = columns_that_fit(head.len() - 1, rect.width());
             let mut x = rect.right() - 4.0;
-            for h in head[1..].iter().rev() {
+            for h in head[1..=shown].iter().rev() {
                 p.text(
                     pos2(x, rect.center().y),
                     egui::Align2::RIGHT_CENTER,
@@ -666,7 +701,7 @@ fn draw_part(ui: &mut Ui, rect: Rect, part: &Part, colour: Color32, tokens: &Tok
                     font.clone(),
                     tokens.p.text_muted,
                 );
-                x -= 64.0;
+                x -= COLUMN;
             }
         }
         Part::App { app, vals, frac, icon, compact } => {
@@ -686,7 +721,9 @@ fn draw_part(ui: &mut Ui, rect: Rect, part: &Part, colour: Color32, tokens: &Tok
                 x += 26.0;
             }
             let count = if app.pids.len() > 1 { format!("  ({})", app.pids.len()) } else { String::new() };
-            let name_right = rect.right() - 4.0 - 64.0 * vals.len() as f32 - 4.0;
+            // the last ones go first when there is no room for all: the names are what tells the rows apart
+            let vals = &vals[..columns_that_fit(vals.len(), rect.width())];
+            let name_right = rect.right() - 4.0 - COLUMN * vals.len() as f32 - 4.0;
             let name_rect = Rect::from_min_max(pos2(x, rect.top()), pos2(name_right.max(x), rect.bottom()));
             let mut child = ui
                 .new_child(UiBuilder::new().max_rect(name_rect).layout(Layout::left_to_right(Align::Center)));
@@ -703,7 +740,7 @@ fn draw_part(ui: &mut Ui, rect: Rect, part: &Part, colour: Color32, tokens: &Tok
                     tokens.font(11.5, Weight::Medium, true),
                     tokens.p.text_primary,
                 );
-                vx -= 64.0;
+                vx -= COLUMN;
             }
         }
         Part::Drive { mount, text, frac, colour } => {
@@ -776,7 +813,7 @@ fn draw_card(
         let mut left =
             ui.new_child(UiBuilder::new().max_rect(title_rect).layout(Layout::left_to_right(Align::Center)));
         left.add(
-            Text::new(card.title.clone()).px(9.5).semibold().mono().spacing(0.12).tone(Tone::Muted).elide(),
+            Text::new(card.title.clone()).px(10.5).semibold().mono().spacing(0.12).tone(Tone::Muted).elide(),
         );
     }
     draw_parts(
@@ -860,8 +897,17 @@ pub fn page(
         ui.new_child(UiBuilder::new().max_rect(bar_rect).layout(Layout::left_to_right(Align::Center)));
     bar.spacing_mut().item_spacing.x = 6.0;
     bar.add(Text::new("Overview").px(18.0).semibold());
+    let now =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    if let Some(age) = stopped_for(env, now) {
+        bar.add(Text::new(format!("Readings stopped {age:.0} s ago")).px(11.0).tone(Tone::Danger));
+        bar.ctx().request_repaint_after_secs(1.0);
+    } else if env.sample.is_some() {
+        // nothing draws this page again when no reading comes
+        bar.ctx().request_repaint_after_secs((env.interval * 3.0).max(4.0) as f32 + 0.5);
+    }
     bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let layout = ui.add(Button::new("Layout ▾"));
+        let layout = ui.add(Button::new("Layout").menu());
         egui::Popup::menu(&layout).show(|ui| {
             let cols = data::columns(data);
             for n in 1..=4usize {
@@ -1221,6 +1267,22 @@ pub fn apply(data: &mut Value, act: &Act) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_keep_their_room() {
+        assert_eq!(columns_that_fit(4, 180.0), 1);
+        assert_eq!(columns_that_fit(4, 300.0), 2);
+        assert_eq!(columns_that_fit(4, 600.0), 4);
+        assert_eq!(columns_that_fit(0, 600.0), 0);
+    }
+
+    #[test]
+    fn a_missing_graphics_card_says_why() {
+        assert_eq!(why_no_gpu(true, false, false), "No GPU found");
+        assert!(why_no_gpu(true, true, false).contains("stopped answering"));
+        assert!(why_no_gpu(true, false, true).contains("Options"));
+        assert!(why_no_gpu(false, true, true).contains("Settings"));
+    }
 
     #[test]
     fn changing_the_widgets() {

@@ -28,6 +28,8 @@ pub struct Env {
     pub markdown: bool,
     /// The boxes of tasks in the preview can be ticked.
     pub click_tasks: bool,
+    /// `notes.done_to_bottom`
+    pub done_to_bottom: bool,
 }
 
 /// Things a view can not do by itself.
@@ -72,7 +74,19 @@ pub struct State {
     /// The preview of the page or a sticky; the panel keeps its own in the file.
     pub preview: bool,
     editing: Option<Editing>,
+    /// Tasks just removed, to put back: the note, each with its place, and until when.
+    gone: Option<Gone>,
 }
+
+#[derive(Debug)]
+struct Gone {
+    note: String,
+    items: Vec<(usize, notes::Item)>,
+    until: std::time::Instant,
+}
+
+/// How long the Undo line for removed tasks stays, as long as the one for a deleted note.
+const UNDO_TASKS: std::time::Duration = std::time::Duration::from_secs(12);
 
 impl State {
     pub fn new(name: &str) -> State {
@@ -82,6 +96,14 @@ impl State {
             input: String::new(),
             preview: false,
             editing: None,
+            gone: None,
+        }
+    }
+
+    fn removed(&mut self, note: &str, items: Vec<(usize, notes::Item)>) {
+        if !items.is_empty() {
+            let until = std::time::Instant::now() + UNDO_TASKS;
+            self.gone = Some(Gone { note: note.to_owned(), items, until });
         }
     }
 
@@ -283,8 +305,9 @@ pub fn list(
 ) {
     let tokens = Tokens::of(ui.ctx());
     let page = style == ListStyle::Page;
+    let titled = page && !crate::panel::is_named(ui);
     ui.spacing_mut().item_spacing.y = 6.0;
-    if page {
+    if titled {
         ui.horizontal(|ui| {
             ui.add(Text::new("Notes").px(15.0).semibold());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -294,7 +317,7 @@ pub fn list(
             });
         });
     }
-    search_row(ui, state, !page, events);
+    search_row(ui, state, !titled, events);
     if let Some(name) = undo {
         egui::Frame::new()
             .fill(tokens.p.bg_card)
@@ -408,7 +431,7 @@ fn card(ui: &mut Ui, note: &Note, style: ListStyle, selected: bool, tokens: &Tok
     } else if !page {
         let galley = ui.painter().layout_no_wrap(
             "NOTE".to_owned(),
-            tokens.font(9.0, Weight::Medium, true),
+            tokens.font(10.5, Weight::Medium, true),
             p.text_muted,
         );
         right -= galley.size().x;
@@ -418,7 +441,7 @@ fn card(ui: &mut Ui, note: &Note, style: ListStyle, selected: bool, tokens: &Tok
     if note.pinned && !page {
         let galley = ui.painter().layout_no_wrap(
             "PINNED".to_owned(),
-            tokens.font(9.0, Weight::Medium, true),
+            tokens.font(10.5, Weight::Medium, true),
             p.primary_text,
         );
         right -= galley.size().x;
@@ -430,7 +453,7 @@ fn card(ui: &mut Ui, note: &Note, style: ListStyle, selected: bool, tokens: &Tok
             let chip = format!("#{tag}");
             let galley = ui.painter().layout_no_wrap(
                 chip,
-                tokens.font(9.5, Weight::Medium, true),
+                tokens.font(10.5, Weight::Medium, true),
                 colour.unwrap_or(p.primary_text),
             );
             right -= galley.size().x;
@@ -610,7 +633,11 @@ fn todo_body(
     // the field with its margin above and below, whatever the text size makes of it
     let (px, py) = if look.compact { (8.0, 8.0) } else { (14.0, 12.0) };
     let field_h = ui.data(|d| d.get_temp::<f32>(state.salt.with("field-h"))).unwrap_or(30.0);
-    let input_h = field_h + 2.0 * py;
+    if state.gone.as_ref().is_some_and(|g| g.until <= std::time::Instant::now() || g.note != note.id) {
+        state.gone = None;
+    }
+    let undo_h = if state.gone.is_some() { 34.0 } else { 0.0 };
+    let input_h = field_h + 2.0 * py + undo_h;
     let list_h = (ui.available_height() - input_h).max(40.0);
     let list_rect = Rect::from_min_size(ui.cursor().min + vec2(6.0, 0.0), vec2(width - 12.0, list_h));
     let mut list_ui =
@@ -643,12 +670,16 @@ fn todo_body(
             Act::Toggle(i) => {
                 if let Some(item) = note.items.get_mut(i) {
                     item.checked = !item.checked;
+                    if item.checked && env.done_to_bottom {
+                        note.move_item(i, note.items.len() - 1);
+                    }
                 }
                 events.push(Event::Changed(note_id.clone()));
             }
             Act::Remove(i) => {
                 if i < note.items.len() {
-                    note.items.remove(i);
+                    let item = note.items.remove(i);
+                    state.removed(&note_id, vec![(i, item)]);
                     events.push(Event::Changed(note_id.clone()));
                 }
             }
@@ -684,8 +715,35 @@ fn todo_body(
         }
     }
 
+    if let Some(gone) = &state.gone {
+        ui.ctx().request_repaint_after(gone.until.saturating_duration_since(std::time::Instant::now()));
+        let line = Rect::from_min_size(
+            pos2(ui.min_rect().min.x + px, list_rect.max.y + 6.0),
+            vec2(width - 2.0 * px, 30.0),
+        );
+        let mut line = ui.new_child(
+            UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let n = gone.items.len();
+        let words = if n == 1 { "Removed 1 task".to_owned() } else { format!("Removed {n} tasks") };
+        line.add(Text::new(words).px(12.5).tone(Tone::Help));
+        let back = line
+            .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(Button::new("Undo")).clicked()
+            })
+            .inner;
+        if back && let Some(gone) = state.gone.take() {
+            // in order, so each finds the place it had
+            for (at, item) in gone.items {
+                note.items.insert(at.min(note.items.len()), item);
+            }
+            events.push(Event::Changed(note_id.clone()));
+        }
+    }
+
     // the "Add a task" box and Clear done
-    let row = Rect::from_min_size(pos2(ui.min_rect().min.x, list_rect.max.y + py), vec2(width, field_h));
+    let top = list_rect.max.y + undo_h + py;
+    let row = Rect::from_min_size(pos2(ui.min_rect().min.x, top), vec2(width, field_h));
     let mut row_ui =
         ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
     ui.advance_cursor_after_rect(row);
@@ -715,7 +773,10 @@ fn todo_body(
         if !look.compact
             && ui.add(Button::ghost("Clear done")).on_hover_text("Remove completed items").clicked()
         {
-            note.clear_done();
+            let places: Vec<usize> =
+                note.items.iter().enumerate().filter(|(_, i)| i.checked).map(|(at, _)| at).collect();
+            let done = note.clear_done();
+            state.removed(&note_id, places.into_iter().zip(done).collect());
             events.push(Event::Changed(note_id.clone()));
         }
     }

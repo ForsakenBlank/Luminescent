@@ -534,6 +534,18 @@ pub fn panel_glow(painter: &Painter, rect: Rect, tokens: &Tokens) {
     );
 }
 
+/// A soft glow around `rect` made of rings, for a box whose size or colour changes all the time: the textures of
+/// [`panel_glow`] are kept, one for each. It fades out `reach` pixels away.
+pub fn glow_rings(painter: &Painter, rect: Rect, radius: f32, colour: Color32, strength: f32, reach: f32) {
+    let step = reach / 12.0;
+    for i in 1..12 {
+        let a = strength * (1.0 - i as f32 / 12.0).powi(2);
+        let d = i as f32 * step;
+        let ring = Stroke::new(step, with_alpha(colour, a));
+        painter.rect_stroke(rect.expand(d), radius + d, ring, StrokeKind::Middle);
+    }
+}
+
 /// The halo hanging from the top-centre edge of the primary screen, behind the page switcher.
 pub fn top_halo(painter: &Painter, screen: Rect, tokens: &Tokens) {
     if !tokens.glow() {

@@ -259,6 +259,10 @@ pub struct Tokens {
     pub performance: bool,
     /// Settings → General → Enter saves and closes: Enter in an edit window saves it and closes it.
     pub enter_saves: bool,
+    /// Settings → Overlay & Interface → Show where the keyboard is.
+    pub focus_ring: bool,
+    /// Settings → Appearance → Text contrast.
+    pub contrast: Contrast,
     /// Settings → Appearance → GIF speed for every GIF the app plays: 0 is Paused, else 0.25 to 4.
     pub gif_speed: f64,
     /// The looks a theme gives single modules, notifications (`toasts`) and warnings (`alerts`), as whole palettes.
@@ -276,11 +280,36 @@ pub enum Tone {
     Primary,
     Secondary,
     Muted,
+    /// Sentences that explain something: muted, but always light or dark enough to read.
+    Help,
     /// `primary_text`: accent-coloured text.
     Accent,
     /// The accent itself.
     Accent2,
     Danger,
+}
+
+/// How far the grey texts stand out (`appearance.contrast`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Contrast {
+    /// Exactly the theme's own greys.
+    Soft,
+    #[default]
+    Normal,
+    Strong,
+}
+
+/// How much two colours stand out from each other, 1 to 21 (WCAG).
+pub fn contrast_of(a: Color32, b: Color32) -> f32 {
+    let light = |c: Color32| {
+        let part = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+    };
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// A theme change on its way.
@@ -308,6 +337,8 @@ impl Tokens {
             hover: true,
             performance: false,
             enter_saves: true,
+            focus_ring: true,
+            contrast: Contrast::Normal,
             gif_speed: 1.0,
             sections: Vec::new(),
             nav: None,
@@ -376,6 +407,12 @@ impl Tokens {
         tokens.hover = settings.get_bool("animations.hover", true);
         tokens.performance = settings.get_bool("ui.performance_mode", false);
         tokens.enter_saves = settings.get_bool("general.enter_saves", true);
+        tokens.focus_ring = settings.get_bool("ui.focus_ring", true);
+        tokens.contrast = match settings.get_str("appearance.contrast").unwrap_or_default() {
+            "soft" => Contrast::Soft,
+            "strong" => Contrast::Strong,
+            _ => Contrast::Normal,
+        };
         tokens.gif_speed = crate::gif::clean_speed(settings.get_f64("appearance.gif_speed").unwrap_or(1.0));
         tokens
     }
@@ -460,11 +497,34 @@ impl Tokens {
         match tone {
             Tone::Primary => self.p.text_primary,
             Tone::Secondary => self.p.text_secondary,
+            Tone::Muted if self.contrast == Contrast::Strong => self.readable(self.p.text_muted, 4.5),
             Tone::Muted => self.p.text_muted,
+            Tone::Help => match self.contrast {
+                Contrast::Soft => self.p.text_muted,
+                Contrast::Normal => self.readable(self.p.text_muted, 4.5),
+                Contrast::Strong => self.readable(self.p.text_muted, 7.0),
+            },
             Tone::Accent => self.p.primary_text,
             Tone::Accent2 => self.p.primary,
             Tone::Danger => DANGER,
         }
+    }
+
+    /// `colour` moved towards the secondary and then the primary text until it stands out `least` to one from panels
+    /// and cards. A theme whose own text does not reach that gets its text colour.
+    fn readable(&self, colour: Color32, least: f32) -> Color32 {
+        let reads =
+            |c: Color32| [self.p.bg_base, self.p.bg_card].iter().all(|bg| contrast_of(c, *bg) >= least);
+        let steps = [(colour, self.p.text_secondary), (self.p.text_secondary, self.p.text_primary)];
+        for (from, to) in steps {
+            for i in 0..=8 {
+                let c = mix(from, to, i as f32 / 8.0);
+                if reads(c) {
+                    return c;
+                }
+            }
+        }
+        self.p.text_primary
     }
 
     /// The tint of a dimmed screen: near-black on dark themes, a pale paper colour on light ones.
@@ -604,6 +664,31 @@ mod tests {
 
     fn hex(rgb: u32) -> Color32 {
         colour(lum_theme::Rgb::from_u32(rgb))
+    }
+
+    #[test]
+    fn help_can_be_read_in_every_built_in_theme() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let paths = lum_core::Paths::custom(dir.path().to_path_buf());
+        paths.create_dirs().expect("folders");
+        let store = lum_theme::ThemeStore::load(&paths, &serde_json::Map::new());
+        assert!(store.themes().len() >= 12);
+        for theme in store.themes() {
+            let mut t = Tokens::new(Palette::from(&theme.palette()), 1.0);
+            for (contrast, least) in [(Contrast::Normal, 4.5), (Contrast::Strong, 7.0)] {
+                t.contrast = contrast;
+                for bg in [t.p.bg_base, t.p.bg_card] {
+                    let got = contrast_of(t.tone(Tone::Help), bg);
+                    // a theme whose own text is under seven to one can not do better than that
+                    let best = contrast_of(t.p.text_primary, bg).min(least);
+                    assert!(got >= best - 0.01, "{}: {got:.2} of {least}", theme.name());
+                    assert!(contrast == Contrast::Strong || got >= 4.5, "{}: {got:.2}", theme.name());
+                }
+            }
+            t.contrast = Contrast::Soft;
+            assert_eq!(t.tone(Tone::Help), t.p.text_muted);
+        }
+        assert!((contrast_of(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
     }
 
     #[test]

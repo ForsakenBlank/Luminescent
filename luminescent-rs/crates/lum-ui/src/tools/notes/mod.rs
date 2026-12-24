@@ -40,13 +40,16 @@ enum Cmd {
     NewNote,
 }
 
+/// The two kinds of note as the New note dialog names them.
+const NEW_KINDS: [&str; 2] = ["Text note", "To-do list"];
+
 #[derive(Debug)]
 enum Ask {
-    NewName,
-    NewType(String),
+    New,
     Rename(String),
     Tags(String),
-    Due(String, String),
+    /// The note, the task and the question, which a warning is added to.
+    Due(String, String, String),
 }
 
 /// One note stuck on the screen as a panel of its own.
@@ -67,6 +70,8 @@ struct PageState {
 }
 
 pub struct NotesModule {
+    /// What the last new note was, picked again for the next one.
+    last_kind: Kind,
     services: Services,
     inbox: Inbox<Cmd>,
     notes: Option<Notes>,
@@ -104,6 +109,7 @@ fn env(settings: &Settings) -> Env {
         todo_px: number(settings, "todo_font_size", 12.0),
         markdown: settings.get_bool("notes.markdown", true),
         click_tasks: settings.get_bool("notes.click_tasks", true),
+        done_to_bottom: settings.get_bool("notes.done_to_bottom", false),
     }
 }
 
@@ -111,6 +117,7 @@ impl NotesModule {
     pub fn new(services: &Services) -> NotesModule {
         let geometry = Geometry { x: 100.0, y: 100.0, w: 360.0, h: 460.0 };
         NotesModule {
+            last_kind: Kind::Note,
             services: services.clone(),
             inbox: Inbox::new(services),
             notes: None,
@@ -224,8 +231,9 @@ impl NotesModule {
                 self.panel_state.reset_note();
             }
             Event::New => self.open_dialog(
-                AskDialog::ask_text(dialog_id("note-name"), "New Note", "Name:", ""),
-                Ask::NewName,
+                AskDialog::ask_text(dialog_id("note-name"), "New note", "Name:", "")
+                    .with_choice(&NEW_KINDS, usize::from(self.last_kind == Kind::Todo)),
+                Ask::New,
             ),
             Event::Pin(id, on) => {
                 if let Some(note) = notes.note_mut(&id) {
@@ -293,7 +301,7 @@ impl NotesModule {
         let text =
             format!("When is \u{201c}{}\u{201d} due?\nLuminescent reminds you at that time.", item.text);
         let dialog = AskDialog::ask_datetime(dialog_id("note-due"), "Due date", &text, at);
-        self.open_dialog(dialog, Ask::Due(note_id.to_owned(), item_id.to_owned()));
+        self.open_dialog(dialog, Ask::Due(note_id.to_owned(), item_id.to_owned(), text));
     }
 
     fn delete(&mut self, id: &str) {
@@ -403,7 +411,13 @@ impl NotesModule {
     // ── dialogs, commands and saving ───────────────────────────────────────
 
     fn show_dialog(&mut self, ctx: &egui::Context) {
-        let Some((window, _)) = self.dialog.as_mut() else { return };
+        let Some((window, ask)) = self.dialog.as_mut() else { return };
+        if let Ask::Due(_, _, question) = ask {
+            // a time in the past was taken without a word, and nothing ever came of it
+            let past = window.dialog.when().is_some_and(|at| at <= ZonedDateTime::now().datetime());
+            let warning = "\n\nThat time has passed, so there will be no reminder.";
+            window.dialog.set_message(&format!("{question}{}", if past { warning } else { "" }));
+        }
         let outcome = window.show(ctx);
         if outcome == Outcome::Open {
             return;
@@ -416,14 +430,13 @@ impl NotesModule {
             return;
         }
         match ask {
-            Ask::NewName if !text.is_empty() => {
-                let dialog =
-                    AskDialog::ask_choice(dialog_id("note-type"), "Type", "Choose type:", &["note", "todo"]);
-                self.open_dialog(dialog, Ask::NewType(text));
-            }
-            Ask::NewName => {}
-            Ask::NewType(name) => {
-                let kind = if chosen == "todo" { Kind::Todo } else { Kind::Note };
+            Ask::New => {
+                let kind = if chosen == NEW_KINDS[1] { Kind::Todo } else { Kind::Note };
+                self.last_kind = kind;
+                if text.is_empty() {
+                    return;
+                }
+                let name = text;
                 let Some(notes) = self.notes.as_mut() else { return };
                 let at = notes.add(&name, kind);
                 let id = notes.notes[at].id.clone();
@@ -448,7 +461,7 @@ impl NotesModule {
                     notes.mark_dirty();
                 }
             }
-            Ask::Due(note_id, item_id) => {
+            Ask::Due(note_id, item_id, _) => {
                 let Some(when) = when else { return };
                 let due = when.strftime("%Y-%m-%dT%H:%M").to_string();
                 if let Some(notes) = self.notes.as_mut()

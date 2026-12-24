@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use egui::{Color32, Context, CursorIcon, Id, Key, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
+use egui::{Color32, Context, CursorIcon, Key, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_platform::capture::Frame;
@@ -18,6 +18,7 @@ use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::tools::edit::cursor_screen_rect;
 use crate::tools::frozen::{self, FrozenScreens, Grabbed};
+use crate::tools::hint_bar;
 use crate::widgets::{Button, TextArea};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 
@@ -255,14 +256,11 @@ impl TextGrabModule {
                     painter.image(cx.texture, r, uv, Color32::WHITE);
                     painter.rect_stroke(r, 0.0, Stroke::new(2.0, tokens.p.primary), StrokeKind::Inside);
                 }
-                None => {
-                    let text = "Drag a box around the text  ·  Esc to cancel";
-                    let font = tokens.font(13.0, crate::fonts::Weight::Regular, false);
-                    let at = pos2(cx.area.center().x, cx.area.min.y + 40.0);
-                    let rect = painter.text(at, egui::Align2::CENTER_TOP, text, font, Color32::WHITE);
-                    ui.interact(rect, Id::unique(("lum-text-grab-hint", cx.index)), egui::Sense::hover())
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+                None if cx.hints => {
+                    let keys = [("Drag", "a box around the text"), ("Esc", "closes")];
+                    hint_bar::show(ui, cx.area, cx.area.min.y + hint_bar::TOP, &keys);
                 }
+                None => {}
             }
         });
         if let Some(cut) = cut {
@@ -394,6 +392,7 @@ impl UiModule for TextGrabModule {
         }
         let ctx = cx.ctx.clone();
         self.clears_screen = cx.settings.get_bool("ui.tools_hide_overlay", true);
+        hint_bar::read(&ctx, cx.settings);
         self.take_commands(&ctx);
         if self.selecting.as_ref().is_some_and(|s| s.screens.superseded(&ctx)) {
             self.selecting = None;

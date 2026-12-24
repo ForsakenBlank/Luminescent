@@ -247,7 +247,7 @@ fn paint_chart(
         } else {
             format!("{} {}", day.day(), day.strftime("%b")).to_uppercase()
         };
-        let g = ui.painter().layout_no_wrap(text, tokens.font(9.0, Weight::Regular, true), p.text_muted);
+        let g = ui.painter().layout_no_wrap(text, tokens.font(10.5, Weight::Regular, true), p.text_muted);
         let middle = plot.min.x + i as f32 * (w + gap) + w / 2.0;
         let x = (middle - g.size().x / 2.0).min(plot.max.x - g.size().x).max(plot.min.x);
         if x + g.size().x <= free_until {

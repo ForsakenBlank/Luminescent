@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use egui::{Align, Id, Layout, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align, Id, Key, Layout, Rect, Sense, Ui, pos2, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_core::settings::Settings;
@@ -38,7 +38,7 @@ use crate::module::{CustomBind, HotkeyRow, MY_KEYS, Reply};
 use crate::panel::{FloatingPanel, Geometry};
 use crate::text::Text;
 use crate::theme::{DANGER, Role, Tokens, Tone};
-use crate::widgets::{Button, Combo, IconButton, TextInput, list, tip};
+use crate::widgets::{Button, Combo, EmptyState, IconButton, IconShape, TextInput, list, menu, tip};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule, paint};
 
 pub const KEY: &str = "keybinds";
@@ -54,7 +54,7 @@ pub const REMOVE: &str = "Remove…";
 pub const HINT: &str = "✎ edits a bind (its keys, and what it does or runs), ✕ removes it. New keybind works while \
                         Luminescent runs and can use any mouse button; Add to Hyprland config writes the bind into \
                         your config file. Red rows share their keys with another bind. Double-click opens a bind's \
-                        line in your config.";
+                        line in your config, and the keyboard works too: ↑ ↓, Enter opens, F2 edits, Delete removes.";
 pub const HINT_NO_HYPR: &str =
     "Every Luminescent hotkey. ✎ edits it, ✕ turns it off; red rows share their keys.";
 
@@ -188,6 +188,9 @@ enum Act {
     AddMine,
     Sort(usize),
     Test,
+    ShowAll,
+    CopyKeys,
+    CopyDetails,
 }
 
 /// What the app answered about its hotkeys and actions.
@@ -221,6 +224,8 @@ pub struct KeybindsModule {
     apps: Option<Vec<(String, String)>>,
     apps_asked: bool,
     focus_search: bool,
+    /// The arrows moved the selection: bring it into view.
+    scroll_to_selected: bool,
     bottom_height: f32,
 }
 
@@ -376,6 +381,7 @@ impl KeybindsModule {
             apps: None,
             apps_asked: false,
             focus_search: false,
+            scroll_to_selected: false,
             bottom_height: 120.0,
         }
     }
@@ -719,8 +725,10 @@ impl KeybindsModule {
             Act::Refresh => self.reload(),
             Act::Select(i) => self.selected = Some(i),
             Act::Sort(col) => {
+                // up, down, and back to the order of the config
                 self.sort = match self.sort {
-                    Some((c, down)) if c == col => Some((col, !down)),
+                    Some((c, false)) if c == col => Some((col, true)),
+                    Some((c, true)) if c == col => None,
                     _ => Some((col, false)),
                 };
                 self.fill();
@@ -731,6 +739,14 @@ impl KeybindsModule {
                 }
             }
             Act::Test => self.test(),
+            Act::ShowAll => {
+                self.search.clear();
+                self.filter = 0;
+                self.focus_search = true;
+                self.fill();
+            }
+            Act::CopyKeys => self.copy(|bind| bind.keys.clone()),
+            Act::CopyDetails => self.copy(|bind| bind.detail.clone()),
             Act::Change => self.change(),
             Act::Delete => self.delete(),
             Act::AddHyprland => {
@@ -741,6 +757,56 @@ impl KeybindsModule {
                 let dialog = KeysDialog::new("New keybind", "").mine(&Map::new(), &self.tools);
                 self.open_dialog(dialog, KeysJob::AddMine);
             }
+        }
+    }
+
+    fn copy(&mut self, what: impl Fn(&HyprBind) -> String) {
+        let Some(text) = self.selected_bind().map(|bind| what(&bind)) else { return };
+        self.services.copy(TITLE, text);
+    }
+
+    /// The arrows, Enter, F2 and Delete on the list. Delete is the search box's while there is text in it.
+    fn keys(&mut self, ui: &Ui, acts: &mut Vec<Act>) {
+        let search_id = Id::unique("keybinds-search");
+        let focused = ui.memory(|m| m.focused());
+        if self.ask.is_some() || self.shown.is_empty() || focused.is_some_and(|id| id != search_id) {
+            return;
+        }
+        let typing = focused.is_some() && !self.search.is_empty();
+        let at = self.selected.and_then(|i| self.shown.iter().position(|s| s.index == i));
+        let last = self.shown.len() - 1;
+        let page = 10;
+        let (to, enter, edit, remove) = ui.input_mut(|i| {
+            let mut pressed = |key| i.consume_key(egui::Modifiers::NONE, key);
+            let to = if pressed(Key::ArrowDown) {
+                Some(at.map_or(0, |at| (at + 1).min(last)))
+            } else if pressed(Key::ArrowUp) {
+                Some(at.map_or(last, |at| at.saturating_sub(1)))
+            } else if pressed(Key::PageDown) {
+                Some(at.map_or(0, |at| (at + page).min(last)))
+            } else if pressed(Key::PageUp) {
+                Some(at.map_or(0, |at| at.saturating_sub(page)))
+            } else {
+                None
+            };
+            let on_one = at.is_some();
+            (
+                to,
+                on_one && pressed(Key::Enter),
+                on_one && pressed(Key::F2),
+                on_one && !typing && pressed(Key::Delete),
+            )
+        });
+        if let Some(to) = to {
+            self.selected = Some(self.shown[to].index);
+            self.scroll_to_selected = true;
+        }
+        if enter {
+            acts.push(Act::Open);
+        } else if edit {
+            acts.push(Act::Change);
+        } else if remove {
+            acts.push(Act::Delete);
         }
     }
 
@@ -963,7 +1029,10 @@ impl KeybindsModule {
             KeysJob::AddMine | KeysJob::EditMine(_) => {
                 let entry = dialog.entry();
                 let old = if let KeysJob::EditMine(old) = &job { Some(old.clone()) } else { None };
-                let err = self.check_mine(&entry, old.as_ref());
+                let err = match self.check_mine(&entry, old.as_ref()) {
+                    fine if fine.is_empty() => dialog.unknown_app().unwrap_or_default(),
+                    err => err,
+                };
                 if !err.is_empty() {
                     return self.dialog_error(&err, dialog, job);
                 }
@@ -1164,6 +1233,7 @@ impl KeybindsModule {
         });
 
         self.config_banner(ui);
+        self.keys(ui, acts);
 
         let list_height = (ui.available_height() - self.bottom_height).max(ROW * 3.0);
         list::list_frame(ui, |ui| {
@@ -1197,7 +1267,7 @@ impl KeybindsModule {
                 }
             }
         });
-        ui.add(Text::new(if editable { HINT } else { HINT_NO_HYPR }).px(11.0).tone(Tone::Muted).wrap());
+        ui.add(Text::new(if editable { HINT } else { HINT_NO_HYPR }).px(11.0).tone(Tone::Help).wrap());
         let used = ui.min_rect().max.y - top + 8.0;
         if (used - self.bottom_height).abs() > 0.5 {
             self.bottom_height = used;
@@ -1257,14 +1327,22 @@ impl KeybindsModule {
             x += w;
         }
         ui.painter().hline(head.x_range(), head.max.y - 0.5, egui::Stroke::new(1.0, tokens.p.border));
+        if self.shown.is_empty() {
+            self.nothing(ui, height - ROW, acts);
+            return;
+        }
         let shown = &self.shown;
         let selected = self.selected;
-        crate::widgets::virtual_list(
+        let show = std::mem::take(&mut self.scroll_to_selected)
+            .then(|| shown.iter().position(|s| Some(s.index) == selected))
+            .flatten();
+        crate::widgets::virtual_list_at(
             ui,
             Id::unique("keybinds-list"),
             shown.len(),
             ROW,
             height - ROW,
+            show,
             |ui, i| {
                 let row = &shown[i];
                 let (rect, response) =
@@ -1312,6 +1390,25 @@ impl KeybindsModule {
                 } else if response.clicked() {
                     acts.push(Act::Select(row.index));
                 }
+                response.context_menu(|ui| {
+                    let mut pick = |ui: &mut Ui, label: &str, act: Act| {
+                        if menu::item(ui, label).clicked() {
+                            acts.extend([Act::Select(row.index), act]);
+                        }
+                    };
+                    pick(ui, "Edit…", Act::Change);
+                    pick(ui, "Open", Act::Open);
+                    pick(ui, "Test", Act::Test);
+                    menu::separator(ui);
+                    pick(ui, "Copy keys", Act::CopyKeys);
+                    if !row.cols[2].is_empty() {
+                        pick(ui, "Copy command", Act::CopyDetails);
+                    }
+                    menu::separator(ui);
+                    if menu::danger(ui, "Remove…").clicked() {
+                        acts.extend([Act::Select(row.index), Act::Delete]);
+                    }
+                });
                 if row.conflict {
                     response.on_hover_text("Another bind uses the same keys")
                 } else {
@@ -1319,6 +1416,27 @@ impl KeybindsModule {
                 }
             },
         );
+    }
+}
+
+impl KeybindsModule {
+    /// What the table shows without rows: still reading, or a search that found nothing.
+    fn nothing(&self, ui: &mut Ui, height: f32, acts: &mut Vec<Act>) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let mut room = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        let reading = self.rows.is_empty() && (self.busy || self.answers.is_some());
+        if reading {
+            EmptyState::new(IconShape::Search, "Reading your keybinds…").show(&mut room);
+        } else if self.rows.is_empty() {
+            EmptyState::new(IconShape::Search, "No keybinds were found").show(&mut room);
+        } else {
+            let empty = EmptyState::new(IconShape::Search, "No keybind matches")
+                .button(Button::new("Clear search"))
+                .show(&mut room);
+            if empty.is_some() {
+                acts.push(Act::ShowAll);
+            }
+        }
     }
 }
 

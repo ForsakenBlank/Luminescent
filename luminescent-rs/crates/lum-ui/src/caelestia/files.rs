@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use egui::{Color32, Id, ScrollArea, Sense, Stroke, StrokeKind, Ui, vec2};
+use egui::{Id, ScrollArea, Sense, Ui, vec2};
 use lum_core::pyjson::{self, Style};
 use lum_desktop::Places;
 use lum_desktop::caelestia::{backup, config_dir, config_files, nice, replace_file, scheme::is_colour};
@@ -386,6 +386,21 @@ impl Files {
         ui.add(Text::new(line).px(11.0).tone(Tone::Muted));
     }
 
+    /// A colour of the form was picked: `path` is its place, as in `border.colour`.
+    pub fn picked(&mut self, path: &str, hex: &str) {
+        let mut at = self.data.as_mut();
+        for key in path.split('.') {
+            at = at.and_then(|v| v.get_mut(key));
+        }
+        if let Some(Value::String(s)) = at {
+            let picked = super::with_alpha_of(hex, s);
+            if *s != picked {
+                *s = picked;
+                self.dirty = true;
+            }
+        }
+    }
+
     /// The form and the text show the same data: what was typed is read back before the view changes.
     fn switch_view(&mut self, as_text: bool) {
         if as_text {
@@ -526,11 +541,7 @@ fn editor(
             true
         }
         Value::String(s) if is_colour(s) => {
-            let (rect, _) = ui.allocate_exact_size(vec2(28.0, 24.0), Sense::hover());
-            let fill =
-                lum_theme::Rgb::parse(s).map_or(Color32::TRANSPARENT, |c| Color32::from_rgb(c.r, c.g, c.b));
-            ui.painter().rect_filled(rect, 5.0, fill);
-            ui.painter().rect_stroke(rect, 5.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+            super::colour_chip(ui, s, &format!("file:{full}"), full, tokens);
             let mut text = s.clone();
             let response = ui.add(TextInput::new(&mut text).mono().width(100.0).id(id).name(full));
             if response.changed() && is_colour(&text) {

@@ -67,14 +67,45 @@ pub trait Output {
 
     /// The app streams we have turned down and the volume each goes back to, written down in case the app
     /// stops before it can put them back (D86).
-    fn dipped_streams(&self) -> Vec<(String, Vec<f64>)> {
+    fn dipped_streams(&self) -> Vec<SavedDip> {
         Vec::new()
     }
 
-    /// After a crash: gives streams that are still below the volume they had it back; how many it changed.
-    fn restore_streams(&mut self, _saved: &[(String, Vec<f64>)]) -> Result<usize, String> {
-        Ok(0)
+    /// After a crash: gives streams that are still below the volume they had it back. The answer says for each of
+    /// `saved` whether its app was there; the others may play again later.
+    fn restore_streams(&mut self, saved: &[SavedDip]) -> Result<Vec<bool>, String> {
+        Ok(vec![false; saved.len()])
     }
+}
+
+/// A stream a dip turned down, as `hearing_dips.json` keeps it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedDip {
+    pub key: String,
+    pub app: String,
+    pub base: Vec<f64>,
+}
+
+impl SavedDip {
+    /// Streams are numbered from the start again when the sound server restarts, so the app has to be the same. Only
+    /// a stream whose app is not known goes by its number, and only to one that is not known either.
+    pub fn is_for(&self, stream: &StreamVolume) -> bool {
+        self.app == stream.app && (!self.app.is_empty() || self.key == stream.key)
+    }
+
+    /// The volume it had, for a stream of `channels`.
+    fn volumes(&self, channels: usize) -> Vec<f64> {
+        if self.base.len() == channels {
+            return self.base.clone();
+        }
+        vec![self.base.iter().sum::<f64>() / self.base.len().max(1) as f64; channels]
+    }
+}
+
+/// The app in a Windows session's id, `{device}|\Device\...\app.exe%b{...}|1%b1234`: the same after a restart.
+pub fn session_app(id: &str) -> String {
+    let program = id.split('|').nth(1).unwrap_or_default();
+    program.split("%b").next().unwrap_or_default().to_owned()
 }
 
 /// No output device: the guard still ticks, to let the display and the window go.
@@ -273,10 +304,14 @@ impl Dipper {
 
     /// What the streams we turned down should go back to (written down in case the app stops before it
     /// could put them back).
-    pub fn bases(&self) -> Vec<(String, Vec<f64>, Vec<f64>)> {
-        let mut out: Vec<_> =
-            self.streams.iter().map(|(k, d)| (k.clone(), d.base.clone(), d.applied.clone())).collect();
-        out.sort_by(|a, b| a.0.cmp(&b.0));
+    pub fn bases(&self) -> Vec<SavedDip> {
+        let one = |(key, d): (&String, &Dipped)| SavedDip {
+            key: key.clone(),
+            app: d.app.clone(),
+            base: d.base.clone(),
+        };
+        let mut out: Vec<_> = self.streams.iter().map(one).collect();
+        out.sort_by(|a, b| a.key.cmp(&b.key));
         out
     }
 }
@@ -419,21 +454,24 @@ impl<S: Server> Output for CubicOutput<S> {
         Ok(())
     }
 
-    fn dipped_streams(&self) -> Vec<(String, Vec<f64>)> {
-        self.dipper.bases().into_iter().map(|(key, base, _)| (key, base)).collect()
+    fn dipped_streams(&self) -> Vec<SavedDip> {
+        self.dipper.bases()
     }
 
-    fn restore_streams(&mut self, saved: &[(String, Vec<f64>)]) -> Result<usize, String> {
-        let mut done = 0;
+    fn restore_streams(&mut self, saved: &[SavedDip]) -> Result<Vec<bool>, String> {
+        let mut there = vec![false; saved.len()];
         for s in self.server.all_streams()? {
-            if let Some((_, base)) = saved.iter().find(|(key, _)| *key == s.key)
-                && still_dipped(&s.values, base)
-            {
-                self.server.set_stream(&s.key, base)?;
-                done += 1;
+            let Some(at) = saved.iter().position(|dip| dip.is_for(&s)) else { continue };
+            let base = saved[at].volumes(s.values.len());
+            // one this run has turned down already took the volume it found for the app's own
+            if still_dipped(&s.values, &base) && !self.dipper.holds(&s.key) {
+                self.server.set_stream(&s.key, &base)?;
+            }
+            for (there, dip) in there.iter_mut().zip(saved) {
+                *there |= dip.is_for(&s);
             }
         }
-        Ok(done)
+        Ok(there)
     }
 }
 
@@ -481,6 +519,29 @@ mod tests {
         out.set_volume_db(-20.0, true, 1.0).expect("turned down");
         assert!(out.server.0.iter().all(|s| s.3 < 0.45), "{:?}", out.server.0);
         out
+    }
+
+    #[test]
+    fn after_a_crash_only_the_same_app_is_turned_up() {
+        let saved = dipped().dipped_streams();
+        // the sound server restarted too: Discord has the number Spotify had
+        let mut out = dipped();
+        out.server = Desk(vec![("1", 7, "Discord", 0.1), ("5", 9, "Firefox", 0.2)]);
+        out.dipper = Dipper::cubic();
+        assert_eq!(out.restore_streams(&saved).expect("restored"), [false, true]);
+        assert_eq!(out.server.0.iter().map(|s| s.3).collect::<Vec<_>>(), [0.1, 0.5]);
+        // Spotify plays again later
+        out.server.0.push(("6", 7, "Spotify", 0.1));
+        assert_eq!(out.restore_streams(&saved[..1]).expect("restored"), [true]);
+        assert_eq!(out.server.0[2].3, 0.8);
+        assert_eq!(out.server.0[0].3, 0.1);
+    }
+
+    #[test]
+    fn the_app_in_a_windows_session_id() {
+        let id = r"{0.0.0.0}.{ab-1}|\Device\HarddiskVolume3\Spotify\Spotify.exe%b{0000}|1%b4242";
+        assert_eq!(session_app(id), r"\Device\HarddiskVolume3\Spotify\Spotify.exe");
+        assert_eq!(session_app("pid42"), "");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 use lum_core::dashboard::DashboardStore;
-use lum_ui::dashboard::{DashboardUi, Env, Out as DashOut};
+use lum_ui::dashboard::{DashboardUi, Env, Hints, Out as DashOut};
 use lum_ui::overlay::{ChromeData, Config, MainOverlay, PageFrame, PageSlot, pages};
 use lum_ui::themes::demo::{Demo, Look};
 use lum_ui::window::Screen;
@@ -27,6 +27,8 @@ struct State {
     running: Vec<String>,
     snap: i64,
     guides: bool,
+    single_click: bool,
+    hints: Hints,
 }
 
 fn wall() -> String {
@@ -101,6 +103,8 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
         running: vec!["code".into()],
         snap: 8,
         guides: true,
+        single_click: false,
+        hints: Hints::Shown,
     };
     let builder = Harness::builder().with_size(SIZE).with_pixels_per_point(1.0);
     let builder = if render && cfg!(target_os = "linux") { builder.wgpu() } else { builder };
@@ -108,7 +112,19 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
         |ui, state: &mut State| {
             let ctx = ui.ctx().clone();
             state.demo.ready(&ctx);
-            let State { overlay, config, demo, store, ui: dash, outs, running, snap, guides } = state;
+            let State {
+                overlay,
+                config,
+                demo,
+                store,
+                ui: dash,
+                outs,
+                running,
+                snap,
+                guides,
+                single_click,
+                hints,
+            } = state;
             let is_running = |id: &str| running.iter().any(|r| r == id);
             let owner = |_: &str| None::<String>;
             let env = Env {
@@ -121,6 +137,9 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
                 key_owner: &owner,
                 tools: &[],
                 guides: *guides,
+                single_click: *single_click,
+                run_stats: &|id| (id == "code").then(|| "Run 12 times, last Tue 14:30".to_owned()),
+                hints: *hints,
                 lock_screen: false,
             };
             let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| {
@@ -128,7 +147,7 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
                     if key == "themes" {
                         demo.page(ui, rect);
                     } else {
-                        pages::placeholder(ui, key, None);
+                        pages::placeholder(ui, key);
                     }
                     PageFrame::default()
                 };
@@ -427,6 +446,88 @@ fn double_clicking_a_row_runs_it_and_hides_the_overlay_for_it() {
 }
 
 #[test]
+fn an_item_runs_with_the_keyboard_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    let ran = |h: &Harness<'_, State>| -> Vec<String> {
+        h.state().outs.iter().flat_map(|o| o.run.iter().map(|(id, _)| id.clone())).collect()
+    };
+    let focused = |h: &Harness<'_, State>, name: &str| h.get_by_label(name).is_focused();
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert!(focused(&h, "Firefox"), "an arrow goes to the first item");
+    h.key_press(Key::ArrowDown);
+    h.run();
+    h.run();
+    assert!(!focused(&h, "Firefox"), "and on from there");
+    h.key_press(Key::ArrowUp);
+    h.run();
+    h.run();
+    assert!(ran(&h).is_empty());
+    h.key_press(Key::Menu);
+    h.run();
+    assert!(h.query_by_label("Edit…").is_some(), "the menu key opens its menu");
+    h.key_press(Key::Escape);
+    h.run();
+    h.get_by_label("Firefox").focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(ran(&h).len(), 1);
+}
+
+#[test]
+fn one_click_runs_an_item_only_when_it_is_wanted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    let at = h.get_by_label("Firefox").rect().center();
+    click(&mut h, at);
+    h.run();
+    assert!(h.state().outs.iter().all(|o| o.run.is_empty()));
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.state_mut().single_click = true;
+    h.run();
+    click(&mut h, at);
+    h.run();
+    assert_eq!(h.state().outs.iter().map(|o| o.run.len()).sum::<usize>(), 1);
+}
+
+#[test]
+fn a_box_that_comes_later_fades_in_and_the_first_ones_do_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    lum_ui::Motion::default().install(&h.ctx);
+    h.run();
+    let steps = |h: &mut Harness<'_, State>| h.run();
+    assert!(steps(&mut h) <= 2, "nothing moves");
+    let screen = h.state().ui.drawn_at("page").map(|(s, _)| s.to_owned()).unwrap();
+    assert!(!screen.is_empty());
+    h.state_mut().store.add_tab("Later", 900, 500, "", "");
+    assert!(steps(&mut h) > 2, "the new one fades in");
+    // hiding forgets the selection
+    h.key_press_modifiers(Modifiers::CTRL, Key::A);
+    h.run();
+    h.state_mut().ui.hidden();
+    h.key_press(Key::Delete);
+    h.run();
+    assert!(h.query_by_label_contains("Delete 3").is_none());
+}
+
+#[test]
+fn the_toolbar_tips_can_be_folded_or_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    assert!(h.query_by_label_contains("Drag headers").is_some());
+    h.state_mut().hints = Hints::Never;
+    h.run();
+    assert!(h.query_by_label_contains("Drag headers").is_none());
+}
+
+#[test]
 fn a_selection_band_picks_the_boxes_it_touches_and_delete_asks_first() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, Look::Dark, &layout());
@@ -618,6 +719,9 @@ mod two_screens {
                     key_owner: &owner,
                     tools: &[],
                     guides: true,
+                    single_click: false,
+                    run_stats: &|_| None,
+                    hints: Hints::Shown,
                     lock_screen: false,
                 };
                 for (i, screen) in state.screens.clone().iter().enumerate() {

@@ -26,6 +26,8 @@ use crate::theme::Tokens;
 use crate::widgets::menu;
 
 pub use canvas::View;
+pub use canvas::{Grid, Style, Wire};
+pub use node::Card;
 pub use node::{compatible, is_source};
 use picker::{Picked, Picker};
 
@@ -37,7 +39,18 @@ pub struct Env<'a> {
     pub snap: f32,
     /// `automation.minimap`: a small map of the whole workspace in the corner once it is big.
     pub minimap: bool,
+    /// The corner the map sits in (`automation.minimap_corner`).
+    pub map_corner: egui::Align2,
+    /// `automation.tooltips`: pointing at a node's header explains it, at its foot shows all of its status.
+    pub tooltips: bool,
+    pub style: Style,
+    /// The node types added last, newest first, as they were stored.
+    pub recent: &'a [String],
+    pub hints: crate::dashboard::Hints,
 }
+
+const DOCK_HINT: &str =
+    "Right-click or double-click to add · drag from a dot to wire · right-drag to move around · wheel zooms";
 
 /// A file or folder for a field, picked with the system's dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +66,12 @@ pub struct Browse {
 /// What the page asks the app for after a frame.
 #[derive(Debug, Default)]
 pub struct Out {
+    /// The node types added last, when that changed.
+    pub recent: Option<Vec<String>>,
+    /// Put this on the clipboard (a node's status).
+    pub copy: Option<String>,
+    /// Something the toolbar's tips are about was done: a wire drawn, a node added.
+    pub hint_used: bool,
     /// A hotkey field is recording (true) or stopped: the app's own hotkeys must not fire meanwhile.
     pub suspend_keys: Option<bool>,
     pub browse: Option<Browse>,
@@ -135,6 +154,8 @@ enum Push {
 }
 
 pub struct AutomationUi {
+    style: Style,
+    recent: Vec<String>,
     handle: Option<Handle>,
     wid: String,
     ws: Value,
@@ -202,6 +223,8 @@ const HEAT: f64 = 0.5;
 impl AutomationUi {
     pub fn new() -> AutomationUi {
         AutomationUi {
+            style: Style::default(),
+            recent: Vec::new(),
             handle: None,
             wid: String::new(),
             ws: Value::Null,
@@ -601,6 +624,25 @@ impl AutomationUi {
         snap: f32,
     ) -> Option<String> {
         let spec = lum_automation::spec::spec(tid)?;
+        self.out.hint_used = true;
+        self.recent.retain(|t| t != tid);
+        self.recent.insert(0, tid.to_owned());
+        self.recent.truncate(picker::RECENT);
+        self.out.recent = Some(self.recent.clone());
+        // two added at the same place lay on top of each other, and only one was seen
+        let mut at = at;
+        if link.is_none() {
+            let taken = |p: Pos2| {
+                self.nodes().iter().any(|n| {
+                    let there =
+                        |key: &str, v: f32| n[key].as_f64().is_some_and(|x| (x as f32 - v).abs() < 12.0);
+                    there("x", canvas::snap(p.x, snap)) && there("y", canvas::snap(p.y, snap))
+                })
+            };
+            while taken(at) {
+                at += vec2(24.0, 24.0);
+            }
+        }
         let mut n = doc::node(tid, 0.0, 0.0);
         let (x, y) = (canvas::snap(at.x, snap), canvas::snap(at.y, snap));
         n["x"] = canvas::number(x, snap);
@@ -647,6 +689,7 @@ impl AutomationUi {
         if !compatible(pa, pb) {
             return false;
         }
+        self.out.hint_used = true;
         let (a, pa, b, pb) = if is_source(pa) { (a, pa, b, pb) } else { (b, pb, a, pa) };
         let exists = self.wires().iter().any(|w| w["src"] == json!([a, pa]) && w["dst"] == json!([b, pb]));
         if exists {
@@ -749,7 +792,14 @@ impl AutomationUi {
 
     /// A map of the whole workspace in the bottom right corner: every node, and the part on screen. A click or
     /// drag on it moves the view there.
-    fn minimap(&mut self, ui: &mut Ui, rect: Rect, layouts: &canvas::Layouts, tokens: &Tokens) {
+    fn minimap(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        layouts: &canvas::Layouts,
+        tokens: &Tokens,
+        corner: egui::Align2,
+    ) {
         let Some(all) = layouts
             .values()
             .map(|(origin, l)| Rect::from_min_size(*origin, l.layout.size))
@@ -760,10 +810,23 @@ impl AutomationUi {
         let seen = Rect::from_min_max(self.view.to_scene(rect, rect.min), self.view.to_scene(rect, rect.max));
         let world = all.union(seen).expand(40.0);
         let size = vec2(MINIMAP_W, (MINIMAP_W * world.height() / world.width()).clamp(60.0, 160.0));
-        let map = Rect::from_min_size(rect.max - size - vec2(16.0, 80.0), size);
+        // clear of the toolbar at the bottom, and of the switcher at the top
+        let map = corner.align_size_within_rect(
+            size,
+            Rect::from_min_max(rect.min + vec2(16.0, 80.0), rect.max - vec2(16.0, 80.0)),
+        );
         let scale = (map.width() / world.width()).min(map.height() / world.height());
         let to_map = |p: Pos2| map.min + (p - world.min) * scale;
-        let painter = ui.painter_at(map);
+        // a layer of its own: the nodes are on one above the page's, and one in this corner lay over the map
+        let area = egui::Area::new(ui.scope_id().with("automation-minimap-layer"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(map.min)
+            .constrain(false);
+        let shown = area.show(ui.ctx(), |ui| {
+            let response = ui.allocate_rect(map, Sense::click_and_drag());
+            (ui.painter_at(map), response)
+        });
+        let (painter, response) = shown.inner;
         painter.rect_filled(map, 8.0, tokens.p.bg_card.gamma_multiply(0.92));
         painter.rect_stroke(map, 8.0, egui::Stroke::new(1.0, tokens.p.border), egui::StrokeKind::Inside);
         for (origin, l) in layouts.values() {
@@ -772,7 +835,6 @@ impl AutomationUi {
         }
         let view = Rect::from_min_max(to_map(seen.min), to_map(seen.max));
         painter.rect_stroke(view, 3.0, egui::Stroke::new(1.5, tokens.p.primary), egui::StrokeKind::Outside);
-        let response = ui.interact(map, ui.scope_id().with("automation-minimap"), Sense::click_and_drag());
         let response = response.on_hover_text("The whole workspace: click or drag to move the view");
         if let Some(at) = response.interact_pointer_pos().filter(|_| response.is_pointer_button_down_on()) {
             self.view.center = world.min + (at - map.min) / scale;
@@ -812,10 +874,16 @@ impl AutomationUi {
         let animate = crate::anim::Motion::of(ui.ctx()).on(crate::anim::Kind::Pulses);
         self.sync(&handle, now, animate);
         let mut escape_used = false;
-        let layouts = canvas::layouts(ui.painter(), &tokens, self.nodes());
+        let layouts = {
+            let folds = env.style.node == node::Card::Compact;
+            let folded = |id: &str| folds && !self.selected.contains(id);
+            canvas::layouts(ui.painter(), &tokens, self.nodes(), folded)
+        };
+        self.style = env.style;
+        self.recent = env.recent.to_vec();
 
         let bg = ui.interact(rect, ui.scope_id().with("automation-canvas-bg"), Sense::click_and_drag());
-        canvas::background(ui.painter(), &tokens, rect, &self.view);
+        canvas::background(ui.painter(), &tokens, rect, &self.view, env.style.grid);
         self.view.glide(ui.ctx(), rect);
         let modal = self.picker.is_some()
             || self.menu.is_some()
@@ -849,9 +917,9 @@ impl AutomationUi {
         if layouts.is_empty() {
             empty_hint(ui, rect, &tokens);
         } else if env.minimap && layouts.len() >= MINIMAP_FROM {
-            self.minimap(ui, rect, &layouts, &tokens);
+            self.minimap(ui, rect, &layouts, &tokens, env.map_corner);
         }
-        self.dock(ui, rect, &tokens, &layouts);
+        self.dock(ui, rect, &tokens, &layouts, env.hints);
         self.show_menu(ui, rect, &layouts, now);
         self.show_picker(ui, rect, env);
         self.show_ask(ui);
@@ -994,8 +1062,9 @@ impl AutomationUi {
         }
         if bg.clicked() {
             let at = bg.interact_pointer_pos().map(|p| self.view.to_scene(rect, p));
-            let wire =
-                at.and_then(|p| canvas::wire_at(p, self.wires(), layouts, 6.0 / self.view.zoom.max(0.2)));
+            let wire = at.and_then(|p| {
+                canvas::wire_at(p, self.wires(), layouts, 6.0 / self.view.zoom.max(0.2), self.style.wire)
+            });
             let alt = ui.input(|i| i.modifiers.alt);
             match wire {
                 Some(id) if alt => self.delete_wires(&BTreeSet::from([id])),
@@ -1012,7 +1081,7 @@ impl AutomationUi {
         if bg.double_clicked()
             && let Some(at) = bg.interact_pointer_pos()
         {
-            self.picker = Some(Picker::new(at, self.view.to_scene(rect, at), None));
+            self.picker = Some(Picker::new(at, self.view.to_scene(rect, at), None, &self.recent));
         }
         let _ = now;
     }
@@ -1039,7 +1108,8 @@ impl AutomationUi {
                 let start = layouts.get(from).and_then(|(o, l)| l.port(port).map(|p| *o + p.to_vec2()));
                 let far = start.is_some_and(|s| (at - s).abs().x + (at - s).abs().y > 30.0);
                 if far {
-                    self.picker = Some(Picker::new(screen, at, Some((from.to_owned(), port.to_owned()))));
+                    self.picker =
+                        Some(Picker::new(screen, at, Some((from.to_owned(), port.to_owned())), &self.recent));
                 }
             }
             Some(_) => {}
@@ -1174,7 +1244,8 @@ impl AutomationUi {
         for w in self.wires() {
             let id = doc::str_of(w, "id");
             let heat = self.heat.get(id).map_or(0.0, |until| ((until - now) / HEAT).clamp(0.0, 1.0) as f32);
-            canvas::paint_wire(&painter, tokens, w, layouts, self.wires_selected.contains(id), heat);
+            let selected = self.wires_selected.contains(id);
+            canvas::paint_wire(&painter, tokens, w, layouts, selected, heat, env.style.wire);
         }
 
         let pointer = canvas_ui.input(|i| i.pointer.hover_pos());
@@ -1230,6 +1301,7 @@ impl AutomationUi {
                 selected: self.selected.contains(nid),
                 flash,
                 status: status.clone(),
+                card: env.style.node,
                 wired: &is_wired,
             };
             node::paint(&node_painter, tokens, *origin, &layout.layout, &look);
@@ -1237,6 +1309,26 @@ impl AutomationUi {
                 egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{title}: {}", status.text))
             });
 
+            if env.tooltips && self.drag == Drag::None {
+                let foot = origin.y + layout.layout.size.y - node::FOOT;
+                let over = pointer.filter(|p| node_rect.contains(*p));
+                let words = match over {
+                    Some(p) if p.y <= origin.y + node::HEAD => spec.help.clone(),
+                    Some(p) if p.y >= foot => {
+                        let last = self.handle.as_ref().and_then(|h| {
+                            h.try_look(|e| e.last_text(&self.wid, nid).map(str::to_owned)).flatten()
+                        });
+                        let last = last.filter(|t| !t.is_empty()).map(|t| format!("Last sent on: {t}"));
+                        let said = Some(status.text.clone()).filter(|t| !t.is_empty());
+                        said.into_iter().chain(last).collect::<Vec<_>>().join("\n")
+                    }
+                    _ => String::new(),
+                };
+                if !words.is_empty() {
+                    let short: String = words.chars().take(2000).collect();
+                    body.clone().on_hover_text_at_pointer(short);
+                }
+            }
             if let Some(run) = layout.layout.run {
                 let run = canvas_ui.interact(run.translate(origin.to_vec2()), id.with("run"), Sense::click());
                 run.widget_info(|| {
@@ -1374,13 +1466,13 @@ impl AutomationUi {
             };
             let (a, b) = if is_source(port) { (from, to) } else { (to, from) };
             let colour = if node::is_value(port) { node::VALUE_COLOUR } else { tokens.p.primary };
-            canvas::dashed_wire(&painter, a, b, egui::Stroke::new(2.0, colour));
+            canvas::dashed_wire(&painter, a, b, egui::Stroke::new(2.0, colour), env.style.wire);
         }
         let pulse_layer = egui::LayerId::new(ui.layer_id().order, ui.scope_id().with("automation-pulses"));
         ui.ctx().set_sublayer(layer, pulse_layer);
         ui.ctx().set_transform_layer(pulse_layer, to_global);
         let pulse_painter = ui.ctx().layer_painter(pulse_layer).with_clip_rect(scene_rect);
-        self.pulses.paint(&pulse_painter, tokens, self.wires(), layouts, now);
+        self.pulses.paint(&pulse_painter, tokens, self.wires(), layouts, now, env.style);
         if let Drag::Band { start } = &self.drag
             && let Some(p) = pointer
         {
@@ -1437,7 +1529,7 @@ impl AutomationUi {
             }
             MenuOn::Node(nid.clone())
         } else if let Some(wire) =
-            canvas::wire_at(scene, self.wires(), layouts, 6.0 / self.view.zoom.max(0.2))
+            canvas::wire_at(scene, self.wires(), layouts, 6.0 / self.view.zoom.max(0.2), self.style.wire)
         {
             MenuOn::Wire(wire)
         } else {
@@ -1453,6 +1545,12 @@ impl AutomationUi {
         // a real menu, so the categories open beside it on hover and a click in them counts as inside
         egui::Popup::new(egui::Id::unique("automation-menu"), ui.ctx().clone(), m.at, ui.layer_id())
             .kind(egui::PopupKind::Menu)
+            .align(if matches!(m.on, MenuOn::Workspaces) {
+                // it opens from the toolbar at the bottom, so its lower edge is what stays put
+                egui::RectAlign::TOP_START
+            } else {
+                egui::RectAlign::BOTTOM_START
+            })
             .layout(egui::Layout::top_down_justified(egui::Align::Min))
             .style(egui::containers::menu::menu_style)
             .gap(0.0)
@@ -1477,6 +1575,14 @@ impl AutomationUi {
                             {
                                 let id = nid.clone();
                                 act = Some(Box::new(move |s| s.run_node(&id, now)));
+                            }
+                            if let Some(status) = self.statuses.get(&nid).filter(|s| !s.text.is_empty())
+                                && menu::item(ui, "Copy its status").clicked()
+                            {
+                                {
+                                    let text = status.text.clone();
+                                    act = Some(Box::new(move |s| s.out.copy = Some(text)));
+                                }
                             }
                             if menu::item(ui, "Rename…").clicked() {
                                 let title = doc::str_of(n, "title").to_owned();
@@ -1549,7 +1655,9 @@ impl AutomationUi {
                             }
                             if menu::item(ui, "Search for a node…").clicked() {
                                 let (at, scene) = (m.at, m.scene);
-                                act = Some(Box::new(move |s| s.picker = Some(Picker::new(at, scene, None))));
+                                act = Some(Box::new(move |s| {
+                                    s.picker = Some(Picker::new(at, scene, None, &s.recent))
+                                }));
                             }
                             menu::separator(ui);
                             let can_paste = self.clipboard.is_some();
@@ -1661,7 +1769,14 @@ impl AutomationUi {
     }
 
     /// The bar at the bottom: workspace tabs and their menu, the switch, Add node, Fit, the zoom and Variables.
-    fn dock(&mut self, ui: &mut Ui, rect: Rect, tokens: &Tokens, layouts: &canvas::Layouts) {
+    fn dock(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        tokens: &Tokens,
+        layouts: &canvas::Layouts,
+        hints: crate::dashboard::Hints,
+    ) {
         let current = self.tabs.iter().find(|(id, _, _)| *id == self.wid).cloned();
         let (name, on) = current.map(|(_, n, e)| (n, e)).unwrap_or_default();
         let several = self.tabs.len() > 1;
@@ -1700,8 +1815,8 @@ impl AutomationUi {
                                     }
                                 }
                             }
-                            let more = if several && !compact { "▾".to_owned() } else { format!("{name}  ▾") };
-                            let more = ui.add(crate::widgets::Button::ghost(more)).on_hover_text("Workspaces: switch, new, rename, export…");
+                            let more = if several && !compact { String::new() } else { name.clone() };
+                            let more = ui.add(crate::widgets::Button::ghost(more).menu().name("Workspaces")).on_hover_text("Workspaces: switch, new, rename, export…");
                             if more.clicked() {
                                 menu_at = Some(more.rect.left_top());
                             }
@@ -1722,7 +1837,7 @@ impl AutomationUi {
                             ui.separator();
                             if ui.add(crate::widgets::Button::new("+ Add node")).clicked() {
                                 let at = pos2(rect.center().x - 220.0, rect.max.y - 640.0);
-                                self.picker = Some(Picker::new(at, self.view.center, None));
+                                self.picker = Some(Picker::new(at, self.view.center, None, &self.recent));
                             }
                             if ui.add(crate::widgets::Button::ghost("Fit")).on_hover_text("Show every node (F)").clicked() {
                                 self.fit(rect, layouts);
@@ -1735,18 +1850,10 @@ impl AutomationUi {
                             if ui.add(crate::widgets::Button::ghost("Variables")).clicked() {
                                 self.open_vars();
                             }
-                            if rect.width() > 1100.0 {
+                            use crate::dashboard::Hints;
+                            if hints != Hints::Never && (rect.width() > 1100.0 || hints == Hints::Folded) {
                                 ui.separator();
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(
-                                            "Right-click or double-click to add · drag from a dot to wire · right-drag to move around · wheel zooms",
-                                        )
-                                        .size(tokens.fs(12.0))
-                                        .color(tokens.p.text_muted),
-                                    )
-                                    .wrap_mode(egui::TextWrapMode::Extend),
-                                );
+                                crate::dashboard::dock_hint(ui, DOCK_HINT, hints);
                             }
                         });
                     });
@@ -1760,7 +1867,7 @@ impl AutomationUi {
         if let Some(at) = menu_at {
             // the menu opens above the dock
             let scene = self.view.center;
-            self.menu = Some(Menu { at: at - vec2(0.0, 300.0), scene, on: MenuOn::Workspaces });
+            self.menu = Some(Menu { at: at - vec2(0.0, 8.0), scene, on: MenuOn::Workspaces });
         }
     }
 

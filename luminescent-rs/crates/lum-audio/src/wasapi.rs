@@ -29,7 +29,9 @@ use windows::Win32::System::Threading::{
 use windows::core::{Interface, PWSTR};
 
 use crate::dsp::{self, MAX_CHANNELS, Meter};
-use crate::output::{Device, Dipper, Output, Reading, Source, StreamVolume, still_dipped};
+use crate::output::{
+    Device, Dipper, Output, Reading, SavedDip, Source, StreamVolume, session_app, still_dipped,
+};
 use crate::service::{App, Monitor};
 use crate::wake::Wake;
 
@@ -369,25 +371,33 @@ impl Output for Endpoint {
         Ok(())
     }
 
-    fn dipped_streams(&self) -> Vec<(String, Vec<f64>)> {
-        self.dipper.bases().into_iter().map(|(key, base, _)| (key, base)).collect()
+    fn dipped_streams(&self) -> Vec<SavedDip> {
+        self.dipper.bases().into_iter().map(|dip| SavedDip { app: session_app(&dip.key), ..dip }).collect()
     }
 
-    fn restore_streams(&mut self, saved: &[(String, Vec<f64>)]) -> Result<usize, String> {
-        let mut done = 0;
+    fn restore_streams(&mut self, saved: &[SavedDip]) -> Result<Vec<bool>, String> {
+        let mut there = vec![false; saved.len()];
         for s in self.sessions().map_err(|e| describe(&e))? {
-            let Some((_, base)) = saved.iter().find(|(key, _)| *key == s.key) else { continue };
+            let stream = StreamVolume { app: session_app(&s.key), key: s.key, values: Vec::new() };
+            let Some(at) = saved.iter().position(|dip| dip.is_for(&stream)) else { continue };
+            for (there, dip) in there.iter_mut().zip(saved) {
+                *there |= dip.is_for(&stream);
+            }
+            // one this run has turned down already took the volume it found for the app's own
+            if self.dipper.holds(&stream.key) {
+                continue;
+            }
+            let base = &saved[at].base;
             // SAFETY: reading and setting a live session's volume; no event context.
             unsafe {
                 let v = f64::from(s.volume.GetMasterVolume().map_err(|e| describe(&e))?);
                 if still_dipped(&[v], base) {
                     let to = base.first().copied().unwrap_or(1.0).clamp(0.0, 1.0) as f32;
                     s.volume.SetMasterVolume(to, std::ptr::null()).map_err(|e| describe(&e))?;
-                    done += 1;
                 }
             }
         }
-        Ok(done)
+        Ok(there)
     }
 }
 

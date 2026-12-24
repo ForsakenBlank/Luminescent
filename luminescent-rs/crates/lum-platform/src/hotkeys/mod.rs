@@ -118,7 +118,22 @@ pub struct Options {
     /// It also fires while other keys are held (W to walk, Ctrl to sprint in a game); the combo's own
     /// modifiers still have to be down.
     pub always: bool,
+    /// It never reaches the focused app, whatever `general.pass_keys` says: a 1 that picks a tool must not be typed.
+    pub keep: bool,
 }
+
+/// What a module's keys are registered under that it only has while it is in use (Doodle's tool keys): they come and
+/// go without its hotkeys, and count as its own while its hold key is down.
+pub fn in_use_owner(owner: &str) -> String {
+    format!("{owner}{IN_USE}")
+}
+
+/// Whose keys these are, when they are ones of [`in_use_owner`].
+pub fn in_use_of(owner: &str) -> Option<&str> {
+    owner.strip_suffix(IN_USE)
+}
+
+const IN_USE: &str = " in use";
 
 /// What a backend tells the manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -530,7 +545,8 @@ impl HotkeyManager {
             Signal::Interrupt { hold, by, by_combo } => {
                 let Some(h) = self.holds.get(&hold) else { return };
                 let hotkey = by_combo.and_then(|c| self.hotkeys.get(&c).map(|h| (c, h)));
-                let same_owner = hotkey.as_ref().is_some_and(|(_, c)| c.owner == h.owner);
+                let same_owner =
+                    hotkey.as_ref().is_some_and(|(_, c)| in_use_of(&c.owner).unwrap_or(&c.owner) == h.owner);
                 if h.down && h.interruptible && !same_owner && !self.suspended {
                     // another tool's Ctrl+C is not the C of Alt+C: the whole hotkey says which it was
                     let key = hotkey.map_or(by, |(combo, _)| combo);
@@ -675,7 +691,7 @@ mod tests {
         assert_eq!(m.owner_of("CTRL+SHIFT+SPACE"), Some("overlay"));
         assert_eq!(
             log.lock().expect("lock")[0],
-            "add ctrl+shift+space Options { non_consuming: false, always: false } clash=true"
+            "add ctrl+shift+space Options { non_consuming: false, always: false, keep: false } clash=true"
         );
         m.unregister_all("overlay");
         assert_eq!(m.owner_of("ctrl+shift+space"), None);
@@ -739,6 +755,23 @@ mod tests {
             ]
         );
         assert_eq!(m.listing().len(), 2);
+    }
+
+    #[test]
+    fn the_keys_of_a_tool_in_use_do_not_interrupt_its_hold_key() {
+        let (mut m, tx, _log) = manager();
+        m.register_hold("doodle", "alt", true).expect("ok");
+        let own = in_use_owner("doodle");
+        m.register(&own, "alt+1", "tool 1", "", Options { keep: true, ..Default::default() }).expect("ok");
+        tx.send(Signal::HoldDown { key: "alt".into() }).expect("send");
+        tx.send(Signal::Interrupt { hold: "alt".into(), by: "1".into(), by_combo: Some("alt+1".into()) })
+            .expect("send");
+        tx.send(pressed("alt+1")).expect("send");
+        let got = m.poll();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(matches!(&got[1], HotkeyEvent::Fired { owner, .. } if in_use_of(owner) == Some("doodle")));
+        m.unregister_all(&own);
+        assert_eq!((m.owner_of("alt+1"), m.owner_of("alt")), (None, Some("doodle")));
     }
 
     #[test]

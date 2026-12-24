@@ -26,6 +26,13 @@ const FOLDER_H: f32 = 52.0;
 const GAP: f32 = 12.0;
 const SECTION_GAP: f32 = 20.0;
 const HEAD_H: f32 = 52.0;
+const SEARCH_W: f32 = 220.0;
+/// It says what it does: "Paste here" sounded like what a click on a card does.
+const SAVE: &str = "Save clipboard here";
+const SAVE_SHORT: &str = "Save here";
+const SAVE_W: f32 = 152.0;
+const SIZES: [&str; 3] = ["S", "M", "L"];
+const SIZES_W: f32 = 118.0;
 const HOVER_AFTER: f64 = 0.65;
 const SEARCH_AFTER: f64 = 0.22;
 const FOLDER_ACCENTS: [Color32; 3] = [
@@ -55,6 +62,8 @@ pub enum Event {
     NewFolder,
     OpenCurrent,
     SaveClipboard,
+    /// Another card size: 0 small, 1 medium, 2 large.
+    CardSize(usize),
     /// The search text settled (or was cleared): list again.
     Search,
     /// A card was dropped on a folder card or a folder in the breadcrumb.
@@ -189,6 +198,8 @@ pub struct Look {
     pub pad: f32,
     /// A small box: fewer buttons in the header.
     pub narrow: bool,
+    /// Which of the three card sizes is chosen, where that can be changed.
+    pub size: Option<usize>,
 }
 
 /// How a block of text looks: size, weight, colour, and whether a word longer than the line may be broken.
@@ -285,9 +296,11 @@ pub fn show(
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     let ui = &mut child;
     browser.targets_next();
-    let head =
-        Rect::from_min_size(rect.min, vec2(rect.width(), if look.narrow { HEAD_H + 40.0 } else { HEAD_H }));
-    header(ui, head, browser, look, events, &tokens);
+    // under a header that says Clipboard, the top folder needs no name of its own
+    let nameless = browser.at_root() && crate::panel::is_named(ui);
+    let height = if look.narrow && !nameless { HEAD_H + 40.0 } else { HEAD_H };
+    let head = Rect::from_min_size(rect.min, vec2(rect.width(), height));
+    header(ui, head, browser, look, nameless, events, &tokens);
     let body = Rect::from_min_max(pos2(rect.min.x, head.max.y), rect.max);
     grid(ui, body, browser, thumbs, look, events, &tokens);
     keys(ui, browser, events);
@@ -325,13 +338,26 @@ fn settle_search(ui: &mut Ui, browser: &mut Browser, events: &mut Vec<Event>) {
 
 // ── header ─────────────────────────────────────────────────────────────────
 
-fn header(ui: &mut Ui, head: Rect, b: &mut Browser, look: Look, events: &mut Vec<Event>, tokens: &Tokens) {
+fn header(
+    ui: &mut Ui,
+    head: Rect,
+    b: &mut Browser,
+    look: Look,
+    nameless: bool,
+    events: &mut Vec<Event>,
+    tokens: &Tokens,
+) {
     let inner =
         Rect::from_min_max(pos2(head.min.x + look.pad, head.min.y), pos2(head.max.x - look.pad, head.max.y));
     let crumb_row = Rect::from_min_size(inner.min, vec2(inner.width(), HEAD_H));
-    crumbs(ui, crumb_row, b, look, events, tokens);
+    if !nameless {
+        crumbs(ui, crumb_row, b, look, events, tokens);
+    }
     let controls = if look.narrow {
-        Rect::from_min_size(pos2(inner.min.x, inner.min.y + HEAD_H - 10.0), vec2(inner.width(), 30.0))
+        let down = if nameless { 11.0 } else { HEAD_H - 10.0 };
+        Rect::from_min_size(pos2(inner.min.x, inner.min.y + down), vec2(inner.width(), 30.0))
+    } else if nameless {
+        Rect::from_min_size(pos2(inner.min.x, inner.min.y + 11.0), vec2(inner.width(), 30.0))
     } else {
         Rect::from_min_size(
             pos2(inner.max.x - controls_width(look), inner.min.y + 11.0),
@@ -342,9 +368,32 @@ fn header(ui: &mut Ui, head: Rect, b: &mut Browser, look: Look, events: &mut Vec
         UiBuilder::new().max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     row.spacing_mut().item_spacing.x = 8.0;
-    let search_w = if look.narrow { (controls.width() - 96.0).clamp(90.0, 220.0) } else { 220.0 };
+    let search_w = if look.narrow {
+        (controls.width() - 128.0).clamp(90.0, 220.0)
+    } else {
+        // the whole row but the buttons: only 220 px while the folder's name is in it
+        (controls.width() - controls_width(look) + SEARCH_W).max(SEARCH_W)
+    };
     search_box(&mut row, b, search_w, tokens);
     if !look.narrow {
+        if let Some(size) = look.size {
+            if let Some(size) = crate::widgets::segmented(&mut row, &SIZES, size) {
+                events.push(Event::CardSize(size));
+            }
+            let wheel: f32 = row.input(|i| {
+                let turns = i.events.iter().filter_map(|e| match e {
+                    egui::Event::MouseWheel { delta, modifiers, .. } if modifiers.ctrl => Some(delta.y),
+                    _ => None,
+                });
+                turns.sum()
+            });
+            if wheel != 0.0 {
+                let next = if wheel > 0.0 { size + 1 } else { size.saturating_sub(1) }.min(2);
+                if next != size {
+                    events.push(Event::CardSize(next));
+                }
+            }
+        }
         if row.add(Button::ghost("New folder")).clicked() {
             events.push(Event::NewFolder);
         }
@@ -352,7 +401,7 @@ fn header(ui: &mut Ui, head: Rect, b: &mut Browser, look: Look, events: &mut Vec
             events.push(Event::OpenCurrent);
         }
     }
-    let paste = row.add(Button::primary("Paste here"));
+    let paste = row.add(Button::primary(if look.narrow { SAVE_SHORT } else { SAVE }));
     let paste = paste.on_hover_text("Saves the text, image or files on the clipboard into this folder");
     if paste.clicked() {
         events.push(Event::SaveClipboard);
@@ -371,8 +420,9 @@ fn header(ui: &mut Ui, head: Rect, b: &mut Browser, look: Look, events: &mut Vec
     }
 }
 
-fn controls_width(_look: Look) -> f32 {
-    220.0 + 8.0 + 98.0 + 8.0 + 98.0 + 8.0 + 92.0
+fn controls_width(look: Look) -> f32 {
+    let sizes = if look.size.is_some() { SIZES_W + 8.0 } else { 0.0 };
+    SEARCH_W + 8.0 + sizes + 98.0 + 8.0 + 98.0 + 8.0 + SAVE_W
 }
 
 fn search_box(ui: &mut Ui, b: &mut Browser, width: f32, tokens: &Tokens) {

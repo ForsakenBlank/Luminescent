@@ -38,7 +38,8 @@ struct Cache {
     month: Date,
     day: Date,
     weeks: Vec<[Date; 7]>,
-    counts: Vec<usize>,
+    /// What is on each day of the grid, up to three: a colour of its own, and what it is.
+    dots: Vec<Vec<(Option<String>, Kind)>>,
     agenda: Vec<Item>,
     events: usize,
     tasks: usize,
@@ -75,17 +76,28 @@ fn read(file: &Path, kept: &Kept) -> Arc<Calendar> {
     calendar
 }
 
-fn work_out(month: Date, day: Date, calendar: &Calendar, reminders: Option<&[Value]>) -> Cache {
+fn work_out(
+    month: Date,
+    day: Date,
+    calendar: &Calendar,
+    reminders: Option<&[Value]>,
+    daily_dots: bool,
+) -> Cache {
     let tz = TimeZone::system();
     let weeks = calendar::month_weeks(month);
     let busy = |d: &Date| {
-        // one that comes every half hour would put a dot on every day there is
-        calendar::items_on(*d, calendar, reminders, &tz).iter().filter(|i| !i.is_constant()).count()
+        // one that comes every half hour, or every day, would put a dot on every day there is
+        calendar::items_on(*d, calendar, reminders, &tz)
+            .into_iter()
+            .filter(|i| !i.is_constant() && (daily_dots || !i.daily))
+            .map(|i| (i.colour, i.kind))
+            .take(3)
+            .collect()
     };
     Cache {
         month,
         day,
-        counts: weeks.iter().flatten().map(busy).collect(),
+        dots: weeks.iter().flatten().map(busy).collect(),
         weeks,
         agenda: calendar::items_on(day, calendar, reminders, &tz),
         events: calendar.events.len(),
@@ -101,11 +113,12 @@ impl CalendarPage {
         let day = self.day.unwrap_or(env.today);
         let reminders = env.reminders.map(<[Value]>::to_vec);
         let (file, kept) = (env.atlas_on.then(|| env.atlas_file.clone()), self.kept.clone());
+        let daily = env.daily_dots;
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("calendar".into()).spawn(move || {
             let calendar = file.map_or_else(Default::default, |file| read(&file, &kept));
-            if tx.send(work_out(month, day, &calendar, reminders.as_deref())).is_ok() {
+            if tx.send(work_out(month, day, &calendar, reminders.as_deref(), daily)).is_ok() {
                 ctx.request_repaint();
             }
         });
@@ -174,7 +187,12 @@ impl CalendarPage {
             UiBuilder::new().max_rect(controls).layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         bar.spacing_mut().item_spacing.x = 8.0;
-        if bar.add(Button::primary("Sync with Atlas")).clicked() {
+        let sync = if env.atlas_on {
+            Button::primary("Sync with Atlas")
+        } else {
+            Button::ghost("Set up Atlas Sync…")
+        };
+        if bar.add(sync).clicked() {
             out.open_settings = Some("atlas_sync".to_owned());
         }
         if bar.add(IconButton::new("›").size(30.0).font_px(14.0).tooltip("Month after")).clicked() {
@@ -268,7 +286,7 @@ impl CalendarPage {
                     pos2(left + c as f32 * (cell_w + 4.0), rect.min.y + 20.0 + r as f32 * (CELL.1 + 4.0)),
                     vec2(cell_w, CELL.1),
                 );
-                let busy = cache.counts.get(n).copied().unwrap_or(0) > 0;
+                let dots = cache.dots.get(n).map(Vec::as_slice).unwrap_or_default();
                 n += 1;
                 let (selected, is_today, other) = (*d == day, *d == today, d.month() != month.month());
                 let name = format!("{}", d.strftime("%A %-d %B"));
@@ -315,8 +333,15 @@ impl CalendarPage {
                     number,
                     colour,
                 );
-                if busy {
-                    ui.painter().circle_filled(pos2(cell.center().x, cell.max.y - 11.0), 2.5, colour);
+                let first = cell.center().x - (dots.len().saturating_sub(1)) as f32 * 3.5;
+                for (i, (own, kind)) in dots.iter().enumerate() {
+                    let at = pos2(first + i as f32 * 7.0, cell.max.y - 11.0);
+                    let dot = item_colour(own.as_deref(), *kind, p);
+                    if *kind == Kind::Done {
+                        ui.painter().circle_stroke(at, 2.2, Stroke::new(1.0, dot));
+                    } else {
+                        ui.painter().circle_filled(at, 2.5, dot);
+                    }
                 }
                 if response.clicked() {
                     picked = Some(*d);
@@ -340,6 +365,15 @@ impl CalendarPage {
         ui.painter().galley(pos2(rect.min.x, y), galley, p.text_muted);
         picked
     }
+}
+
+/// The colour of something on a day, in the grid and in the list beside it.
+fn item_colour(own: Option<&str>, kind: Kind, p: &crate::theme::Palette) -> Color32 {
+    own.and_then(draw::hex).unwrap_or(match kind {
+        Kind::Event => p.primary,
+        Kind::Task | Kind::Done => p.text_secondary,
+        Kind::Reminder => p.primary_text,
+    })
 }
 
 fn day_title(day: Date, today: Date) -> String {
@@ -391,11 +425,7 @@ fn paint_agenda(ui: &mut Ui, rect: Rect, cache: &Cache, day: Date, today: Date, 
             WidgetInfo::labeled(Role::ListItem, true, format!("{} {}", item.when, item.title))
         });
         draw::card(ui, r, tokens);
-        let colour = item.colour.as_deref().and_then(draw::hex).unwrap_or(match item.kind {
-            Kind::Event => p.primary,
-            Kind::Task | Kind::Done => p.text_secondary,
-            Kind::Reminder => p.primary_text,
-        });
+        let colour = item_colour(item.colour.as_deref(), item.kind, p);
         ui.painter().rect_filled(
             Rect::from_center_size(pos2(r.min.x + 14.0, r.center().y), vec2(4.0, 22.0)),
             2.0,

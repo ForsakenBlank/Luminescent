@@ -55,6 +55,10 @@ fn target_kind(kind: Kind) -> &'static str {
     }
 }
 
+pub(super) fn row_id(item: &str) -> egui::Id {
+    base_id().with(("row", item))
+}
+
 fn row_height(item: &ItemView<'_>) -> f32 {
     match item.kind() {
         "separator" => SEP_ROW_H as f32,
@@ -73,11 +77,34 @@ impl DashboardUi {
         id: &str,
     ) {
         let Some(tab) = store.tab(id) else { return };
+        let opacity = ui.opacity();
+        ui.set_opacity(opacity * self.fade_in(ui.ctx(), id, cx.slot.screen));
         match tab.kind() {
             "page" => self.page_box(ui, store, cx, sub, tab),
             "picture" => self.picture_box(ui, store, cx, tab),
             _ => self.tab_box(ui, store, cx, tab),
         }
+        ui.set_opacity(opacity);
+    }
+
+    /// How far a box that is new here has faded in: one that was just made, or was sent to another screen. The ones
+    /// that are there when the overlay opens, and those a drag carries over, do not fade.
+    fn fade_in(&mut self, ctx: &egui::Context, id: &str, screen: &str) -> f32 {
+        let motion = anim::Motion::of(ctx);
+        let now = ctx.input(|i| i.time);
+        let before = self.known.insert(id.to_owned(), screen.to_owned());
+        let came = self.frames > 1 && before.as_deref() != Some(screen) && !self.drag_pos.contains_key(id);
+        if came && motion.on(Anim::Boxes) {
+            self.appeared.insert(id.to_owned(), now);
+        }
+        let Some(since) = self.appeared.get(id) else { return 1.0 };
+        let t = ((now - since) as f32 / motion.secs(220.0)).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            self.appeared.remove(id);
+            return 1.0;
+        }
+        ctx.request_repaint();
+        1.0 - (1.0 - t).powi(3)
     }
 
     /// Where a box is now on this screen: its saved place, or where a drag has it, plus the glide of a tidy up.
@@ -304,6 +331,7 @@ impl DashboardUi {
             galley,
             tokens.p.text_primary,
         );
+        crate::widgets::focus::inner_ring(ui, &resp, rect.shrink(2.0), tokens.rs(), &tokens);
         self.header_input(ui, cx, tab, &resp, rect);
         HeaderOut { resp, clicked }
     }
@@ -348,6 +376,7 @@ impl DashboardUi {
             if !self.is_selected(&id) {
                 self.selected.clear();
             }
+            self.out.hint_used = true;
             self.start_drag(ui, cx, tab, rect);
         }
     }
@@ -593,7 +622,7 @@ impl DashboardUi {
     ) {
         let tokens = cx.tokens.clone();
         let kind = item.kind();
-        let resp = ui.interact(rect, base_id().with(("row", item.id())), Sense::click_and_drag());
+        let resp = ui.interact(rect, row_id(item.id()), Sense::click_and_drag());
         if kind != "separator" {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, item.name()));
         }
@@ -630,6 +659,10 @@ impl DashboardUi {
             }
         } else if resp.hovered() && !dim {
             painter.rect_filled(rect, tokens.rs(), tokens.p.bg_card_hover);
+        }
+        crate::widgets::focus::inner_ring(ui, &resp, rect, tokens.rs(), &tokens);
+        if resp.gained_focus() {
+            resp.scroll_to_me(None);
         }
         // the icon, or the type badge, in a 30 px column
         let column = Rect::from_min_size(pos2(rect.min.x + 8.0, rect.center().y - 9.0), vec2(30.0, 18.0));
@@ -711,13 +744,13 @@ impl DashboardUi {
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let tooltip = self.row_tip(store, item);
+        let tooltip = self.row_tip(store, cx, item);
         tip(resp.clone(), tooltip);
         self.row_input(ui, store, cx, tab, item, &resp);
     }
 
-    fn row_tip(&self, store: &DashboardStore, item: &ItemView<'_>) -> String {
-        let mut text = if item.kind() == "group" {
+    fn row_tip(&self, store: &DashboardStore, cx: &Cx<'_>, item: &ItemView<'_>) -> String {
+        let about = if item.kind() == "group" {
             let members: Vec<String> = item
                 .group()
                 .iter()
@@ -741,8 +774,14 @@ impl DashboardUi {
             }
             tip
         };
-        text.push_str("\nDouble-click to run · drag to move · right-click for options");
-        text
+        // the name first: a long one is cut off in its row
+        let mut lines: Vec<String> = Vec::new();
+        lines.extend(Some(item.name().to_owned()).filter(|n| !n.is_empty() && *n != about));
+        lines.extend((cx.env.run_stats)(item.id()));
+        lines.extend(Some(about).filter(|a| !a.is_empty()));
+        let click = if cx.env.single_click { "Click" } else { "Double-click" };
+        lines.push(format!("{click} to run · drag to move · right-click for options"));
+        lines.join("\n")
     }
 
     fn row_input(
@@ -754,7 +793,17 @@ impl DashboardUi {
         item: &ItemView<'_>,
         resp: &egui::Response,
     ) {
-        if resp.double_clicked() && item.runnable() {
+        // Enter and Space press the row that has the focus; a click of the mouse runs it only when wanted
+        let by_key = resp.has_focus()
+            && resp.clicked()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+        let plain = ui.input(|i| i.modifiers.is_none());
+        let by_mouse = if cx.env.single_click {
+            resp.clicked() && !resp.double_clicked() && plain
+        } else {
+            resp.double_clicked()
+        };
+        if (by_key || by_mouse) && item.runnable() {
             self.acts.push(Act::Run(item.id().to_owned(), None));
             self.out.hide_overlay = true;
         }
@@ -768,7 +817,25 @@ impl DashboardUi {
         if self.row_drag.as_ref().is_some_and(|d| d.id == item.id()) {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
-        resp.context_menu(|ui| {
+        self.out.hint_used |= resp.secondary_clicked();
+        let asked = resp.has_focus()
+            && ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+                    || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+            });
+        let mut popup = egui::Popup::context_menu(resp);
+        if asked {
+            self.key_menu = Some(item.id().to_owned());
+            popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
+        }
+        if self.key_menu.as_deref() == Some(item.id()) {
+            if asked || popup.is_open() {
+                popup = popup.at_position(resp.rect.left_bottom() + vec2(24.0, 0.0));
+            } else {
+                self.key_menu = None;
+            }
+        }
+        popup.show(|ui| {
             let mut acts = Vec::new();
             self.item_menu(ui, store, cx, tab, item, &mut acts);
             self.acts.extend(acts);
@@ -874,6 +941,9 @@ impl DashboardUi {
     // ── resize edges ──────────────────────────────────────────────────────
 
     fn grips(&mut self, ui: &mut Ui, cx: &Cx<'_>, tab: &TabView<'_>, rect: Rect, edges: &[Edge]) {
+        if cx.locked {
+            return;
+        }
         let folded = tab.collapsed();
         let bar = match tab.kind() {
             "page" => HEADER_H + 2,
@@ -904,7 +974,7 @@ impl DashboardUi {
                     Edge::Corner => CursorIcon::ResizeNwSe,
                 });
             }
-            if resp.drag_started() && !cx.locked {
+            if resp.drag_started() {
                 self.resize = Some(Resize {
                     id: tab.id().to_owned(),
                     w0: rect.width() as i64,
@@ -993,7 +1063,7 @@ impl DashboardUi {
             let body =
                 Rect::from_min_max(pos2(rect.min.x, rect.min.y + HEADER_H as f32), rect.max - vec2(1.0, 1.0));
             let mut child =
-                ui.new_child(UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)));
+                ui.new_child(crate::panel::named_space().max_rect(body).layout(Layout::top_down(Align::Min)));
             child.set_clip_rect(body.intersect(ui.clip_rect()));
             if cx.env.safe_mode {
                 child.add(

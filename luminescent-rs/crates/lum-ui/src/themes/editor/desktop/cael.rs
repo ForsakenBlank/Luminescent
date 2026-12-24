@@ -91,7 +91,7 @@ impl ThemeEditor {
             return;
         }
         self.cael_solid_now = self.cael_solid(env);
-        ui.add(crate::text::caps("QUICK TOOLS").px(9.5).semibold().spacing(0.14).tone(Tone::Muted));
+        ui.add(crate::text::caps("QUICK TOOLS").px(10.5).semibold().spacing(0.14).tone(Tone::Muted));
         if let Some(tool) = self.tool_grid(ui, "cael") {
             self.open_scoped_tool_out(ToolScope::Cael, tool, out);
         }
@@ -216,7 +216,8 @@ impl ThemeEditor {
                     .name("Find a colour"),
             );
             ui.add(Checkbox::new(&mut self.cael_only_set, "Only ones set"));
-            ui.menu_button("More ▾", |ui| {
+            let more = ui.add(crate::widgets::Button::ghost("More").menu());
+            egui::Popup::menu(&more).show(|ui| {
                 if crate::widgets::menu::item(ui, "Match Caelestia to this theme's colours").clicked() {
                     action = Some("match");
                 }
@@ -305,7 +306,7 @@ impl ThemeEditor {
                 ui.horizontal(|ui| {
                     ui.add(label(name.clone()).px(12.5));
                     if set {
-                        ui.add(label("●").px(9.0).tone(Tone::Accent)).on_hover_text("Set for this theme");
+                        ui.add(label("●").px(10.5).tone(Tone::Accent)).on_hover_text("Set for this theme");
                     }
                 });
                 ui.add(hint(format!("{place}  ·  {key}")).px(10.5).wrap());

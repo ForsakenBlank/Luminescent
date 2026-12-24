@@ -1,13 +1,12 @@
 //! Media controls: what is playing (title, artist, cover, progress) with previous / play-pause / next, in a small
-//! panel, its overlay page and dashboard box. Click the player's name to switch between players when several
-//! are open. The hotkeys for play / pause, next and previous work with the panel closed too.
+//! panel, its overlay page and dashboard box. Click the player's name to pick a player when several are open. The hotkeys for play / pause, next and previous work with the panel closed too.
 
 use std::time::{Duration, Instant};
 
 use egui::{
     Align, Align2, CursorIcon, Layout, Rect, Sense, Stroke, TextureHandle, Ui, UiBuilder, pos2, vec2,
 };
-use lum_audio::media::{self, Control, Media, Player, Players};
+use lum_audio::media::{self, Control, Follow, Media, Player, Players};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_core::pyjson::{self, Style};
@@ -19,7 +18,7 @@ use crate::overlay::PageFrame;
 use crate::panel::{FloatingPanel, Geometry};
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
-use crate::widgets::{Anchor, IconButton};
+use crate::widgets::{Anchor, IconButton, menu};
 use crate::{Bind, Inbox, Services, UiCx, UiModule};
 
 const SAVE_GEOMETRY_AFTER: Duration = Duration::from_millis(500);
@@ -69,8 +68,6 @@ pub struct MediaModule {
     panel: FloatingPanel,
     writer: Writer,
     geometry_due: Option<Instant>,
-    /// The player clicked to, by id; empty follows whichever plays.
-    chosen: String,
     cover: Option<(String, TextureHandle)>,
     page_pass: u64,
     /// The overlay's "Now playing" was drawn in this pass.
@@ -98,7 +95,6 @@ impl MediaModule {
                 .activate_on_show(false),
             writer: Writer::new("media-save"),
             geometry_due: None,
-            chosen: String::new(),
             cover: None,
             page_pass: 0,
             line_pass: std::cell::Cell::new(0),
@@ -145,7 +141,7 @@ impl MediaModule {
 
     fn send(&self, what: Control) {
         if let Some(media) = &self.media {
-            media.control(&self.chosen, what);
+            media.control(what);
         }
     }
 
@@ -183,7 +179,7 @@ impl MediaModule {
     /// Draws the panel's body into `rect` and gives back a pressed button or a click on the player's name.
     fn draw(&mut self, ui: &mut Ui, rect: Rect, tokens: &Tokens) -> Option<Pressed> {
         let players = self.players();
-        let player = media::current(&players.list, &self.chosen).cloned();
+        let player = players.current().cloned();
         let cover = self.cover_texture(ui.ctx(), player.as_ref());
         let inner = Rect::from_min_max(rect.min + vec2(14.0, 12.0), rect.max - vec2(14.0, 14.0));
         let art = Rect::from_min_size(inner.min, vec2(COVER, COVER));
@@ -237,7 +233,7 @@ impl MediaModule {
         };
         let name = ui.add(
             Text::new(head)
-                .px(9.5)
+                .px(10.5)
                 .weight(Weight::SemiBold)
                 .mono()
                 .spacing(0.12)
@@ -246,12 +242,20 @@ impl MediaModule {
                 .sense(Sense::click()),
         );
         if players.list.len() > 1 {
-            let name = name
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Click to switch to the next player");
-            if name.clicked() {
-                pressed = Some(Pressed::NextPlayer);
-            }
+            let name = name.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Click to pick a player");
+            egui::Popup::menu(&name).show(|ui| {
+                let mut entry = |ui: &mut Ui, text: &str, id: &str| {
+                    let mut on = players.chosen == id;
+                    if menu::check_item(ui, text, &mut on).clicked() {
+                        pressed = Some(Pressed::Choose(id.to_owned()));
+                    }
+                };
+                entry(ui, "Auto: whichever plays", "");
+                menu::separator(ui);
+                for player in &players.list {
+                    entry(ui, &player_entry(player), &player.id);
+                }
+            });
         }
         ui.add(Text::new(title).px(14.0).semibold().elide());
         ui.add(Text::new(artist).px(12.0).tone(Tone::Secondary).elide());
@@ -285,15 +289,30 @@ impl MediaModule {
     fn pressed(&mut self, pressed: Option<Pressed>) {
         match pressed {
             Some(Pressed::Send(what)) => self.send(what),
-            Some(Pressed::NextPlayer) => {
-                let players = self.players();
-                if let Some(id) = media::next_player(&players.list, &self.chosen) {
-                    self.chosen = id;
+            Some(Pressed::Choose(id)) => {
+                if let Some(media) = &self.media {
+                    media.choose(&id);
                 }
             }
             None => {}
         }
     }
+
+    fn read_settings(&mut self, cx: &ModuleCx<'_>) {
+        self.panel.opacity = cx.settings.get_f64("media.bg_opacity").unwrap_or(0.92) as f32;
+        let Some(media) = &self.media else { return };
+        media.follow(Follow {
+            pinned: cx.settings.get_str("media.follow") == Some("pinned"),
+            preferred: cx.settings.get_str("media.preferred_player").unwrap_or_default().to_owned(),
+        });
+        let web = cx.settings.get_bool("media.web_covers", false);
+        media.web_covers(web.then(|| self.services.data_file("covers")));
+    }
+}
+
+/// A player in the menu: `spotify · Song`.
+fn player_entry(player: &Player) -> String {
+    if player.title.is_empty() { player.name.clone() } else { format!("{} · {}", player.name, player.title) }
 }
 
 /// ⏯ drawn: a play triangle and the two bars of pause, about the size of the other buttons' glyphs.
@@ -308,7 +327,8 @@ fn play_pause_icon(painter: &egui::Painter, centre: egui::Pos2, colour: egui::Co
 
 enum Pressed {
     Send(Control),
-    NextPlayer,
+    /// A player by its id, or whichever plays when empty.
+    Choose(String),
 }
 
 impl Module for MediaModule {
@@ -321,12 +341,12 @@ impl Module for MediaModule {
     }
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
-        self.panel.opacity = cx.settings.get_f64("media.bg_opacity").unwrap_or(0.92) as f32;
         self.place();
         let backend = if self.live { media::system_backend() } else { Box::new(media::NoBackend) };
         let services = self.services.clone();
         let started = Media::start(backend, Box::new(move || services.wake()));
         self.media = Some(started.map_err(|e| format!("could not start the media thread: {e}"))?);
+        self.read_settings(cx);
         if cx.shows_on_start("media") {
             self.panel.open();
         }
@@ -345,7 +365,7 @@ impl Module for MediaModule {
     }
 
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
-        self.panel.opacity = cx.settings.get_f64("media.bg_opacity").unwrap_or(0.92) as f32;
+        self.read_settings(cx);
         Ok(())
     }
 
@@ -392,7 +412,7 @@ impl UiModule for MediaModule {
         // the players are watched for as long as this is drawn, so a new track shows by itself
         self.line_pass.set(crate::window::root_pass(ctx));
         let players = media.players();
-        now_playing(media::current(&players.list, &self.chosen))
+        now_playing(players.current())
     }
 
     fn show(&mut self, cx: &mut UiCx<'_>) {

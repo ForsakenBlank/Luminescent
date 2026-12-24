@@ -12,15 +12,13 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use egui::{
-    Color32, ColorImage, Context, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle,
-    TextureOptions, Ui, ViewportBuilder, ViewportId, pos2, vec2,
+    Color32, ColorImage, Context, Id, Pos2, Rect, Response, Sense, TextureHandle, TextureOptions, Ui,
+    ViewportBuilder, ViewportId, pos2, vec2,
 };
 use lum_platform::capture::{Capture, Frame};
 use lum_platform::desktop::{self, APP_ID};
 use lum_screen::{IRect, Point};
 
-use crate::fonts::Weight;
-use crate::theme::Tokens;
 use crate::window::{self, Input, Keyboard, Layer, LayerSpec, Screen};
 use crate::{Request, Services};
 
@@ -191,8 +189,8 @@ pub struct ScreenCx<'a> {
     pub shot: &'a Shot,
     /// Where the screen is in the window being drawn (the whole window, or its desktop rectangle in tests).
     pub area: Rect,
-    /// The first screen in the list, where hints show before the mouse arrives.
-    pub primary: bool,
+    /// The keys are explained here: the screen with the mouse, and before it arrives the one it was on.
+    pub hints: bool,
     /// Every screen that is frozen.
     pub all: &'a [Shot],
     /// This screen gets the keys this frame (the one with the keyboard, or the mouse in tests).
@@ -335,7 +333,7 @@ impl FrozenScreens {
                         let response = ui.interact(area, id, Sense::click_and_drag());
                         ui.painter().image(texture, area, full_uv(), Color32::WHITE);
                         let all = &self.shots;
-                        let cx = ScreenCx { index: i, shot, area, primary: i == 0, all, has_keys, texture };
+                        let cx = ScreenCx { index: i, shot, area, hints: has_keys, all, has_keys, texture };
                         paint(ui, &cx, &response);
                     },
                 );
@@ -366,7 +364,8 @@ impl FrozenScreens {
                 let response = ui.interact(area, id, Sense::click_and_drag());
                 ui.painter().image(texture, area, full_uv(), Color32::WHITE);
                 let all = &self.shots;
-                let cx = ScreenCx { index: i, shot, area, primary: i == 0, all, has_keys: focused, texture };
+                let (hints, has_keys) = (keys, focused);
+                let cx = ScreenCx { index: i, shot, area, hints, all, has_keys, texture };
                 paint(ui, &cx, &response);
             });
             if layered {
@@ -397,30 +396,6 @@ impl FrozenScreens {
 
 fn full_uv() -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
-}
-
-/// The pill at the top of a frozen screen: the sparkle, then the parts with dots between them, in mono
-/// capitals. `top` is its top edge, centred on `centre_x`; it is as wide as its text or `min_w`.
-pub fn paint_hint(ui: &Ui, centre_x: f32, top: f32, min_w: f32, parts: &[String]) -> Rect {
-    let tokens = Tokens::of(ui.ctx());
-    let p = &tokens.p;
-    let font = tokens.font(11.0, Weight::Regular, true);
-    let mut job = egui::text::LayoutJob::default();
-    for (n, part) in parts.iter().enumerate() {
-        if n > 0 {
-            job.append("  ·  ", 0.0, egui::TextFormat::simple(font.clone(), p.text_muted));
-        }
-        job.append(part, 0.0, egui::TextFormat::simple(font.clone(), p.text_secondary));
-    }
-    let galley = ui.painter().layout_job(job);
-    let sparkle = 13.0 + 16.0;
-    let w = (galley.size().x + sparkle + 40.0).max(min_w);
-    let rect = Rect::from_min_size(pos2(centre_x - w / 2.0, top), vec2(w, 32.0));
-    ui.painter().rect(rect, 16.0, p.bg_base, Stroke::new(1.0, p.border), StrokeKind::Inside);
-    let x = rect.center().x - (galley.size().x + sparkle) / 2.0;
-    crate::paint::sparkle(ui.painter(), pos2(x + 6.5, rect.center().y), 13.0, p.primary);
-    ui.painter().galley(pos2(x + sparkle, rect.center().y - galley.size().y / 2.0), galley, p.text_secondary);
-    rect
 }
 
 #[cfg(test)]

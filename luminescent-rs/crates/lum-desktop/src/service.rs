@@ -135,7 +135,8 @@ enum Msg {
     /// Caelestia & Glass: the glass rules were changed or "Apply now" was pressed.
     Glass(Config),
     /// Caelestia & Glass: colours edited in the Colours page go into scheme.json.
-    Colours(Config, Vec<(String, String)>),
+    /// `true`: more on top of changes written a moment ago.
+    Colours(Config, Vec<(String, String)>, bool),
     /// Caelestia & Glass: the extras (pictures for the lyrics and the lock screen) on or off.
     Extras(Config, bool),
     LockScreen,
@@ -205,7 +206,7 @@ impl ThemeDesktop {
                     Msg::LinkOwn(config) => worker.link_own(config),
                     Msg::SchemeChanged => worker.scheme_changed(),
                     Msg::Glass(config) => worker.glass_now(config),
-                    Msg::Colours(config, changes) => worker.apply_colours(config, &changes),
+                    Msg::Colours(config, changes, more) => worker.apply_colours(config, &changes, more),
                     Msg::Extras(config, on) => worker.set_extras(config, on),
                     Msg::LockScreen => worker.lock_screen(),
                     Msg::Now => worker.read_now(),
@@ -258,8 +259,8 @@ impl ThemeDesktop {
         let _ = self.tx.send(Msg::Glass(config));
     }
 
-    pub fn apply_colours(&self, config: Config, changes: Vec<(String, String)>) {
-        let _ = self.tx.send(Msg::Colours(config, changes));
+    pub fn apply_colours(&self, config: Config, changes: Vec<(String, String)>, more: bool) {
+        let _ = self.tx.send(Msg::Colours(config, changes, more));
     }
 
     pub fn set_extras(&self, config: Config, on: bool) {

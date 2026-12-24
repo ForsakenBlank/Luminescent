@@ -19,10 +19,13 @@ use crate::widgets::{
 pub(super) fn marked_job(format: TextFormat, plain: &str, query: &str, tokens: &Tokens) -> LayoutJob {
     let mut job = LayoutJob::default();
     let lower = plain.to_lowercase();
+    let mut found: Vec<std::ops::Range<usize>> = Vec::new();
     // lower casing can change the length of unusual letters; then there is nothing safe to mark
-    if query.is_empty() || lower.len() != plain.len() || !lower.contains(query) {
-        job.append(plain, 0.0, format);
-        return job;
+    if lower.len() == plain.len() {
+        for word in query.split_whitespace() {
+            found.extend(lower.match_indices(word).map(|(at, _)| at..at + word.len()));
+        }
+        found.sort_by_key(|r| r.start);
     }
     let mark = TextFormat {
         background: alpha(tokens.p.primary, 0.38),
@@ -30,14 +33,21 @@ pub(super) fn marked_job(format: TextFormat, plain: &str, query: &str, tokens: &
         ..format.clone()
     };
     let mut at = 0;
-    while let Some(found) = lower[at..].find(query) {
-        let start = at + found;
-        let end = start + query.len();
-        job.append(&plain[at..start], 0.0, format.clone());
-        job.append(&plain[start..end], 0.0, mark.clone());
-        at = end;
+    for range in found {
+        // two words can overlap
+        let start = range.start.max(at);
+        if range.end <= start {
+            continue;
+        }
+        if start > at {
+            job.append(&plain[at..start], 0.0, format.clone());
+        }
+        job.append(&plain[start..range.end], 0.0, mark.clone());
+        at = range.end;
     }
-    job.append(&plain[at..], 0.0, format);
+    if at < plain.len() || plain.is_empty() {
+        job.append(&plain[at..], 0.0, format);
+    }
     job
 }
 
@@ -62,8 +72,13 @@ impl SettingsUi {
         env: &Env<'_>,
         compact: bool,
     ) {
+        if self.lists_results(settings) {
+            self.refresh_warnings(env, true);
+            self.results(ui, rect, env, compact);
+            return;
+        }
         self.follow_search(settings);
-        self.refresh_warnings(env);
+        self.refresh_warnings(env, false);
         let schema = self.schema;
         let section = &schema.sections[self.current];
         let query = self.query.trim().to_lowercase();
@@ -74,6 +89,16 @@ impl SettingsUi {
         let mut child =
             ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        // above the scrolling part: the page may have gone straight to a setting far down
+        if !query.is_empty() && Self::wants_list(settings) {
+            child.add_space(8.0);
+            child.horizontal(|ui| {
+                ui.add_space(margin - 12.0);
+                if ui.add(Button::ghost("‹  All results")).clicked() {
+                    self.in_section = false;
+                }
+            });
+        }
         ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(&mut child, |ui| {
             let width = (rect.width() - margin * 2.0).max(120.0);
             ui.add_space(if compact { 12.0 } else { 26.0 });
@@ -87,7 +112,7 @@ impl SettingsUi {
                         .fields
                         .iter()
                         .filter(|f| is_shown(f))
-                        .filter(|f| query.is_empty() || !only || model::field_hit(f, &query))
+                        .filter(|f| query.is_empty() || !only || model::field_hit(section, f, &query))
                         .collect();
                     for (i, field) in rows.iter().enumerate() {
                         self.row(ui, section, field, &query, i + 1 == rows.len(), env);
@@ -99,6 +124,66 @@ impl SettingsUi {
             });
             ui.add_space(26.0);
         });
+    }
+
+    /// What the search found, from every section, under the names of the sections.
+    fn results(&mut self, ui: &mut Ui, rect: Rect, env: &Env<'_>, compact: bool) {
+        /// More than this says nothing any more, and would be laid out again on every frame.
+        const MOST: usize = 60;
+        let query = self.query.trim().to_lowercase();
+        let margin = if compact { 14.0 } else { 36.0 };
+        let schema = self.schema;
+        let mut child =
+            ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let mut go = None;
+        let id = super::base_id().with("results");
+        ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(&mut child, |ui| {
+            let width = (rect.width() - margin * 2.0).max(120.0);
+            ui.add_space(if compact { 12.0 } else { 26.0 });
+            ui.horizontal_top(|ui| {
+                ui.add_space(margin);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    let (mut shown, mut total) = (0, 0);
+                    for (i, section) in schema.sections.iter().enumerate() {
+                        let fields = section.fields.iter().filter(|f| is_shown(f));
+                        let hits: Vec<&Field> =
+                            fields.filter(|f| model::field_hit(section, f, &query)).collect();
+                        total += hits.len();
+                        if hits.is_empty() || shown >= MOST {
+                            continue;
+                        }
+                        if shown > 0 {
+                            ui.add_space(20.0);
+                        }
+                        let title = Button::ghost(format!("{}  ›", section.title));
+                        if ui.add(title).on_hover_text("Go to this page of the settings").clicked() {
+                            go = Some(i);
+                        }
+                        let last = hits.len().min(MOST - shown);
+                        for (n, field) in hits.iter().take(last).enumerate() {
+                            self.row(ui, section, field, &query, n + 1 == last, env);
+                        }
+                        shown += last;
+                    }
+                    if total == 0 {
+                        let words =
+                            format!("No setting has “{}” in its name or description.", self.query.trim());
+                        ui.add(hint(words).px(13.0).wrap());
+                    } else if total > shown {
+                        ui.add_space(14.0);
+                        let words = format!("{} more. Another word narrows it down.", total - shown);
+                        ui.add(hint(words).px(13.0));
+                    }
+                });
+            });
+            ui.add_space(26.0);
+        });
+        if let Some(i) = go {
+            self.select(i);
+            self.in_section = true;
+        }
     }
 
     fn section_head(&mut self, ui: &mut Ui, section: &Section, query: &str, compact: bool) {
@@ -201,11 +286,51 @@ impl SettingsUi {
         if used < 52.0 {
             ui.add_space(52.0 - used);
         }
+        let room = ui.max_rect().x_range();
+        let whole = Rect::from_x_y_ranges(room, start..=ui.cursor().min.y);
+        let first_line = if stacked { 8.0 } else { self.label_drop(ui, field) + 8.0 };
+        self.marks(ui, section, field, whole, start + pad + first_line);
+        if self.scroll_to.as_deref() == Some(full_key(section, field).as_str()) {
+            self.scroll_to = None;
+            ui.scroll_to_rect(whole, Some(Align::Center));
+        }
         if !last {
             let y = ui.cursor().min.y;
             let x = ui.max_rect().x_range();
             ui.painter().hline(x, y, Stroke::new(1.0, tokens.p.border));
             ui.add_space(1.0);
+        }
+    }
+
+    /// Left of the row: a dot when it was changed and not saved yet, and under the mouse a button that puts the
+    /// default back.
+    fn marks(&mut self, ui: &mut Ui, section: &Section, field: &Field, row: Rect, y: f32) {
+        if !self.change_marks {
+            return;
+        }
+        let tokens = Tokens::of(ui.ctx());
+        let Some(draft) = &self.draft else { return };
+        // the empty margin beside the rows is only 14 px on a narrow page
+        let room = (row.min.x - ui.clip_rect().min.x).clamp(0.0, 24.0);
+        let centre = egui::pos2(row.min.x - room / 2.0, y);
+        let hovered = ui.rect_contains_pointer(row.with_min_x(row.min.x - room));
+        let other = draft.other_default(section, field, &self.defaults).filter(|_| hovered);
+        if let Some(default) = other {
+            let place = Rect::from_center_size(centre, egui::Vec2::splat(room.min(22.0)));
+            let id = super::base_id().with(("reset", full_key(section, field)));
+            let button = ui.interact(place, id, Sense::click());
+            button.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Reset {}", field.label))
+            });
+            let colour = if button.hovered() { tokens.p.primary } else { tokens.p.text_muted };
+            crate::widgets::IconShape::Undo.paint_line(ui.painter(), place.shrink(room * 0.14), colour);
+            let tip = format!("Back to the default: {}", model::in_words(field, &default));
+            if button.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                self.set_value(&section.key, &field.key, default);
+                self.load_nav();
+            }
+        } else if draft.is_changed(section, field) {
+            ui.painter().circle_filled(centre, 3.0, tokens.p.primary);
         }
     }
 

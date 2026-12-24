@@ -137,7 +137,9 @@ fn strip_metadata(paths: &[PathBuf]) -> ExitCode {
         None => lum_core::paths::user_home().join("Documents").join("MetaStripped"),
     };
     let quality = section.get("jpeg_quality").and_then(|v| v.as_u64()).unwrap_or(95).clamp(1, 100) as u8;
-    let (done, errors) = lum_metadata::strip_paths(paths, &out_root, quality);
+    let keep_dates = section.get("keep_dates").and_then(|v| v.as_bool()).unwrap_or(true);
+    let options = lum_metadata::Options { jpeg_quality: quality, keep_dates };
+    let (done, errors) = lum_metadata::strip_paths(paths, &out_root, &options);
     let message = lum_metadata::summary(done, &errors, &out_root);
     lum_platform::notify::show_now("Metadata Stripper", &message, 6000, None);
     println!("{message}");

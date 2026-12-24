@@ -216,3 +216,64 @@ fn text_that_is_not_json_stays_in_the_text_view() {
     h.get_by_label("Edit as text").click();
     wait_for(&mut h, "Rounding");
 }
+
+fn colours_asked(h: &Harness<'_, State>) -> Vec<(bool, Vec<(String, String)>)> {
+    let asked = h.state().requests.iter().filter_map(|r| match r {
+        Request::Caelestia(CaelestiaAsk::Colours(c)) => Some((false, c.clone())),
+        Request::Caelestia(CaelestiaAsk::MoreColours(c)) => Some((true, c.clone())),
+        _ => None,
+    });
+    asked.collect()
+}
+
+fn type_primary(h: &mut Harness<'_, State>, hex: &str) {
+    h.query_all_by_label("Primary").next().expect("primary's box").focus();
+    h.step();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.query_all_by_label("Primary").next().unwrap().type_text(hex);
+    steps(h, 3);
+}
+
+#[test]
+fn a_click_on_a_swatch_opens_the_picker() {
+    let rig = Rig::new();
+    let mut h = rig.harness();
+    steps(&mut h, 3);
+    h.get_by_label("Colours").click();
+    steps(&mut h, 4);
+    wait_for(&mut h, "2 colours");
+    h.get_by_label("Pick Primary").click();
+    steps(&mut h, 4);
+    assert!(h.query_by_label("Done").is_some(), "the picker is there");
+    // the hex box of the picker: the page's box and the count follow it
+    let hex = h.query_all_by_role(egui::Role::TextInput).last().unwrap();
+    hex.focus();
+    h.step();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.query_all_by_role(egui::Role::TextInput).last().unwrap().type_text("#AA0000");
+    h.key_press(egui::Key::Enter);
+    steps(&mut h, 4);
+    assert!(h.query_by_label_contains("1 colour changed").is_some());
+    assert!(colours_asked(&h).is_empty(), "nothing goes to Caelestia before Apply");
+}
+
+#[test]
+fn a_live_preview_follows_and_is_undone() {
+    let rig = Rig::new();
+    let mut h = rig.harness();
+    h.state_mut().settings.set("caelestia.live_colours", json!(true));
+    steps(&mut h, 3);
+    h.get_by_label("Colours").click();
+    steps(&mut h, 4);
+    wait_for(&mut h, "2 colours");
+    type_primary(&mut h, "#AA0000");
+    steps(&mut h, 4);
+    type_primary(&mut h, "#BB0000");
+    steps(&mut h, 4);
+    h.get_by_label("Undo changes").click();
+    steps(&mut h, 4);
+    let one = |hex: &str| vec![("primary".to_owned(), hex.to_owned())];
+    // only the first keeps a copy of the scheme, and the last brings the old colour back
+    let wanted = vec![(false, one("#AA0000")), (true, one("#BB0000")), (true, one("#112233"))];
+    assert_eq!(colours_asked(&h), wanted);
+}

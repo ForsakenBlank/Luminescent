@@ -293,7 +293,7 @@ impl Gallery {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 18.0;
             ui.add(caps("Mono caps label"));
-            ui.add(caps("Edit").px(9.5).spacing(0.12).tone(Tone::Accent));
+            ui.add(caps("Edit").px(10.5).spacing(0.12).tone(Tone::Accent));
             ui.add(mono("ctrl+shift+space").tone(Tone::Secondary));
             ui.add(Text::new("Page title").px(15.0).semibold());
             ui.add(hint("A hint under a control"));
@@ -338,6 +338,13 @@ impl Gallery {
             ui.add(IconButton::new("↻").ghost().tooltip("Refresh"));
             let tip = ui.add(Button::new("Hover me").variant(Variant::Outline));
             widgets::tip(tip, "Tooltips use the small type of QToolTip.");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(Button::new("Menu").menu());
+            ui.add(Button::ghost("Ghost menu").menu());
+            widgets::SplitButton::new("Split", "How it is split").show(ui);
+            widgets::SplitButton::new("Split ghost", "How it is split").variant(Variant::Ghost).show(ui);
+            widgets::SplitButton::new("Split primary", "How it is split").variant(Variant::Primary).show(ui);
         });
     }
 
@@ -470,6 +477,17 @@ impl Gallery {
             });
         });
         ui.add_space(8.0);
+        ui.allocate_ui(vec2(420.0, 230.0), |ui| {
+            let asked = widgets::EmptyState::new(widgets::IconShape::Notes, "No notes yet")
+                .text("They are saved as you type, and are on the dashboard as well.")
+                .button(Button::primary("New note"))
+                .button(Button::ghost("New list"))
+                .show(ui);
+            if let Some(i) = asked {
+                self.last_answer = format!("empty state: button {i}");
+            }
+            ui.allocate_space(ui.available_size());
+        });
         ui.horizontal(|ui| {
             if let Some(anchor) = widgets::anchor_bar(ui, "Snap to") {
                 self.anchor = Some(anchor);

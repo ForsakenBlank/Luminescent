@@ -23,6 +23,7 @@ libc = "0.2"
 # the PulseAudio protocol in Rust (PipeWire speaks it too): no libpulse to link or install
 pulseaudio = "0.3"
 tokio.workspace = true
+ureq.workspace = true
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -360,7 +360,13 @@ impl App {
             CaelestiaAsk::Colours(changes) => {
                 let config = self.desktop_config();
                 if let Some(d) = &self.theme_desktop {
-                    d.apply_colours(config, changes);
+                    d.apply_colours(config, changes, false);
+                }
+            }
+            CaelestiaAsk::MoreColours(changes) => {
+                let config = self.desktop_config();
+                if let Some(d) = &self.theme_desktop {
+                    d.apply_colours(config, changes, true);
                 }
             }
             CaelestiaAsk::Extras(on) => {

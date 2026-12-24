@@ -17,12 +17,41 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
         f.flush()?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, path)
+        fs::rename(&tmp, path)?;
+        sync_folder(path);
+        Ok(())
     })();
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     written
+}
+
+/// The new name itself has to reach the disk too, or a power cut can bring the old file back.
+fn sync_folder(file: &Path) {
+    #[cfg(unix)]
+    if let Some(folder) = file.parent()
+        && let Err(e) = File::open(folder).and_then(|f| f.sync_all())
+    {
+        tracing::debug!("could not flush {}: {e}", folder.display());
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+}
+
+fn is_separator(c: char) -> bool {
+    c == '/' || c == '\0' || (cfg!(windows) && c == '\\')
+}
+
+/// Whether a file or folder can be called this. A `/` would make it a path, and lead out of the folder it is
+/// decrypted into.
+pub fn is_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(is_separator)
+}
+
+/// A name to write a file under; vaults made before names were checked can hold anything.
+pub fn safe_name(name: &str) -> String {
+    if is_name(name) { name.to_owned() } else { format!("_{}", name.replace(is_separator, "_")) }
 }
 
 /// Overwrites a file with random bytes `passes` times, then removes it. A file that is already gone is fine; a
@@ -152,6 +181,16 @@ mod tests {
         }
         assert_eq!(split_ext("a.b.c"), ("a.b", ".c"));
         assert_eq!(split_ext("..a"), ("..a", ""));
+    }
+
+    #[test]
+    fn names_never_lead_out_of_a_folder() {
+        assert!(is_name("a.b") && is_name("..a") && is_name("ä ö"));
+        for bad in ["", ".", "..", "a/b", "../x", "a\0"] {
+            assert!(!is_name(bad), "{bad:?}");
+            assert!(is_name(&safe_name(bad)), "{bad:?}");
+        }
+        assert_eq!(safe_name("../x"), "_.._x");
     }
 
     #[test]

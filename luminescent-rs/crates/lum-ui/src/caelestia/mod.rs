@@ -8,7 +8,7 @@ mod glass;
 
 use std::sync::mpsc::Receiver;
 
-use egui::{Ui, vec2};
+use egui::{Id, Response, Sense, Stroke, StrokeKind, Ui, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_desktop::Places;
@@ -16,6 +16,7 @@ use lum_desktop::caelestia::{self, Watch};
 
 use crate::module::{CaelestiaAsk, ThemeNotes};
 use crate::panel::{FloatingPanel, Geometry, centred_on};
+use crate::picker::{ColourDialog, Picked, PickerKind};
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::widgets::Button;
@@ -62,6 +63,45 @@ pub struct CaelestiaModule {
     notes_rx: Option<Receiver<ThemeNotes>>,
     /// Caelestia's folders, while the panel is open.
     watch: Option<Watch>,
+    picker: ColourDialog,
+    /// The colour the picker was opened on, to put back on Cancel.
+    picked_from: String,
+}
+
+/// A click on a colour, on its way to the picker.
+#[derive(Debug, Clone, Default)]
+struct Pick {
+    /// `scheme:primary` or `file:border.colour`
+    target: String,
+    name: String,
+    hex: String,
+}
+
+fn pick_id() -> Id {
+    Id::unique("caelestia-pick")
+}
+
+/// The square that shows a colour; a click opens the colour picker on it.
+pub(crate) fn colour_chip(ui: &mut Ui, hex: &str, target: &str, name: &str, tokens: &Tokens) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 24.0), Sense::click());
+    ui.painter().rect_filled(rect, 5.0, colours::colour32(hex));
+    let edge = if response.hovered() { tokens.p.primary } else { tokens.p.border };
+    ui.painter().rect_stroke(rect, 5.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Pick {name}")));
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked() {
+        let pick = Pick { target: target.to_owned(), name: name.to_owned(), hex: hex.to_owned() };
+        ui.ctx().data_mut(|d| d.insert_temp(pick_id(), pick));
+    }
+    response
+}
+
+/// `hex` as see-through as `old` was (`#RRGGBBAA`); the picker knows only solid colours.
+pub(crate) fn with_alpha_of(hex: &str, old: &str) -> String {
+    let alpha = if old.len() == 9 { old.get(7..).unwrap_or("") } else { "" };
+    format!("{}{alpha}", hex.get(..7).unwrap_or(hex))
 }
 
 impl std::fmt::Debug for CaelestiaModule {
@@ -89,6 +129,8 @@ impl CaelestiaModule {
             notes: ThemeNotes::default(),
             notes_rx: None,
             watch: None,
+            picker: ColourDialog::new(services.data_file("picker.json"), services.data_file("colours.json")),
+            picked_from: String::new(),
         }
     }
 
@@ -162,6 +204,28 @@ impl CaelestiaModule {
         }
     }
 
+    /// Opens the picker on a colour that was clicked, and brings back what is picked.
+    fn pick_colours(&mut self, ctx: &egui::Context) {
+        if let Some(pick) = ctx.data_mut(|d| d.remove_temp::<Pick>(pick_id()))
+            && let Some(start) = lum_theme::Rgb::parse(pick.hex.get(..7).unwrap_or(&pick.hex))
+        {
+            self.picked_from = start.hex();
+            let near = self.panel.geometry.rect();
+            self.picker.open(&pick.target, &pick.name, Picked::Colour(start), false, near);
+        }
+        for event in self.picker.show(ctx) {
+            let hex = match event.kind {
+                PickerKind::Live(v) | PickerKind::Done(v) => v.first().hex(),
+                PickerKind::Cancelled => self.picked_from.clone(),
+            };
+            match event.target.split_once(':') {
+                Some(("scheme", key)) => self.colours.set(key, &hex, ctx.input(|i| i.time)),
+                Some(("file", path)) => self.files.picked(path, &hex),
+                _ => {}
+            }
+        }
+    }
+
     fn draw(&mut self, ui: &mut Ui, cx_settings: &lum_core::settings::Settings, tokens: &Tokens) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -187,7 +251,7 @@ impl CaelestiaModule {
 }
 
 pub(crate) fn muted(ui: &mut Ui, text: &str, px: f32) {
-    ui.add(Text::new(text).px(px).tone(Tone::Muted).wrap());
+    ui.add(Text::new(text).px(px).tone(Tone::Help).wrap());
 }
 
 impl Module for CaelestiaModule {
@@ -256,6 +320,8 @@ impl UiModule for CaelestiaModule {
         }
         if !self.running || !self.panel.is_open() {
             self.watch = None;
+            self.picker.close();
+            self.colours.put_back(&self.services);
             return;
         }
         let tokens = cx.tokens.clone();
@@ -265,5 +331,7 @@ impl UiModule for CaelestiaModule {
             panel.close();
         }
         self.panel = panel;
+        self.pick_colours(cx.ctx);
+        self.colours.preview(cx.ctx, cx.settings, &self.services);
     }
 }

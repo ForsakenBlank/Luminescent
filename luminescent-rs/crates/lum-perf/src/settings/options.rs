@@ -209,10 +209,22 @@ pub fn hypr_set(desk: &Desk, path: &str, value: &Val) -> Result<(), String> {
     hypr.set_option(path, &json)
 }
 
-/// Every option of [`HYPR_OPTIONS`] this Hyprland has.
+/// Whether one of the mice Hyprland lists is a touchpad. The options are there on every computer.
+fn has_touchpad(devices: &serde_json::Value) -> bool {
+    let mice = devices["mice"].as_array().into_iter().flatten();
+    mice.filter_map(|m| m["name"].as_str()).any(|name| {
+        let name = name.to_lowercase();
+        ["touchpad", "trackpad"].iter().any(|word| name.contains(word))
+    })
+}
+
+/// Every option of [`HYPR_OPTIONS`] this Hyprland has, without the touchpad's where there is none.
 pub fn hyprland(desk: &Desk) -> Vec<Tweak> {
+    let devices = desk.hypr.as_ref().filter(|_| !desk.unused).and_then(|h| h.query("devices"));
+    let no_touchpad = devices.is_some_and(|d| d["mice"].is_array() && !has_touchpad(&d));
     HYPR_OPTIONS
         .iter()
+        .filter(|o| !(no_touchpad && o.0 == "touchpad"))
         .filter_map(|(group, path, label, kind, help, suffix)| {
             // not in this Hyprland: left out
             let now = hypr_read(desk, path)?;
@@ -515,6 +527,14 @@ pub fn gtk_appearance() -> Vec<Tweak> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_touchpad_is_known_by_its_name() {
+        let with = |name: &str| serde_json::json!({"mice": [{"name": "logitech-g502-1"}, {"name": name}]});
+        assert!(has_touchpad(&with("dell0a78:00-27c6:0f60-touchpad")));
+        assert!(has_touchpad(&with("Apple Magic Trackpad")));
+        assert!(!has_touchpad(&with("power-button")));
+    }
 
     #[test]
     fn gsettings_values() {

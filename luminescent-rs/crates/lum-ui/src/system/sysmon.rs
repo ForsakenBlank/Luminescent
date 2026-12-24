@@ -10,14 +10,14 @@ use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_core::pyjson::{self, Style};
 use lum_core::store::{self, Writer};
-use lum_perf::sample::GIB;
+use lum_perf::format::used_of;
 use lum_perf::{Perf, Sample, Want};
 use serde_json::{Value, json};
 
 use crate::fonts::Weight;
 use crate::overlay::PageFrame;
 use crate::panel::{FloatingPanel, Geometry};
-use crate::system::graph::{BLUE, GREEN, ORANGE, PINK};
+use crate::system::graph::{self, BLUE, GREEN, ORANGE, PINK};
 use crate::theme::{Tokens, alpha};
 use crate::widgets::Anchor;
 use crate::{Bind, Inbox, Services, UiCx, UiModule};
@@ -55,18 +55,12 @@ pub fn rate(bps: f64) -> String {
 pub fn row_values(s: &Sample) -> [(String, Option<f64>); 5] {
     let cpu = s.cpu.usage;
     let temp = s.cpu.temp.map_or(String::new(), |t| format!("  ·  {t:.0}°C"));
-    let (used, total) = (s.mem.used as f64 / GIB as f64, s.mem.total as f64 / GIB as f64);
-    let mem_pct = if total > 0.0 { 100.0 * used / total } else { 0.0 };
+    let mem_pct = if s.mem.total > 0 { 100.0 * s.mem.used as f64 / s.mem.total as f64 } else { 0.0 };
     let gpu = s.main_gpu().and_then(|g| {
         let load = g.load?;
         let mut parts = vec![format!("{load:.0} %")];
         if let (Some(u), Some(t)) = (g.vram_used, g.vram_total.filter(|t| *t > 0)) {
-            let (u, t) = (u as f64 / GIB as f64, t as f64 / GIB as f64);
-            parts.push(if t >= 10.0 {
-                format!("{u:.1} / {t:.0} GiB")
-            } else {
-                format!("{u:.1} / {t:.1} GiB")
-            });
+            parts.push(used_of(u, t));
         }
         if let Some(t) = g.temp {
             parts.push(format!("{t:.0}°C"));
@@ -75,7 +69,7 @@ pub fn row_values(s: &Sample) -> [(String, Option<f64>); 5] {
     });
     [
         (format!("{cpu:.0} %{temp}"), Some(cpu)),
-        (format!("{used:.1} / {total:.1} GiB"), Some(mem_pct)),
+        (used_of(s.mem.used, s.mem.total), Some(mem_pct)),
         gpu.map_or((String::new(), None), |(text, load)| (text, Some(load))),
         (rate(s.net.down), Some(s.net.down)),
         (rate(s.net.up), Some(s.net.up)),
@@ -255,6 +249,7 @@ impl SysmonModule {
         let mut y = inner.top();
         let p = ui.painter();
         for (i, (key, name, colour)) in ROWS.iter().enumerate() {
+            let colour = colour.map(|c| graph::fit(c, tokens));
             if !self.shown[i] {
                 continue;
             }
@@ -264,7 +259,7 @@ impl SysmonModule {
                 head.left_center(),
                 Align2::LEFT_CENTER,
                 *name,
-                tokens.font(9.5, Weight::SemiBold, true),
+                tokens.font(10.5, Weight::SemiBold, true),
                 tokens.p.text_muted,
             );
             p.text(
@@ -403,6 +398,7 @@ impl UiModule for SysmonModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lum_perf::sample::GIB;
 
     #[test]
     fn rows_like_python() {
@@ -417,7 +413,7 @@ mod tests {
         s.net.down = 2048.0;
         let rows = row_values(&s);
         assert_eq!(rows[0].0, "12 %  ·  55°C");
-        assert_eq!(rows[1].0, "3.0 / 16.0 GiB");
+        assert_eq!(rows[1].0, "3.0 / 16.0 GB");
         assert_eq!(rows[2], (String::new(), None), "no GPU, no row");
         assert_eq!(rows[3].0, "2.0 KB/s");
         s.gpus.push(lum_perf::Gpu {
@@ -427,8 +423,8 @@ mod tests {
             temp: Some(60.0),
             ..Default::default()
         });
-        assert_eq!(row_values(&s)[2].0, "30 %  ·  1.0 / 12 GiB  ·  60°C");
+        assert_eq!(row_values(&s)[2].0, "30 %  ·  1.0 / 12.0 GB  ·  60°C");
         s.gpus[0].vram_total = Some(GIB / 2);
-        assert_eq!(row_values(&s)[2].0, "30 %  ·  1.0 / 0.5 GiB  ·  60°C");
+        assert_eq!(row_values(&s)[2].0, "30 %  ·  1024.0 / 512.0 MB  ·  60°C");
     }
 }

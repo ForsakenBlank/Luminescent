@@ -36,7 +36,8 @@ use view::{Browser, Event, Look, NoFolder};
 const PASTE_AFTER: Duration = Duration::from_millis(220);
 const ENTER_AFTER: Duration = Duration::from_millis(340);
 const REOPEN_AFTER: Duration = Duration::from_millis(450);
-const PAGE_COLUMNS: usize = 5;
+/// Small, medium and large cards.
+const PAGE_COLUMNS: [usize; 3] = [7, 5, 3];
 const NARROW: f32 = 640.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,6 +298,10 @@ impl SnippetsModule {
                 {
                     tracing::warn!("could not open {}: {e}", path.display());
                 }
+            }
+            Event::CardSize(size) => {
+                let value = serde_json::json!(["small", "medium", "large"][size.min(2)]);
+                self.services.send(Request::SetSetting { key: "snippets.page_card_size".into(), value });
             }
             Event::SaveClipboard => {
                 let folder = self.browser_mut(place).path.clone();
@@ -622,7 +627,7 @@ impl SnippetsModule {
         let thumbs = &self.thumbs;
         let response = self.popup.panel.show(cx.ctx, |ui| {
             let rect = ui.max_rect();
-            let look = Look { cols, pad: 16.0, narrow: rect.width() < NARROW };
+            let look = Look { cols, pad: 16.0, narrow: rect.width() < NARROW, size: None };
             view::show(ui, rect, browser, thumbs, look, &mut events.borrow_mut());
         });
         if response.closed || response.escape {
@@ -675,12 +680,19 @@ impl SnippetsModule {
             self.page.browser.wanted = true;
         }
         let narrow = rect.width() < NARROW;
-        let cols = if narrow {
-            ((rect.width() - 32.0 + 12.0) / 172.0).floor().clamp(1.0, PAGE_COLUMNS as f32) as usize
-        } else {
-            PAGE_COLUMNS
+        let size = match cx.settings.get_str("snippets.page_card_size").unwrap_or_default() {
+            "small" => 0,
+            "large" => 2,
+            _ => 1,
         };
-        let look = Look { cols, pad: if narrow { 12.0 } else { 24.0 }, narrow };
+        let columns = PAGE_COLUMNS[size];
+        let cols = if narrow {
+            let least = [130.0, 172.0, 250.0][size];
+            ((rect.width() - 32.0 + 12.0) / least).floor().clamp(1.0, columns as f32) as usize
+        } else {
+            columns
+        };
+        let look = Look { cols, pad: if narrow { 12.0 } else { 24.0 }, narrow, size: Some(size) };
         let mut events = Vec::new();
         view::show(ui, rect, &mut self.page.browser, &self.thumbs, look, &mut events);
         self.handle(Place::Page, events, cx.ctx);

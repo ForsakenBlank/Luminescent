@@ -42,12 +42,12 @@ pub fn scroll_page<R>(
 
 /// A muted, wrapping line of help.
 pub fn hint(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(Text::new(text).px(12.0).tone(Tone::Muted).wrap())
+    ui.add(Text::new(text).px(12.0).tone(Tone::Help).wrap())
 }
 
 /// The small caps heading over a group ("⚡  POWER").
 pub fn heading(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(Text::new(text.to_uppercase()).px(9.5).semibold().mono().spacing(0.14).tone(Tone::Muted))
+    ui.add(Text::new(text.to_uppercase()).px(10.5).semibold().mono().spacing(0.14).tone(Tone::Muted))
 }
 
 /// A card as wide as the page.

@@ -78,7 +78,7 @@ pub fn page(ui: &mut Ui, rect: Rect, data: &Value) -> Vec<Act> {
         }
     }
     ui.add_space(4.0);
-    ui.add(Text::new("GAMING HUD").px(9.5).semibold().mono().spacing(0.14).tone(Tone::Muted));
+    ui.add(Text::new("GAMING HUD").px(10.5).semibold().mono().spacing(0.14).tone(Tone::Muted));
     let hud = &data["hud"];
     ui.horizontal(|ui| {
         ui.add(

@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use egui::{Color32, Context, CursorIcon, Id, Key, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Color32, Context, CursorIcon, Id, Key, Pos2, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_screen::ruler::{self, Measure};
@@ -15,6 +15,7 @@ use crate::fonts::Weight;
 use crate::theme::{Tokens, alpha};
 use crate::tools::colorpicker::arrow;
 use crate::tools::frozen::{self, FrozenScreens, Grabbed, ScreenCx};
+use crate::tools::hint_bar;
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 
 const TITLE: &str = "Screen Ruler";
@@ -25,7 +26,7 @@ enum Cmd {
 }
 
 /// One screen's pointer and drag, as each of Python's ruler windows kept its own.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Marks {
     pos: Option<Point>,
     start: Option<Point>,
@@ -34,6 +35,19 @@ struct Marks {
     dragging: bool,
     /// What letting go copied, shown on the tag until the next press: a card would be under the frozen screen.
     copied: Option<bool>,
+    /// Earlier measurements that stay (`ruler.keep_measurements`), with what each one's tag says.
+    kept: Vec<(Point, Point, String)>,
+}
+
+/// How the ruler is set.
+#[derive(Debug, Clone, Copy)]
+struct Look {
+    /// `ruler.inclusive`.
+    both_ends: bool,
+    /// `ruler.crosshairs`.
+    crosshairs: bool,
+    /// `ruler.keep_measurements`.
+    keep: bool,
 }
 
 impl Marks {
@@ -60,8 +74,7 @@ pub struct RulerModule {
     running: bool,
     measuring: Option<Measuring>,
     grabbing: bool,
-    /// `ruler.inclusive`.
-    both_ends: bool,
+    look: Look,
     /// `ui.tools_hide_overlay`.
     clears_screen: bool,
 }
@@ -80,7 +93,7 @@ impl RulerModule {
             running: false,
             measuring: None,
             grabbing: false,
-            both_ends: true,
+            look: Look { both_ends: true, crosshairs: true, keep: false },
             clears_screen: true,
         }
     }
@@ -138,19 +151,19 @@ impl RulerModule {
     }
 
     fn draw(&mut self, ctx: &Context) {
-        let both_ends = self.both_ends;
+        let look = self.look;
         let Some(Measuring { screens, marks, last_hover }) = self.measuring.as_mut() else { return };
         let mut outcome = None;
         screens.show(ctx, |ui, cx, _response| {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             let m = &mut marks[cx.index];
-            if let Some(o) = handle_input(ui, cx, m, last_hover, both_ends) {
+            if let Some(o) = handle_input(ui, cx, m, last_hover, look) {
                 if let Outcome::Copy { distance, close: false, .. } = &o {
                     m.copied = Some(*distance);
                 }
                 outcome = Some(o);
             }
-            paint(ui, cx, m, both_ends);
+            paint(ui, cx, m, look);
         });
         match outcome {
             Some(Outcome::Copy { got, distance, close }) => {
@@ -170,7 +183,7 @@ fn handle_input(
     cx: &ScreenCx<'_>,
     m: &mut Marks,
     last_hover: &mut Option<Pos2>,
-    both_ends: bool,
+    look: Look,
 ) -> Option<Outcome> {
     let (hover, latest, press, secondary, down, released, shift, ctrl) = ui.input(|i| {
         (
@@ -204,6 +217,11 @@ fn handle_input(
     }
     if here && press {
         let p = m.pos?;
+        if look.keep
+            && let (Some(a), Some(b), Some(got)) = (m.start, m.end, m.measure(cx.ratio(), look.both_ends))
+        {
+            m.kept.push((a, b, got.label()));
+        }
         (m.start, m.end, m.dragging, m.copied) = (Some(p), Some(p), true, None);
     }
     if released
@@ -211,7 +229,7 @@ fn handle_input(
         && let (Some(start), Some(p)) = (m.start, m.pos)
     {
         m.end = Some(ruler::locked(start, p, shift));
-        let got = m.measure(cx.ratio(), both_ends)?;
+        let got = m.measure(cx.ratio(), look.both_ends)?;
         if !got.is_nothing() {
             return Some(Outcome::Copy { got, distance: ctrl, close: false });
         }
@@ -241,19 +259,23 @@ fn handle_input(
         })
     });
     if let Some(distance) = enter {
-        let got = m.measure(cx.ratio(), both_ends)?;
+        let got = m.measure(cx.ratio(), look.both_ends)?;
         return Some(Outcome::Copy { got, distance, close: true });
     }
     None
 }
 
-fn paint(ui: &Ui, cx: &ScreenCx<'_>, m: &Marks, both_ends: bool) {
-    let tokens = Tokens::of(ui.ctx());
-    let pal = &tokens.p;
-    let painter = ui.painter();
+fn paint(ui: &mut Ui, cx: &ScreenCx<'_>, m: &Marks, look: Look) {
+    let painter = ui.painter().clone();
     painter.rect_filled(cx.area, 0.0, Color32::from_black_alpha(40));
-    let accent = pal.primary;
-    if let (Some(p), None) = (m.pos, m.start) {
+    for (n, (a, b, label)) in m.kept.iter().enumerate() {
+        paint_measured(ui, cx, *a, *b, label, n + 1);
+    }
+    // also after a measurement, or the next one is aimed by guesswork
+    if look.crosshairs
+        && !m.dragging
+        && let Some(p) = m.pos
+    {
         let at = cx.to_ui(p) + vec2(0.5, 0.5);
         let stroke = Stroke::new(1.0, Color32::from_white_alpha(150));
         let across = [pos2(cx.area.min.x, at.y), pos2(cx.area.max.x, at.y)];
@@ -261,37 +283,47 @@ fn paint(ui: &Ui, cx: &ScreenCx<'_>, m: &Marks, both_ends: bool) {
         painter.extend(Shape::dashed_line(&across, stroke, 4.0, 2.0));
         painter.extend(Shape::dashed_line(&down, stroke, 4.0, 2.0));
     }
-    if let (Some(a), Some(b), Some(got)) = (m.start, m.end, m.measure(cx.ratio(), both_ends)) {
-        let span = cx.rect(IRect::spanning(a, b));
-        painter.rect(span, 0.0, alpha(accent, 40.0 / 255.0), Stroke::new(1.0, accent), StrokeKind::Inside);
-        let (pa, pb) = (cx.to_ui(a), cx.to_ui(b));
-        painter.line_segment([pa, pb], Stroke::new(2.0, Color32::WHITE));
-        for pt in [pa, pb] {
-            painter.circle(pt, 4.0, accent, Stroke::new(2.0, Color32::WHITE));
-        }
-        let font = tokens.font(12.0, Weight::SemiBold, true);
+    if let (Some(a), Some(b), Some(got)) = (m.start, m.end, m.measure(cx.ratio(), look.both_ends)) {
         let label = match m.copied {
             Some(distance) => format!("✓ {}", got.copy_text(distance).1),
             None => got.label(),
         };
-        let galley = painter.layout_no_wrap(label.clone(), font, pal.text_primary);
-        let (tw, th) = (galley.size().x.ceil() as i32 + 20, galley.size().y.ceil() as i32 + 10);
-        let (w, h) = cx.size();
-        let tag = cx.rect(ruler::tag_rect(b, tw, th, w, h));
-        painter.rect(tag, 8.0, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
-        let text_at = tag.center() - galley.size() / 2.0;
-        painter.galley(text_at, galley, pal.text_primary);
-        ui.interact(tag, Id::unique(("lum-ruler-tag", cx.index)), egui::Sense::hover())
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label.clone()));
+        paint_measured(ui, cx, a, b, &label, 0);
     }
-    if cx.primary || m.pos.is_some() {
-        let font = tokens.font(11.0, Weight::Regular, true);
-        let galley = painter.layout_no_wrap(ruler::HINT.to_owned(), font, pal.text_secondary);
-        let w = galley.size().x + 40.0;
-        let r = Rect::from_min_size(pos2(cx.area.center().x - w / 2.0, cx.area.min.y + 22.0), vec2(w, 32.0));
-        painter.rect(r, 16.0, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
-        painter.galley(r.center() - galley.size() / 2.0, galley, pal.text_secondary);
+    if cx.hints {
+        let keys = [
+            ("Drag", "measures and copies"),
+            ("Shift", "keeps it straight"),
+            ("Ctrl", "copies the distance"),
+            ("Esc", "closes"),
+        ];
+        hint_bar::show(ui, cx.area, cx.area.min.y + hint_bar::TOP, &keys);
     }
+}
+
+/// A measurement: its box, the line from end to end and the tag with the numbers.
+fn paint_measured(ui: &Ui, cx: &ScreenCx<'_>, a: Point, b: Point, label: &str, n: usize) {
+    let tokens = Tokens::of(ui.ctx());
+    let pal = &tokens.p;
+    let painter = ui.painter();
+    let accent = pal.primary;
+    let span = cx.rect(IRect::spanning(a, b));
+    painter.rect(span, 0.0, alpha(accent, 40.0 / 255.0), Stroke::new(1.0, accent), StrokeKind::Inside);
+    let (pa, pb) = (cx.to_ui(a), cx.to_ui(b));
+    painter.line_segment([pa, pb], Stroke::new(2.0, Color32::WHITE));
+    for pt in [pa, pb] {
+        painter.circle(pt, 4.0, accent, Stroke::new(2.0, Color32::WHITE));
+    }
+    let font = tokens.font(12.0, Weight::SemiBold, true);
+    let galley = painter.layout_no_wrap(label.to_owned(), font, pal.text_primary);
+    let (tw, th) = (galley.size().x.ceil() as i32 + 20, galley.size().y.ceil() as i32 + 10);
+    let (w, h) = cx.size();
+    let tag = cx.rect(ruler::tag_rect(b, tw, th, w, h));
+    painter.rect(tag, 8.0, pal.bg_base, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+    let text_at = tag.center() - galley.size() / 2.0;
+    painter.galley(text_at, galley, pal.text_primary);
+    ui.interact(tag, Id::unique(("lum-ruler-tag", cx.index, n)), egui::Sense::hover())
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
 }
 
 impl Module for RulerModule {
@@ -304,7 +336,11 @@ impl Module for RulerModule {
     }
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
-        self.both_ends = cx.settings.get_bool("ruler.inclusive", true);
+        self.look = Look {
+            both_ends: cx.settings.get_bool("ruler.inclusive", true),
+            crosshairs: cx.settings.get_bool("ruler.crosshairs", true),
+            keep: cx.settings.get_bool("ruler.keep_measurements", false),
+        };
         self.running = true;
         Ok(())
     }
@@ -336,6 +372,7 @@ impl UiModule for RulerModule {
         }
         let ctx = cx.ctx.clone();
         self.clears_screen = cx.settings.get_bool("ui.tools_hide_overlay", true);
+        hint_bar::read(&ctx, cx.settings);
         self.take_commands(&ctx);
         if self.measuring.as_ref().is_some_and(|m| m.screens.superseded(&ctx)) {
             self.measuring = None;

@@ -24,6 +24,8 @@ static PASSES: AtomicU64 = AtomicU64::new(0);
 static ASLEEP: AtomicBool = AtomicBool::new(false);
 static WATCHER: OnceLock<std::thread::Thread> = OnceLock::new();
 static CRASH_LOG: OnceLock<PathBuf> = OnceLock::new();
+static HUNG: OnceLock<PathBuf> = OnceLock::new();
+static SAFE_MODE: AtomicBool = AtomicBool::new(false);
 static PAGE: Mutex<String> = Mutex::new(String::new());
 
 fn started() -> Instant {
@@ -42,8 +44,11 @@ pub fn set_starts_again(on: bool) {
 }
 
 /// Starts watching the calling thread, which must be the one that draws the windows.
-pub fn start(crash_log: PathBuf) {
+/// `hung` is where the next start finds out about it.
+pub fn start(crash_log: PathBuf, hung: PathBuf, safe_mode: bool) {
     let _ = CRASH_LOG.set(crash_log);
+    let _ = HUNG.set(hung);
+    SAFE_MODE.store(safe_mode, Ordering::Relaxed);
     started();
     hang::listen();
     let spawned = std::thread::Builder::new().name("lum-watchdog".into()).spawn(watch);
@@ -111,12 +116,15 @@ fn give_up() -> ! {
         let page = PAGE.lock().map(|p| p.clone()).unwrap_or_default();
         let text = format!("the window thread hangs (page: {page}); starting again without the overlay");
         write_crash_log(&text);
+        if let Some(path) = HUNG.get() {
+            let _ = std::fs::write(path, serde_json::json!({ "page": page }).to_string());
+        }
         tracing::error!("{text}");
     });
     hang::say_where();
     std::thread::sleep(LAST_WORDS);
     if STARTS_AGAIN.load(Ordering::Relaxed)
-        && let Err(e) = lum_platform::instance::relaunch(false)
+        && let Err(e) = lum_platform::instance::relaunch(SAFE_MODE.load(Ordering::Relaxed))
     {
         eprintln!("Luminescent could not start again: {e}");
     }

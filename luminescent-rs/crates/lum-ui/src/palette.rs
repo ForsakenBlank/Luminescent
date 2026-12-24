@@ -28,7 +28,7 @@ use crate::theme::{Role, Tokens, Tone, alpha};
 
 pub const MAX_SHOWN: usize = 60;
 const ROW_H: f32 = 40.0;
-const GROUP_W: f32 = 76.0;
+const GROUP_W: f32 = 104.0;
 /// The see-through margin around the box for the painted glow.
 const GLOW: f32 = 36.0;
 const WIDTH: f32 = 600.0;
@@ -205,6 +205,9 @@ pub struct Palette {
     /// Where the mouse was first seen after opening, and whether it has moved since.
     mouse_at: Option<egui::Pos2>,
     moved: bool,
+    /// Where the mouse last was in the list: the selection follows it only when it moves, not when the rows
+    /// scroll under it.
+    list_mouse: Option<egui::Pos2>,
     had_focus: bool,
     scroll_to_selected: bool,
     recent_path: PathBuf,
@@ -244,6 +247,7 @@ impl Palette {
             fresh: false,
             mouse_at: None,
             moved: false,
+            list_mouse: None,
             had_focus: false,
             scroll_to_selected: false,
             recent_path,
@@ -314,6 +318,7 @@ impl Palette {
         if self.fresh {
             self.moved = false;
             self.mouse_at = None;
+            self.list_mouse = None;
         }
         let size = vec2(WIDTH + 2.0 * GLOW, BOX_H + 2.0 * GLOW);
         let screen = self.screen.unwrap_or_else(|| crate::window::fallback_screen(ctx).rect);
@@ -469,16 +474,7 @@ impl Palette {
         ui.multiply_opacity(fade);
         if tokens.glow() {
             let r = tokens.r();
-            for i in 1..12 {
-                let a = tokens.glow_alpha() * 0.22 * (1.0 - i as f32 / 12.0).powi(2);
-                let d = i as f32 * 3.0;
-                ui.painter().rect_stroke(
-                    bx.expand(d),
-                    r + d,
-                    Stroke::new(3.0, alpha(p.primary, a)),
-                    StrokeKind::Middle,
-                );
-            }
+            paint::glow_rings(ui.painter(), bx, r, p.primary, tokens.glow_alpha() * 0.22, GLOW);
             ui.painter().rect_stroke(
                 bx.expand(1.5),
                 r + 1.5,
@@ -577,6 +573,18 @@ impl Palette {
             Rect::from_min_size(pos2(bx.min.x + 7.0, head.max.y + 6.0), vec2(bx.width() - 14.0, LIST_H));
         let mut chosen = None;
         let mut list_ui = ui.new_child(UiBuilder::new().max_rect(list).layout(Layout::top_down(Align::Min)));
+        let mouse = ui.input(|i| i.pointer.latest_pos());
+        let mouse_moved = self.list_mouse.is_some() && mouse != self.list_mouse;
+        self.list_mouse = mouse;
+        if self.results.is_empty() {
+            let text = "Nothing matches. Try a page, an action, a theme or a sum.";
+            let galley =
+                list_ui.painter().layout_job(Text::new(text).px(13.0).tone(Tone::Muted).job(&tokens));
+            let said =
+                list_ui.allocate_rect(Rect::from_center_size(list.center(), galley.size()), Sense::hover());
+            said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+            list_ui.painter().galley(said.rect.min, galley, p.text_muted);
+        }
         let scroll_to = std::mem::take(&mut self.scroll_to_selected).then_some(self.selected);
         egui::ScrollArea::vertical()
             .id_salt(base_id().with("list"))
@@ -593,6 +601,16 @@ impl Palette {
                 for i in range {
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                    if response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        if mouse_moved && self.selected != i {
+                            self.selected = i;
+                            ui.ctx().request_repaint();
+                        }
+                        if self.selected != i {
+                            ui.painter().rect_filled(rect, (tokens.r() - 4.0).max(0.0), p.bg_card_hover);
+                        }
+                    }
                     paint_row(ui, &tokens, rect, &self.results[i], i == self.selected);
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::ListItem, true, &self.results[i].label)
@@ -656,7 +674,7 @@ fn paint_row(ui: &Ui, tokens: &Tokens, rect: Rect, entry: &Entry, selected: bool
         painter.layout_job(job)
     };
     let group =
-        elided(Text::new(group).px(9.0).medium().mono().spacing(0.08).tone(Tone::Muted), GROUP_W - 6.0);
+        elided(Text::new(group).px(10.5).medium().mono().spacing(0.08).tone(Tone::Muted), GROUP_W - 6.0);
     painter.galley(pos2(x, rect.center().y - group.size().y / 2.0), group, p.text_muted);
     let mut right = 0.0;
     if !keys.is_empty() {

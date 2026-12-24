@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 
+use egui::class::HasClasses;
 use egui::viewport::ResizeDirection;
 use egui::{
     Align, Area, Color32, Context, CornerRadius, CursorIcon, Id, Key, Layout, Order, Pos2, Rect, Sense,
@@ -183,6 +184,18 @@ fn resized(rect: Rect, dir: ResizeDirection, delta: Vec2, min: Vec2) -> Rect {
         r.max.y = (r.max.y + delta.y).max(r.min.y + min.y);
     }
     r
+}
+
+const NAMED: &str = "lum-named";
+
+/// Room for a page under a header that says its name already.
+pub fn named_space() -> UiBuilder {
+    UiBuilder::new().with_class(NAMED)
+}
+
+/// Whether what is drawn here sits under such a header, so a page leaves its own title out.
+pub fn is_named(ui: &Ui) -> bool {
+    ui.stack().has_class(NAMED)
 }
 
 #[derive(Debug, Clone)]
@@ -875,14 +888,14 @@ impl FloatingPanel {
                 drawn.close = true;
             }
             if self.edit_mode {
-                ui.add(caps("● EDIT").px(9.5).spacing(0.12).tone(Tone::Accent));
+                ui.add(caps("● EDIT").px(10.5).spacing(0.12).tone(Tone::Accent));
             }
             header(ui);
         });
 
         let body_rect = Rect::from_min_max(pos2(panel.min.x, header_rect.max.y), panel.max);
         let mut body_ui =
-            ui.new_child(UiBuilder::new().max_rect(body_rect).layout(Layout::top_down(Align::Min)));
+            ui.new_child(named_space().max_rect(body_rect).layout(Layout::top_down(Align::Min)));
         body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
         body(&mut body_ui);
         // after the body: a footer or a bar as wide as the window covered it

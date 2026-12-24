@@ -20,6 +20,7 @@ use crate::fonts::Weight;
 use crate::palette::Entry;
 use crate::theme::Tokens;
 use crate::tools::frozen::{self, FrozenScreens, Grabbed, ScreenCx};
+use crate::tools::hint_bar;
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 
 const TITLE: &str = "Colour Picker";
@@ -197,16 +198,15 @@ impl ColorPickerModule {
                 *pointer = None;
             }
             let here = pointer.filter(|(i, _)| *i == cx.index).map(|(_, p)| p);
-            if cx.primary || here.is_some() {
-                let (w, _) = cx.size();
-                let hint = loupe::hint_rect(w);
-                frozen::paint_hint(
-                    ui,
-                    cx.to_ui(Point::new(w / 2, 0)).x,
-                    cx.area.min.y + hint.y as f32,
-                    hint.w as f32,
-                    &loupe::hint_parts(format),
-                );
+            if cx.hints {
+                let click = format!("copies {}", format.name().to_uppercase());
+                let keys = [
+                    ("Click", click.as_str()),
+                    ("Arrows", "one pixel"),
+                    ("Enter", "picks"),
+                    ("Esc", "closes"),
+                ];
+                hint_bar::show(ui, cx.area, cx.area.min.y + hint_bar::TOP, &keys);
             }
             if let Some(p) = here {
                 paint_loupe(ui, cx, p);
@@ -454,6 +454,7 @@ impl UiModule for ColorPickerModule {
             self.inbox.push(Cmd::Pick { asked: Instant::now(), for_dialog: Some(who) });
         }
         self.clears_screen = cx.settings.get_bool("ui.tools_hide_overlay", true);
+        hint_bar::read(&ctx, cx.settings);
         self.take_commands(&ctx);
         if self.picking.as_ref().is_some_and(|p| p.screens.superseded(&ctx)) {
             self.finish(&ctx, Outcome::Cancelled);

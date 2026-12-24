@@ -207,6 +207,109 @@
   a failed copy no longer puts a black picture on the clipboard. Alt+Tab and Ctrl+Alt hotkeys no longer start
   drawing, and the click that ends your typing does nothing else.
 * **Window Snapper: undo puts a window back** where it was, floating or tiled, and full-screen windows can be snapped.
+* **Media controls:** play goes back to the player that pause stopped, and a player you picked no longer sticks for ever:
+  click its name for a list with Auto (or pin it, **Settings → Media**). A player that hangs holds nothing up, covers
+  are cut from the middle, and Spotify's can be downloaded if you switch that on.
+* **Hearing Guard:** after a crash, a turned-down app gets its volume back when it plays again, and never another app's.
+* **Ghost Vault:** the recovery key is no longer left in plain text beside your decrypted files (an old copy is pointed
+  out, with a button to delete it), and the decoy password can not be the same as the real one. A double click on a
+  folder stays in it, search results can be opened and right-clicked, and "Decrypt folder" keeps its sub-folders.
+  A failed delete, re-encrypt or password reset loses nothing and says so.
+* **Metadata Stripper:** a failed or stopped job leaves no half-made file, animated PNGs keep their frames, scans with
+  several pages are left alone, and links, permissions and dates stay as they were. Folders show how far they are and
+  can be cancelled; phone photos preview upright.
+* **Atlas Sync:** the panel says when a code was wrong or a sync failed, listening ends after 10 minutes without a sync
+  (**Settings → Atlas Sync**), a silent connection no longer blocks it, and events missed during sleep are still told.
+  0 minutes and midnight now mean that.
+* **Prompt Log:** a command runs in the shell it came from (fish, bash or zsh, with your aliases) and asks first.
+  Pinned commands can be deleted, and a linked history file stays a link.
+* **A page whose module is off can be turned on there.** Notes, Timers, Calculator, Performance and the others say what
+  the module does, with **Turn it on** and **Open its settings**. Only Clipboard had a button before.
+* **The command palette says when nothing matches**, and the selection follows the mouse.
+* **Clock and chips make room for the page.** On smaller screens they lay on its corner. A long reminder is cut off
+  beside the page (point at it to read it all). **Settings → Overlay & Interface → Clock and chips on pages** can also
+  hide them there, or leave them as they were.
+* **How the overlay opens** is a choice now: fade, drop in or zoom (Settings → Overlay & Interface). The Caelestia
+  animation style drops it in. Pressing the hotkey again while it closes no longer makes it blink.
+* **Warnings have one warning sign**, not two, and the big one's icon is level with its title.
+* **Pages in a pop-up or on the dashboard no longer repeat their name** under the header that says it already.
+* **Open an app, by keyboard.** In the keybind window the arrows, Enter and Tab pick from the list of apps, Esc closes
+  the list, and the apps have their icons. Typing "fire" and pressing Enter used to save a keybind that ran "fire"; a
+  name that is no app and no program is now refused with a reason.
+* **The Keybinds list works from the keyboard:** arrows, Enter opens, F2 edits, Delete removes. Right-click copies the
+  keys or the command, a third click on a header brings back the order of your config, and an empty list says why.
+* **Pick Caelestia's colours with the colour picker.** Click a swatch on the Colours page (or in the shell files), and
+  right-click it to copy or reset. **Live preview** shows a colour in Caelestia while you change it.
+* **Searching in Settings lists everything it finds**, from every section under each other. Words can be in any order,
+  and the names of choices count too: "top right" finds where notifications go. Enter goes to the first one. The old
+  way, one section at a time, is a switch in Overlay & Interface.
+* **Settings show what you changed.** A dot marks a setting that is not saved yet, the "3 unsaved changes" in the footer
+  lists them, and a button beside each setting puts its default back. Ctrl+S saves, Ctrl+F searches, Reset page asks
+  first, and leaving the page with unsaved changes says so.
+* **Every setting has a line that says what it does.** More than 150 had none.
+* **Buttons with nothing to do are grey:** Copy image in an empty QR window, Save & Apply with nothing changed. The
+  Calendar offers to set Atlas Sync up instead of syncing with nothing.
+* **The Dashboard works from the keyboard.** The arrows go from item to item, Enter runs one and the menu key opens its
+  menu. **Settings → Dashboard** can also run items with one click, keep the overlay open after running one, and say
+  in each item's tip how often it was run.
+* **Boxes that are new or come from another screen fade in**, the selection is gone when the overlay opens again, the
+  selection band is drawn over the boxes, and a locked layout shows no resize arrows.
+* **The tips in the bottom toolbars go away once you know them.** They fold into a "?" after you have used them a few
+  times (Settings → Overlay & Interface → Tips in the bottom toolbars).
+* **You can see where the keyboard is.** A ring shows which button, tick box or slider Tab has reached; clicks leave none.
+  The arrows move a slider, the hue strip and the colour square step by step instead of jumping to the next control.
+* **Explanations are easier to read.** The grey help lines were too faint in the Dark and Light themes. **Settings →
+  Appearance → Text contrast** goes back to the old grey, or further. The smallest captions are a little bigger.
+* **One look for everything that opens a list:** drop-down boxes, the font picker and menu buttons have the same arrow, and
+  Tidy up and Snooze are one button with their choices on the right.
+* **The font picker works from the keyboard:** type, arrows, Enter.
+* **The theme editor shows what a theme changes.** A dot marks every page and part with a look of its own, "Only
+  changed" and a search box shorten the list, and a right-click resets one. The preview shows the background picture,
+  its opacity, the glow and the font at once, and Undo says what it will undo.
+* **A theme keeps its hotkey** when you record one that something else uses. Save used to drop both.
+* **Performance says what it is doing.** Processes and the widgets say "Reading…" until there is something to show, a
+  search without a match can be cleared, and an empty graphics card says why: none found, the driver stopped answering,
+  or left out after a freeze. When the readings stop, the page says for how long.
+* **Graphs and temperatures suit the theme.** On light themes the yellow and orange could hardly be read. From which
+  temperature on something is warm or hot is a setting now (Settings → Performance).
+* **One unit for memory.** Performance said GB and System Monitor GiB for the same number. Settings → Performance →
+  Memory and disk units picks GB, GiB or thousands for all of them.
+* **App names in narrow widgets stay readable:** values that do not fit are left out instead of lying over the name.
+* **No Touchpad page without a touchpad** (Settings → System Settings can show it anyway).
+* **Quit everything has no key on a new install.** Ctrl+U clears the line in every terminal. Yours stays as it is; one
+  card tells you about it if it is still Ctrl+U.
+* **When Luminescent had to restart itself it says so**, with the page it hung on, and safe mode stays safe mode.
+* **An update is one notification that counts up**, with a bar, also in Settings → Updates. It used to be a dozen.
+* **"What is new" is easier to read:** headings, bold and bullets instead of raw text with odd line breaks.
+* **Keep awake survives a restart or an update of Luminescent**, and a restart of the computer when Settings → General
+  says so.
+* **Desktop notifications have the Luminescent icon**, and the tray menu no longer says "((none))" for a key you cleared.
+* **The Automation page looks how you like it.** Settings → Automation: curved, angled or straight wires, dots, lines or
+  nothing behind the nodes, coloured headers or compact nodes, and a snap grid of its own.
+* **Nodes explain themselves.** Point at a header to read what the node does, or at its foot to read all of an error and
+  what was sent on last; a right-click copies the status.
+* **Adding nodes is quicker.** The search puts the best match first, the types used last are on top, and two nodes added
+  in a row no longer lie on top of each other. The map of a big workspace is drawn over the nodes, in the corner you
+  choose, and the Workspaces menu opens right above its button.
+* **A reminder says when it fires next** ("Next: Tue 23 Dec 09:00 (in 14 h)"), and warns when it never will because the
+  time has passed or no day is ticked.
+* **The Calendar's dots mean something.** Each has the colour of what it stands for, and a reminder that comes every day
+  no longer marks every day (Settings → Overlay & Interface can bring that back).
+* **Notes and Clipboard say what they do.** "Paste here" is now "Save clipboard here", a new note takes one dialog, and
+  removed tasks and Clear done can be undone for 12 seconds. Done tasks can move to the bottom.
+* **Small, medium or large cards on the Clipboard page**, with the buttons at the top or Ctrl and the wheel.
+* **Screen tools explain their keys the same way:** a small bar at the top of the screen the mouse is on, readable over
+  any picture and out of the way when the mouse comes near. Settings → Overlay & Interface can switch it off.
+* **The ruler's crosshairs stay** after a measurement, so the next one is not guesswork. Earlier measurements can stay on
+  the screen too (Settings → Screen Ruler).
+* **Doodle from the keyboard:** while drawing, 1 to 7 pick the tool, 8 fills shapes, [ and ] change the size. The tool
+  buttons say what they are when you point at them.
+* **Esc lifts Doodle's blackboard** when nothing is being drawn.
+* **The Prompt Log works without the mouse:** type to search, the arrows choose, Enter copies, Ctrl+Enter runs, Del
+  deletes, Ctrl+P pins. Enter and a double-click can also copy and close, or run (Settings → Prompt Log).
+* **The Metadata Stripper shows what matters first.** The place, camera, dates and names in a file are on top in red, and
+  facts such as its size are folded away. It also lists when a photo was taken and the camera's serial number, which
+  it removed before but never showed.
 
 ## 2.0.5
 

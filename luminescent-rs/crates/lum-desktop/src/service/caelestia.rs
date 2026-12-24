@@ -389,9 +389,10 @@ impl Worker {
     }
 
     /// The Colours page: edited colours go into scheme.json, and Caelestia re-colours its apps.
-    pub(super) fn apply_colours(&mut self, config: super::Config, changes: &[(String, String)]) {
+    pub(super) fn apply_colours(&mut self, config: super::Config, changes: &[(String, String)], more: bool) {
         self.config = config;
-        match scheme::write_colours(&self.places, changes) {
+        let write = if more { scheme::write_more_colours } else { scheme::write_colours };
+        match write(&self.places, changes) {
             Err(e) => self.cael_notify(e),
             Ok(()) => {
                 self.refresh_apps();

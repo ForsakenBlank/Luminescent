@@ -167,11 +167,12 @@ pub struct TextArea<'a> {
     height: f32,
     mono: bool,
     name: Option<String>,
+    id: Option<egui::Id>,
 }
 
 impl<'a> TextArea<'a> {
     pub fn new(text: &'a mut String) -> TextArea<'a> {
-        TextArea { text, hint: String::new(), rows: 4, height: 0.0, mono: false, name: None }
+        TextArea { text, hint: String::new(), rows: 4, height: 0.0, mono: false, name: None, id: None }
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> TextArea<'a> {
@@ -200,6 +201,12 @@ impl<'a> TextArea<'a> {
         self.name = Some(name.into());
         self
     }
+
+    /// An id that stays when what is drawn before it changes, so it keeps the cursor.
+    pub fn id(mut self, id: egui::Id) -> TextArea<'a> {
+        self.id = Some(id);
+        self
+    }
 }
 
 impl Widget for TextArea<'_> {
@@ -224,6 +231,9 @@ impl Widget for TextArea<'_> {
                     .min_size(egui::vec2(0.0, self.height));
                 if !self.hint.is_empty() {
                     edit = edit.hint_text(self.hint);
+                }
+                if let Some(id) = self.id {
+                    edit = edit.id(id);
                 }
                 ui.add(edit)
             },

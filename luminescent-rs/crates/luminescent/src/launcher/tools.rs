@@ -106,7 +106,8 @@ impl App {
             .listing()
             .into_iter()
             .map(|l| {
-                let owner_title = match l.owner.as_str() {
+                let owner = hotkeys::in_use_of(&l.owner).unwrap_or(&l.owner);
+                let owner_title = match owner {
                     "launcher" => APP_NAME.to_owned(),
                     "dashboard" => "Dashboard".to_owned(),
                     "automation" => "Automation".to_owned(),
@@ -257,6 +258,7 @@ impl App {
                     }
                 }
                 Request::SuspendKeys(on) => self.hotkeys.set_suspended(on),
+                Request::ToolKeys { owner, binds } => self.tool_keys(owner, binds),
                 Request::WatchRelease { owner, combo: Some(combo) } => {
                     self.release_watcher = Some(owner);
                     self.hotkeys.watch_release(Some(&combo));
@@ -276,6 +278,19 @@ impl App {
                     let section = key.split('.').next().unwrap_or_default().to_owned();
                     self.settings_saved(&[section]);
                 }
+            }
+        }
+    }
+
+    /// The keys a module has while it is in use. A refusal is nothing to interrupt anyone for: it comes back with every
+    /// use, and the tool works without them.
+    fn tool_keys(&mut self, owner: &str, binds: Vec<lum_ui::FixedBind>) {
+        let owner = hotkeys::in_use_owner(owner);
+        self.hotkeys.unregister_all(&owner);
+        for b in binds {
+            let options = hotkeys::Options { keep: true, ..hotkeys::Options::default() };
+            if let Err(e) = self.hotkeys.register(&owner, &b.combo, b.id, b.label, options) {
+                tracing::debug!("{owner}: {} not registered: {e}", b.combo);
             }
         }
     }

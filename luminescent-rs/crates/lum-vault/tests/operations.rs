@@ -75,11 +75,10 @@ fn create_add_and_take_out() {
 
     store.decrypt_folder(&[], "folder", false, &mut |_| {}).expect("decrypted");
     assert_eq!(fs::read_to_string(dir.path().join("out/folder/b.txt")).expect("read"), "bbb");
-    // as in Python, a folder inside lands in the output folder under its own name
-    assert_eq!(fs::read_to_string(dir.path().join("out/inner/c.txt")).expect("read"), "ccc");
+    assert_eq!(fs::read_to_string(dir.path().join("out/folder/inner/c.txt")).expect("read"), "ccc");
     // as paths: Windows writes them with either slash
     let nested = store.index().perm["folder/inner/c.txt"].clone();
-    assert_eq!(Path::new(nested.as_str().expect("a path")), dir.path().join("out/inner/c.txt"));
+    assert_eq!(Path::new(nested.as_str().expect("a path")), dir.path().join("out/folder/inner/c.txt"));
 
     // re-encrypting takes the edited copy back in and wipes it
     fs::write(&kept, "edited").expect("written");
@@ -139,11 +138,95 @@ fn rename_move_unpack_delete_and_find() {
     let blobs_before = fs::read_dir(dir.path().join("vault")).expect("listed").count();
     let mut seen = Vec::new();
     store.delete(&[], &s(&["docs_1", "Papers_1"]), &mut |p| seen.push(p)).expect("deleted");
-    assert_eq!(seen, vec![50, 100]);
+    assert_eq!(seen.last(), Some(&100));
     assert!(store.index().tree.is_empty());
     assert!(store.index().perm.is_empty());
     assert!(!kept.exists(), "a kept copy is wiped with its file");
     assert_eq!(fs::read_dir(dir.path().join("vault")).expect("listed").count(), blobs_before - 2);
+}
+
+#[test]
+fn the_decoy_password_differs_from_the_real_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut store = VaultStore::new(dir.path().join("vault"), dir.path().join("out"), 1);
+    assert!(matches!(store.create("pw", Some("pw")), Err(VaultError::SamePassword)));
+    assert!(!store.exists() && !store.has_parts_left(), "nothing was made");
+    store.create("pw", None).expect("created");
+    assert!(matches!(store.set_decoy_password(Some("pw")), Err(VaultError::SamePassword)));
+    assert!(!store.has_decoy());
+    store.set_decoy_password(Some("other")).expect("set");
+    assert!(matches!(store.set_password("other"), Err(VaultError::SamePassword)));
+    store.lock();
+    assert_eq!(store.unlock("pw").expect("tried"), Some(Mode::Real), "the old password still works");
+}
+
+#[test]
+fn names_that_are_paths_are_refused_and_folders_keep_their_shape() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut store, _) = new_vault(dir.path());
+    let src = dir.path().join("x.txt");
+    fs::write(&src, "x").expect("written");
+    for bad in ["../x", "a/b", "..", "."] {
+        assert!(matches!(store.new_folder(&[], bad), Err(VaultError::BadName(_))), "{bad}");
+    }
+    for (at, name) in [(&[][..], "a"), (&["a"], "b"), (&["a", "b"], "photos"), (&["a"], "photos")] {
+        store.new_folder(&s(at), name).expect("made");
+    }
+    store.add_files(std::slice::from_ref(&src), &s(&["a", "b"]), false, &mut |_| {}).expect("added");
+    assert!(matches!(store.rename(&s(&["a", "b"]), "x.txt", "../x"), Err(VaultError::BadName(_))));
+    let out = store.decrypt_folder(&[], "a", true, &mut |_| {}).expect("decrypted");
+    assert_eq!(out, dir.path().join("out/a"));
+    assert!(out.join("b/x.txt").is_file() && out.join("b/photos").is_dir() && out.join("photos").is_dir());
+    // the name is taken now
+    let again = store.decrypt_folder(&[], "a", true, &mut |_| {}).expect("decrypted");
+    assert_eq!(again, dir.path().join("out/a_1"));
+    store.lock();
+    assert!(!out.exists() && !again.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failure_never_loses_a_file_or_a_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut store, _) = new_vault(dir.path());
+    let src = dir.path().join("x.txt");
+    fs::write(&src, "x").expect("written");
+    store.add_files(std::slice::from_ref(&src), &[], false, &mut |_| {}).expect("added");
+    let kept = store.decrypt_file(&[], "x.txt", false, None).expect("kept");
+    let vault = dir.path().join("vault");
+    let allow = |mode| fs::set_permissions(&vault, fs::Permissions::from_mode(mode)).expect("mode");
+    allow(0o500);
+    if fs::write(vault.join("probe"), "").is_ok() {
+        // root writes anywhere
+        return;
+    }
+    let (deleted, taken_back) =
+        (store.delete(&[], &s(&["x.txt"]), &mut |_| {}), store.reencrypt(&[], "x.txt"));
+    allow(0o700);
+    assert!(deleted.is_err() && taken_back.is_err());
+    assert_eq!(&*store.read_bytes(&[], "x.txt").expect("still there"), b"x");
+    assert_eq!(store.index().perm_copy(&[], "x.txt"), Some(kept));
+}
+
+#[test]
+fn a_saved_recovery_key_is_private_and_goes_with_its_key() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut store, key) = new_vault(dir.path());
+    assert_eq!(store.renew_recovery_copy(&key), "");
+    store.save_recovery_copy = true;
+    let file = store.renew_recovery_copy(&key);
+    assert_eq!(store.recovery_copy(), Some(file.clone().into()));
+    assert!(fs::read_to_string(&file).expect("read").contains(&key));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&file).expect("there").permissions().mode() & 0o777, 0o600);
+    }
+    store.save_recovery_copy = false;
+    let new = store.regenerate_recovery_key().expect("made");
+    assert_eq!(store.renew_recovery_copy(&new), "");
+    assert_eq!(store.recovery_copy(), None, "the old key opens nothing any more");
 }
 
 #[test]
@@ -219,8 +302,9 @@ fn the_vault_thread_answers_and_wakes_only_for_news() {
     vault.send(Job::Create { password: Zeroizing::new("pw".into()), decoy: None });
     let events = wait_for(&vault, |e| matches!(e, Event::Created { .. }));
     assert!(
-        matches!(&events[0], Event::Created { recovery_key, saved_to } if recovery_key.len() == 39 && saved_to.ends_with("vault_recovery.key"))
+        matches!(&events[0], Event::Created { recovery_key, saved_to } if recovery_key.len() == 39 && saved_to.is_empty())
     );
+    assert!(!dir.path().join("out/vault_recovery.key").exists(), "the key is not left lying about");
     assert_eq!(vault.snapshot().mode, Some(Mode::Real));
     assert!(vault.snapshot().busy.is_none());
 

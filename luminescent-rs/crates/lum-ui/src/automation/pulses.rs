@@ -51,13 +51,14 @@ impl Pulses {
         wires: &[serde_json::Value],
         layouts: &Layouts,
         now: f64,
+        style: canvas::Style,
     ) {
         let font = tokens.font(10.0, Weight::Medium, true);
         for dot in &self.dots {
             let Some(w) = wires.iter().find(|w| w["id"] == dot.wire.as_str()) else { continue };
             let Some((a, b)) = canvas::ends(w, layouts) else { continue };
             let t = ((now - dot.started) / DURATION).clamp(0.0, 1.0) as f32;
-            let at = canvas::point_on(a, b, 1.0 - (1.0 - t) * (1.0 - t));
+            let at = canvas::point_on(a, b, 1.0 - (1.0 - t) * (1.0 - t), style.wire);
             let value = w["src"][1].as_str().is_some_and(|p| p.starts_with("val:"));
             let colour = if value {
                 VALUE_COLOUR
@@ -70,7 +71,7 @@ impl Pulses {
             painter.circle_filled(at, 10.0, colour.gamma_multiply(0.3));
             painter.circle_filled(at, 5.0, colour);
             painter.circle_filled(at, 2.0, Color32::WHITE);
-            if dot.text.is_empty() {
+            if dot.text.is_empty() || !style.pulse_text {
                 continue;
             }
             let line = dot.text.replace('\n', " ⏎ ");

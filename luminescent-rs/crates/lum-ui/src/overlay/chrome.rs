@@ -34,6 +34,8 @@ pub const KINDS: &[(&str, &str)] = &[
     ("upcoming", "Coming up (reminders and Atlas events)"),
     ("media", "Now playing"),
     ("system", "CPU and memory"),
+    ("next", "Next reminder or event"),
+    ("battery", "Battery"),
     ("greeting", "Greeting (Good morning…)"),
     ("text", "Your own text"),
 ];
@@ -41,7 +43,7 @@ pub const KINDS: &[(&str, &str)] = &[
 const SIZES: &[(f64, &str)] = &[(0.75, "Small"), (1.0, "Normal"), (1.5, "Large"), (2.0, "Huge")];
 const CLOCKISH: &[&str] = &["clock", "time", "date"];
 /// One or more chips that can be empty.
-const LINES: &[&str] = &["status", "timers", "reminder", "upcoming", "media", "system"];
+const LINES: &[&str] = &["status", "timers", "reminder", "upcoming", "media", "system", "next", "battery"];
 /// The room around an element for its edit outline.
 const PAD: f32 = 6.0;
 
@@ -96,6 +98,10 @@ pub struct ChromeData {
     pub system: Vec<(String, String)>,
     /// `84 %`, empty without a battery.
     pub battery: String,
+    /// The time itself, for elements that write it their own way.
+    pub now: Option<jiff::civil::DateTime>,
+    /// Something on the overlay shows seconds.
+    pub seconds: bool,
 }
 
 impl ChromeData {
@@ -107,14 +113,60 @@ impl ChromeData {
             "upcoming" => self.upcoming.clone(),
             "media" => self.media.clone(),
             "system" => self.system.clone(),
+            "next" => self.upcoming.iter().take(1).cloned().collect(),
+            "battery" if !self.battery.is_empty() => vec![("🔋".to_owned(), self.battery.clone())],
             _ => Vec::new(),
         }
     }
 
     /// Something on screen changes every second (a timer, CPU use), not only every minute.
     pub fn ticks_every_second(&self) -> bool {
-        !(self.timers.is_empty() && self.system.is_empty() && self.status.iter().all(|(i, _)| i != "⏱"))
+        self.seconds
+            || !(self.timers.is_empty()
+                && self.system.is_empty()
+                && self.status.iter().all(|(i, _)| i != "⏱"))
     }
+}
+
+/// How an element writes the time ("format") and the date ("date_format"), with the name in the menu.
+const TIMES: &[(&str, &str, &str)] = &[
+    ("24", "14:30", "%H:%M"),
+    ("24s", "14:30:05", "%H:%M:%S"),
+    ("12", "2:30 PM", "%-I:%M %p"),
+    ("12s", "2:30:05 PM", "%-I:%M:%S %p"),
+];
+const DATES: &[(&str, &str, &str)] = &[
+    ("long", "Monday 23 November", "%A %-d %B"),
+    ("year", "Monday 23 November 2026", "%A %-d %B %Y"),
+    ("short", "Mon 23 Nov", "%a %-d %b"),
+    ("numbers", "23/11/2026", "%d/%m/%Y"),
+    ("iso", "2026-11-23", "%Y-%m-%d"),
+];
+
+/// The time as Settings → Overlay & Interface wants it.
+pub fn time_text(now: jiff::civil::DateTime, full_day: bool, seconds: bool) -> String {
+    let format = match (full_day, seconds) {
+        (true, false) => "%H:%M",
+        (true, true) => "%H:%M:%S",
+        (false, false) => "%-I:%M %p",
+        (false, true) => "%-I:%M:%S %p",
+    };
+    now.strftime(format).to_string()
+}
+
+/// One of the elements writes seconds.
+pub fn wants_seconds(items: &[Value]) -> bool {
+    items.iter().any(|i| i.get("format").and_then(Value::as_str).is_some_and(|f| f.ends_with('s')))
+}
+
+fn written(
+    map: &Map<String, Value>,
+    key: &str,
+    of: &[(&str, &str, &str)],
+    data: &ChromeData,
+) -> Option<String> {
+    let format = of.iter().find(|(k, _, _)| *k == get_s(map, key))?.2;
+    Some(data.now?.strftime(format).to_string())
 }
 
 pub fn greeting(hour: u8) -> &'static str {
@@ -175,6 +227,28 @@ impl Laid {
         }
         Laid { size: vec2(width, y), parts: placed }
     }
+
+    /// Lines under each other start at the left; "centre" and "right" move the shorter ones.
+    fn lined_up(mut self, align: &str) -> Laid {
+        let share = match align {
+            "centre" => 0.5,
+            "right" => 1.0,
+            _ => return self,
+        };
+        // parts beside each other are one line
+        if self.parts.windows(2).any(|w| w[1].0.x > w[0].0.x) {
+            return self;
+        }
+        for (at, part) in &mut self.parts {
+            let wide = match part {
+                Part::Sparkle(size) => *size,
+                Part::Text(galley) => galley.size().x,
+                Part::Chip(size, _, _) => size.x,
+            };
+            at.x = (self.size.x - wide) * share;
+        }
+        self
+    }
 }
 
 fn text(ui: &Ui, tokens: &Tokens, t: Text) -> (Vec2, Part) {
@@ -211,8 +285,17 @@ fn lay_out(ui: &Ui, tokens: &Tokens, map: &Map<String, Value>, data: &ChromeData
     let s = get_f(map, "scale", 1.0).clamp(0.25, 4.0);
     let sparkle = (Vec2::splat(30.0 * s), Part::Sparkle(30.0 * s));
     let title = || text(ui, tokens, Text::new("LUMINESCENT").px(15.0 * s).semibold().mono().spacing(0.3));
-    let time = || text(ui, tokens, Text::new(&data.time).px(26.0 * s).medium().mono().spacing(-0.02));
-    let date = || text(ui, tokens, Text::new(&data.date).px(10.5 * s).medium().mono().spacing(0.12));
+    let mono = map.get("mono").and_then(Value::as_bool).unwrap_or(true);
+    let face = |t: Text| if mono { t.mono() } else { t };
+    let time = || {
+        let words = written(map, "format", TIMES, data).unwrap_or_else(|| data.time.clone());
+        text(ui, tokens, face(Text::new(words).px(26.0 * s).medium().spacing(-0.02)))
+    };
+    let date = || {
+        let words = written(map, "date_format", DATES, data).map(|d| d.to_uppercase());
+        let words = words.unwrap_or_else(|| data.date.clone());
+        text(ui, tokens, face(Text::new(words).px(10.5 * s).medium().spacing(0.12)))
+    };
     let big = |words: String| text(ui, tokens, Text::new(words).px(18.0 * s).medium());
     let laid = match kind {
         "logo" => Laid::row(vec![sparkle, title()], 14.0 * s),
@@ -264,11 +347,23 @@ fn lay_out(ui: &Ui, tokens: &Tokens, map: &Map<String, Value>, data: &ChromeData
         }
         _ => return None,
     };
-    Some(laid)
+    Some(laid.lined_up(get_s(map, "align")))
 }
 
-fn paint_laid(ui: &Ui, tokens: &Tokens, laid: Laid, at: Pos2) {
-    let painter = ui.painter();
+/// The colour an element has of its own.
+fn own_colour(map: &Map<String, Value>, tokens: &Tokens) -> Option<egui::Color32> {
+    match get_s(map, "colour") {
+        "" => None,
+        "accent" => Some(tokens.p.primary_text),
+        hex => lum_theme::Rgb::parse(hex).map(crate::theme::colour),
+    }
+}
+
+fn paint_laid(ui: &Ui, tokens: &Tokens, laid: Laid, at: Pos2, map: &Map<String, Value>) {
+    let mut painter = ui.painter().clone();
+    painter.multiply_opacity(get_f(map, "opacity", 1.0).clamp(0.1, 1.0));
+    let painter = &painter;
+    let own = own_colour(map, tokens);
     if !laid.parts.iter().any(|(_, part)| matches!(part, Part::Chip(..))) {
         painter.add(Backing::of(ui.ctx()).shape(Rect::from_min_size(at, laid.size), tokens));
     }
@@ -276,9 +371,13 @@ fn paint_laid(ui: &Ui, tokens: &Tokens, laid: Laid, at: Pos2) {
         let min = at + offset;
         match part {
             Part::Sparkle(size) => {
-                paint::sparkle(painter, min + Vec2::splat(size / 2.0), size, tokens.p.primary)
+                let colour = own.unwrap_or(tokens.p.primary);
+                paint::sparkle(painter, min + Vec2::splat(size / 2.0), size, colour)
             }
-            Part::Text(galley) => painter.galley(min, galley, tokens.p.text_primary),
+            Part::Text(galley) => match own {
+                Some(colour) => painter.galley_with_override_text_color(min, galley, colour),
+                None => painter.galley(min, galley, tokens.p.text_primary),
+            },
             Part::Chip(size, icon, words) => {
                 let rect = Rect::from_min_size(min, size);
                 paint::fill(painter, rect, tokens.p.pill(13.0), tokens, Role::BgBase, 0.88);
@@ -286,8 +385,12 @@ fn paint_laid(ui: &Ui, tokens: &Tokens, laid: Laid, at: Pos2) {
                 let mid = rect.center().y;
                 let icon_at = pos2(rect.min.x + 10.0, mid - icon.size().y / 2.0);
                 let words_at = pos2(icon_at.x + icon.size().x + 8.0, mid - words.size().y / 2.0);
-                painter.galley(icon_at, icon, tokens.p.text_primary);
-                painter.galley(words_at, words, tokens.p.text_secondary);
+                painter.galley_with_override_text_color(icon_at, icon, own.unwrap_or(tokens.p.text_primary));
+                painter.galley_with_override_text_color(
+                    words_at,
+                    words,
+                    own.unwrap_or(tokens.p.text_secondary),
+                );
             }
         }
     }
@@ -300,6 +403,9 @@ pub struct Place<'a> {
     pub host: &'a str,
     /// Every screen's name, for "Move to screen".
     pub screens: &'a [String],
+    /// Where each of them is on the desktop, and how far this one's coordinates are from the desktop's.
+    pub rects: &'a [Rect],
+    pub to_desktop: Vec2,
     /// The page shown: the node editor uses the whole main screen, so the clock and chips stay off it.
     pub page: &'a str,
     pub show_clock: bool,
@@ -343,6 +449,9 @@ pub struct ChromeLayer {
     ask: Option<(String, AskDialog)>,
     /// Changed since it was last handed out for saving.
     changed: bool,
+    /// The layouts before each change since editing began, and the one now.
+    undo: Vec<Vec<Map<String, Value>>>,
+    kept: Vec<Map<String, Value>>,
 }
 
 impl ChromeLayer {
@@ -377,7 +486,23 @@ impl ChromeLayer {
     }
 
     fn save(&mut self) {
+        const MOST: usize = 100;
         self.changed = true;
+        if self.editing && self.kept != self.items {
+            self.undo.push(std::mem::replace(&mut self.kept, self.items.clone()));
+            if self.undo.len() > MOST {
+                self.undo.remove(0);
+            }
+        }
+    }
+
+    /// Takes the last change of this editing back.
+    fn take_back(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.items.clone_from(&before);
+            self.kept = before;
+            self.changed = true;
+        }
     }
 
     pub fn set_editing(&mut self, on: bool, saved_is_empty: bool) {
@@ -386,6 +511,8 @@ impl ChromeLayer {
         }
         self.editing = on;
         self.drag = None;
+        self.undo.clear();
+        self.kept.clone_from(&self.items);
         if on && saved_is_empty {
             // the default layout becomes yours to change
             self.save();
@@ -469,7 +596,9 @@ impl ChromeLayer {
                 paint_edit_frame(ui, &tokens, frame, frozen);
             }
             match laid {
-                Some(laid) => paint_laid(ui, &tokens, laid, frame.min + Vec2::splat(PAD)),
+                Some(laid) => {
+                    paint_laid(ui, &tokens, laid, frame.min + Vec2::splat(PAD), &self.items[index]);
+                }
                 None => {
                     if let Some(hint) = hint {
                         ui.painter().galley(frame.min + Vec2::splat(PAD), hint, tokens.p.text_muted);
@@ -513,6 +642,23 @@ impl ChromeLayer {
                 }
                 if response.drag_stopped() {
                     self.drag = None;
+                    let pointer = ui.input(|i| i.pointer.latest_pos()).map(|p| p + place.to_desktop);
+                    let grab = ui
+                        .input(|i| i.pointer.press_origin())
+                        .map_or(Vec2::ZERO, |p| p - (drag.origin + screen.min.to_vec2()));
+                    let there = pointer
+                        .and_then(|p| place.rects.iter().position(|r| r.contains(p)).map(|i| (i, p)))
+                        .filter(|(i, _)| place.screens.get(*i).is_some_and(|s| s != place.screen));
+                    if let Some((i, p)) = there {
+                        let (name, rect) = (&place.screens[i], place.rects[i]);
+                        let least = (rect.size() - frame.size()).max(Vec2::ZERO);
+                        let at = (p - grab - rect.min).clamp(Vec2::ZERO, least).round();
+                        let map = &mut self.items[index];
+                        let on = if name == place.host { "" } else { name.as_str() };
+                        map.insert("screen".into(), json!(on));
+                        map.insert("x".into(), json!(at.x as i64));
+                        map.insert("y".into(), json!(at.y as i64));
+                    }
                     self.save();
                 }
             }
@@ -540,7 +686,7 @@ impl ChromeLayer {
 
     fn edit_bar(&mut self, ui: &mut Ui, place: &Place<'_>, screen: Rect) {
         let tokens = Tokens::of(ui.ctx());
-        let size = vec2(760.0, 42.0);
+        let size = vec2(820.0, 42.0);
         let mut bar = Rect::from_min_size(
             pos2(screen.center().x - size.x / 2.0, screen.min.y + place.top + 72.0),
             size,
@@ -568,6 +714,11 @@ impl ChromeLayer {
                 }
             }
         });
+        let undo = row
+            .add_enabled(!self.undo.is_empty(), Button::ghost("Undo"))
+            .on_hover_text("Take the last change back (Ctrl+Z)");
+        let key = !self.busy() && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Z));
+        let undo = undo.clicked() || key;
         let reset = row
             .add(Button::ghost("Reset"))
             .on_hover_text("Back to the logo, clock and chips in the top-left corner");
@@ -576,6 +727,9 @@ impl ChromeLayer {
         ui.ctx().data_mut(|d| d.insert_temp(id, used));
         if let Some(kind) = added {
             self.add(kind, place, screen.size());
+        }
+        if undo {
+            self.take_back();
         }
         if reset.clicked() {
             self.items = default_items(self.corner);
@@ -648,8 +802,12 @@ impl ChromeLayer {
                 self.ask_text(&id);
                 return;
             }
-            MenuAct::Size(scale) => {
-                self.items[index].insert("scale".into(), json!(scale));
+            MenuAct::Set(key, value) => {
+                if value.is_null() {
+                    self.items[index].remove(key);
+                } else {
+                    self.items[index].insert(key.into(), value);
+                }
             }
             MenuAct::Screen(name) => {
                 // a new screen: keep it on it (each screen is at least this big)
@@ -697,7 +855,8 @@ enum MenuAct {
     Freeze(bool),
     Duplicate,
     EditText,
-    Size(f64),
+    /// One of its options; null goes back to what everything has.
+    Set(&'static str, Value),
     Screen(String),
     Remove,
     Done,
@@ -723,11 +882,68 @@ fn item_menu(ui: &mut Ui, map: &Map<String, Value>, place: &Place<'_>) -> Option
         for (value, name) in SIZES {
             let mut on = (scale - value).abs() < 0.01;
             if menu::check_item(ui, name, &mut on).clicked() {
-                act = Some(MenuAct::Size(*value));
+                act = Some(MenuAct::Set("scale", json!(value)));
                 ui.close();
             }
         }
     });
+    let kind = get_s(map, "kind");
+    let clock = matches!(kind, "clock" | "time");
+    let dated = matches!(kind, "clock" | "date");
+    for (on, title, key, of) in [(clock, "Time", "format", TIMES), (dated, "Date", "date_format", DATES)] {
+        if !on {
+            continue;
+        }
+        menu::submenu(ui, title, |ui| {
+            if menu::check_item(ui, "Like the setting", &mut get_s(map, key).is_empty()).clicked() {
+                act = Some(MenuAct::Set(key, Value::Null));
+            }
+            for (format, example, _) in of {
+                if menu::check_item(ui, example, &mut (get_s(map, key) == *format)).clicked() {
+                    act = Some(MenuAct::Set(key, json!(format)));
+                }
+            }
+        });
+    }
+    menu::submenu(ui, "Colour", |ui| {
+        let now = get_s(map, "colour");
+        if menu::check_item(ui, "The theme's text", &mut now.is_empty()).clicked() {
+            act = Some(MenuAct::Set("colour", Value::Null));
+        }
+        if menu::check_item(ui, "The accent colour", &mut (now == "accent")).clicked() {
+            act = Some(MenuAct::Set("colour", json!("accent")));
+        }
+        for (name, hex) in lum_core::notes::COLOURS {
+            if menu::swatch_item(ui, name, hex, now == hex).clicked() {
+                act = Some(MenuAct::Set("colour", json!(hex)));
+                ui.close();
+            }
+        }
+    });
+    menu::submenu(ui, "How solid", |ui| {
+        let now = get_f(map, "opacity", 1.0);
+        for v in [1.0, 0.8, 0.6, 0.4, 0.2] {
+            let name = format!("{:.0} %", v * 100.0);
+            if menu::check_item(ui, &name, &mut ((now - v).abs() < 0.01)).clicked() {
+                act = Some(MenuAct::Set("opacity", json!(v)));
+            }
+        }
+    });
+    if kind == "clock" || LINES.contains(&kind) {
+        menu::submenu(ui, "Line up", |ui| {
+            for (key, name) in [("", "At the left"), ("centre", "In the middle"), ("right", "At the right")] {
+                if menu::check_item(ui, name, &mut (get_s(map, "align") == key)).clicked() {
+                    act = Some(MenuAct::Set("align", json!(key)));
+                }
+            }
+        });
+    }
+    if clock || dated {
+        let mut mono = map.get("mono").and_then(Value::as_bool).unwrap_or(true);
+        if menu::check_item(ui, "Digits of one width", &mut mono).clicked() {
+            act = Some(MenuAct::Set("mono", json!(mono)));
+        }
+    }
     if place.screens.len() > 1 {
         let current = get_s(map, "screen");
         crate::widgets::menu::submenu(ui, "Move to screen", |ui| {
@@ -806,5 +1022,37 @@ mod tests {
         assert_eq!(greeting(9), "Good morning");
         assert_eq!(greeting(14), "Good afternoon");
         assert_eq!(greeting(21), "Good evening");
+    }
+
+    #[test]
+    fn a_change_is_taken_back() {
+        let mut layer = ChromeLayer::default();
+        layer.load(&[], Vec2::ZERO);
+        layer.set_editing(true, false);
+        layer.act(1, MenuAct::Set("format", json!("12")), vec2(1920.0, 1080.0));
+        layer.act(1, MenuAct::Remove, vec2(1920.0, 1080.0));
+        assert_eq!(layer.items().len(), 2);
+        layer.take_back();
+        assert_eq!((layer.items().len(), get_s(&layer.items()[1], "format")), (3, "12"));
+        layer.take_back();
+        layer.take_back();
+        assert_eq!(get_s(&layer.items()[1], "format"), "");
+    }
+
+    #[test]
+    fn the_time_in_every_way() {
+        let now = jiff::civil::date(2026, 11, 23).at(14, 5, 9, 0);
+        assert_eq!(time_text(now, true, false), "14:05");
+        assert_eq!(time_text(now, false, true), "2:05:09 PM");
+        let data = ChromeData { now: Some(now), ..Default::default() };
+        let map = item("date", 0.0, 0.0);
+        assert_eq!(written(&map, "date_format", DATES, &data), None, "nothing of its own");
+        for (key, _, _) in DATES.iter().chain(TIMES) {
+            let mut map = map.clone();
+            map.insert("f".into(), json!(key));
+            let of = if DATES.iter().any(|d| d.0 == *key) { DATES } else { TIMES };
+            assert!(written(&map, "f", of, &data).is_some_and(|t| !t.is_empty()), "{key}");
+        }
+        assert!(wants_seconds(&[json!({"format": "24s"})]) && !wants_seconds(&[json!({"format": "24"})]));
     }
 }

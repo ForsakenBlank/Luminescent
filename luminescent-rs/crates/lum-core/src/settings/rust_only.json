@@ -99,11 +99,9 @@
       "section": "ui",
       "title": "Look",
       "keys": [
+        "page_size",
+        "page_place",
         "text_scale",
-        "overlay_dim",
-        "overlay_dim_apart",
-        "overlay_dim_other",
-        "blur",
         "panel_glass",
         "overlay_open_style",
         "chrome_backing",
@@ -113,8 +111,24 @@
     },
     {
       "section": "ui",
+      "title": "Backdrop",
+      "keys": [
+        "overlay_dim",
+        "overlay_dim_apart",
+        "overlay_dim_other",
+        "blur",
+        "backdrop_pattern",
+        "backdrop_halo",
+        "backdrop_tint",
+        "backdrop_vignette"
+      ]
+    },
+    {
+      "section": "ui",
       "title": "On the overlay",
       "keys": [
+        "clock_24h",
+        "clock_seconds",
         "show_clock",
         "show_status",
         "upcoming_count",
@@ -5710,6 +5724,206 @@
         "type": "bool",
         "default": true,
         "help": "At the right of the title.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "overlay_dim",
+      "field": {
+        "key": "page_size",
+        "label": "Size of pages",
+        "type": "choice",
+        "default": "normal",
+        "help": "How much of the screen Settings, Themes and the other pages take. Right-click an open page on the navigation bar to give just that one another size.",
+        "choices": [
+          [
+            "compact",
+            "Compact"
+          ],
+          [
+            "normal",
+            "Normal"
+          ],
+          [
+            "large",
+            "Large"
+          ],
+          [
+            "full",
+            "All of the screen"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "overlay_dim",
+      "field": {
+        "key": "page_sizes",
+        "label": "Pages with a size of their own",
+        "type": "hidden",
+        "default": {},
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "overlay_dim",
+      "field": {
+        "key": "page_place",
+        "label": "Pages are",
+        "type": "choice",
+        "default": "centre",
+        "help": "At a side leaves room for something you want to keep an eye on.",
+        "choices": [
+          [
+            "left",
+            "At the left"
+          ],
+          [
+            "centre",
+            "In the middle"
+          ],
+          [
+            "right",
+            "At the right"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "chrome_backing",
+      "field": {
+        "key": "backdrop_pattern",
+        "label": "Pattern on the backdrop",
+        "type": "choice",
+        "default": "theme",
+        "help": "A theme can have dots, lines or crosses (theme editor → Style).",
+        "choices": [
+          [
+            "theme",
+            "What the theme has"
+          ],
+          [
+            "dots",
+            "Dots"
+          ],
+          [
+            "grid",
+            "Lines"
+          ],
+          [
+            "none",
+            "None"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "chrome_backing",
+      "field": {
+        "key": "backdrop_halo",
+        "label": "Glow under the page switcher",
+        "type": "bool",
+        "default": true,
+        "help": "Only with themes that glow.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "chrome_backing",
+      "field": {
+        "key": "backdrop_tint",
+        "label": "Accent colour in the dim",
+        "type": "opacity",
+        "default": 0.0,
+        "help": "0 % is a neutral dim.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "chrome_backing",
+      "field": {
+        "key": "backdrop_vignette",
+        "label": "Darker corners",
+        "type": "bool",
+        "default": false,
+        "help": "The backdrop fades to black towards the edges of the screen.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "show_status",
+      "field": {
+        "key": "clock_24h",
+        "label": "Use a 24-hour clock",
+        "type": "bool",
+        "default": true,
+        "help": "On the overlay. A clock there can also have its own way: ✎, then right-click it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "show_status",
+      "field": {
+        "key": "clock_seconds",
+        "label": "Show seconds",
+        "type": "bool",
+        "default": false,
+        "help": "On the overlay. It draws every second while the overlay is open.",
         "choices": [],
         "min": 0,
         "max": 9999,

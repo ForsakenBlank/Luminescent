@@ -79,6 +79,7 @@ fn sized(
                 time: "14:30".into(),
                 date: "MONDAY 23 NOVEMBER".into(),
                 hour: 14,
+                now: Some(jiff::civil::date(2026, 11, 23).at(14, 30, 5, 0)),
                 status: vec![("⏰".into(), reminder.clone())],
                 upcoming: vec![
                     ("⏰".into(), "17:30  Call the garage".into()),
@@ -398,6 +399,11 @@ fn dragging_an_element_moves_it_on_the_grid() {
         (Some(176), Some(128)),
         "30 + 150 and 24 + 105, on 8 px"
     );
+    harness.key_press_modifiers(Modifiers::CTRL, Key::Z);
+    harness.run();
+    let saved = harness.state().out.iter().rev().find_map(|o| o.chrome.clone()).unwrap();
+    let logo = saved.iter().find(|v| v["kind"] == "logo").unwrap();
+    assert_eq!((logo["x"].as_f64(), logo["y"].as_f64()), (Some(30.0), Some(24.0)), "Ctrl+Z puts it back");
 }
 
 #[test]
@@ -438,4 +444,29 @@ fn what_is_coming_up_is_an_element_of_its_own() {
     harness.state_mut().config.chrome_items =
         vec![serde_json::json!({"id": "a", "kind": "upcoming", "x": 40, "y": 40, "scale": 1.0})];
     photograph(&mut harness, "overlay_coming_up_dark");
+}
+
+#[test]
+fn a_page_as_large_as_the_screen_on_a_tinted_backdrop_with_a_clock_of_its_own() {
+    use lum_ui::overlay::{PagePlace, PageSize, backdrop};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, "themes");
+    let state = h.state_mut();
+    state.config.page_size = PageSize::Compact;
+    state.config.page_place = PagePlace::Right;
+    state.config.backdrop = backdrop::Look {
+        pattern: Some(lum_theme::style::Dots::Lines),
+        halo: false,
+        tint: 0.6,
+        vignette: true,
+    };
+    state.config.chrome_items = vec![serde_json::json!({
+        "id": "c", "kind": "clock", "x": 40, "y": 60, "scale": 2.0, "format": "12s", "date_format": "short",
+        "colour": "accent", "align": "right",
+    })];
+    photograph(&mut h, "overlay_compact_right_dark");
+    h.state_mut().config.page_sizes = vec![("themes".to_owned(), PageSize::Full)];
+    h.run();
+    let panel = h.get_by_label("New folder").rect();
+    assert!(panel.max.x > 1300.0, "{panel}");
 }

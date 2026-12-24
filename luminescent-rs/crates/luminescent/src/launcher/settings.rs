@@ -35,6 +35,19 @@ impl App {
     pub(crate) fn bar_asked(&mut self, act: NavAct) {
         match act {
             NavAct::Order(pages) => self.settings.set("ui.nav_order", serde_json::json!(pages)),
+            NavAct::PageSize(page, size) => {
+                let mut sizes = self
+                    .settings
+                    .get("ui.page_sizes")
+                    .and_then(|v| v.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                match size {
+                    Some(size) => sizes.insert(page, serde_json::json!(size)),
+                    None => sizes.remove(&page),
+                };
+                self.settings.set("ui.page_sizes", serde_json::Value::Object(sizes));
+            }
             NavAct::StartOn(page) => self.settings.set("ui.start_page", serde_json::json!(page)),
             NavAct::Style(options) => {
                 for (key, value) in options {
@@ -118,6 +131,7 @@ impl App {
             self.check_setup();
         }
         if out.restyle {
+            self.overlay_config = super::OverlayConfig::from_settings(&self.settings, self.safe_mode);
             self.restyle();
         }
         if out.check_releases {

@@ -152,7 +152,8 @@ impl App {
         static READ: std::sync::Mutex<(Option<std::time::Instant>, String)> =
             std::sync::Mutex::new((None, String::new()));
         let bar = self.overlay_config.bar_with(&self.tokens());
-        if !bar.start.iter().chain(&bar.end).any(|e| *e == Extra::Battery) {
+        let element = self.overlay_config.chrome_items.iter().any(|i| i["kind"] == "battery");
+        if !element && !bar.start.iter().chain(&bar.end).any(|e| *e == Extra::Battery) {
             return String::new();
         }
         let Ok(mut read) = READ.lock() else { return String::new() };

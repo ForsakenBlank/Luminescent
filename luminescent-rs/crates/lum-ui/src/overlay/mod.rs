@@ -42,7 +42,7 @@ use crate::theme::{Tokens, Tone};
 use crate::widgets::IconButton;
 use crate::window::{self, Keyboard, Layer, LayerSpec, Screen};
 
-pub use backdrop::Backdrop;
+pub use backdrop::{Backdrop, PagePlace, PageSize};
 pub use chrome::{ChromeData, ChromeLayer};
 pub use tour::{Tour, TourAct};
 
@@ -162,6 +162,11 @@ pub struct Config {
     pub backing: Backing,
     pub chrome_on_pages: chrome::OnPages,
     pub open_style: OpenStyle,
+    pub page_size: backdrop::PageSize,
+    /// Pages with a size of their own (`ui.page_sizes`).
+    pub page_sizes: Vec<(String, backdrop::PageSize)>,
+    pub page_place: backdrop::PagePlace,
+    pub backdrop: backdrop::Look,
 }
 
 /// Which screens the overlay takes (`ui.overlay_monitors`). It opens on one either way.
@@ -249,6 +254,10 @@ impl Default for Config {
             backing: Backing::default(),
             chrome_on_pages: chrome::OnPages::default(),
             open_style: OpenStyle::default(),
+            page_size: Default::default(),
+            page_sizes: Vec::new(),
+            page_place: Default::default(),
+            backdrop: Default::default(),
         }
     }
 }
@@ -332,7 +341,22 @@ impl Config {
                 settings.get_str("ui.chrome_on_pages").unwrap_or_default(),
             ),
             open_style: OpenStyle::from_key(settings.get_str("ui.overlay_open_style").unwrap_or_default()),
+            page_size: settings.get_str("ui.page_size").and_then(PageSize::from_key).unwrap_or_default(),
+            page_sizes: settings
+                .get("ui.page_sizes")
+                .and_then(serde_json::Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(page, size)| Some((page.clone(), PageSize::from_key(size.as_str()?)?)))
+                .collect(),
+            page_place: PagePlace::from_key(settings.get_str("ui.page_place").unwrap_or_default()),
+            backdrop: backdrop::Look::from_settings(settings),
         }
+    }
+
+    /// The size of a page of its own, if it has one.
+    pub fn own_size(&self, page: &str) -> Option<PageSize> {
+        self.page_sizes.iter().find(|(key, _)| key == page).map(|(_, size)| *size)
     }
 
     /// Where the overlay opens: the Dashboard, or the page you were on (Settings → Overlay).
@@ -443,6 +467,8 @@ pub struct MainOverlay {
     switches: u64,
     /// The page before the switch filled the screen, so the whole panel fades in, not just the page.
     from_full: bool,
+    /// The page before was in a panel too.
+    from_panel: bool,
     focus_pending: bool,
     first_frame_pending: bool,
     backdrop: Backdrop,
@@ -472,6 +498,7 @@ impl Default for MainOverlay {
             at_once: false,
             switches: 0,
             from_full: false,
+            from_panel: false,
             focus_pending: false,
             first_frame_pending: false,
             backdrop: Backdrop::default(),
@@ -598,6 +625,7 @@ impl MainOverlay {
             return;
         }
         self.from_full = pages::is_full(&self.current);
+        self.from_panel = !self.from_full;
         self.current = key.to_owned();
         if self.state == State::Open {
             self.switches += 1;
@@ -616,11 +644,13 @@ impl MainOverlay {
         for (i, screen) in screens.iter().enumerate() {
             let rect = Rect::from_min_size(pos2(0.0, 0.0), screen.rect.size());
             let edge = window::Edge::of(screen, config.over_bars);
-            self.backdrop.paint(&painter, rect, &edge, &tokens, config.dim);
-            if i == host {
+            self.backdrop.paint(&painter, rect, &edge, &tokens, config.dim, &config.backdrop);
+            if i == host && config.backdrop.halo {
                 paint::top_halo(&painter, rect, &tokens);
             }
-            backdrop::panel(&painter, backdrop::panel_rect(edge.free, &Room::default()), &tokens);
+            let panel =
+                backdrop::panel_rect(edge.free, &Room::default(), config.page_size, config.page_place);
+            backdrop::panel(&painter, panel, &tokens);
         }
         for (_, name, _) in &config.nav {
             drop(painter.layout_no_wrap(
@@ -801,11 +831,11 @@ impl MainOverlay {
         ui.multiply_opacity(pass.reveal);
         ui.set_clip_rect(ui.clip_rect().intersect(edge.reach()));
         let dim = if host { config.dim } else { config.dim_other };
-        self.backdrop.paint(ui.painter(), whole, &edge, &tokens, dim);
+        self.backdrop.paint(ui.painter(), whole, &edge, &tokens, dim, &config.backdrop);
         if !host && config.monitors == Monitors::Through {
             return;
         }
-        if host {
+        if host && config.backdrop.halo {
             // from the monitor's edge, also where a bar covers its first pixels
             paint::top_halo(ui.painter(), Rect::from_x_y_ranges(area.x_range(), whole.y_range()), &tokens);
         }
@@ -822,6 +852,7 @@ impl MainOverlay {
         let mut frame = PageFrame::default();
 
         let names: Vec<String> = self.screens.iter().map(|s| s.name.clone()).collect();
+        let rects: Vec<Rect> = self.screens.iter().map(|s| s.rect).collect();
         let host_name = self.screens[self.host].name.clone();
         let host_top = window::Edge::of(&self.screens[self.host], config.over_bars).free.min.y;
         let current = self.current.clone();
@@ -830,6 +861,8 @@ impl MainOverlay {
             screen: &screen.name,
             host: &host_name,
             screens: &names,
+            rects: &rects,
+            to_desktop,
             page: &current,
             show_clock: config.show_clock,
             show_status: config.show_status,
@@ -850,6 +883,7 @@ impl MainOverlay {
             editing: self.chrome.editing,
             menu_open: self.menu_open,
             start_page: &config.first_page,
+            page_size: config.own_size(&current),
         };
         let (mut page_shapes, mut bar_shapes) = (from..from, from..from);
         let bar = host.then(|| {
@@ -891,7 +925,9 @@ impl MainOverlay {
                 };
                 frame = self.draw_page(ui, surface, &slot, false, page, out);
             } else {
-                let panel = backdrop::panel_rect(area, &panel_room);
+                let size = config.own_size(&self.current).unwrap_or(config.page_size);
+                let panel = backdrop::panel_rect(area, &panel_room, size, config.page_place);
+                let panel = self.panel_moving(ui.ctx(), panel, pass.reveal < 1.0);
                 place.panel = Some(panel);
                 let fade = self.page_fade(ui.ctx(), self.from_full);
                 ui.scope(|ui| {
@@ -1000,6 +1036,28 @@ impl MainOverlay {
             self.keys(ui, config, frame, out);
         }
         self.menu_now |= egui::Popup::is_any_open(ui.ctx());
+    }
+
+    /// The panel on its way from the size the page before it had.
+    fn panel_moving(&self, ctx: &Context, to: Rect, opening: bool) -> Rect {
+        let id = base_id().with("panel-size");
+        if opening || !self.from_panel {
+            // there at once: what it had when the overlay was open last is no place to come from
+            ctx.data_mut(|d| d.insert_temp(id, to));
+        }
+        let was = ctx.data(|d| d.get_temp::<Rect>(id)).unwrap_or(to);
+        if was == to || !anim::Motion::of(ctx).on(anim::Kind::Pages) {
+            ctx.data_mut(|d| d.insert_temp(id, to));
+            return to;
+        }
+        let step = 1.0 - (-ctx.input(|i| i.stable_dt).min(0.05) * 18.0).exp();
+        let mut now = was.lerp_towards(&to, step);
+        if (now.min - to.min).length() + (now.max - to.max).length() < 1.0 {
+            now = to;
+        }
+        ctx.data_mut(|d| d.insert_temp(id, now));
+        ctx.request_repaint();
+        Rect::from_min_max(now.min.round(), now.max.round())
     }
 
     /// The page with its fade after a switch, inside `rect` and clipped to it.

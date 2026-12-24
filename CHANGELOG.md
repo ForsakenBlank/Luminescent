@@ -436,6 +436,12 @@
 * **Boxes can look different** (right-click a header → Look): a list, icons or tiles, a header in its colour or none,
   a colour, an icon and a see-through background. **Settings → Dashboard & Scripts** has the look, row size and header for all of
   them, and can leave out badges, hotkeys and counts.
+* **Size of pages** (Settings → Overlay & Interface → Look): compact, normal, large or all of the screen, in the middle or at
+  a side. Right-click an open page on the navigation bar to give just that one a size.
+* **The backdrop**: dots, lines or no pattern, no glow, some of the accent colour in the dim, darker corners.
+* **A clock your way**: 12 or 24 hours, seconds, five ways to write the date. With ✎, right-click an element for its colour, how
+  solid it is and how it lines up; drag it to the other screen; Ctrl+Z takes changes back. New elements: the next
+  reminder or event, and the battery.
 
 ## 2.0.5
 

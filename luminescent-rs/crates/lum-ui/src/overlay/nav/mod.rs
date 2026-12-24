@@ -17,6 +17,7 @@ pub use self::paint::{Brush, PillState, set_caelestia_colour};
 pub use self::style::{
     Along, Extra, Hides, KEYS, Marker, Motion, NavStyle, Shape, Shows, Side, preset, preset_of, presets,
 };
+use super::backdrop::{PAGE_SIZES, PageSize};
 use super::chrome::ChromeData;
 use super::pages;
 use crate::anim::{self, Ease, Kind};
@@ -43,6 +44,8 @@ pub enum NavAct {
     Settings,
     /// The page the overlay opens on (`ui.start_page`).
     StartOn(String),
+    /// How large this page is (`ui.page_sizes`), or nothing for the size of the others.
+    PageSize(String, Option<&'static str>),
     /// A module's page as a panel of its own.
     Panel(String),
 }
@@ -66,6 +69,8 @@ pub struct Shown<'a> {
     pub menu_open: bool,
     /// The page the overlay opens on.
     pub start_page: &'a str,
+    /// The size the open page has of its own.
+    pub page_size: Option<PageSize>,
 }
 
 /// A frame's bar, measured but not drawn yet: the page makes room for it first.
@@ -735,6 +740,20 @@ fn bar_menu(ui: &mut Ui, style: &NavStyle, page: Option<&String>, shown: &Shown<
         let mut starts = shown.start_page == key.as_str();
         if menu::check_item(ui, "Open Luminescent on this page", &mut starts).clicked() {
             acts.push(NavAct::StartOn(if starts { key.clone() } else { "dashboard".to_owned() }));
+        }
+        if key == shown.current && !pages::is_full(key) {
+            menu::submenu(ui, "Size of this page", |ui| {
+                let mut same = shown.page_size.is_none();
+                if menu::check_item(ui, "Like the setting", &mut same).clicked() {
+                    acts.push(NavAct::PageSize(key.clone(), None));
+                }
+                for (size, name, label) in PAGE_SIZES {
+                    let mut on = shown.page_size == Some(*size);
+                    if menu::check_item(ui, label, &mut on).clicked() {
+                        acts.push(NavAct::PageSize(key.clone(), Some(name)));
+                    }
+                }
+            });
         }
         let order = || shown.pages.iter().map(|(k, _, _)| k.clone());
         if !listed && menu::item(ui, "Keep it on the bar").clicked() {

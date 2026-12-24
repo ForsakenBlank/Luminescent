@@ -1545,6 +1545,7 @@ impl App {
         self.automation_ui.hidden();
         let recording = self.dashboard_ui.hidden();
         if self.settings.try_out(serde_json::Map::new()) {
+            self.overlay_config = OverlayConfig::from_settings(&self.settings, self.safe_mode);
             self.restyle();
         }
         if self.settings_ui.on_hide() || recording {
@@ -2275,13 +2276,16 @@ impl App {
         let open = self.overlay.is_open();
         let wants = |kind: &str| MainOverlay::wants(&self.overlay_config, &tokens, kind);
         let (media, timers, system) = (wants("media"), wants("timers"), wants("system"));
+        let seconds = self.settings.get_bool("ui.clock_seconds", false);
+        let full_day = self.settings.get_bool("ui.clock_24h", true);
+        let time = lum_ui::overlay::chrome::time_text(now.datetime(), full_day, seconds);
         let widget = |kind: &str| open && self.dashboard.shows_widget(kind);
         let (rings, soon) = (widget("system"), widget("upcoming"));
-        let upcoming = wants("upcoming") && open;
+        let upcoming = (wants("upcoming") || wants("next")) && open;
         let line = self.system_line(ctx, (system && open) || rings);
         let coming = self.upcoming_lines(upcoming || soon, now.datetime());
         let widget_data = lum_ui::dashboard::WidgetData {
-            time: now.strftime("%H:%M").to_string(),
+            time: time.clone(),
             date: now.strftime("%A %d %B").to_string().to_uppercase().replace(" 0", " "),
             today: now.date(),
             timers: self.status_lines().into_iter().map(|line| ("⏱".to_owned(), line)).collect(),
@@ -2296,7 +2300,9 @@ impl App {
         };
         let system = if system { line } else { Vec::new() };
         let data = lum_ui::overlay::ChromeData {
-            time: now.strftime("%H:%M").to_string(),
+            time,
+            now: Some(now.datetime()),
+            seconds: seconds || lum_ui::overlay::chrome::wants_seconds(&self.overlay_config.chrome_items),
             date: now.strftime("%A %d %B").to_string().to_uppercase().replace(" 0", " "),
             hour: now.hour().clamp(0, 23) as u8,
             status: self.status_chips(timers),

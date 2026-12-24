@@ -661,20 +661,54 @@ fn halo_image(colour: Color32, strength: f32) -> ColorImage {
 
 /// The overlay's dot grid over `rect`: one repeating texture instead of thousands of little circles.
 pub fn dot_grid(painter: &Painter, rect: Rect, tokens: &Tokens) {
-    dot_grid_within(painter, rect, None, tokens);
+    dot_grid_within(painter, rect, None, tokens, None);
 }
 
-/// [`dot_grid`], cut to a rounded rect when `within` gives one.
-pub fn dot_grid_within(painter: &Painter, rect: Rect, within: Option<(Rect, f32)>, tokens: &Tokens) {
+/// Darker towards the corners, stretched from a small texture.
+pub fn vignette(painter: &Painter, rect: Rect, within: Option<(Rect, f32)>) {
+    const SIDE: usize = 96;
+    let id = Id::unique("lum-vignette");
+    let texture = painter.ctx().data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let at = |i: usize| (i as f32 + 0.5) / SIDE as f32 * 2.0 - 1.0;
+        let pixels = (0..SIDE * SIDE)
+            .map(|i| {
+                let far = (at(i % SIDE).powi(2) + at(i / SIDE).powi(2)).sqrt();
+                let t = ((far - 0.55) / 0.85).clamp(0.0, 1.0);
+                Color32::from_black_alpha((t * t * (3.0 - 2.0 * t) * 150.0) as u8)
+            })
+            .collect();
+        let image = egui::ColorImage::new([SIDE, SIDE], pixels);
+        let made = painter.ctx().load_texture("lum-vignette", image, TextureOptions::LINEAR);
+        painter.ctx().data_mut(|d| d.insert_temp(id, made.clone()));
+        made
+    });
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    match within {
+        Some((clip, round)) => image_rounded(painter, texture.id(), rect, uv, Color32::WHITE, clip, round),
+        None => {
+            painter.image(texture.id(), rect, uv, Color32::WHITE);
+        }
+    }
+}
+
+/// [`dot_grid`], cut to a rounded rect when `within` gives one. `kind` is a pattern in place of the theme's.
+pub fn dot_grid_within(
+    painter: &Painter,
+    rect: Rect,
+    within: Option<(Rect, f32)>,
+    tokens: &Tokens,
+    kind: Option<Dots>,
+) {
     let style = &tokens.p.style;
+    let kind = kind.unwrap_or(style.dots);
     let strength = style.dot_opacity * if tokens.p.is_light() { 0.12 } else { 0.085 };
-    if style.dots == Dots::None || strength <= 0.0 {
+    if kind == Dots::None || strength <= 0.0 {
         return;
     }
     let dot = with_alpha(tokens.p.text_primary, strength.min(1.0));
     // whole pixels, or the lines of the pattern are soft in some places and sharp in others
     let step = style.dot_step.round();
-    let look = (dot, style.dots, step);
+    let look = (dot, kind, step);
     let id = Id::unique("lum-dot-tile");
     let cached = painter.ctx().data(|d| d.get_temp::<((Color32, Dots, f32), TextureHandle)>(id));
     let texture = match cached {
@@ -682,7 +716,7 @@ pub fn dot_grid_within(painter: &Painter, rect: Rect, within: Option<(Rect, f32)
         _ => {
             let texture = painter.ctx().load_texture(
                 "lum-dots",
-                dot_tile(dot, style.dots, step),
+                dot_tile(dot, kind, step),
                 TextureOptions { wrap_mode: TextureWrapMode::Repeat, ..TextureOptions::LINEAR },
             );
             painter.ctx().data_mut(|d| d.insert_temp(id, (look, texture.clone())));

@@ -5,7 +5,9 @@
 //! made once (the dot tile, the halo, the glow, the picture decoded on its own thread) and a frame draws a
 //! handful of quads, which costs the same as one blit without a full-screen texture per screen in memory.
 
-use egui::{Color32, Painter, Pos2, Rect, StrokeKind, pos2, vec2};
+use egui::{Color32, Painter, Pos2, Rect, StrokeKind, Vec2, pos2, vec2};
+use lum_core::settings::Settings;
+use lum_theme::style::Dots;
 
 use super::nav::Room;
 use crate::gif::Gifs;
@@ -14,6 +16,91 @@ use crate::theme::{Role, Tokens};
 use crate::themes::pictures::Pictures;
 use crate::widgets::dim;
 use crate::window::Edge;
+
+/// How much of the screen a page takes (`ui.page_size`, and `ui.page_sizes` for one page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PageSize {
+    Compact,
+    #[default]
+    Normal,
+    Large,
+    /// All there is, with a margin.
+    Full,
+}
+
+pub const PAGE_SIZES: &[(PageSize, &str, &str)] = &[
+    (PageSize::Compact, "compact", "Compact"),
+    (PageSize::Normal, "normal", "Normal"),
+    (PageSize::Large, "large", "Large"),
+    (PageSize::Full, "full", "All of the screen"),
+];
+
+impl PageSize {
+    pub fn from_key(key: &str) -> Option<PageSize> {
+        PAGE_SIZES.iter().find(|(_, k, _)| *k == key).map(|(size, _, _)| *size)
+    }
+
+    fn most(self) -> Vec2 {
+        match self {
+            PageSize::Compact => vec2(920.0, 640.0),
+            PageSize::Normal => vec2(1180.0, 780.0),
+            PageSize::Large => vec2(1500.0, 900.0),
+            PageSize::Full => Vec2::INFINITY,
+        }
+    }
+}
+
+/// `ui.page_place`: beside something you want to keep reading, or in the middle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PagePlace {
+    Left,
+    #[default]
+    Centre,
+    Right,
+}
+
+impl PagePlace {
+    pub fn from_key(key: &str) -> PagePlace {
+        match key {
+            "left" => PagePlace::Left,
+            "right" => PagePlace::Right,
+            _ => PagePlace::Centre,
+        }
+    }
+}
+
+/// Settings → Overlay & Interface: what lies over the dim.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    /// `None` is what the theme's style has.
+    pub pattern: Option<Dots>,
+    pub halo: bool,
+    /// How much of the accent colour is in the dim, 0 to 1.
+    pub tint: f32,
+    pub vignette: bool,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look { pattern: None, halo: true, tint: 0.0, vignette: false }
+    }
+}
+
+impl Look {
+    pub fn from_settings(settings: &Settings) -> Look {
+        Look {
+            pattern: match settings.get_str("ui.backdrop_pattern").unwrap_or_default() {
+                "dots" => Some(Dots::Grid),
+                "grid" => Some(Dots::Lines),
+                "none" => Some(Dots::None),
+                _ => None,
+            },
+            halo: settings.get_bool("ui.backdrop_halo", true),
+            tint: settings.get_f64("ui.backdrop_tint").unwrap_or(0.0).clamp(0.0, 1.0) as f32,
+            vignette: settings.get_bool("ui.backdrop_vignette", false),
+        }
+    }
+}
 
 /// Big enough for a 4K screen; anything larger is shrunk on its decoding thread.
 const LARGEST_PICTURE: u32 = 3840;
@@ -40,15 +127,30 @@ impl Default for Backdrop {
 
 impl Backdrop {
     /// Paints one screen's backdrop: `rect` is the whole monitor, and nothing is painted past `edge`.
-    pub fn paint(&mut self, painter: &Painter, rect: Rect, edge: &Edge, tokens: &Tokens, dim_amount: f32) {
+    pub fn paint(
+        &mut self,
+        painter: &Painter,
+        rect: Rect,
+        edge: &Edge,
+        tokens: &Tokens,
+        dim_amount: f32,
+        look: &Look,
+    ) {
         let painter = &painter.with_clip_rect(painter.clip_rect().intersect(edge.reach()));
         dim::scrim_to_edge(painter, edge, tokens, dim_amount.clamp(0.02, 1.0));
+        if look.tint > 0.0 {
+            // at most a third: the pages have to stay readable on it
+            edge.fill(painter, crate::theme::alpha(tokens.p.primary, look.tint * 0.35));
+        }
         // inside the border's rounded corners only, so its corners and the dim meet without a gap or overlap
         let within = edge.rounded();
         if !tokens.performance {
             self.picture(painter, rect, within, tokens);
         }
-        paint::dot_grid_within(painter, rect, within, tokens);
+        if look.vignette && !tokens.performance {
+            paint::vignette(painter, rect, within);
+        }
+        paint::dot_grid_within(painter, rect, within, tokens, look.pattern);
     }
 
     /// Starts decoding the theme's picture ahead of the first open (prewarm), so it is there on the first frame.
@@ -116,9 +218,8 @@ pub fn panel(painter: &Painter, rect: Rect, tokens: &Tokens) {
     painter.rect_stroke(rect, tokens.r(), tokens.p.line(), StrokeKind::Inside);
 }
 
-/// Where the panel goes in `area`, the part of the screen the overlay lays itself out in: at most 1180 x 780,
-/// centred, clear of the navigation bar.
-pub fn panel_rect(area: Rect, bar: &Room) -> Rect {
+/// Where the panel goes in `area`, the part of the screen the overlay lays itself out in, clear of the navigation bar.
+pub fn panel_rect(area: Rect, bar: &Room, size: PageSize, place: PagePlace) -> Rect {
     // the ✕ and ✎ are in the top corner whichever edge the bar is on
     const TOP: f32 = 72.0;
     const BOTTOM: f32 = 56.0;
@@ -127,9 +228,16 @@ pub fn panel_rect(area: Rect, bar: &Room) -> Rect {
     let beside = |taken: f32| if taken > 0.0 { taken + 20.0 } else { 0.0 };
     let (left, right) = (beside(bar.left), beside(bar.right));
     let wide = area.width() - left - right;
-    let w = 1180.0_f32.min((wide * 0.84).floor());
-    let h = 780.0_f32.min(area.height() - top - bottom).max(200.0);
-    let x = left + ((wide - w) / 2.0).floor();
+    const MARGIN: f32 = 24.0;
+    let (most, share) = (size.most(), if size == PageSize::Full { 1.0 } else { 0.84 });
+    let w = most.x.min((wide * share).floor()).min(wide - 2.0 * MARGIN);
+    let h = most.y.min(area.height() - top - bottom).max(200.0);
+    let x = left
+        + match place {
+            PagePlace::Left => MARGIN,
+            PagePlace::Centre => ((wide - w) / 2.0).floor(),
+            PagePlace::Right => wide - w - MARGIN,
+        };
     // a little under the middle when a bar hangs over it
     let nudge = if bar.top > 0.0 { 20.0 } else { 0.0 };
     let lowest = (area.height() - bottom - h).max(top);
@@ -144,11 +252,12 @@ mod tests {
     #[test]
     fn the_panel_sits_below_the_switcher_and_keeps_its_size_limits() {
         let bar = Room { top: 50.0, ..Room::default() };
-        let r = panel_rect(Rect::from_min_size(Pos2::ZERO, vec2(2560.0, 1440.0)), &bar);
+        let normal = |area, bar: &Room| panel_rect(area, bar, PageSize::Normal, PagePlace::Centre);
+        let r = normal(Rect::from_min_size(Pos2::ZERO, vec2(2560.0, 1440.0)), &bar);
         assert_eq!(r.size(), vec2(1180.0, 780.0));
         assert_eq!(r.min.x, 690.0);
         assert_eq!(r.min.y, 350.0);
-        let small = panel_rect(Rect::from_min_max(pos2(0.0, 40.0), pos2(1280.0, 720.0)), &bar);
+        let small = normal(Rect::from_min_max(pos2(0.0, 40.0), pos2(1280.0, 720.0)), &bar);
         assert_eq!(small.width(), 1075.0);
         assert_eq!(small.min.y, 40.0 + 96.0);
         assert!(small.max.y <= 720.0 - 56.0 + 0.5);
@@ -159,8 +268,24 @@ mod tests {
             Room { top: 110.0, ..Room::default() },
         ] {
             let area = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
-            let r = panel_rect(area, &bar);
+            let r = normal(area, &bar);
             assert!(bar.leave(area).shrink(16.0).contains_rect(r), "{r:?} is under the bar: {bar:?}");
         }
+    }
+
+    #[test]
+    fn every_size_stays_on_the_screen_and_clear_of_the_bar() {
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+        let bar = Room { top: 50.0, ..Room::default() };
+        for (size, key, _) in PAGE_SIZES {
+            assert_eq!(PageSize::from_key(key), Some(*size));
+            for place in [PagePlace::Left, PagePlace::Centre, PagePlace::Right] {
+                let r = panel_rect(area, &bar, *size, place);
+                assert!(area.contains_rect(r) && r.min.y >= 96.0, "{size:?} {place:?}: {r}");
+            }
+        }
+        let full = panel_rect(area, &bar, PageSize::Full, PagePlace::Centre);
+        assert_eq!(full.width(), 1920.0 - 48.0);
+        assert!(panel_rect(area, &bar, PageSize::Compact, PagePlace::Left).max.x < 960.0);
     }
 }

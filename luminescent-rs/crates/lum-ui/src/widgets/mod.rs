@@ -24,7 +24,8 @@ pub use dim::DimOverlay;
 pub use empty::EmptyState;
 pub use font_picker::FontPicker;
 pub use hotkey::{
-    HotkeyField, HotkeyResponse, combo_of, key_cap, record_button, recorded_key, recorded_key_or_modifier,
+    HotkeyField, HotkeyResponse, combo_of, key_cap, key_cap_size, record_button, recorded_key,
+    recorded_key_or_modifier,
 };
 pub use icons::IconShape;
 pub use input::{TextArea, TextInput};

@@ -1158,6 +1158,9 @@ impl App {
             lum_ui::window::refresh_screens_after(Duration::ZERO, move || waker.wake());
             let host = MainOverlay::host_for(&screens, self.overlay_config.on_cursor_screen);
             self.overlay.open(page, screens, host);
+            if self.settings.get_bool("general.welcome_tour", false) {
+                self.start_tour();
+            }
             self.count_runs();
             let current = self.overlay.current().to_owned();
             self.emit("overlay.opened", &current);
@@ -1256,6 +1259,10 @@ impl App {
             "Keep awake on / off" => self.toggle_keep_awake(),
             // from the palette there is no key to hold
             "Show the hotkey cheat sheet" => self.cheat_sheet("", true),
+            "Show the welcome tour" => {
+                self.open_overlay("dashboard");
+                self.start_tour();
+            }
             "Open the log file" => self.open_log(),
             "Restart Luminescent" => self.restart_app(false),
             "Restart in safe mode (no modules, automations paused)" => self.restart_app(true),
@@ -2044,6 +2051,7 @@ impl App {
         let open = self.overlay.is_open();
         let wants = |kind: &str| MainOverlay::wants(&self.overlay_config, &tokens, kind);
         let (media, timers, system) = (wants("media"), wants("timers"), wants("system"));
+        let upcoming = wants("upcoming") && open;
         let system = self.system_line(ctx, system && open);
         let data = lum_ui::overlay::ChromeData {
             time: now.strftime("%H:%M").to_string(),
@@ -2057,6 +2065,7 @@ impl App {
                 Vec::new()
             },
             system,
+            upcoming: self.upcoming_lines(upcoming, now.datetime()),
             battery: self.battery_line(),
         };
         let mut themes_out = lum_ui::themes::Out::default();
@@ -2304,6 +2313,10 @@ impl App {
         for act in out.nav {
             self.bar_asked(act);
         }
+        if out.tour == Some(lum_ui::overlay::TourAct::AddItem) {
+            self.overlay.show_page("dashboard");
+            self.dashboard_ui.add_first_item(&self.dashboard);
+        }
         if out.closed {
             self.overlay_closed();
             // a bar may have been shown or hidden meanwhile (Hyprland sends no event for that): the next open
@@ -2518,6 +2531,7 @@ const LUMINESCENT_ENTRIES: &[&str] = &[
     "Update Luminescent now",
     "Keep awake on / off",
     "Show the hotkey cheat sheet",
+    "Show the welcome tour",
     "Open the log file",
     "Restart Luminescent",
     "Restart in safe mode (no modules, automations paused)",

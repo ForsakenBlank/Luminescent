@@ -2916,6 +2916,104 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "ui",
+      "before": "click_outside_closes",
+      "field": {
+        "key": "overlay_monitors",
+        "label": "Screens the overlay covers",
+        "type": "choice",
+        "default": "all",
+        "help": "With more than one monitor. On a screen it does not cover, windows can be used while the overlay is open, and Dashboard boxes that belong there are hidden until it is covered again.",
+        "choices": [
+          [
+            "all",
+            "All of them"
+          ],
+          [
+            "through",
+            "All, but the others are only dimmed and can be clicked"
+          ],
+          [
+            "one",
+            "Only the one it opens on"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "click_outside_closes",
+      "field": {
+        "key": "overlay_dim_apart",
+        "label": "Dim the other screens differently",
+        "type": "bool",
+        "default": false,
+        "help": "The screens beside the one the overlay opens on get their own dim, below.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "click_outside_closes",
+      "field": {
+        "key": "overlay_dim_other",
+        "label": "Dim on the other screens",
+        "type": "opacity",
+        "default": 0.3,
+        "help": "Only with the option above on.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "layer_surfaces",
+      "field": {
+        "key": "upcoming_count",
+        "label": "Rows in \"Coming up\"",
+        "type": "int",
+        "default": 4,
+        "help": "How many reminders, Atlas events and tasks the Coming up element lists. Add it with ✎ on the overlay, + Add.",
+        "choices": [],
+        "min": 1,
+        "max": 10,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "check_updates",
+      "field": {
+        "key": "welcome_tour",
+        "label": "Show the welcome tour",
+        "type": "bool",
+        "default": false,
+        "help": "Three cards with the main keys, the next time the overlay opens. It switches itself off after that, and is on by itself only on a new setup.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

@@ -310,6 +310,12 @@
 * **The Metadata Stripper shows what matters first.** The place, camera, dates and names in a file are on top in red, and
   facts such as its size are folded away. It also lists when a photo was taken and the camera's serial number, which
   it removed before but never showed.
+* **The overlay can leave your other monitor alone.** Settings → Overlay & Interface → Screens the overlay covers: all of
+  them, the others only dimmed (clicks go through), or only the one it opens on. The other screens can have a dim of
+  their own.
+* **"Coming up" on the overlay:** the next few reminders, Atlas events and tasks, in order. Add it with ✎, then + Add.
+* **A welcome tour** on a new setup: three cards with the main keys and a button for your first item. "Show the welcome
+  tour" in the command palette brings it back.
 
 ## 2.0.5
 

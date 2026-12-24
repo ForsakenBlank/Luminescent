@@ -18,6 +18,7 @@ pub mod backing;
 pub mod chrome;
 pub mod nav;
 pub mod pages;
+pub mod tour;
 
 use std::panic::AssertUnwindSafe;
 
@@ -43,6 +44,7 @@ use crate::window::{self, Keyboard, Layer, LayerSpec, Screen};
 
 pub use backdrop::Backdrop;
 pub use chrome::{ChromeData, ChromeLayer};
+pub use tour::{Tour, TourAct};
 
 /// The overlay's windows are titled per monitor, so on Hyprland a cover rule opens each full size on its own
 /// screen.
@@ -122,6 +124,9 @@ pub fn layout_rect(whole: Rect, screen: &Screen) -> Rect {
 pub struct Config {
     /// How dark the backdrop is, 0 to 1.
     pub dim: f32,
+    /// The same on the screens beside the one it opened on (`ui.overlay_dim_other`).
+    pub dim_other: f32,
+    pub monitors: Monitors,
     /// The navigation bar's pages: key, name and tooltip.
     pub nav: Vec<(String, String, String)>,
     /// How the navigation bar looks.
@@ -157,6 +162,27 @@ pub struct Config {
     pub backing: Backing,
     pub chrome_on_pages: chrome::OnPages,
     pub open_style: OpenStyle,
+}
+
+/// Which screens the overlay takes (`ui.overlay_monitors`). It opens on one either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Monitors {
+    #[default]
+    All,
+    /// The others are only dimmed, and can be clicked and typed into.
+    Through,
+    /// The others are left as they are.
+    One,
+}
+
+impl Monitors {
+    fn from_key(key: &str) -> Monitors {
+        match key {
+            "through" => Monitors::Through,
+            "one" => Monitors::One,
+            _ => Monitors::All,
+        }
+    }
 }
 
 /// How the overlay comes and goes (`ui.overlay_open_style`).
@@ -199,6 +225,8 @@ impl Default for Config {
         let order: Vec<String> = pages::NAV_SECTIONS.iter().map(|(k, _)| (*k).to_owned()).collect();
         Config {
             dim: 0.64,
+            dim_other: 0.64,
+            monitors: Monitors::default(),
             nav: nav_entries(&order, |_| String::new()),
             bar: NavStyle::default(),
             theme_bars: true,
@@ -266,8 +294,15 @@ impl Config {
             if combo.is_empty() { String::new() } else { hotkeys::pretty(combo, os) }
         });
         let performance = settings.get_bool("ui.performance_mode", false);
+        let dim = settings.get_f64("ui.overlay_dim").unwrap_or(0.64) as f32;
+        let own_dim = settings.get_bool("ui.overlay_dim_apart", false);
         Config {
-            dim: settings.get_f64("ui.overlay_dim").unwrap_or(0.64) as f32,
+            dim,
+            dim_other: settings
+                .get_f64("ui.overlay_dim_other")
+                .filter(|_| own_dim)
+                .map_or(dim, |other| other as f32),
+            monitors: Monitors::from_key(settings.get_str("ui.overlay_monitors").unwrap_or_default()),
             nav,
             bar: NavStyle::from_settings(settings),
             theme_bars: settings.get_bool("nav.themes", true),
@@ -341,6 +376,8 @@ pub struct PageSlot<'a> {
     pub to_desktop: egui::Vec2,
     /// Every screen of the overlay, in desktop coordinates.
     pub screens: &'a [Screen],
+    /// The page is on this one of the screens only: nothing can be carried to the others.
+    pub alone: bool,
     /// How far down the logo, clock and chips reach on the switcher's screen (0 on the others), so the
     /// Dashboard's boxes start below them.
     pub chrome_bottom: f32,
@@ -373,6 +410,8 @@ pub struct Out {
     pub repair: Option<String>,
     /// The chrome elements changed: save this list as `ui.chrome_items`.
     pub chrome: Option<Vec<serde_json::Value>>,
+    /// The welcome tour was finished, or asked for a first item.
+    pub tour: Option<TourAct>,
     /// What was done with the navigation bar that the overlay cannot do itself.
     pub nav: Vec<NavAct>,
 }
@@ -408,6 +447,8 @@ pub struct MainOverlay {
     backdrop: Backdrop,
     pub chrome: ChromeLayer,
     nav: NavBar,
+    /// The welcome tour, while it is shown. It goes when the overlay does.
+    pub tour: Option<Tour>,
     /// The page used the keys itself on the frame before.
     was_busy: bool,
     /// The bar and the buttons in the corner on the switcher's screen, in desktop coordinates: cards keep clear
@@ -435,6 +476,7 @@ impl Default for MainOverlay {
             backdrop: Backdrop::default(),
             chrome: ChromeLayer::default(),
             nav: NavBar::default(),
+            tour: None,
             was_busy: false,
             keep: Vec::new(),
             made: Vec::new(),
@@ -609,7 +651,11 @@ impl MainOverlay {
         for screen in &mut self.screens {
             screen.work = window::work_now(screen).unwrap_or(screen.work);
         }
-        let covers = self.screens.iter().any(|s| covers(s, config));
+        let covers = self
+            .screens
+            .iter()
+            .enumerate()
+            .any(|(i, s)| (i == self.host || config.monitors != Monitors::One) && covers(s, config));
         let covering = self.state != State::Closed && covers && layers;
         window::set_overlay_up(self.state == State::Open && layers && !lum_platform::dialogs::any_open());
         COVERING.store(covering, std::sync::atomic::Ordering::Relaxed);
@@ -625,6 +671,7 @@ impl MainOverlay {
         let reveal = anim::value_from(ctx, reveal_id, 0.0, target, Kind::Overlay, ms, ease);
         if self.state == State::Closing && (reveal <= 0.0 || self.at_once) {
             self.state = State::Closed;
+            self.tour = None;
             // nobody calls this again until it opens, and cards went over games and videos until then
             COVERING.store(false, std::sync::atomic::Ordering::Relaxed);
             window::set_overlay_up(false);
@@ -661,6 +708,10 @@ impl MainOverlay {
             for i in 0..self.screens.len() {
                 let screen = self.screens[i].clone();
                 let host = i == self.host;
+                if !host && config.monitors == Monitors::One {
+                    continue;
+                }
+                let through = !host && config.monitors == Monitors::Through;
                 let title = title(&screen, host, config.blur);
                 let builder = ViewportBuilder::default()
                     .with_title(title.clone())
@@ -671,14 +722,20 @@ impl MainOverlay {
                     .with_taskbar(false)
                     .with_resizable(false)
                     .with_active(host)
+                    .with_mouse_passthrough(through)
                     .with_position(screen.rect.min)
                     .with_inner_size(screen.rect.size());
                 let id = ViewportId::from_hash_of(("lum-overlay", &screen.name));
                 let mut spec =
                     layer_spec(&screen, host, self.state == State::Closing, config.blur, config.over_bars);
-                if spec.keyboard == Keyboard::Exclusive && window::panel_above(ctx) {
-                    // a tool panel is open above it: whichever of the two is clicked gets the keys
+                let shared = config.monitors != Monitors::All && self.screens.len() > 1;
+                if spec.keyboard == Keyboard::Exclusive && (shared || window::panel_above(ctx)) {
+                    // a tool panel is open above it, or the apps on the other screen can be used: whichever is
+                    // clicked gets the keys
                     spec.keyboard = Keyboard::OnDemand;
+                }
+                if through {
+                    spec = spec.input(window::Input::Through);
                 }
                 made.push((spec.layer, spec.blur));
                 let layered = window::layer(ctx, id, spec);
@@ -742,7 +799,11 @@ impl MainOverlay {
         let host = index == self.host;
         ui.multiply_opacity(pass.reveal);
         ui.set_clip_rect(ui.clip_rect().intersect(edge.reach()));
-        self.backdrop.paint(ui.painter(), whole, &edge, &tokens, config.dim);
+        let dim = if host { config.dim } else { config.dim_other };
+        self.backdrop.paint(ui.painter(), whole, &edge, &tokens, dim);
+        if !host && config.monitors == Monitors::Through {
+            return;
+        }
         if host {
             // from the monitor's edge, also where a bar covers its first pixels
             paint::top_halo(ui.painter(), Rect::from_x_y_ranges(area.x_range(), whole.y_range()), &tokens);
@@ -822,6 +883,7 @@ impl MainOverlay {
                     area: middle,
                     to_desktop,
                     screens: &screens,
+                    alone: config.monitors != Monitors::All,
                     chrome_bottom: if across { chrome_bottom.max(room.top) } else { chrome_bottom },
                     bar_below: room.bottom,
                 };
@@ -845,6 +907,7 @@ impl MainOverlay {
                     area: middle,
                     to_desktop,
                     screens: &screens,
+                    alone: config.monitors != Monitors::All,
                     chrome_bottom: 0.0,
                     bar_below: room.bottom,
                 };
@@ -873,6 +936,10 @@ impl MainOverlay {
                     None => {}
                 }
             }
+            if let Some(act) = self.tour.as_ref().and_then(|t| t.show(ui, middle)) {
+                self.tour = None;
+                out.tour = Some(act);
+            }
         } else if self.current == "dashboard" {
             let slot = PageSlot {
                 key: &self.current,
@@ -883,6 +950,7 @@ impl MainOverlay {
                 area,
                 to_desktop,
                 screens: &screens,
+                alone: config.monitors != Monitors::All,
                 chrome_bottom: 0.0,
                 bar_below: 0.0,
             };
@@ -1085,6 +1153,9 @@ impl MainOverlay {
         if escape && self.chrome.editing {
             // Esc leaves edit mode before it closes anything
             self.chrome.set_editing(false, false);
+            return;
+        }
+        if escape && self.tour.take().is_some() {
             return;
         }
         if escape {

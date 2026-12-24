@@ -31,6 +31,7 @@ pub const KINDS: &[(&str, &str)] = &[
     ("status", "Status chips (timers, Hearing Guard, next reminder)"),
     ("timers", "Running timers"),
     ("reminder", "Next reminder"),
+    ("upcoming", "Coming up (reminders and Atlas events)"),
     ("media", "Now playing"),
     ("system", "CPU and memory"),
     ("greeting", "Greeting (Good morning…)"),
@@ -40,7 +41,7 @@ pub const KINDS: &[(&str, &str)] = &[
 const SIZES: &[(f64, &str)] = &[(0.75, "Small"), (1.0, "Normal"), (1.5, "Large"), (2.0, "Huge")];
 const CLOCKISH: &[&str] = &["clock", "time", "date"];
 /// One or more chips that can be empty.
-const LINES: &[&str] = &["status", "timers", "reminder", "media", "system"];
+const LINES: &[&str] = &["status", "timers", "reminder", "upcoming", "media", "system"];
 /// The room around an element for its edit outline.
 const PAD: f32 = 6.0;
 
@@ -89,6 +90,8 @@ pub struct ChromeData {
     /// A new version, running timers, the Hearing Guard level, the next reminder.
     pub status: Vec<(String, String)>,
     pub timers: Vec<(String, String)>,
+    /// The next few reminders, events and tasks, the first one first.
+    pub upcoming: Vec<(String, String)>,
     pub media: Vec<(String, String)>,
     pub system: Vec<(String, String)>,
     /// `84 %`, empty without a battery.
@@ -101,6 +104,7 @@ impl ChromeData {
             "status" => self.status.clone(),
             "timers" => self.timers.clone(),
             "reminder" => self.status.iter().filter(|(icon, _)| icon == "⏰").cloned().collect(),
+            "upcoming" => self.upcoming.clone(),
             "media" => self.media.clone(),
             "system" => self.system.clone(),
             _ => Vec::new(),

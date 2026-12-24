@@ -735,6 +735,7 @@ mod two_screens {
                         area: canvas,
                         to_desktop: vec2(0.0, 0.0),
                         screens: &state.screens,
+                        alone: false,
                         chrome_bottom: 0.0,
                         bar_below: 0.0,
                     };

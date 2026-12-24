@@ -80,9 +80,14 @@ fn enter_saves_in_the_window_it_is_pressed_in() {
     assert!(w.open().is_empty(), "saved and closed, but these are open: {:?}", w.open());
 }
 
+/// Whether the overlay covers the bars is one answer for the whole program, so tests that ask or change it take
+/// turns.
+static ONE_OVERLAY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 // here and not with the other overlay tests: those run side by side and share what this one reads
 #[test]
 fn cards_know_when_the_overlay_covers_everything_and_when_it_is_gone() {
+    let _turn = ONE_OVERLAY.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     lum_ui::setup(&ctx, lum_ui::Tokens::dark());
     lum_ui::Motion::off().install(&ctx);
@@ -107,4 +112,38 @@ fn cards_know_when_the_overlay_covers_everything_and_when_it_is_gone() {
     overlay.hide();
     assert!((0..5).any(|_| frame(&mut overlay)), "it closes");
     assert!(!covering(), "nobody asks the overlay again until it opens");
+}
+
+#[test]
+fn it_covers_the_screens_the_settings_say() {
+    use lum_ui::overlay::Monitors;
+    let _turn = ONE_OVERLAY.lock().unwrap_or_else(|e| e.into_inner());
+    let on = |monitors: Monitors| {
+        let mut w = Windows::new();
+        let screens = [0.0, 1600.0].map(|x| {
+            Screen::new(
+                if x == 0.0 { "DP-1" } else { "DP-2" },
+                Rect::from_min_size(pos2(x, 0.0), vec2(1600.0, 1000.0)),
+            )
+        });
+        let mut overlay = MainOverlay::default();
+        overlay.open("dashboard", screens.to_vec(), 0);
+        let config = Config { monitors, ..Config::default() };
+        let mut drawn = Vec::new();
+        for _ in 0..2 {
+            drawn.clear();
+            w.frame_with("DP-1", Vec::new(), |ui| {
+                let mut page = |_: &mut egui::Ui, slot: &PageSlot<'_>| {
+                    drawn.push((slot.screen.to_owned(), slot.screens.len(), slot.alone));
+                    PageFrame::default()
+                };
+                overlay.show(ui.ctx(), &config, &ChromeData::default(), &mut page);
+            });
+        }
+        (w.open().len(), drawn)
+    };
+    let one = |alone| ("DP-1".to_owned(), 2, alone);
+    assert_eq!(on(Monitors::All), (2, vec![one(false), ("DP-2".to_owned(), 2, false)]));
+    assert_eq!(on(Monitors::Through), (2, vec![one(true)]), "the other one is dimmed and nothing more");
+    assert_eq!(on(Monitors::One), (1, vec![one(true)]));
 }

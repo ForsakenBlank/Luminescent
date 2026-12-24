@@ -191,6 +191,11 @@ pub fn key_cap(ui: &Ui, at: egui::Pos2, text: &str) -> Rect {
     cap
 }
 
+pub fn key_cap_size(ui: &Ui, text: &str) -> Vec2 {
+    let font = Tokens::of(ui.ctx()).font(11.0, Weight::Medium, true);
+    ui.painter().layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE).size() + Vec2::new(12.0, 4.0)
+}
+
 /// The stored name of a key, `None` for one that only changes others (Ctrl on its own is not a hotkey yet). In
 /// a window egui sends the modifier keys as keys too, so the first key pressed of Ctrl+M is Ctrl.
 fn key_name(key: Key) -> Option<String> {

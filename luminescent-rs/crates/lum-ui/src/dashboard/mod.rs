@@ -269,6 +269,19 @@ impl DashboardUi {
         self.ask.is_some() || self.item_dialog.is_some()
     }
 
+    /// Opens the window for a new item, in the first box of items there is, or asks for a box to put it in.
+    pub fn add_first_item(&mut self, store: &DashboardStore) {
+        let tab = store.active_board().tabs().find(|t| t.kind() == "items").map(|t| t.id().to_owned());
+        self.acts.push(match tab {
+            Some(tab) => Act::NewItem { tab, kind: "item", index: -1 },
+            None => Act::Ask(Ask::NewTab {
+                at: pos2(ORIGIN.0 as f32, ORIGIN.1 as f32),
+                screen: self.host.clone(),
+                board: String::new(),
+            }),
+        });
+    }
+
     /// The overlay hid: the search clears, the selection and any half-made drag go. Gives back whether keys were
     /// suspended for a recording, which ends here.
     pub fn hidden(&mut self) -> bool {
@@ -434,7 +447,7 @@ impl DashboardUi {
     }
 
     fn screen_at<'s>(&self, slot: &'s PageSlot<'_>, desktop: Pos2) -> Option<&'s Screen> {
-        slot.screens.iter().find(|s| s.rect.contains(desktop))
+        slot.screens.iter().find(|s| s.rect.contains(desktop) && (!slot.alone || s.name == slot.screen))
     }
 
     /// The boxes this screen shows. The switcher's screen always shows the active board, with the boxes put on

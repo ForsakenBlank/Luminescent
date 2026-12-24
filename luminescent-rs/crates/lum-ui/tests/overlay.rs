@@ -80,6 +80,11 @@ fn sized(
                 date: "MONDAY 23 NOVEMBER".into(),
                 hour: 14,
                 status: vec![("⏰".into(), reminder.clone())],
+                upcoming: vec![
+                    ("⏰".into(), "17:30  Call the garage".into()),
+                    ("📅".into(), "Tue 24 Nov  All day  Mum's birthday".into()),
+                    ("✓".into(), "Wed 25 Nov  Task  Send the tax papers".into()),
+                ],
                 ..Default::default()
             };
             out.push(overlay.show(&ctx, config, &data, &mut page));
@@ -393,4 +398,44 @@ fn dragging_an_element_moves_it_on_the_grid() {
         (Some(176), Some(128)),
         "30 + 150 and 24 + 105, on 8 px"
     );
+}
+
+#[test]
+fn the_welcome_tour_is_drawn_over_the_dashboard_and_esc_ends_it_first() {
+    use lum_ui::overlay::{Tour, TourAct};
+    let tour = || Tour {
+        overlay: "ctrl+shift+space".into(),
+        palette: "ctrl+k".into(),
+        cheat_sheet: "super+slash".into(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = harness(&dir, Look::Dark, "dashboard");
+    harness.state_mut().overlay.tour = Some(tour());
+    photograph(&mut harness, "overlay_tour_dark");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.state().overlay.tour.is_none() && harness.state().overlay.is_open());
+    harness.state_mut().overlay.tour = Some(tour());
+    harness.run();
+    harness.get_by_label("Add your first item").click();
+    harness.run();
+    assert!(harness.state().out.iter().any(|o| o.tour == Some(TourAct::AddItem)));
+    assert!(harness.state().overlay.tour.is_none());
+}
+
+#[test]
+fn the_welcome_tour_on_a_small_light_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = sized(&dir, Look::Light, "dashboard", [900.0, 960.0], "17:30  Call the garage");
+    harness.state_mut().overlay.tour = Some(lum_ui::overlay::Tour::default());
+    photograph(&mut harness, "overlay_tour_small_light");
+}
+
+#[test]
+fn what_is_coming_up_is_an_element_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = harness(&dir, Look::Dark, "dashboard");
+    harness.state_mut().config.chrome_items =
+        vec![serde_json::json!({"id": "a", "kind": "upcoming", "x": 40, "y": 40, "scale": 1.0})];
+    photograph(&mut harness, "overlay_coming_up_dark");
 }

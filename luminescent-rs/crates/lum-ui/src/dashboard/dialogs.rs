@@ -85,7 +85,7 @@ impl DashboardUi {
         store: &mut DashboardStore,
         env: &Env<'_>,
     ) {
-        let target = if slot.screens.iter().any(|s| s.name == self.ctx_screen) {
+        let target = if !slot.alone && slot.screens.iter().any(|s| s.name == self.ctx_screen) {
             self.ctx_screen.clone()
         } else {
             self.host.clone()

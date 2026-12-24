@@ -141,6 +141,12 @@ impl App {
         }
         let run = self.welcome.first_run.clone();
         if !smoke {
+            if run.fresh {
+                self.settings.set("general.welcome_tour", Value::Bool(true));
+                if let Err(e) = self.settings.save_quiet() {
+                    tracing::warn!("could not ask for the welcome tour: {e}");
+                }
+            }
             self.welcome.cards.extend(hung_card(&self.paths.data_file("hung.json")));
             self.welcome.cards.extend(quit_key_card(&mut self.settings, run.fresh));
         }
@@ -167,6 +173,17 @@ impl App {
                 .push(("Some things could not be read".to_owned(), unreadable_text(&run.unreadable)));
         }
         self.welcome.message = message;
+    }
+
+    /// The cards on the overlay that say how it works. They come by themselves only once.
+    pub(super) fn start_tour(&mut self) {
+        self.overlay.tour = Some(lum_ui::overlay::Tour::from_settings(&self.settings));
+        if self.settings.get_bool("general.welcome_tour", false) {
+            self.settings.set("general.welcome_tour", Value::Bool(false));
+            if let Err(e) = self.settings.save_quiet() {
+                tracing::warn!("could not note that the tour was shown: {e}");
+            }
+        }
     }
 
     /// Draws what [`App::greet`] picked, on the first frame with windows.

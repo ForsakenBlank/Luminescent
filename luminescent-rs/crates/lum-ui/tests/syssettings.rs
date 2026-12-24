@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use lum_core::Paths;
 use lum_core::events::EventBus;
 use lum_core::module::{LogNotifier, Module, ModuleCx};
@@ -360,4 +361,34 @@ fn mouse_card_dark() {
     if cfg!(target_os = "linux") {
         h.snapshot("syssettings_mouse_dark");
     }
+}
+
+#[test]
+fn searching_goes_over_every_page_and_one_option_can_be_reset() {
+    let fake = fake();
+    let saved = json!({"hypr:decoration:rounding": 8, "hypr:input:sensitivity": 0.4});
+    let mut state = make(&fake, &[("syscontrol.saved", saved)]);
+    state.page = true;
+    let mut h = harness_with(state, cfg!(target_os = "linux"));
+    wait_for(&mut h, "the options", |s| s.module.options().is_some());
+    h.get_by_label("Search system settings").focus();
+    h.step();
+    h.get_by_label("Search system settings").type_text("ro");
+    h.step();
+    h.get_by_label("Search system settings").type_text("unded");
+    h.step();
+    h.step();
+    h.get_by_label("Reset Rounded corners");
+    assert!(h.query_by_label("Pointer speed").is_none());
+    if cfg!(target_os = "linux") {
+        let options = egui_kittest::SnapshotOptions::new().threshold(1.5).max_failed_pixels(400);
+        h.snapshot_options("syssettings_search_dark", &options);
+    }
+    h.state().services.take();
+    h.get_by_label("Reset Rounded corners").click();
+    h.step();
+    h.step();
+    let left = settings_sent(&h.state().services, "syscontrol.saved");
+    assert_eq!(left, [json!({"hypr:input:sensitivity": 0.4})], "only that one is forgotten");
+    wait_sent(&fake, "a reload", |c| c.contains("reload"));
 }

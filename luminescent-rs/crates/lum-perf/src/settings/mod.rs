@@ -18,6 +18,7 @@
 
 pub mod about;
 pub mod brightness;
+pub mod desktop;
 pub mod displays;
 pub mod idle;
 pub mod mouse;

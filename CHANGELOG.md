@@ -336,6 +336,17 @@
 * **The theme editor says when a text is hard to read**, with the number and a Fix button.
 * **Themes page:** search, drag a card between two others to put it there, drop one anywhere in a folder, make a theme
   "From a picture…", and export a whole folder.
+* **Gaming HUD:** pick its screen and how far it is from the edge. It no longer changes size with every number, can have
+  small graphs, a border and a colour of its own, and is back after a restart. Minimal, Full and Bar set it up at once.
+* **System Monitor shows what you want:** right-click it for VRAM, temperatures, disk, battery and more, as graphs, bars
+  or numbers, over up to 15 minutes. Its page on the overlay is a full page of graphs now.
+* **System Settings has a search** over all its pages. Windows & desktop has headings and three presets, and what you
+  changed has a dot and a Reset of its own.
+* **Brightness keys** for all monitors at once, one slider for all of them, and night light by the clock (Settings →
+  System Settings). hyprsunset changes its warmth without starting again.
+* **Processes from the keyboard:** arrows select, Delete ends, Shift+Delete forces, Ctrl+F searches. The selected app's
+  path and command are written out, ending Hyprland or your bar says what that does, and Performance opens where you
+  left it.
 
 ## 2.0.5
 

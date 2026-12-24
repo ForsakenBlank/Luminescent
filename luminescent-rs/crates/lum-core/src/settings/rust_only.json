@@ -3201,6 +3201,159 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "performance",
+      "before": "bg_opacity",
+      "field": {
+        "key": "remember_page",
+        "label": "Open on the page I left",
+        "type": "bool",
+        "default": true,
+        "help": "Performance opens on the page it was on last, with the apps sorted as you left them. Off: always on the Overview.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "bg_opacity",
+      "field": {
+        "key": "mark_changed",
+        "label": "Mark what I changed",
+        "type": "bool",
+        "default": true,
+        "help": "A dot on every Hyprland option that is not as your config has it, with a button that puts just that one back.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "bg_opacity",
+      "field": {
+        "key": "brightness_up_hotkey",
+        "label": "Brightness up hotkey",
+        "type": "hotkey",
+        "default": "",
+        "help": "For monitors that answer (DDC/CI) and laptop screens, all of them at once.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "bg_opacity",
+      "field": {
+        "key": "brightness_down_hotkey",
+        "label": "Brightness down hotkey",
+        "type": "hotkey",
+        "default": "",
+        "help": "The same, darker.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "bg_opacity",
+      "field": {
+        "key": "brightness_step",
+        "label": "Brightness step (%)",
+        "type": "int",
+        "default": 10,
+        "help": "How much one press of those keys changes.",
+        "choices": [],
+        "min": 1,
+        "max": 50,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "bg_opacity",
+      "field": {
+        "key": "brightness_link",
+        "label": "Move the brightness of all screens together",
+        "type": "bool",
+        "default": false,
+        "help": "One slider for all of them on the Brightness & night page.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "bg_opacity",
+      "field": {
+        "key": "night_schedule",
+        "label": "Night light by the clock",
+        "type": "bool",
+        "default": false,
+        "help": "It goes on and off by itself at the times below. Switched by hand it stays that way until the next one.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "bg_opacity",
+      "field": {
+        "key": "night_from",
+        "label": "Night light on at",
+        "type": "text",
+        "default": "21:00",
+        "help": "As 21:00.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "syscontrol",
+      "before": "bg_opacity",
+      "field": {
+        "key": "night_to",
+        "label": "Night light off at",
+        "type": "text",
+        "default": "07:00",
+        "help": "As 07:00.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

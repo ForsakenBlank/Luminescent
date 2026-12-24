@@ -73,6 +73,8 @@ enum Cmd {
     OpenDisplays,
     Identify,
     ToggleNight,
+    /// The brightness keys: so much up or down.
+    Brighter(i32),
     Power(String),
     /// What the workers found or did.
     Options(Vec<Tweak>),
@@ -156,6 +158,40 @@ struct Saved {
     mice: serde_json::Map<String, Value>,
     /// `syscontrol.refresh_on_open`
     refresh_on_open: bool,
+    /// `syscontrol.mark_changed`
+    mark_changed: bool,
+    /// `syscontrol.brightness_link`, `brightness_step`
+    brightness_link: bool,
+    brightness_step: i32,
+    schedule: pages::Schedule,
+}
+
+/// "9:5", "21.30" or "2130" as "21:30"; `None` when it is no time.
+pub fn clock_time(text: &str) -> Option<String> {
+    let text = text.trim().replace(['.', ' ', 'h'], ":");
+    let (h, m) = match text.split_once(':') {
+        Some((h, m)) => (h.to_owned(), if m.is_empty() { "0".to_owned() } else { m.to_owned() }),
+        None if text.len() == 4 && text.is_ascii() => (text[..2].to_owned(), text[2..].to_owned()),
+        None => (text, "0".to_owned()),
+    };
+    let (h, m): (u8, u8) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then(|| format!("{h:02}:{m:02}"))
+}
+
+/// Whether night light is on at `now` (minutes since midnight) between two times, and the minutes until that changes.
+fn night_at(from: &str, to: &str, now: i32) -> Option<(bool, i32)> {
+    const DAY: i32 = 24 * 60;
+    let minutes = |text: &str| -> Option<i32> {
+        let time = clock_time(text)?;
+        Some(time[..2].parse::<i32>().ok()? * 60 + time[3..].parse::<i32>().ok()?)
+    };
+    let (from, to) = (minutes(from)?, minutes(to)?);
+    if from == to {
+        return None;
+    }
+    let until = |t: i32| (t - now - 1).rem_euclid(DAY) + 1;
+    let on = until(to) < until(from);
+    Some((on, until(if on { to } else { from })))
 }
 
 /// The outputs and inputs there are, each with the default one.
@@ -189,6 +225,14 @@ pub struct SystemModule {
     /// Where the night light slider is (the warmth it switches on with).
     night_slider: u32,
     night_moving: Pending,
+    /// What the schedule last asked for: a switch by hand holds until its next turn.
+    scheduled: Option<bool>,
+    schedule_due: Option<Instant>,
+    /// Steps of the brightness keys that wait for the screens to be read.
+    steps: i32,
+    screens_at: Option<Instant>,
+    /// What is typed over the pages.
+    search: String,
     devices: Option<Box<Devices>>,
     volume: Option<(f64, bool)>,
     sound_asked: bool,
@@ -245,6 +289,11 @@ impl SystemModule {
             night_tool: "",
             night_slider: 4000,
             night_moving: Pending::new(Duration::from_millis(300)),
+            scheduled: None,
+            schedule_due: None,
+            steps: 0,
+            screens_at: None,
+            search: String::new(),
             devices: None,
             volume: None,
             sound_asked: false,
@@ -354,7 +403,16 @@ impl SystemModule {
             mouse_keep: settings.get_bool("syscontrol.mouse_keep", true),
             mice: settings.get("syscontrol.mouse").and_then(Value::as_object).cloned().unwrap_or_default(),
             refresh_on_open: settings.get_bool("syscontrol.refresh_on_open", true),
+            mark_changed: settings.get_bool("syscontrol.mark_changed", true),
+            brightness_link: settings.get_bool("syscontrol.brightness_link", false),
+            brightness_step: settings.get_i64("syscontrol.brightness_step").unwrap_or(10).clamp(1, 50) as i32,
+            schedule: pages::Schedule {
+                on: settings.get_bool("syscontrol.night_schedule", false),
+                from: settings.get_str("syscontrol.night_from").unwrap_or("21:00").to_owned(),
+                to: settings.get_str("syscontrol.night_to").unwrap_or("07:00").to_owned(),
+            },
         };
+        self.schedule_due = None;
         self.panel.opacity = settings.get_f64("syscontrol.bg_opacity").unwrap_or(0.96) as f32;
     }
 
@@ -381,6 +439,7 @@ impl SystemModule {
                 }
                 Cmd::IdentifyThese(mons) => self.identify(&mons),
                 Cmd::ToggleNight => self.toggle_night(),
+                Cmd::Brighter(way) => self.step_brightness(way),
                 Cmd::Power(id) => {
                     let name = self.profiles.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone());
                     self.work("power", move || {
@@ -414,7 +473,14 @@ impl SystemModule {
                     self.dialog = Some((window, Ask::Keep));
                     self.keep = Some(keep);
                 }
-                Cmd::Screens(list) => self.screens = Some(list),
+                Cmd::Screens(list) => {
+                    self.screens = Some(list);
+                    self.screens_at = Some(Instant::now());
+                    let steps = std::mem::take(&mut self.steps);
+                    if steps != 0 {
+                        self.step_brightness(steps);
+                    }
+                }
                 Cmd::Sound(devices) => self.devices = Some(devices),
                 Cmd::Volume(v) => self.volume = v,
                 Cmd::About(info) => self.about = Some(info),
@@ -936,9 +1002,118 @@ impl SystemModule {
         self.set_night(if on { 6500 } else { k }, true);
     }
 
+    /// The brightness keys. Asking the monitors takes a second, so what they said within the last minute counts.
+    fn step_brightness(&mut self, way: i32) {
+        let fresh = self.screens_at.is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+        let Some(screens) = self.screens.as_ref().filter(|_| fresh || !self.brightness.values().is_empty())
+        else {
+            let first = self.steps == 0;
+            self.steps += way;
+            if first {
+                self.work("brightness", || Some(Cmd::Screens(sys::brightness::list())));
+            }
+            return;
+        };
+        let by = f64::from(way * self.saved.brightness_step);
+        let now = Instant::now();
+        let mut highest: Option<f64> = None;
+        for s in screens {
+            let Some(value) = self.brightness.waiting(&s.id).or(s.value.map(f64::from)) else { continue };
+            let value = (value + by).clamp(0.0, 100.0);
+            self.brightness.moved(&s.id, value, now);
+            highest = Some(highest.map_or(value, |h| h.max(value)));
+        }
+        match highest {
+            Some(value) => self.services.send(Request::Level {
+                key: "brightness",
+                title: "Brightness".into(),
+                text: format!("{value:.0} %"),
+                level: (value / 100.0) as f32,
+            }),
+            None => self.notify("Brightness", "No screen here lets its brightness be changed."),
+        }
+    }
+
+    /// Night light by the clock. It only acts when a turn of the schedule comes, so one switched by hand stays until
+    /// then; and it wakes for that turn, not to look.
+    fn keep_schedule(&mut self, ctx: &egui::Context) {
+        let s = &self.saved.schedule;
+        if !s.on {
+            self.scheduled = None;
+            self.schedule_due = None;
+            return;
+        }
+        let now = Instant::now();
+        if let Some(due) = self.schedule_due.filter(|due| *due > now) {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+        let time = jiff::ZonedDateTime::now();
+        let minutes = i32::from(time.hour()) * 60 + i32::from(time.minute());
+        let Some((on, until)) = night_at(&s.from, &s.to, minutes) else { return };
+        let wait = Duration::from_secs((until * 60 - i32::from(time.second())).max(1) as u64);
+        self.schedule_due = Some(now + wait);
+        ctx.request_repaint_after(wait);
+        if self.scheduled.replace(on) != Some(on) && on != self.saved.night_on {
+            self.toggle_night();
+        }
+    }
+
     fn handle_page(&mut self, act: pages::Act) {
         let now = Instant::now();
         match act {
+            pages::Act::Reset(key) => {
+                self.saved.options.remove(&key);
+                self.set_setting("saved", Value::Object(self.saved.options.clone()));
+                #[cfg(unix)]
+                if let Some(hypr) = self.desk.hypr.clone() {
+                    // the config says what it was; the others go back on after the reload
+                    self.work("reload", move || {
+                        let _ = hypr.request("reload");
+                        None
+                    });
+                }
+                self.load_options(Duration::from_millis(1200));
+            }
+            pages::Act::Preset(i) => {
+                let Some((name, _, values)) = sys::desktop::PRESETS.get(i) else { return };
+                for (path, value) in *values {
+                    let key = format!("hypr:{path}");
+                    let found = self.options.iter_mut().flatten().find(|t| t.key == key);
+                    let value = serde_json::from_str(value).ok().and_then(|v| Val::from_json(&v));
+                    if let (Some(t), Some(value)) = (found, value) {
+                        t.value = Some(value.clone());
+                        let (label, keep) = (t.label.clone(), t.keep);
+                        self.set_option(key, label, value, keep);
+                    }
+                }
+                self.notify("System Settings", format!("{name}. Reset on a row takes one of them back."));
+            }
+            pages::Act::AllBrightness(v) => {
+                let ids: Vec<String> = self
+                    .screens
+                    .iter()
+                    .flatten()
+                    .filter(|s| s.value.is_some())
+                    .map(|s| s.id.clone())
+                    .collect();
+                for id in ids {
+                    self.brightness.moved(&id, f64::from(v), now);
+                }
+            }
+            pages::Act::Link(on) => {
+                self.saved.brightness_link = on;
+                self.set_setting("brightness_link", json!(on));
+            }
+            pages::Act::Schedule(key, value) => {
+                match (key, value.as_str()) {
+                    ("night_from", Some(time)) => self.saved.schedule.from = time.to_owned(),
+                    ("night_to", Some(time)) => self.saved.schedule.to = time.to_owned(),
+                    _ => self.saved.schedule.on = value == true,
+                }
+                (self.scheduled, self.schedule_due) = (None, None);
+                self.set_setting(key, value);
+            }
             pages::Act::Set { key, label, value, keep } => self.set_option(key, label, value, keep),
             pages::Act::BackToHyprland => {
                 self.forget_options();
@@ -1120,8 +1295,15 @@ impl SystemModule {
         let current = if embedded { self.page_view.page.clone() } else { self.panel_view.page.clone() };
         let width = side.width() - 20.0;
         let mut chosen = None;
+        let find = crate::widgets::TextInput::new(&mut self.search).search().hint("Search…").width(width);
+        let find = bar.add(find.name("Search system settings"));
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            find.request_focus();
+        }
+        bar.add_space(6.0);
+        let searching = !self.search.trim().is_empty();
         for (key, label) in self.side_pages() {
-            if side_button(&mut bar, &label, current == key, width, tokens).clicked() {
+            if side_button(&mut bar, &label, current == key && !searching, width, tokens).clicked() {
                 chosen = Some(key);
             }
         }
@@ -1131,20 +1313,45 @@ impl SystemModule {
         let foot =
             Rect::from_min_max(pos2(side.left() + 10.0, side.bottom() - 50.0), side.max - vec2(10.0, 12.0));
         let mut low = ui.new_child(UiBuilder::new().max_rect(foot).layout(Layout::bottom_up(Align::Min)));
-        if side_button(&mut low, ABOUT.1, current == ABOUT.0, width, tokens).clicked() {
+        if side_button(&mut low, ABOUT.1, current == ABOUT.0 && !searching, width, tokens).clicked() {
             chosen = Some(ABOUT.0.to_owned());
         }
         if let Some(page) = chosen {
+            self.search.clear();
             if embedded {
                 self.page_view.page = page;
             } else {
                 self.panel_view.page = page;
             }
         }
+        if !self.search.trim().is_empty() {
+            self.draw_found(ui, content, embedded);
+            return;
+        }
         let page = if embedded { self.page_view.page.clone() } else { self.panel_view.page.clone() };
         self.page_opened(&page, embedded, crate::window::root_pass(ui.ctx()));
         self.load_page(&page);
         self.draw_page(ui, content, &page, embedded, tokens);
+    }
+
+    /// What the search finds, from every page of options.
+    fn draw_found(&mut self, ui: &mut Ui, rect: Rect, embedded: bool) {
+        let salt = format!("syscontrol-found-{embedded}");
+        let title = format!("“{}”", self.search.trim());
+        let Some(mut list) = self.options.take() else {
+            scroll_page(ui, rect, &salt, &title, "", |ui| hint(ui, "Reading settings…"));
+            return;
+        };
+        let mut acts = Vec::new();
+        let changed = pages::Changed { saved: &self.saved.options, mark: self.saved.mark_changed };
+        let (pending, query) = (&mut self.pending, &self.search);
+        scroll_page(ui, rect, &salt, &title, "", |ui| {
+            pages::found(ui, &mut list, query, pending, changed, &mut acts)
+        });
+        self.options = Some(list);
+        for act in acts {
+            self.handle_page(act);
+        }
     }
 
     fn draw_page(&mut self, ui: &mut Ui, rect: Rect, page: &str, embedded: bool, tokens: &Tokens) {
@@ -1171,6 +1378,8 @@ impl SystemModule {
                     tool: self.night_tool,
                     night_on: self.saved.night_on,
                     kelvin: self.night_moving.waiting("night").map_or(self.night_slider, |k| k as u32),
+                    linked: self.saved.brightness_link,
+                    schedule: self.saved.schedule.clone(),
                 };
                 scroll_page(ui, rect, &salt, "Brightness & night light", "", |ui| {
                     pages::screen(ui, &data, &mut acts)
@@ -1214,8 +1423,9 @@ impl SystemModule {
                 let mice = &self.saved.mice;
                 let saved = |model: &str| sys::mouse::Want::from_json(mice.get(model)?);
                 let pending = &mut self.pending;
+                let changed = pages::Changed { saved: &self.saved.options, mark: self.saved.mark_changed };
                 scroll_page(ui, rect, &salt, title, pages::group_sub(group), |ui| {
-                    pages::options(ui, &mut list, group, pending, &mut acts);
+                    pages::options(ui, &mut list, group, pending, changed, &mut acts);
                     if with_card {
                         card.show(ui, saved, &mut mouse_acts);
                     }
@@ -1343,6 +1553,8 @@ impl Module for SystemModule {
             self.inbox.action("mouse", "Mouse DPI and speed buttons", || Cmd::OpenMouse),
             self.inbox.action("identify", "Identify monitors (show their numbers)", || Cmd::Identify),
             self.inbox.action("night", "Night light on / off", || Cmd::ToggleNight),
+            self.inbox.action("brightness_up", "Brightness up", || Cmd::Brighter(1)),
+            self.inbox.action("brightness_down", "Brightness down", || Cmd::Brighter(-1)),
         ];
         for (id, name) in &self.profiles {
             let id = id.clone();
@@ -1360,6 +1572,8 @@ impl UiModule for SystemModule {
             Bind { setting: "hotkey", id: "toggle", label: "system settings" },
             Bind { setting: "displays_hotkey", id: "displays", label: "display settings" },
             Bind { setting: "night_hotkey", id: "night", label: "night light" },
+            Bind { setting: "brightness_up_hotkey", id: "brightness_up", label: "brightness up" },
+            Bind { setting: "brightness_down_hotkey", id: "brightness_down", label: "brightness down" },
         ]
     }
 
@@ -1368,6 +1582,8 @@ impl UiModule for SystemModule {
             "toggle" => self.inbox.push(Cmd::Toggle),
             "displays" => self.inbox.push(Cmd::OpenDisplays),
             "night" => self.inbox.push(Cmd::ToggleNight),
+            "brightness_up" => self.inbox.push(Cmd::Brighter(1)),
+            "brightness_down" => self.inbox.push(Cmd::Brighter(-1)),
             _ => {}
         }
     }
@@ -1384,6 +1600,8 @@ impl UiModule for SystemModule {
                     self.load_options(Duration::from_millis(900));
                 }
             }
+            // the wait for the next turn of the schedule stood still meanwhile
+            DesktopEvent::Woke => self.schedule_due = None,
             // a monitor plugged in or pulled out: the blocks of workspaces are worked out again
             DesktopEvent::MonitorsChanged => {
                 self.apply_workspaces(Duration::from_millis(1200));
@@ -1413,6 +1631,7 @@ impl UiModule for SystemModule {
             return;
         }
         self.tick_keep(cx.ctx);
+        self.keep_schedule(cx.ctx);
         self.settle(cx.ctx);
         self.show_dialog(cx.ctx);
         self.show_identify(cx.ctx, &cx.tokens.clone());
@@ -1450,6 +1669,31 @@ impl UiModule for SystemModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_as_people_type_them() {
+        for (typed, time) in
+            [("21:00", "21:00"), ("7", "07:00"), ("9.5", "09:05"), ("2130", "21:30"), ("0:00", "00:00")]
+        {
+            assert_eq!(clock_time(typed).as_deref(), Some(time), "{typed}");
+        }
+        for wrong in ["", "25:00", "12:60", "noon", "-1"] {
+            assert_eq!(clock_time(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn night_goes_over_midnight_and_says_when_it_turns() {
+        let at = |h: i32, m: i32| night_at("21:00", "07:00", h * 60 + m);
+        assert_eq!(at(20, 59), Some((false, 1)));
+        assert_eq!(at(21, 0), Some((true, 600)));
+        assert_eq!(at(3, 0), Some((true, 240)));
+        assert_eq!(at(7, 0), Some((false, 840)));
+        assert_eq!(night_at("13:00", "14:00", 13 * 60 + 30), Some((true, 30)));
+        assert_eq!(night_at("13:00", "13:00", 5), None);
+        assert_eq!(night_at("soon", "13:00", 5), None);
+    }
+
     use crate::window::{Input, Keyboard, Layer, Place, Screen};
 
     #[test]

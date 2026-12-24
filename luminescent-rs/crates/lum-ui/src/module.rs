@@ -64,6 +64,14 @@ pub enum Request {
         name: String,
         text: String,
     },
+    /// A card that is written over by the next one with the same key, with a bar (0 to 1): the brightness while its
+    /// keys are pressed.
+    Level {
+        key: &'static str,
+        title: String,
+        text: String,
+        level: f32,
+    },
     /// Counts in the usage file ("tools", a key and what to call it).
     Usage {
         kind: String,

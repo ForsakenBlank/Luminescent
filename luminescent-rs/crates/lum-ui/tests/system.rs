@@ -624,3 +624,88 @@ fn alerts_page_light() {
     click_label(&mut h, "🔔  Alerts & rules");
     photograph(&mut h, "perf_alerts_light");
 }
+
+#[test]
+fn processes_from_the_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, None);
+    state.page = Some("performance");
+    let mut h = harness(state, [1280.0, 760.0], true);
+    h.step();
+    click_label(&mut h, "☰  Processes");
+    feed(&mut h, 3);
+    // the busiest is the game, then firefox, then the script
+    for _ in 0..2 {
+        h.key_press(egui::Key::ArrowDown);
+        h.step();
+    }
+    h.key_press(egui::Key::End);
+    h.step();
+    h.key_press(egui::Key::Home);
+    h.step();
+    photograph(&mut h, "perf_processes_selected_dark");
+    h.key_press(egui::Key::Delete);
+    h.step();
+    h.step();
+    assert!(h.query_by_label_contains("End game.exe?").is_some(), "Delete asks first");
+}
+
+#[test]
+fn ending_the_desktop_is_said_out_loud() {
+    use lum_ui::system::perf::processes::warning_for;
+    let of = |name: &str| warning_for(&[name.to_owned()]).unwrap_or_default().to_owned();
+    assert!(of("Hyprland").contains("logged out"));
+    assert!(of("quickshell").contains("bar"));
+    assert!(of("luminescent").contains("Luminescent itself"));
+    assert_eq!(of("firefox"), "");
+}
+
+#[test]
+fn performance_opens_where_it_was_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state =
+        make(dir.path(), false, Some(r#"{"last_page": "processes", "proc_sort": ["name", false]}"#));
+    state.page = Some("performance");
+    let mut h = harness(state, [1280.0, 760.0], false);
+    h.step();
+    feed(&mut h, 2);
+    let y = |h: &Harness<'_, State>, label: &str| h.get_by_label(label).rect().min.y;
+    assert!(y(&h, "Discord") < y(&h, "game.exe"), "the Processes page, by name");
+    click_label(&mut h, "CPU");
+    assert_eq!(h.state().perf_module.data()["proc_sort"], serde_json::json!(["cpu", true]));
+    click_label(&mut h, "▦  Overview");
+    assert_eq!(h.state().perf_module.data()["last_page"], "overview");
+}
+
+#[test]
+fn a_hud_in_a_row_with_graphs_is_back_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let hud = r##"{"hud": {"on": true, "layout": "row", "anchor": "tc", "y": 0, "graphs": true, "border": true,
+        "accent": "#3DBE96", "elements": ["cpu", "cpu_temp", "gpu", "gpu_temp", "ram"]}}"##;
+    let mut h = harness(make(dir.path(), false, Some(hud)), [900.0, 120.0], true);
+    h.step();
+    assert!(h.state().perf_module.hud_on(), "it was on");
+    feed(&mut h, 70);
+    photograph(&mut h, "perf_hud_row_dark");
+    h.state_mut().perf_module.bind_pressed("hud");
+    h.step();
+    assert_eq!(h.state().perf_module.data()["hud"]["on"], false);
+}
+
+#[test]
+fn the_system_monitor_page_is_a_grid_of_the_rows_you_chose() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, None);
+    let saved = r#"{"x": 1, "rows": ["cpu", "mem", "vram", "gpu_temp", "read", "down"], "history_secs": 300, "mine": 7}"#;
+    std::fs::write(dir.path().join("data/sysmon.json"), saved).unwrap();
+    let events = EventBus::new();
+    let mut cx =
+        ModuleCx { settings: &mut state.settings, events: &events, notifier: &LogNotifier, safe_mode: false };
+    state.sysmon.start(&mut cx).unwrap();
+    state.page = Some("sysmon");
+    let mut h = harness(state, [1180.0, 640.0], true);
+    h.step();
+    feed(&mut h, 200);
+    assert_eq!(h.state().sysmon.texts().len(), 6);
+    photograph(&mut h, "sysmon_page_dark");
+}

@@ -529,6 +529,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_option_has_a_heading_and_every_preset_is_made_of_options() {
+        for (group, path, ..) in HYPR_OPTIONS {
+            let heading = crate::settings::desktop::subheading(&format!("hypr:{path}"));
+            assert_eq!(
+                crate::settings::desktop::SUBHEADINGS.contains(&heading),
+                *group == "desktop",
+                "{path}"
+            );
+        }
+        for (name, _, values) in crate::settings::desktop::PRESETS {
+            for (path, value) in values {
+                let kind = HYPR_OPTIONS.iter().find(|o| o.1 == *path).map(|o| &o.3);
+                assert!(kind.is_some(), "{name}: {path}");
+                let value: serde_json::Value = serde_json::from_str(value).expect("JSON");
+                assert_eq!(matches!(kind, Some(K::Bool)), value.is_boolean(), "{name}: {path}");
+            }
+        }
+    }
+
+    #[test]
     fn a_touchpad_is_known_by_its_name() {
         let with = |name: &str| serde_json::json!({"mice": [{"name": "logitech-g502-1"}, {"name": name}]});
         assert!(has_touchpad(&with("dell0a78:00-27c6:0f60-touchpad")));

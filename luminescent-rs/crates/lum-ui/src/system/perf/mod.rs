@@ -105,10 +105,17 @@ struct View {
 
 impl View {
     fn new() -> View {
+        View::as_left(&Value::Null)
+    }
+
+    /// On the page and sorted as it was left, where `data` says that (`last_page`, `proc_sort`).
+    fn as_left(data: &Value) -> View {
+        let last = data["last_page"].as_str().unwrap_or_default();
+        let page = PAGES.iter().chain([&OPTIONS_PAGE]).map(|p| p.0).find(|key| *key == last);
         View {
-            page: "overview",
+            page: page.unwrap_or("overview"),
             overview: overview::State::default(),
-            processes: processes::State::default(),
+            processes: processes::State::sorted_as(&data["proc_sort"]),
             game: game::State::default(),
             alerts: alerts::State::default(),
         }
@@ -144,6 +151,10 @@ pub struct PerformanceModule {
     seq: u64,
     icons: Icons,
     hud_on: bool,
+    /// The screen the mouse was on when the HUD was switched on.
+    hud_screen: Option<String>,
+    /// `performance.remember_page`: it opens on the page it was left on.
+    remembers: bool,
     /// The HUD was on before Game mode turned it on.
     hud_before: bool,
     wanted: Option<Want>,
@@ -198,6 +209,8 @@ impl PerformanceModule {
             seq: 0,
             icons: Icons::default(),
             hud_on: false,
+            hud_screen: None,
+            remembers: true,
             hud_before: false,
             wanted: None,
             dialog: None,
@@ -237,6 +250,10 @@ impl PerformanceModule {
 
     pub fn data(&self) -> &Value {
         &self.data
+    }
+
+    fn view(&self) -> View {
+        if self.remembers { View::as_left(&self.data) } else { View::new() }
     }
 
     fn path(&self) -> std::path::PathBuf {
@@ -294,7 +311,7 @@ impl PerformanceModule {
                     self.open_panel();
                     self.panel_view.page = page;
                 }
-                Cmd::ToggleHud => self.hud_on = !self.hud_on,
+                Cmd::ToggleHud => self.toggle_hud(),
                 Cmd::ToggleGame => self.toggle_game(),
                 Cmd::Tweaks(list) => self.boost.tweaks = Some(list),
                 Cmd::TweakDone { key, label, result, now } => {
@@ -395,6 +412,25 @@ impl PerformanceModule {
         }
     }
 
+    fn show_hud(&mut self) {
+        if !self.hud_on {
+            let screens = crate::window::screens();
+            self.hud_screen = crate::window::cursor_screen(&screens).map(|i| screens[i].name.clone());
+        }
+        self.hud_on = true;
+    }
+
+    /// Switched by hand: it is like that after a restart too (`hud.remember`).
+    fn toggle_hud(&mut self) {
+        if self.hud_on {
+            self.hud_on = false;
+        } else {
+            self.show_hud();
+        }
+        self.data["hud"]["on"] = json!(self.hud_on);
+        self.save();
+    }
+
     /// The person's own switch. Stopping it while a listed game runs holds until that game has closed.
     fn toggle_game(&mut self) {
         let on = !self.game_on;
@@ -425,7 +461,7 @@ impl PerformanceModule {
             });
             self.hud_before = self.hud_on;
             if hud {
-                self.hud_on = true;
+                self.show_hud();
             }
             return;
         }
@@ -622,7 +658,8 @@ impl PerformanceModule {
                     if pids.len() > 1 { format!(" ({} processes)", pids.len()) } else { String::new() };
                 let verb = if force { "Force quit" } else { "End" };
                 let button = if force { "Force quit" } else { "End task" };
-                let text = format!("{verb} {what}{count}? Anything unsaved in it is lost.");
+                let warning = processes::warning_for(&names).map(|w| format!("\n\n{w}")).unwrap_or_default();
+                let text = format!("{verb} {what}{count}? Anything unsaved in it is lost.{warning}");
                 let dialog = AskDialog::confirm(dialog_id("perf-end"), button, &text, button, "Cancel", true);
                 self.dialog = Some((dialog_window(dialog), Ask::End { pids, force }));
             }
@@ -681,6 +718,12 @@ impl PerformanceModule {
             P::Copy(text) => {
                 if let Err(e) = lum_platform::clipboard::set_text(&text) {
                     self.notify(e);
+                }
+            }
+            P::Sort(key, down) => {
+                if self.remembers {
+                    self.data["proc_sort"] = json!([key, down]);
+                    self.save();
                 }
             }
             P::Columns(cols) => {
@@ -933,8 +976,9 @@ impl PerformanceModule {
         match act {
             options::Act::Put(key, value) => self.data[key] = value,
             options::Act::Hud(key, value) => self.data["hud"][key] = value,
+            options::Act::HudPreset(values) => data::merge(&mut self.data["hud"], &values),
             options::Act::ToggleHud => {
-                self.hud_on = !self.hud_on;
+                self.toggle_hud();
                 return;
             }
             options::Act::RetryReads => {
@@ -982,6 +1026,10 @@ impl PerformanceModule {
             view.page = page;
         }
         let page = view.page;
+        if chosen.is_some() && self.remembers {
+            self.data["last_page"] = json!(page);
+            self.save();
+        }
         self.page_opened(page, embedded, crate::window::root_pass(ui.ctx()));
         match page {
             "overview" => {
@@ -1095,6 +1143,8 @@ impl Module for PerformanceModule {
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
         self.data = data::load(&self.path());
+        self.remembers = cx.settings.get_bool("performance.remember_page", true);
+        (self.panel_view, self.page_view) = (self.view(), self.view());
         self.panel.opacity = cx.settings.get_f64("performance.bg_opacity").unwrap_or(0.95) as f32;
         self.running = true;
         if !self.data["game_saved"].is_null() {
@@ -1107,6 +1157,9 @@ impl Module for PerformanceModule {
                 None
             });
         }
+        if self.data["hud"]["on"] == true && self.data["hud"]["remember"].as_bool().unwrap_or(true) {
+            self.show_hud();
+        }
         if cx.shows_on_start("performance") {
             self.open_panel();
         }
@@ -1117,6 +1170,7 @@ impl Module for PerformanceModule {
         if self.game_on {
             self.game_on = false;
             self.game_auto = false;
+            self.services.send(Request::GameMode(false));
             let saved = self.data["game_saved"].clone();
             let (done, wait) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -1146,6 +1200,7 @@ impl Module for PerformanceModule {
     }
 
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
+        self.remembers = cx.settings.get_bool("performance.remember_page", true);
         self.panel.opacity = cx.settings.get_f64("performance.bg_opacity").unwrap_or(0.95) as f32;
         // whether the graphics card may be read decides what Boost lists
         self.boost_asked = false;
@@ -1186,7 +1241,7 @@ impl UiModule for PerformanceModule {
     }
 
     fn reset_page(&mut self) {
-        self.page_view = View::new();
+        self.page_view = self.view();
     }
 
     fn tray_actions(&self) -> Vec<(String, String)> {
@@ -1222,11 +1277,19 @@ impl UiModule for PerformanceModule {
             self.panel = panel;
         }
         if self.hud_on {
-            let lines = match &self.last {
-                Some(s) => hud::lines(s, &self.data["hud"], &cx.tokens),
-                None => vec![("CPU", "…".to_owned(), None)],
+            let hud = &self.data["hud"];
+            let mut lines = match &self.last {
+                Some(s) => hud::lines(s, hud, &cx.tokens),
+                None => hud::waiting(),
             };
-            hud::show(cx.ctx, &lines, &self.data["hud"], &cx.tokens);
+            if let Some(s) = self.last.as_ref().filter(|_| hud["graphs"].as_bool().unwrap_or(false)) {
+                for line in &mut lines {
+                    if let Some(series) = hud::series_of(line.key, s) {
+                        line.graph = self.history.series(&series, 60.0, hud::GRAPH_POINTS);
+                    }
+                }
+            }
+            hud::show(cx.ctx, &lines, hud, &cx.tokens, self.hud_screen.as_deref());
         }
     }
 

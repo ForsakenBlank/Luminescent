@@ -3,10 +3,11 @@
 
 use egui::Ui;
 use lum_perf::settings::brightness::Screen;
+use lum_perf::settings::desktop::{PRESETS, SUBHEADINGS, subheading};
 use lum_perf::tweaks::{Tweak, Val};
 
 use crate::system::pages::{fixed_label, heading, hint, split_row, wide_card};
-use crate::system::rows::{Pending, option_row};
+use crate::system::rows::{Pending, option_row_with};
 use crate::text::Text;
 use crate::theme::Tone;
 use crate::widgets::{Button, Checkbox, Combo, Slider, tip};
@@ -21,6 +22,14 @@ pub enum Act {
         keep: bool,
     },
     BackToHyprland,
+    /// This option as the config has it again.
+    Reset(String),
+    /// One of [`PRESETS`].
+    Preset(usize),
+    /// The brightness of every screen that is linked.
+    AllBrightness(u8),
+    Link(bool),
+    Schedule(&'static str, serde_json::Value),
     Brightness(String, u8),
     Night(Option<u32>),
     NightPreset(u32),
@@ -49,13 +58,52 @@ pub fn group_sub(group: &str) -> &'static str {
     }
 }
 
+/// The options changed here and whether they are marked (`syscontrol.mark_changed`).
+#[derive(Debug, Clone, Copy)]
+pub struct Changed<'a> {
+    pub saved: &'a serde_json::Map<String, serde_json::Value>,
+    pub mark: bool,
+}
+
+fn card(ui: &mut Ui, t: &mut Tweak, pending: &mut Pending, changed: Changed<'_>, acts: &mut Vec<Act>) {
+    let mut reset = false;
+    let marked = changed.mark && t.key.starts_with("hypr:") && changed.saved.contains_key(&t.key);
+    if let Some(value) = option_row_with(ui, t, pending, "syscontrol", marked.then_some(&mut reset)) {
+        acts.push(Act::Set { key: t.key.clone(), label: t.label.clone(), value, keep: t.keep });
+    }
+    if reset {
+        acts.push(Act::Reset(t.key.clone()));
+    }
+}
+
 /// One group of options, a card each.
-pub fn options(ui: &mut Ui, list: &mut [Tweak], group: &str, pending: &mut Pending, acts: &mut Vec<Act>) {
-    let mut any_keep = false;
-    for t in list.iter_mut().filter(|t| t.group == group) {
-        any_keep |= t.keep;
-        if let Some(value) = option_row(ui, t, pending, "syscontrol") {
-            acts.push(Act::Set { key: t.key.clone(), label: t.label.clone(), value, keep: t.keep });
+pub fn options(
+    ui: &mut Ui,
+    list: &mut [Tweak],
+    group: &str,
+    pending: &mut Pending,
+    changed: Changed<'_>,
+    acts: &mut Vec<Act>,
+) {
+    let any_keep = list.iter().any(|t| t.group == group && t.keep);
+    if group == "desktop" && list.iter().any(|t| t.key.starts_with("hypr:general:gaps")) {
+        ui.horizontal(|ui| {
+            for (i, (name, about, _)) in PRESETS.iter().enumerate() {
+                if tip(ui.add(Button::new(*name)), *about).clicked() {
+                    acts.push(Act::Preset(i));
+                }
+            }
+        });
+    }
+    // the ones without a heading first (a short page has nothing else)
+    for heading_of in std::iter::once("").chain(SUBHEADINGS) {
+        let mut first = !heading_of.is_empty();
+        for t in list.iter_mut().filter(|t| t.group == group && subheading(&t.key) == heading_of) {
+            if std::mem::take(&mut first) {
+                ui.add_space(4.0);
+                heading(ui, heading_of);
+            }
+            card(ui, t, pending, changed, acts);
         }
     }
     if any_keep {
@@ -78,6 +126,38 @@ pub fn options(ui: &mut Ui, list: &mut [Tweak], group: &str, pending: &mut Pendi
     }
 }
 
+/// Every option with all of these words in its name, its help or its page, under the page it is on.
+pub fn found(
+    ui: &mut Ui,
+    list: &mut [Tweak],
+    query: &str,
+    pending: &mut Pending,
+    changed: Changed<'_>,
+    acts: &mut Vec<Act>,
+) {
+    let query = query.trim().to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut any = false;
+    for (gid, title, icon) in lum_perf::settings::GROUPS {
+        let hit = |t: &Tweak| {
+            let text = format!("{} {} {title} {}", t.label, t.help, subheading(&t.key)).to_lowercase();
+            t.group == *gid && words.iter().all(|w| text.contains(w))
+        };
+        let mut first = true;
+        for t in list.iter_mut().filter(|t| hit(t)) {
+            if std::mem::take(&mut first) {
+                ui.add_space(4.0);
+                heading(ui, &format!("{icon}  {title}"));
+            }
+            any = true;
+            card(ui, t, pending, changed, acts);
+        }
+    }
+    if !any {
+        hint(ui, &format!("Nothing here is called “{}”.", query));
+    }
+}
+
 /// What the Brightness & night light page shows.
 #[derive(Debug)]
 pub struct ScreenData<'a> {
@@ -87,6 +167,17 @@ pub struct ScreenData<'a> {
     pub tool: &'static str,
     pub night_on: bool,
     pub kelvin: u32,
+    /// `syscontrol.brightness_link`: one slider for all of them.
+    pub linked: bool,
+    pub schedule: Schedule,
+}
+
+/// When night light goes on and off by itself (`syscontrol.night_schedule`, `night_from`, `night_to`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Schedule {
+    pub on: bool,
+    pub from: String,
+    pub to: String,
 }
 
 pub fn screen(ui: &mut Ui, data: &ScreenData<'_>, acts: &mut Vec<Act>) {
@@ -114,6 +205,27 @@ pub fn screen(ui: &mut Ui, data: &ScreenData<'_>, acts: &mut Vec<Act>) {
             );
         }
         Some(list) => {
+            let all = list.iter().filter(|s| s.value.is_some()).count() > 1;
+            if all {
+                let mut linked = data.linked;
+                if ui.add(Checkbox::new(&mut linked, "Move all screens together")).changed() {
+                    acts.push(Act::Link(linked));
+                }
+            }
+            if all && data.linked {
+                let now = |s: &Screen| data.moving.get(&s.id).copied().or(s.value.map(f64::from));
+                let mut value = list.iter().filter_map(now).fold(0.0, f64::max);
+                ui.horizontal(|ui| {
+                    fixed_label(ui, "All screens", 220.0, Tone::Primary);
+                    let width = (ui.available_width() - 60.0).max(80.0);
+                    let slider = Slider::new(&mut value, 0.0..=100.0).step(1.0).width(width);
+                    let r = ui.add(slider.name("All screens"));
+                    ui.add(Text::new(format!("{} %", value.round())).px(12.0).medium().mono());
+                    if r.changed() {
+                        acts.push(Act::AllBrightness(value.round() as u8));
+                    }
+                });
+            }
             for s in list {
                 let mut value = data.moving.get(&s.id).copied().unwrap_or(f64::from(s.value.unwrap_or(0)));
                 let name = if s.monitor.is_empty() {
@@ -173,6 +285,32 @@ pub fn screen(ui: &mut Ui, data: &ScreenData<'_>, acts: &mut Vec<Act>) {
         for (k, label) in [(5500, "A little"), (4500, "Evening"), (3500, "Night"), (2700, "Candle")] {
             if ui.add(Button::ghost(label)).clicked() {
                 acts.push(Act::NightPreset(k));
+            }
+        }
+    });
+    let mut on = data.schedule.on;
+    ui.horizontal(|ui| {
+        if ui.add(Checkbox::new(&mut on, "By itself, from")).changed() {
+            acts.push(Act::Schedule("night_schedule", on.into()));
+        }
+        for (key, text, name) in
+            [("night_from", &data.schedule.from, "On at"), ("night_to", &data.schedule.to, "Off at")]
+        {
+            if key == "night_to" {
+                ui.add(Text::new("to").px(13.0));
+            }
+            let id = ui.scope_id().with(key);
+            let mut typed = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| text.clone());
+            let r = ui.add(crate::widgets::TextInput::new(&mut typed).width(64.0).name(name));
+            if r.changed() {
+                ui.data_mut(|d| d.insert_temp(id, typed.clone()));
+            }
+            if r.lost_focus() {
+                ui.data_mut(|d| d.remove::<String>(id));
+                // something that is no time leaves the old one there
+                if let Some(time) = super::clock_time(&typed).filter(|t| t != text) {
+                    acts.push(Act::Schedule(key, time.into()));
+                }
             }
         }
     });

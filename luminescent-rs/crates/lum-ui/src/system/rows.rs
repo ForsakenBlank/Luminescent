@@ -80,6 +80,17 @@ pub fn readout(kind: &Kind, value: f64) -> String {
 /// Draws `t` and gives back its new value when one was picked now. Sliders hand theirs over through
 /// [`Pending::settled`] instead.
 pub fn option_row(ui: &mut Ui, t: &mut Tweak, pending: &mut Pending, salt: &str) -> Option<Val> {
+    option_row_with(ui, t, pending, salt, None)
+}
+
+/// The same for an option that is not as your own config has it: a note that says so, with a button that sets the flag.
+pub fn option_row_with(
+    ui: &mut Ui,
+    t: &mut Tweak,
+    pending: &mut Pending,
+    salt: &str,
+    reset: Option<&mut bool>,
+) -> Option<Val> {
     let readable = t.value.is_some();
     let mut picked = None;
     let id = ui.scope_id().with((salt, &t.key));
@@ -154,6 +165,15 @@ pub fn option_row(ui: &mut Ui, t: &mut Tweak, pending: &mut Pending, salt: &str)
                 }
                 if !t.help.is_empty() {
                     hint(ui, &t.help);
+                }
+                // under everything else, so a slider that is still being dragged stays the one it is
+                if let Some(reset) = reset {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add(Text::new("●  Changed here").px(11.0).tone(crate::theme::Tone::Accent));
+                        let back = crate::widgets::Button::ghost("Reset").name(format!("Reset {}", t.label));
+                        *reset = tip(ui.add(back), "Back to what your Hyprland config says").clicked();
+                    });
                 }
             })
         })

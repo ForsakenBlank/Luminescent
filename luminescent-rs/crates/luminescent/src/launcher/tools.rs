@@ -258,6 +258,9 @@ impl App {
                     }
                 }
                 Request::SuspendKeys(on) => self.hotkeys.set_suspended(on),
+                Request::Level { key, title, text, level } => {
+                    self.notifier.progress(key, &title, &text, Some(level));
+                }
                 Request::GameMode(on) => self.game_mode_changed(on),
                 Request::ToolKeys { owner, binds } => self.tool_keys(owner, binds),
                 Request::WatchRelease { owner, combo: Some(combo) } => {

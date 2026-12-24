@@ -82,6 +82,16 @@ impl NightLight {
         return set_gamma(kelvin);
         #[cfg(not(windows))]
         {
+            // one that runs already, ours or your own, is told: starting it again made the colours jump
+            let ask = if kelvin >= 6500 { "identity".to_owned() } else { format!("temperature {kelvin}") };
+            if self.child.is_none() || kelvin < 6500 {
+                match tell_hyprsunset(&ask) {
+                    Some(true) => return Ok(()),
+                    // it is there and does not want to: what it says is in its log
+                    Some(false) => tracing::info!("hyprsunset did not take “{ask}”"),
+                    None => {}
+                }
+            }
             self.stop_proc();
             if kelvin >= 6500 {
                 return Ok(());
@@ -142,6 +152,27 @@ impl Drop for NightLight {
     }
 }
 
+/// Sends one line to a hyprsunset that runs: whether it took it, `None` when there is none.
+#[cfg(not(windows))]
+fn tell_hyprsunset(line: &str) -> Option<bool> {
+    let run = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let session = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    ask_socket(&run.join("hypr").join(session).join(".hyprsunset.sock"), line)
+}
+
+#[cfg(not(windows))]
+fn ask_socket(path: &std::path::Path, line: &str) -> Option<bool> {
+    use std::io::{Read, Write};
+    let mut socket = std::os::unix::net::UnixStream::connect(path).ok()?;
+    let wait = Some(std::time::Duration::from_millis(500));
+    socket.set_read_timeout(wait).ok()?;
+    socket.set_write_timeout(wait).ok()?;
+    socket.write_all(line.as_bytes()).ok()?;
+    let mut answer = [0u8; 64];
+    let n = socket.read(&mut answer).unwrap_or(0);
+    Some(answer[..n].starts_with(b"ok"))
+}
+
 #[cfg(windows)]
 fn set_gamma(kelvin: u32) -> Result<(), String> {
     use windows_sys::Win32::Graphics::Gdi::{GetDC, ReleaseDC};
@@ -171,6 +202,25 @@ mod tests {
         assert_eq!(ramp.len(), 768);
         assert_eq!(ramp[255], 65535);
         assert!(gamma_ramp(3000)[512 + 255] < 40000);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_hyprsunset_that_runs_is_told_the_warmth() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("sock");
+        assert_eq!(ask_socket(&path, "identity"), None, "none is running");
+        let listener = std::os::unix::net::UnixListener::bind(&path).expect("a socket");
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().expect("asked");
+            let mut got = [0u8; 64];
+            let n = c.read(&mut got).expect("read");
+            c.write_all(b"ok").expect("answered");
+            String::from_utf8_lossy(&got[..n]).into_owned()
+        });
+        assert_eq!(ask_socket(&path, "temperature 4000"), Some(true));
+        assert_eq!(server.join().expect("done"), "temperature 4000");
     }
 
     #[test]

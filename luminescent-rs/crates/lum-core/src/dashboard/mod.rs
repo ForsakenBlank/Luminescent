@@ -11,9 +11,12 @@
 //! this version does not know must survive a save, and keys keep their order so a save of an untouched file
 //! changes nothing. The typed [`TabView`] and [`ItemView`] are for reading it.
 
+mod history;
+mod share;
 mod store;
 mod view;
 
+pub use share::EXTENSION as FILE_EXTENSION;
 pub use store::{DashboardStore, ToolSource};
 pub use view::{BoardView, ItemView, TabView};
 

@@ -299,8 +299,11 @@ impl App {
     /// The Prompt Log's "Save to Dashboard…": the item goes into its box, or a new "Commands" box.
     fn dashboard_add(&mut self, tab: Option<String>, item: serde_json::Map<String, serde_json::Value>) {
         // adding saves the dashboard and the boxes draw from the store, so nothing else is needed
+        let before = self.dashboard.snapshot();
         let tab = tab.unwrap_or_else(|| self.dashboard.add_tab("Commands", 96, 136, "", ""));
         self.dashboard.add_item(&tab, item, -1);
+        let steps = self.settings.get_f64("dashboard.undo_steps").unwrap_or(50.0).max(0.0) as usize;
+        self.dashboard.record(before, "Added an item", None, steps);
     }
 
     /// The colour picker's "Use as the theme's accent".

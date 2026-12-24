@@ -323,6 +323,13 @@
 * **Caelestia's own things as tools:** its dashboard, launcher, sidebar, power menu, settings, game mode, keep awake,
   screenshot and a random wallpaper are in the command palette, for hotkeys and in Automation. Luminescent's notices can
   come up as Caelestia toasts (Settings → Caelestia & Glass).
+* **Undo on the Dashboard.** Ctrl+Z takes back what you deleted, moved, renamed or sorted, up to 50 steps, and
+  Ctrl+Shift+Z does it again. After a deletion the toolbar offers it too.
+* **Add apps from a list.** "Add apps…" in a box's menu searches your installed apps; tick as many as you like. The item
+  window has "App…" next to "File…".
+* **The Dashboard's toolbar can be on any edge**, or hide until the mouse is there (right-click the Dashboard → Toolbar).
+  Tidy up keeps the boxes clear of it.
+* **A dashboard as a file:** Dashboards menu → Export or Import (.lumdash), to share one or take it to another computer.
 
 ## 2.0.5
 

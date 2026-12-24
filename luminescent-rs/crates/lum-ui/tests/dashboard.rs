@@ -9,7 +9,7 @@ use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 use lum_core::dashboard::DashboardStore;
-use lum_ui::dashboard::{DashboardUi, Env, Hints, Out as DashOut};
+use lum_ui::dashboard::{DashboardUi, Env, Hints, Out as DashOut, Toolbar};
 use lum_ui::overlay::{ChromeData, Config, MainOverlay, PageFrame, PageSlot, pages};
 use lum_ui::themes::demo::{Demo, Look};
 use lum_ui::window::Screen;
@@ -29,6 +29,7 @@ struct State {
     guides: bool,
     single_click: bool,
     hints: Hints,
+    toolbar: Toolbar,
 }
 
 fn wall() -> String {
@@ -105,6 +106,7 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
         guides: true,
         single_click: false,
         hints: Hints::Shown,
+        toolbar: Toolbar::default(),
     };
     let builder = Harness::builder().with_size(SIZE).with_pixels_per_point(1.0);
     let builder = if render && cfg!(target_os = "linux") { builder.wgpu() } else { builder };
@@ -124,6 +126,7 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
                 guides,
                 single_click,
                 hints,
+                toolbar,
             } = state;
             let is_running = |id: &str| running.iter().any(|r| r == id);
             let owner = |_: &str| None::<String>;
@@ -140,6 +143,9 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
                 single_click: *single_click,
                 run_stats: &|id| (id == "code").then(|| "Run 12 times, last Tue 14:30".to_owned()),
                 hints: *hints,
+                toolbar: *toolbar,
+                undo_steps: 50,
+                app_picker: true,
                 lock_screen: false,
             };
             let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| {
@@ -578,7 +584,7 @@ fn tidying_beside_a_bar_on_the_left_puts_back_exactly_and_does_not_drift() {
     h.get_by_label_contains("Undo").click();
     h.run();
     h.run();
-    assert_eq!(tab_xy(&h, "games"), tidied);
+    assert_eq!(tab_xy(&h, "games"), before, "and is nothing to undo");
 
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, Look::Dark, &layout());
@@ -593,6 +599,114 @@ fn tidying_beside_a_bar_on_the_left_puts_back_exactly_and_does_not_drift() {
     h.run();
     h.run();
     assert_eq!(tab_xy(&h, "games"), before, "Undo puts it back to the pixel");
+}
+
+#[test]
+fn ctrl_z_brings_back_a_box_with_its_items_and_ctrl_shift_z_takes_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    h.run();
+    h.key_press_modifiers(Modifiers::CTRL, Key::A);
+    h.run();
+    h.key_press(Key::Delete);
+    h.run();
+    h.get_by_label("Remove").click();
+    h.run();
+    let there = |h: &Harness<'_, State>| h.state().store.tab("games").map(|t| t.items().count());
+    assert_eq!(there(&h), None);
+    h.get_by_label_contains("Undo");
+    h.key_press_modifiers(Modifiers::CTRL, Key::Z);
+    h.run();
+    assert_eq!(there(&h), Some(2));
+    h.key_press_modifiers(Modifiers::CTRL | Modifiers::SHIFT, Key::Z);
+    h.run();
+    assert_eq!(there(&h), None);
+}
+
+#[test]
+fn boxes_keep_clear_of_the_toolbar_on_every_edge() {
+    use lum_ui::overlay::nav::Side;
+    for side in [Side::Top, Side::Left, Side::Right, Side::Bottom] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(&dir, Look::Dark, &many(12, 6));
+        h.state_mut().toolbar.side = side;
+        h.run();
+        h.get_by_label("Tidy up").click();
+        h.run();
+        h.run();
+        let bar = h.get_by_label("+ Add").rect().union(h.get_by_label("Find an item").rect());
+        for b in 0..12 {
+            let (_, drawn) = h.state().ui.drawn_at(&format!("t{b}")).unwrap();
+            assert!(!drawn.intersects(bar), "{side:?}: box {b} {drawn:?} lies on the toolbar {bar:?}");
+        }
+    }
+}
+
+#[test]
+fn a_hidden_toolbar_comes_when_the_mouse_is_at_its_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.state_mut().toolbar.hides = true;
+    h.run();
+    assert!(h.query_by_label("Tidy up").is_none());
+    h.hover_at(pos2(SIZE[0] / 2.0, SIZE[1] - 6.0));
+    h.run();
+    let tidy = h.get_by_label("Tidy up").rect().center();
+    h.hover_at(tidy);
+    h.run();
+    h.get_by_label("Tidy up");
+    h.hover_at(pos2(60.0, 500.0));
+    h.run();
+    assert!(h.query_by_label("Tidy up").is_none());
+}
+
+#[test]
+fn the_toolbar_on_the_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = shot_harness(&dir, Look::Dark, &many(6, 4));
+    h.state_mut().toolbar.side = lum_ui::overlay::nav::Side::Left;
+    h.run();
+    h.get_by_label("Tidy up").click();
+    photograph(&mut h, "dashboard_toolbar_left_dark");
+}
+
+#[test]
+fn the_app_list_ticks_several() {
+    use lum_ui::dashboard::app_picker::{App, AppPicker, Picked};
+    let names = ["Dolphin", "Firefox", "GIMP", "kitty", "Spotify", "Steam"];
+    let apps: Vec<App> = names.map(|n| (n.to_owned(), format!("/apps/{n}.desktop"))).to_vec();
+    let mut picker = AppPicker::with(Some(apps), true);
+    let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = picked.clone();
+    let mut ready = false;
+    let builder = Harness::builder().with_size([560.0, 660.0]).with_pixels_per_point(1.0);
+    let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+    let mut h = builder.build_ui(move |ui| {
+        if !std::mem::replace(&mut ready, true) {
+            lum_ui::setup(ui.ctx(), lum_ui::Tokens::dark());
+            return;
+        }
+        if let Picked::Apps(apps) = picker.show(ui.ctx()) {
+            *seen.borrow_mut() = apps.into_iter().map(|(name, _)| name).collect::<Vec<String>>();
+        }
+    });
+    // the first frame of a dialog only measures it
+    h.run();
+    h.run();
+    h.get_by_label("Firefox").click();
+    h.run();
+    h.get_by_label("Steam").click();
+    h.run();
+    if cfg!(target_os = "linux") {
+        h.snapshot_options(
+            "dashboard_app_picker_dark",
+            &SnapshotOptions::new().threshold(1.5).max_failed_pixels(400),
+        );
+    }
+    h.get_by_label("Add 2 apps").click();
+    h.run();
+    assert_eq!(*picked.borrow(), ["Firefox", "Steam"]);
 }
 
 #[test]
@@ -722,6 +836,9 @@ mod two_screens {
                     single_click: false,
                     run_stats: &|_| None,
                     hints: Hints::Shown,
+                    toolbar: Default::default(),
+                    undo_steps: 50,
+                    app_picker: true,
                     lock_screen: false,
                 };
                 for (i, screen) in state.screens.clone().iter().enumerate() {
@@ -737,6 +854,7 @@ mod two_screens {
                         screens: &state.screens,
                         alone: false,
                         chrome_bottom: 0.0,
+                        bar_above: 0.0,
                         bar_below: 0.0,
                     };
                     let mut child = ui.new_child(UiBuilder::new().max_rect(canvas));

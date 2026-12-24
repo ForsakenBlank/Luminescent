@@ -9,11 +9,13 @@
 //! A drag that leaves its screen carries on: while the mouse button is held the origin window keeps getting
 //! the mouse, so its position on the desktop says which screen a box or row is over, and the drop goes there.
 
+pub mod app_picker;
 mod boxes;
 mod dialogs;
 pub(crate) mod icons;
 mod menus;
 pub mod tidy;
+mod undo;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,6 +27,7 @@ use egui::{
 use lum_core::dashboard::{DashboardStore, GAP, HEADER_H, ORIGIN, PAGE_H, PAGE_MIN, PAGE_W, ToolSource};
 use serde_json::{Value, json};
 
+use crate::overlay::nav::Side;
 use crate::overlay::{PageFrame, PageSlot};
 use crate::theme::{Tokens, Tone, alpha};
 use crate::themes::pictures::Pictures;
@@ -61,8 +64,27 @@ pub struct Env<'a> {
     pub run_stats: &'a dyn Fn(&str) -> Option<String>,
     /// The tips at the end of the toolbar are written out, not behind a "?" (`ui.dock_hints`).
     pub hints: Hints,
+    pub toolbar: Toolbar,
+    /// `dashboard.undo_steps`, 0 for no undo.
+    pub undo_steps: usize,
+    /// `dashboard.app_picker`: installed apps can be picked from a list.
+    pub app_picker: bool,
     /// Caelestia can lock the screen, and `dashboard.lock_screen_button` wants a button for it on the toolbar.
     pub lock_screen: bool,
+}
+
+/// Where the toolbar is (`dashboard.toolbar_position`) and whether it waits at the edge until the mouse comes
+/// (`dashboard.toolbar_autohide`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Toolbar {
+    pub side: Side,
+    pub hides: bool,
+}
+
+impl Default for Toolbar {
+    fn default() -> Toolbar {
+        Toolbar { side: Side::Bottom, hides: false }
+    }
 }
 
 /// How a toolbar shows its tips.
@@ -73,6 +95,15 @@ pub enum Hints {
     /// Behind a "?".
     Folded,
     Never,
+}
+
+/// Between two groups of the toolbar.
+fn dock_rule(ui: &mut Ui, tall: bool) {
+    if tall {
+        ui.add_space(4.0);
+    } else {
+        crate::widgets::vrule(ui, 18.0);
+    }
 }
 
 /// The tip at the end of a toolbar, with as much air to its right as the first button has inside it.
@@ -144,7 +175,11 @@ enum Act {
     ChoosePicture { at: Pos2, screen: String, board: String },
     ChangePicture(String),
     Tidy(Option<String>),
-    UndoTidy,
+    Undo,
+    Redo,
+    AddApps { tab: String, index: i64 },
+    ExportBoard(String),
+    ImportBoard,
     SelectAll,
     Remove(Vec<String>),
 }
@@ -191,12 +226,6 @@ struct Drawn {
     rows: Vec<f32>,
 }
 
-#[derive(Debug, Clone)]
-struct Undo {
-    boxes: Vec<(String, i64, i64, i64)>,
-    until: Instant,
-}
-
 #[derive(Debug, Default)]
 pub struct DashboardUi {
     selected: Vec<String>,
@@ -211,7 +240,9 @@ pub struct DashboardUi {
     /// The alignment guides of this frame's drag, in the `Ui`'s coordinates.
     guide_lines: Vec<[Pos2; 2]>,
     band: Option<(String, Pos2, Vec<String>)>,
-    undo: Option<Undo>,
+    /// Until when the toolbar offers to undo the last change.
+    offer: Option<Instant>,
+    app_picker: Option<(String, i64, app_picker::AppPicker)>,
     search: String,
     /// Which of the items the search found Enter runs (the arrow keys pick it).
     match_at: usize,
@@ -221,6 +252,12 @@ pub struct DashboardUi {
     drawn_now: Vec<Drawn>,
     sizes: HashMap<String, (f32, f32)>,
     dock: Option<Rect>,
+    dock_side: Option<Side>,
+    /// Where it was drawn last, in the window's coordinates, and whether it is out.
+    dock_at: Option<Rect>,
+    dock_open: bool,
+    /// The search box on it has the keyboard.
+    search_used: bool,
     chrome_bottom: f32,
     host: String,
     /// The box last pressed, drawn above the rest.
@@ -266,7 +303,7 @@ impl DashboardUi {
 
     /// A dialog of the page has the keyboard.
     pub fn busy(&self) -> bool {
-        self.ask.is_some() || self.item_dialog.is_some()
+        self.ask.is_some() || self.item_dialog.is_some() || self.app_picker.is_some()
     }
 
     /// Opens the window for a new item, in the first box of items there is, or asks for a box to put it in.
@@ -401,11 +438,11 @@ impl DashboardUi {
         if self.ctx_screen.is_empty() {
             self.ctx_screen = slot.screen.to_owned();
         }
-        if self.undo.as_ref().is_some_and(|u| u.until <= Instant::now()) {
-            self.undo = None;
+        if self.offer.is_some_and(|until| until <= Instant::now()) {
+            self.offer = None;
         }
-        if let Some(u) = &self.undo {
-            ctx.request_repaint_after(u.until.saturating_duration_since(Instant::now()));
+        if let Some(until) = self.offer {
+            ctx.request_repaint_after(until.saturating_duration_since(Instant::now()));
         }
     }
 
@@ -622,10 +659,13 @@ impl DashboardUi {
         if self.busy() || ui.ctx().memory(|m| m.focused().is_some()) {
             return;
         }
-        let (delete, all, undo, escape) = ui.input_mut(|i| {
+        let (delete, all, redo, undo, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::Delete),
                 i.consume_key(Modifiers::CTRL, Key::A),
+                // before the plain one, which would take it as well
+                i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::CTRL, Key::Y),
                 i.consume_key(Modifiers::CTRL, Key::Z),
                 !self.selected.is_empty() && i.consume_key(Modifiers::NONE, Key::Escape),
             )
@@ -642,8 +682,11 @@ impl DashboardUi {
         if all {
             self.acts.push(Act::SelectAll);
         }
-        if undo && self.undo.is_some() {
-            self.acts.push(Act::UndoTidy);
+        if undo {
+            self.acts.push(Act::Undo);
+        }
+        if redo {
+            self.acts.push(Act::Redo);
         }
         if escape {
             self.selected.clear();
@@ -696,35 +739,122 @@ impl DashboardUi {
 
     // ── the toolbar ────────────────────────────────────────────────────
 
-    /// The pill at the bottom centre of the switcher's screen: dashboards, add, tidy up, lock, search.
+    /// The pill in the middle of an edge of the switcher's screen: dashboards, add, tidy up, lock, search.
     fn dock(&mut self, ui: &mut Ui, store: &DashboardStore, cx: &Cx<'_>) {
         let tokens = cx.tokens.clone();
-        let canvas = cx.slot.canvas;
-        let at = pos2(cx.slot.area.center().x, canvas.max.y - 28.0 - cx.slot.bar_below);
+        let (canvas, slot, side) = (cx.slot.canvas, cx.slot, cx.env.toolbar.side);
+        let (at, pivot, away) = match side {
+            Side::Bottom => {
+                let at = pos2(slot.area.center().x, canvas.max.y - 28.0 - slot.bar_below);
+                (at, Align2::CENTER_BOTTOM, vec2(0.0, 1.0))
+            }
+            Side::Top => {
+                let at = pos2(slot.area.center().x, slot.area.min.y + slot.bar_above + 14.0);
+                (at, Align2::CENTER_TOP, vec2(0.0, -1.0))
+            }
+            Side::Left => {
+                (pos2(slot.area.min.x + 14.0, slot.area.center().y), Align2::LEFT_CENTER, vec2(-1.0, 0.0))
+            }
+            Side::Right => {
+                (pos2(slot.area.max.x - 14.0, slot.area.center().y), Align2::RIGHT_CENTER, vec2(1.0, 0.0))
+            }
+        };
+        let shown = self.dock_shown(ui, cx, at, away);
+        if shown <= 0.0 {
+            self.dock = None;
+            return;
+        }
+        let tall = matches!(side, Side::Left | Side::Right);
         let mut acts: Vec<Act> = Vec::new();
         let frame = egui::Frame::new()
             .fill(alpha(tokens.p.bg_card, 0.96))
             .stroke(Stroke::new(1.0, tokens.p.border))
             .corner_radius(tokens.rb() + 4.0)
             .inner_margin(egui::Margin::same(5));
-        let shown = egui::Area::new(base_id().with("dock"))
+        let area = egui::Area::new(base_id().with("dock"))
             .order(Order::Foreground)
-            .pivot(Align2::CENTER_BOTTOM)
-            .fixed_pos(at)
+            .pivot(pivot)
+            .fixed_pos(at + away * 18.0 * (1.0 - shown))
             .show(ui.ctx(), |ui| {
+                ui.multiply_opacity(shown);
                 frame.show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    if tall {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.vertical(|ui| self.dock_items(ui, store, cx, &mut acts));
+                    } else {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        self.dock_items(ui, store, cx, &mut acts);
-                    });
+                        ui.horizontal(|ui| self.dock_items(ui, store, cx, &mut acts));
+                    }
                 });
             });
-        self.dock = Some(shown.response.rect.translate(-canvas.min.to_vec2()));
+        if self.dock_side != Some(side) {
+            // it is centred with the size it had on the frame before
+            ui.ctx().request_repaint();
+        }
+        self.dock_at = Some(area.response.rect);
+        self.dock_side = Some(side);
+        // one that hides lies on the boxes for a moment and takes no room from them
+        self.dock = (!cx.env.toolbar.hides).then(|| area.response.rect.translate(-canvas.min.to_vec2()));
         self.acts.extend(acts);
+    }
+
+    /// How far the toolbar has come out, 0 to 1. One that hides comes when the mouse touches its edge, and stays while
+    /// it is used. `at` is its place and `away` the way to the edge.
+    fn dock_shown(&mut self, ui: &mut Ui, cx: &Cx<'_>, at: Pos2, away: Vec2) -> f32 {
+        let id = base_id().with("dock-shown");
+        if !cx.env.toolbar.hides {
+            self.dock_open = true;
+            return crate::anim::small(ui.ctx(), id, 1.0);
+        }
+        // up to the edge, where a mouse that is thrown there ends
+        let along = vec2(away.y.abs(), away.x.abs());
+        let edge = Rect::from_two_pos(at + away * 60.0 - along * 260.0, at + away * 2.0 + along * 260.0);
+        let used = self.dock_at.filter(|_| self.dock_open).map(|r| r.expand(18.0));
+        let there = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| edge.contains(p) || used.is_some_and(|r| r.contains(p)));
+        let busy = self.offer.is_some()
+            || !self.search.is_empty()
+            || self.search_used
+            || (self.dock_open && egui::Popup::is_any_open(ui.ctx()));
+        self.dock_open = there || busy;
+        let shown = crate::anim::small(ui.ctx(), id, f32::from(self.dock_open));
+        if shown < 1.0 {
+            // so it can be found
+            let mark = Rect::from_center_size(at + away * 8.0, vec2(4.0, 4.0) + along * 52.0);
+            let colour = crate::theme::alpha(cx.tokens.p.text_muted, 0.7 * (1.0 - shown));
+            ui.painter().rect_filled(mark, 2.0, colour);
+        }
+        shown
+    }
+
+    /// Where the first box goes on a screen: below the clock, and beside or below the toolbar.
+    fn start_of(&self, on_host: bool) -> (i64, i64) {
+        let dock = self.dock.filter(|_| on_host);
+        let below = match dock {
+            Some(d) if self.dock_side == Some(Side::Top) => self.chrome_bottom.max(d.max.y),
+            _ => self.chrome_bottom,
+        };
+        let (x, y) = tidy::start_of(on_host, below);
+        match dock {
+            Some(d) if self.dock_side == Some(Side::Left) => {
+                (x.max(lum_core::dashboard::snap_to(f64::from(d.max.x) + 24.0, 8)), y)
+            }
+            _ => (x, y),
+        }
+    }
+
+    /// What the toolbar takes at the right edge.
+    fn dock_on_the_right(&self, on_host: bool) -> i64 {
+        match self.dock {
+            Some(d) if on_host && self.dock_side == Some(Side::Right) => (d.width() + 48.0) as i64,
+            _ => 0,
+        }
     }
 
     fn dock_items(&mut self, ui: &mut Ui, store: &DashboardStore, cx: &Cx<'_>, acts: &mut Vec<Act>) {
         use crate::widgets::{Button, SplitButton, TextInput, tip};
+        let tall = matches!(cx.env.toolbar.side, Side::Left | Side::Right);
         let locked = cx.locked;
         self.boards_bar(ui, store, cx, acts);
         let add = ui.add(Button::new("+ Add"));
@@ -742,11 +872,11 @@ impl DashboardUi {
         }
         tip(more.clone(), "How Tidy up arranges the boxes");
         egui::Popup::menu(&more).show(|ui| self.tidy_menu(ui, store, cx, acts));
-        if self.undo.is_some() {
+        if let Some(done) = store.undo_label().filter(|_| self.offer.is_some()) {
             let undo = ui.add(Button::ghost("↶ Undo"));
-            tip(undo.clone(), "Put the boxes back where they were before Tidy up (Ctrl+Z)");
+            tip(undo.clone(), format!("{done}. Ctrl+Z takes it back, Ctrl+Shift+Z does it again."));
             if undo.clicked() {
-                acts.push(Act::UndoTidy);
+                acts.push(Act::Undo);
             }
         }
         let lock =
@@ -762,10 +892,15 @@ impl DashboardUi {
         if lock.clicked() {
             acts.push(Act::SetLocked(!locked));
         }
-        crate::widgets::vrule(ui, 18.0);
+        dock_rule(ui, tall);
         let search = ui.add(
-            TextInput::new(&mut self.search).search().hint("Find an item…").width(190.0).name("Find an item"),
+            TextInput::new(&mut self.search)
+                .search()
+                .hint("Find an item…")
+                .width(if tall { 170.0 } else { 190.0 })
+                .name("Find an item"),
         );
+        self.search_used = search.has_focus();
         if search.changed() {
             self.search = self.search.trim_start().to_owned();
             self.match_at = 0;
@@ -794,9 +929,15 @@ impl DashboardUi {
             "Drag headers and items · drop files on a box".to_owned()
         };
         // what the search found is an answer, not a tip
-        dock_hint(ui, &hint, if q.is_empty() { cx.env.hints } else { Hints::Shown });
+        let hints = match cx.env.hints {
+            _ if !q.is_empty() => Hints::Shown,
+            // a sentence would make a tall one wide
+            Hints::Shown if tall => Hints::Folded,
+            other => other,
+        };
+        dock_hint(ui, &hint, hints);
         if cx.env.lock_screen {
-            crate::widgets::vrule(ui, 18.0);
+            dock_rule(ui, tall);
             let button = ui.add(Button::ghost("Lock screen"));
             tip(button.clone(), "Caelestia's lock screen");
             if button.clicked() {
@@ -851,7 +992,7 @@ impl DashboardUi {
         let cols = (((slot.canvas.width() as i64 - ORIGIN.0 * 2 + GAP) / (lum_core::dashboard::BOX_W + GAP))
             .max(1)) as usize;
         let n = self.drawn.iter().filter(|d| d.screen == slot.screen).count();
-        let (x0, y0) = tidy::start_of(slot.screen == self.host, self.chrome_bottom);
+        let (x0, y0) = self.start_of(slot.screen == self.host);
         // the highest place in one of the columns where a box of a few items touches no other
         let size = vec2(lum_core::dashboard::BOX_W as f32, 180.0);
         let taken: Vec<Rect> = self

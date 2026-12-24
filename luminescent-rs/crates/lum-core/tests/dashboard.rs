@@ -289,3 +289,64 @@ fn a_copied_boards_group_runs_the_copies_and_loses_what_is_deleted() {
     store.delete_board("m");
     assert_eq!(group(&store, &own[1]), copied, "the copy needs nothing of the first one");
 }
+
+const WITH_A_GROUP: &str = r#"{"layout": 3, "active": "m", "boards": [{"id": "m", "name": "M", "tabs": [
+    {"id": "t", "title": "T", "x": 10, "items": [{"id": "a", "name": "A", "hotkey": "ctrl+1"},
+        {"id": "g", "kind": "group", "name": "G", "group": ["a", "b"]}]},
+    {"id": "u", "title": "U", "items": [{"id": "b", "name": "B", "hotkey": "ctrl+2"}]}]}]}"#;
+
+#[test]
+fn changes_can_be_undone_and_done_again() {
+    let (_dir, mut store) = store_with(WITH_A_GROUP);
+    let change =
+        |store: &mut DashboardStore, label: &str, kind: Option<&str>, f: &dyn Fn(&mut DashboardStore)| {
+            let before = store.snapshot();
+            f(store);
+            store.record(before, label, kind.map(str::to_owned), 3)
+        };
+    assert!(change(&mut store, "Deleted U", None, &|s| s.delete_tabs(&["u".to_owned()])));
+    assert_eq!(group(&store, "g"), ["a"]);
+    store.set_geometry("t", &[("collapsed", json!(true))]);
+    assert_eq!(store.undo(), Some("Deleted U".to_owned()));
+    assert_eq!(
+        (names(&store, "u"), group(&store, "g")),
+        (vec!["B".to_owned()], vec!["a".into(), "b".into()])
+    );
+    assert!(store.tab("t").expect("there").collapsed(), "folding is not a change to undo");
+    assert_eq!(store.redo(), Some("Deleted U".to_owned()));
+    assert!(store.tab("u").is_none());
+
+    assert!(!change(&mut store, "Nothing", None, &|_| {}), "nothing happened");
+    assert!(!change(&mut store, "Folded", None, &|s| s.set_geometry("t", &[("collapsed", json!(false))])));
+    for x in [11, 12, 13] {
+        change(&mut store, "Moved T", Some("move:t"), &|s| s.set_geometry("t", &[("x", json!(x))]));
+    }
+    assert_eq!(store.undo_label(), Some("Moved T"));
+    store.undo();
+    assert_eq!(store.tab("t").expect("there").x(), 10, "three steps of an arrow key are one");
+    for name in ["1", "2", "3", "4"] {
+        change(&mut store, name, None, &|s| s.rename_tab("t", name));
+    }
+    assert_eq!(store.redo_label(), None, "a new change ends what could be done again");
+    let undone: Vec<String> = std::iter::from_fn(|| store.undo()).collect();
+    assert_eq!(undone, ["4", "3", "2"], "no more than was asked for");
+}
+
+#[test]
+fn a_dashboard_goes_into_a_file_and_comes_back_as_a_new_one() {
+    let (_dir, mut store) = store_with(WITH_A_GROUP);
+    let text = store.export_board("m").expect("a file");
+    assert_eq!(store.import_board(&text, &|combo| combo == "ctrl+1"), Ok("M".to_owned()));
+    let board = store.active_board();
+    assert_ne!(board.id(), "m");
+    let own: Vec<(String, String)> = board
+        .tabs()
+        .flat_map(|t| t.items().map(|i| (i.id().to_owned(), i.hotkey().to_owned())).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(own.iter().map(|(_, h)| h.as_str()).collect::<Vec<_>>(), ["", "", "ctrl+2"]);
+    assert_eq!(group(&store, &own[1].0), [own[0].0.clone(), own[2].0.clone()], "it runs its own items");
+    assert_eq!(group(&store, "g"), ["a", "b"], "the first one is as it was");
+    for wrong in ["", "[]", "{\"tabs\": []}", "{\"lumdash\": 1}"] {
+        assert!(store.import_board(wrong, &|_| false).is_err(), "{wrong:?}");
+    }
+}

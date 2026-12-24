@@ -2176,6 +2176,14 @@ impl App {
         let lock_screen =
             self.host.is_running("caelestia") && self.settings.get_bool("dashboard.lock_screen_button", true);
         let single_click = self.settings.get_bool("dashboard.single_click_run", false);
+        let undo_steps = self.settings.get_f64("dashboard.undo_steps").unwrap_or(50.0).max(0.0) as usize;
+        let app_picker = self.settings.get_bool("dashboard.app_picker", true);
+        let toolbar = lum_ui::dashboard::Toolbar {
+            side: lum_ui::overlay::nav::Side::from_key(
+                self.settings.get_str("dashboard.toolbar_position").unwrap_or("bottom"),
+            ),
+            hides: self.settings.get_bool("dashboard.toolbar_autohide", false),
+        };
         let run_stats = std::mem::take(&mut self.run_stats);
         let (dashboard_hints, automation_hints) =
             (self.dock_hints("dashboard"), self.dock_hints("automation"));
@@ -2243,6 +2251,9 @@ impl App {
                     single_click,
                     run_stats: &|id| run_stats.get(id).cloned(),
                     hints: dashboard_hints,
+                    toolbar,
+                    undo_steps,
+                    app_picker,
                     lock_screen,
                 };
                 let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| -> PageFrame {

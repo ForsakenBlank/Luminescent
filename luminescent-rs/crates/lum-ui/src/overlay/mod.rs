@@ -381,7 +381,8 @@ pub struct PageSlot<'a> {
     /// How far down the logo, clock and chips reach on the switcher's screen (0 on the others), so the
     /// Dashboard's boxes start below them.
     pub chrome_bottom: f32,
-    /// What the navigation bar takes at the bottom of this screen.
+    /// What the navigation bar takes at the top and the bottom of this screen.
+    pub bar_above: f32,
     pub bar_below: f32,
 }
 
@@ -885,6 +886,7 @@ impl MainOverlay {
                     screens: &screens,
                     alone: config.monitors != Monitors::All,
                     chrome_bottom: if across { chrome_bottom.max(room.top) } else { chrome_bottom },
+                    bar_above: room.top,
                     bar_below: room.bottom,
                 };
                 frame = self.draw_page(ui, surface, &slot, false, page, out);
@@ -909,6 +911,7 @@ impl MainOverlay {
                     screens: &screens,
                     alone: config.monitors != Monitors::All,
                     chrome_bottom: 0.0,
+                    bar_above: room.top,
                     bar_below: room.bottom,
                 };
                 frame = self.draw_page(ui, inner, &slot, true, page, out);
@@ -952,6 +955,7 @@ impl MainOverlay {
                 screens: &screens,
                 alone: config.monitors != Monitors::All,
                 chrome_bottom: 0.0,
+                bar_above: 0.0,
                 bar_below: 0.0,
             };
             frame = self.draw_page(ui, surface, &slot, false, page, out);

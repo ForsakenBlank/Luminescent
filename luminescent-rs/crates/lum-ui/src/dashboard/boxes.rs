@@ -17,6 +17,7 @@ use super::{Act, BoxDrag, Cx, DashboardUi, Drawn, Origin, RowDrag, SubPage, base
 use crate::anim::{self, Ease, Kind as Anim};
 use crate::fonts::Weight;
 use crate::overlay::PageFrame;
+use crate::overlay::nav::Side;
 use crate::paint;
 use crate::text::caps;
 use crate::theme::{Tokens, Tone, alpha, mix};
@@ -175,6 +176,7 @@ impl DashboardUi {
     fn bottom_limit(&self, cx: &Cx<'_>, x: f32, w: f32, y: f32) -> f32 {
         let mut bottom = cx.slot.canvas.height() - GRID as f32;
         if cx.host
+            && self.dock_side == Some(Side::Bottom)
             && let Some(d) = self.dock
             && x < d.right()
             && x + w > d.left()

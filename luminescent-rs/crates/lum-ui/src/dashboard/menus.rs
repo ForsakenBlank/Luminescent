@@ -5,7 +5,8 @@ use lum_core::dashboard::{DashboardStore, FULL_PAGES, ItemView, TabView};
 use serde_json::json;
 
 use super::dialogs::{Ask, Focus};
-use super::{Act, Cx, DashboardUi};
+use super::{Act, Cx, DashboardUi, app_picker};
+use crate::overlay::nav::Side;
 use crate::overlay::pages;
 use crate::widgets::{Button, menu};
 
@@ -74,7 +75,7 @@ impl DashboardUi {
         crate::widgets::tip(more.clone(), "Switch dashboard, new dashboard, rename, delete…");
         let id = active.id().to_owned();
         egui::Popup::menu(&more).show(|ui| self.board_menu(ui, store, cx, &id, acts));
-        crate::widgets::vrule(ui, 18.0);
+        super::dock_rule(ui, matches!(cx.env.toolbar.side, Side::Left | Side::Right));
     }
 
     fn board_menu(
@@ -126,6 +127,12 @@ impl DashboardUi {
                     }
                 }
             });
+        }
+        if menu::item(ui, &format!("Export “{}” to a file…", board.name())).clicked() {
+            acts.push(Act::ExportBoard(bid.to_owned()));
+        }
+        if menu::item(ui, "Import from a file…").clicked() {
+            acts.push(Act::ImportBoard);
         }
         ui.add_enabled_ui(count > 1, |ui| {
             if menu::danger(ui, &format!("Delete “{}”…", board.name())).clicked() {
@@ -236,9 +243,6 @@ impl DashboardUi {
         if menu::item(ui, "Unfold every box").clicked() {
             acts.push(Act::Fold(shown, false));
         }
-        if self.undo.is_some() && menu::item_with_hint(ui, "Undo the last tidy up", "Ctrl+Z").clicked() {
-            acts.push(Act::UndoTidy);
-        }
         let _ = store;
     }
 
@@ -299,8 +303,14 @@ impl DashboardUi {
         if menu::item(ui, "Tidy up this screen").clicked() {
             acts.push(Act::Tidy(Some(slot.screen.to_owned())));
         }
-        if self.undo.is_some() && menu::item_with_hint(ui, "Undo tidy up", "Ctrl+Z").clicked() {
-            acts.push(Act::UndoTidy);
+        for (label, what, key, act) in [
+            (store.undo_label(), "Undo", "Ctrl+Z", Act::Undo),
+            (store.redo_label(), "Redo", "Ctrl+Shift+Z", Act::Redo),
+        ] {
+            let text = label.map(|l| format!("{what}: {l}"));
+            if text.is_some_and(|text| menu::item_with_hint(ui, &text, key).clicked()) {
+                acts.push(act);
+            }
         }
         crate::widgets::menu::submenu(ui, "Snap to a grid", |ui| {
             for (v, text) in SNAPS {
@@ -308,6 +318,26 @@ impl DashboardUi {
                 if menu::check_item(ui, text, &mut on).clicked() {
                     acts.push(Act::SetSetting("dashboard.snap", json!(v)));
                 }
+            }
+        });
+        crate::widgets::menu::submenu(ui, "Toolbar", |ui| {
+            let bar = cx.env.toolbar;
+            let sides = [
+                (Side::Bottom, "bottom", "At the bottom"),
+                (Side::Top, "top", "At the top"),
+                (Side::Left, "left", "On the left"),
+                (Side::Right, "right", "On the right"),
+            ];
+            for (side, key, text) in sides {
+                let mut on = bar.side == side;
+                if menu::check_item(ui, text, &mut on).clicked() {
+                    acts.push(Act::SetSetting("dashboard.toolbar_position", json!(key)));
+                }
+            }
+            menu::separator(ui);
+            let mut hides = bar.hides;
+            if menu::check_item(ui, "Hide until the mouse is there", &mut hides).clicked() {
+                acts.push(Act::SetSetting("dashboard.toolbar_autohide", json!(!bar.hides)));
             }
         });
         let board = store.screen_board(slot.screen).or_else(|| Some(store.active_board())).filter(|_| true);
@@ -412,6 +442,9 @@ impl DashboardUi {
             _ => {
                 if menu::item(ui, "Add item…").clicked() {
                     acts.push(Act::NewItem { tab: id.clone(), kind: "item", index: -1 });
+                }
+                if cx.env.app_picker && app_picker::available() && menu::item(ui, "Add apps…").clicked() {
+                    acts.push(Act::AddApps { tab: id.clone(), index: -1 });
                 }
                 if menu::item(ui, "Add files…").clicked() {
                     acts.push(Act::AddFiles(id.clone()));

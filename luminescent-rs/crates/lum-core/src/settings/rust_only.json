@@ -3065,6 +3065,91 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "dashboard",
+      "before": "show_in_tray",
+      "field": {
+        "key": "toolbar_position",
+        "label": "Where the toolbar is",
+        "type": "choice",
+        "default": "bottom",
+        "help": "The bar with + Add, Tidy up and the search. Tidy up and new boxes keep clear of it.",
+        "choices": [
+          [
+            "bottom",
+            "At the bottom"
+          ],
+          [
+            "top",
+            "At the top"
+          ],
+          [
+            "left",
+            "On the left"
+          ],
+          [
+            "right",
+            "On the right"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "show_in_tray",
+      "field": {
+        "key": "toolbar_autohide",
+        "label": "Hide the toolbar",
+        "type": "bool",
+        "default": false,
+        "help": "It comes out when the mouse touches its edge of the screen, and goes away again when you are done with it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "show_in_tray",
+      "field": {
+        "key": "undo_steps",
+        "label": "Undo steps on the dashboard",
+        "type": "int",
+        "default": 50,
+        "help": "How many changes Ctrl+Z can take back until Luminescent closes. Ctrl+Shift+Z makes them again. 0 for none.",
+        "choices": [],
+        "min": 0,
+        "max": 500,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "show_in_tray",
+      "field": {
+        "key": "app_picker",
+        "label": "Pick apps from a list",
+        "type": "bool",
+        "default": true,
+        "help": "“Add apps…” in a box's menu and “App…” in the item window list your installed apps to search and tick. Linux only.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

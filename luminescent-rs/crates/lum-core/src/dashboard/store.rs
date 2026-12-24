@@ -19,13 +19,14 @@ pub struct ToolSource {
     pub actions: Vec<(String, String)>,
 }
 
-type IdMaker = Box<dyn FnMut() -> String + Send>;
+pub(super) type IdMaker = Box<dyn FnMut() -> String + Send>;
 
 pub struct DashboardStore {
     path: PathBuf,
-    data: Map<String, Value>,
+    pub(super) data: Map<String, Value>,
     writer: Writer,
-    next_id: IdMaker,
+    pub(super) next_id: IdMaker,
+    pub(super) history: super::history::History,
     /// Counts structural edits (boards, boxes or items added, removed, renamed, moved), so whoever caches
     /// something made from the data knows when to make it again.
     revision: u64,
@@ -235,7 +236,7 @@ fn repair_ids(boards: &mut [Value], ids: &mut IdMaker) {
     }
 }
 
-fn fill_tab(tab: &mut Map<String, Value>, ids: &mut IdMaker) {
+pub(super) fn fill_tab(tab: &mut Map<String, Value>, ids: &mut IdMaker) {
     if !tab.contains_key("id") {
         tab.insert("id".into(), json!(ids()));
     }
@@ -266,7 +267,7 @@ fn fill_tab(tab: &mut Map<String, Value>, ids: &mut IdMaker) {
 }
 
 /// The lists of item ids of the groups in a box.
-fn groups_of(tab: &mut Value) -> Vec<&mut Vec<Value>> {
+pub(super) fn groups_of(tab: &mut Value) -> Vec<&mut Vec<Value>> {
     let items = tab.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten();
     items.filter_map(|i| i.get_mut("group")?.as_array_mut()).collect()
 }
@@ -306,6 +307,7 @@ impl DashboardStore {
             data,
             writer: Writer::new("dashboard-saver"),
             next_id: ids,
+            history: Default::default(),
             revision: 0,
             hotkeys_stale: true,
         }
@@ -334,13 +336,13 @@ impl DashboardStore {
         std::mem::take(&mut self.hotkeys_stale)
     }
 
-    fn structural(&mut self) {
+    pub(super) fn structural(&mut self) {
         self.revision += 1;
         self.hotkeys_stale = true;
         self.save();
     }
 
-    fn make_id(&mut self) -> String {
+    pub(super) fn make_id(&mut self) -> String {
         (self.next_id)()
     }
 
@@ -348,7 +350,7 @@ impl DashboardStore {
         self.data.get("boards").and_then(Value::as_array).map_or(&[], Vec::as_slice)
     }
 
-    fn boards_mut(&mut self) -> &mut Vec<Value> {
+    pub(super) fn boards_mut(&mut self) -> &mut Vec<Value> {
         let boards = self.data.entry("boards").or_insert_with(|| json!([]));
         if !boards.is_array() {
             *boards = json!([]);
@@ -390,35 +392,13 @@ impl DashboardStore {
     /// A new board: a copy of `copy_from`, completely empty, or with just the Tools tab. Becomes the active one.
     pub fn add_board(&mut self, name: &str, copy_from: &str, empty: bool, tools: &[ToolSource]) -> String {
         let name = if name.trim().is_empty() { "Dashboard" } else { name.trim() };
-        let id = self.make_id();
         let mut tabs: Vec<Value> = Vec::new();
         if empty {
         } else if !copy_from.is_empty() {
             if let Some(src) = self.board(copy_from) {
                 tabs = src.0.get("tabs").and_then(Value::as_array).cloned().unwrap_or_default();
-                let mut renamed: HashMap<String, String> = HashMap::new();
-                for tab in tabs.iter_mut().filter_map(Value::as_object_mut) {
-                    if TabView(tab).is_tools() {
-                        tab.insert("tools".into(), json!(true));
-                    }
-                    tab.insert("id".into(), json!(self.make_id()));
-                    for item in tab.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
-                        if let Some(item) = item.as_object_mut() {
-                            // a hotkey can only run one item
-                            let id = (self.next_id)();
-                            if let Some(old) = item.insert("id".into(), json!(id)) {
-                                renamed.insert(old.as_str().unwrap_or_default().to_owned(), id);
-                            }
-                            item.insert("hotkey".into(), json!(""));
-                        }
-                    }
-                }
-                // a group runs the copies of its items, not the ones on the board it was copied from
-                for id in tabs.iter_mut().flat_map(groups_of).flatten() {
-                    if let Some(new) = id.as_str().and_then(|old| renamed.get(old)) {
-                        *id = json!(new);
-                    }
-                }
+                // a hotkey can only run one item
+                self.fresh_copies(&mut tabs, &|_| true);
             }
         } else {
             let mut ids = std::mem::replace(&mut self.next_id, Box::new(new_id));
@@ -428,10 +408,7 @@ impl DashboardStore {
             tab.insert("tools".into(), json!(true));
             tabs.push(Value::Object(tab));
         }
-        self.boards_mut().push(json!({"id": id, "name": name, "tabs": tabs}));
-        self.data.insert("active".into(), json!(id));
-        self.structural();
-        id
+        self.push_board(name, tabs)
     }
 
     pub fn rename_board(&mut self, bid: &str, name: &str) {
@@ -476,7 +453,7 @@ impl DashboardStore {
     }
 
     /// Takes items that are gone out of every group.
-    fn prune_groups(&mut self) {
+    pub(super) fn prune_groups(&mut self) {
         let there: HashSet<String> = self
             .all_tabs()
             .flat_map(|(_, t)| t.items().map(|i| i.id().to_owned()).collect::<Vec<_>>())

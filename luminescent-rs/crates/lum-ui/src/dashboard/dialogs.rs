@@ -8,7 +8,8 @@ use lum_platform::dialogs::{self, Request};
 use lum_platform::hotkeys::{Os, keys};
 use serde_json::{Map, Value, json};
 
-use super::{Act, DashboardUi, Env, UNDO_FOR, Undo, base_id, tidy};
+use super::app_picker::{self, AppPicker, Picked};
+use super::{Act, DashboardUi, Env, base_id, tidy, undo};
 use crate::dialog::{AskDialog, Icon, Outcome, rounded};
 use crate::overlay::PageSlot;
 use crate::text::{Text, hint};
@@ -54,9 +55,17 @@ pub enum Focus {
 /// A file or folder chosen in the system's dialog, on its way back to the page.
 #[derive(Debug, Clone)]
 pub enum Pick {
-    NewPicture { at: Pos2, screen: String, board: String },
+    NewPicture {
+        at: Pos2,
+        screen: String,
+        board: String,
+    },
     Picture(String),
     AddFile(String),
+    /// The text of a dashboard's file.
+    Board,
+    /// Why a file could not be read or written.
+    Failed,
 }
 
 fn dialog_id() -> Id {
@@ -100,10 +109,25 @@ impl DashboardUi {
             match dialog.show(ctx) {
                 Outcome::Open => self.ask = Some((ask, dialog)),
                 Outcome::Cancelled => {}
-                Outcome::Accepted(label) => self.answered(ask, &label, dialog.text().to_owned(), store, env),
+                Outcome::Accepted(label) => {
+                    let (change, before) = (undo::of_ask(&ask, store), store.snapshot());
+                    self.answered(ask, &label, dialog.text().to_owned(), store, env);
+                    self.made(change, before, store, env);
+                }
+            }
+        }
+        if let Some((tab, index, mut picker)) = self.app_picker.take() {
+            match picker.show(ctx) {
+                Picked::Open => self.app_picker = Some((tab, index, picker)),
+                Picked::Cancelled => {}
+                Picked::Apps(apps) => {
+                    let paths = apps.into_iter().map(|(_, path)| path).collect();
+                    self.acts.push(Act::AddPaths { tab, paths, index });
+                }
             }
         }
         if let Some(mut item) = self.item_dialog.take() {
+            item.apps = env.app_picker && app_picker::available();
             let own_id = item.id.clone().unwrap_or_default();
             let known = |combo: &str| -> String {
                 let normal = keys::normalize(combo);
@@ -120,6 +144,9 @@ impl DashboardUi {
                 ItemOutcome::Saved(map) => {
                     self.out.suspend_keys = Some(false);
                     let (tab, index, id) = (item.tab.clone(), item.index, item.id.clone());
+                    let before = store.snapshot();
+                    let name = map.get("name").and_then(Value::as_str).unwrap_or_default();
+                    let label = format!("{} “{name}”", if id.is_some() { "Changed" } else { "Added" });
                     match id {
                         Some(id) => {
                             let changes: Vec<(&str, Value)> = [
@@ -133,6 +160,7 @@ impl DashboardUi {
                         }
                         None => store.add_item(&tab, map, index),
                     }
+                    self.made(Some(undo::Change { label, kind: None, offer: false }), before, store, env);
                 }
             }
             if self.item_dialog.is_some() && item_recording(&self.item_dialog) {
@@ -232,7 +260,32 @@ impl DashboardUi {
         let picked: Vec<(Pick, String)> =
             self.picked.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
         for (pick, path) in picked {
+            let before = store.snapshot();
+            let label = match &pick {
+                Pick::NewPicture { .. } => "Added a picture",
+                Pick::Picture(_) => "Changed a picture",
+                Pick::AddFile(_) => "Added an item",
+                Pick::Board => "Added a dashboard",
+                Pick::Failed => "",
+            };
             match pick {
+                Pick::Failed => self.out.notify.push(("Dashboard".to_owned(), path)),
+                Pick::Board => {
+                    let used = store.hotkey_users("", &|c| keys::normalize(c));
+                    let taken = |combo: &str| {
+                        let combo = keys::normalize(combo);
+                        used.contains_key(&combo) || (env.key_owner)(&combo).is_some()
+                    };
+                    let said = match store.import_board(&path, &taken) {
+                        Ok(name) => {
+                            self.selected.clear();
+                            self.out.switched = Some(name.clone());
+                            format!("“{name}” was added.")
+                        }
+                        Err(e) => e,
+                    };
+                    self.out.notify.push(("Dashboard".to_owned(), said));
+                }
                 Pick::NewPicture { at, screen, board } => {
                     let (w, h) = image::image_dimensions(&path).map_or((260, 200), |(pw, ph)| {
                         (260, ((260.0 * f64::from(ph) / f64::from(pw.max(1))) as i64).clamp(80, 520))
@@ -253,6 +306,8 @@ impl DashboardUi {
                 }
                 Pick::AddFile(tab) => store.add_paths(&tab, &[path], -1, &desktop_name),
             }
+            let change = undo::Change { label: label.to_owned(), kind: None, offer: false };
+            self.made(Some(change), before, store, env);
         }
     }
 
@@ -273,6 +328,43 @@ impl DashboardUi {
         });
     }
 
+    /// Writes a dashboard to a file, or reads one. The file is read and written on the dialog's own thread.
+    fn board_file(&self, ctx: &Context, board: Option<(String, String)>) {
+        let picked = Arc::clone(&self.picked);
+        let ctx = ctx.clone();
+        let tell = move |pick: Pick, text: String| {
+            if let Ok(mut list) = picked.lock() {
+                list.push((pick, text));
+            }
+            ctx.request_repaint();
+        };
+        let kind = lum_core::dashboard::FILE_EXTENSION;
+        let request =
+            Request::new(if board.is_some() { "Export the dashboard" } else { "Import a dashboard" })
+                .folder(std::env::home_dir())
+                .filter("Luminescent dashboards", &[kind]);
+        match board {
+            Some((name, text)) => {
+                let name: String =
+                    name.chars().map(|c| if c == '/' || c == '\\' { '-' } else { c }).collect();
+                dialogs::save_file(request.file_name(&format!("{name}.{kind}")), move |path| {
+                    if let Some(path) = path
+                        && let Err(e) = std::fs::write(&path, text)
+                    {
+                        tell(Pick::Failed, format!("Could not write {}: {e}", path.display()));
+                    }
+                });
+            }
+            None => dialogs::open_file(request, move |path| {
+                let Some(path) = path else { return };
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => tell(Pick::Board, text),
+                    Err(e) => tell(Pick::Failed, format!("Could not read {}: {e}", path.display())),
+                }
+            }),
+        }
+    }
+
     // ── carrying out the acts ────────────────────────────────────────────
 
     pub(super) fn apply(
@@ -284,7 +376,12 @@ impl DashboardUi {
     ) {
         let acts = std::mem::take(&mut self.acts);
         for act in acts {
+            let change = undo::of_act(&act, store);
+            let before = change.is_some().then(|| store.snapshot());
             self.apply_one(ctx, store, env, slot, act);
+            if let Some(before) = before {
+                self.made(change, before, store, env);
+            }
         }
     }
 
@@ -362,7 +459,15 @@ impl DashboardUi {
             }
             Act::ChangePicture(id) => self.pick_file(ctx, "Choose a picture or GIF", Pick::Picture(id), true),
             Act::Tidy(only) => self.tidy(ctx, store, env, slot, only.as_deref()),
-            Act::UndoTidy => self.undo_tidy(ctx, store),
+            Act::Undo => self.take_back(ctx, store, false),
+            Act::Redo => self.take_back(ctx, store, true),
+            Act::AddApps { tab, index } => self.app_picker = Some((tab, index, AppPicker::new(ctx, true))),
+            Act::ExportBoard(id) => {
+                if let (Some(board), Some(text)) = (store.board(&id), store.export_board(&id)) {
+                    self.board_file(ctx, Some((board.name().to_owned(), text)));
+                }
+            }
+            Act::ImportBoard => self.board_file(ctx, None),
             Act::SelectAll => self.selected = self.drawn.iter().map(|d| d.id.clone()).collect(),
             Act::Remove(ids) => {
                 if ids.is_empty() {
@@ -498,7 +603,6 @@ impl DashboardUi {
         }
         let picked: Vec<String> =
             self.selected.iter().filter(|id| self.drawn.iter().any(|d| &d.id == *id)).cloned().collect();
-        let mut undo = Vec::new();
         let mut moves: Vec<(String, Vec<(&str, Value)>)> = Vec::new();
         let now = ctx.input(|i| i.time);
         for screen in slot.screens {
@@ -532,13 +636,13 @@ impl DashboardUi {
                     })
                 })
                 .collect();
-            undo.extend(tiles.iter().map(|t| (t.id.clone(), t.x, t.y, t.w)));
             let (x0, y0) = if picked.is_empty() {
-                tidy::start_of(screen.name == self.host, self.chrome_bottom)
+                self.start_of(screen.name == self.host)
             } else {
                 (tiles.iter().map(|t| t.x).min().unwrap_or(0), tiles.iter().map(|t| t.y).min().unwrap_or(0))
             };
-            let right = area.width() as i64 - lum_core::dashboard::ORIGIN.0 / 2;
+            let right = area.width() as i64
+                - (lum_core::dashboard::ORIGIN.0 / 2).max(self.dock_on_the_right(screen.name == self.host));
             let size = area.size();
             for spot in tidy::arrange(tiles.clone(), x0, y0, right, env.tidy_style, env.tidy_order) {
                 let (x, y) = Self::clamp(egui::Rect::from_min_size(Pos2::ZERO, size), spot.x, spot.y, spot.w);
@@ -548,25 +652,10 @@ impl DashboardUi {
                 moves.push((spot.id, vec![("x", json!(x)), ("y", json!(y)), ("w", json!(spot.w))]));
             }
         }
-        if !undo.is_empty() {
+        if !moves.is_empty() {
             store.set_geometry_many(&moves);
-            self.undo = Some(Undo { boxes: undo, until: std::time::Instant::now() + UNDO_FOR });
             ctx.request_repaint();
         }
-    }
-
-    fn undo_tidy(&mut self, ctx: &Context, store: &mut DashboardStore) {
-        let Some(undo) = self.undo.take() else { return };
-        let now = ctx.input(|i| i.time);
-        let mut moves = Vec::new();
-        for (id, x, y, w) in undo.boxes {
-            if let Some(tab) = store.tab(&id) {
-                self.glides.insert(id.clone(), (vec2((tab.x() - x) as f32, (tab.y() - y) as f32), now));
-            }
-            moves.push((id, vec![("x", json!(x)), ("y", json!(y)), ("w", json!(w))]));
-        }
-        store.set_geometry_many(&moves);
-        ctx.request_repaint();
     }
 }
 
@@ -627,6 +716,9 @@ pub struct ItemDialog {
     focus: Option<Focus>,
     error: Option<AskDialog>,
     cancelled: bool,
+    /// There is a list of installed apps to choose from.
+    apps: bool,
+    choosing: Option<AppPicker>,
     picks: Arc<Mutex<Vec<(Field, String)>>>,
     base: Map<String, Value>,
 }
@@ -710,6 +802,8 @@ impl ItemDialog {
             focus: None,
             error: None,
             cancelled: false,
+            apps: false,
+            choosing: None,
             picks: Arc::default(),
             base,
         }
@@ -724,6 +818,22 @@ impl ItemDialog {
         if let Some(error) = &mut self.error {
             if !matches!(error.show(ctx), Outcome::Open) {
                 self.error = None;
+            }
+            return ItemOutcome::Open;
+        }
+        if let Some(picker) = &mut self.choosing {
+            match picker.show(ctx) {
+                Picked::Open => {}
+                Picked::Cancelled => self.choosing = None,
+                Picked::Apps(apps) => {
+                    self.choosing = None;
+                    if let Some((name, path)) = apps.into_iter().next() {
+                        if self.name.trim().is_empty() {
+                            self.name = name;
+                        }
+                        self.path = path;
+                    }
+                }
             }
             return ItemOutcome::Open;
         }
@@ -827,12 +937,15 @@ impl ItemDialog {
                         .hint(
                             "~/scripts/backup.py  ·  ~/Games  ·  https://…  ·  firefox  ·  an app's .desktop",
                         )
-                        .width(ui.available_width() - 150.0)
+                        .width(ui.available_width() - if self.apps { 212.0 } else { 150.0 })
                         .name("Opens"),
                 );
                 if focus == Some(Focus::File) {
                     path.request_focus();
                     self.browse(ctx, Field::Path, false);
+                }
+                if self.apps && ui.add(Button::new("App…")).clicked() {
+                    self.choosing = Some(AppPicker::new(ctx, false));
                 }
                 if ui.add(Button::new("File…")).clicked() {
                     self.browse(ctx, Field::Path, false);

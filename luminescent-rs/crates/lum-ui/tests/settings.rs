@@ -99,7 +99,23 @@ fn settle(h: &mut Harness<'_, State>) {
 }
 
 fn check<'a>(h: &'a Harness<'_, State>, label: &'a str) -> egui_kittest::Node<'a> {
-    h.get_by_role_and_label(egui::Role::CheckBox, label)
+    h.get_by_role_and_label(egui::Role::Switch, label)
+}
+
+/// Clicks a switch wherever on the page it is.
+fn flip(h: &mut Harness<'_, State>, label: &str) {
+    check(h, label).scroll_to_me();
+    settle(h);
+    check(h, label).click();
+    h.run();
+}
+
+/// Clicks the `n`th Record button of the page.
+fn record(h: &mut Harness<'_, State>, n: usize) {
+    h.get_all_by_label_contains("Record").nth(n).unwrap().scroll_to_me();
+    settle(h);
+    h.get_all_by_label_contains("Record").nth(n).unwrap().click();
+    h.run();
 }
 
 fn leak(json: &str) -> &'static Schema {
@@ -204,8 +220,7 @@ fn saving_writes_what_the_python_app_would() {
     let before = h.state().settings.all().clone();
     settle(&mut h);
 
-    check(&h, "Show notifications").click();
-    h.run();
+    flip(&mut h, "Show notifications");
     h.get_by_label("Save & Apply").click();
     h.run();
     assert_eq!(saved(&h), Some(vec!["general".to_owned()]), "only the General section changed");
@@ -240,8 +255,7 @@ fn undo_puts_back_what_was_saved_and_reset_page_goes_to_the_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
     settle(&mut h);
-    check(&h, "Show notifications").click();
-    h.run();
+    flip(&mut h, "Show notifications");
     assert!(h.query_by_label("1 UNSAVED CHANGE").is_some());
     h.get_by_label("Undo changes").click();
     h.run();
@@ -264,9 +278,8 @@ fn one_setting_goes_back_to_its_default_from_its_row() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
     settle(&mut h);
+    flip(&mut h, "Show notifications");
     let row = check(&h, "Show notifications").rect();
-    check(&h, "Show notifications").click();
-    h.run();
     h.get_by_label("Reset Show notifications").click();
     h.run();
     assert!(h.query_by_label("ALL SAVED").is_some(), "its default is what was saved");
@@ -280,8 +293,7 @@ fn the_count_lists_the_changes_and_ctrl_s_saves_them() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
     settle(&mut h);
-    check(&h, "Show notifications").click();
-    h.run();
+    flip(&mut h, "Show notifications");
     h.get_by_label("1 UNSAVED CHANGE").click();
     h.run();
     h.get_by_label_contains("Show notifications:  on → off");
@@ -386,10 +398,7 @@ fn recording_a_hotkey_warns_when_another_one_has_it() {
     h.state_mut().settings.save_quiet().unwrap();
     open(&mut h, "general");
     // the settings hotkey is the second hotkey on the page: its Record button
-    let records: Vec<_> = h.get_all_by_label_contains("Record").collect();
-    assert!(records.len() >= 2);
-    records[1].click();
-    h.run();
+    record(&mut h, 1);
     assert_eq!(
         h.state().outs.iter().rev().find_map(|o| o.suspend_keys),
         Some(true),
@@ -416,9 +425,7 @@ fn a_key_a_dashboard_item_uses_is_a_clash_too() {
     state.others = vec![("ctrl+shift+k".to_owned(), "Dashboard → Apps → Firefox".to_owned())];
     let mut h = harness_with(state, [1000.0, 700.0], false);
     open(&mut h, "general");
-    let records: Vec<_> = h.get_all_by_label_contains("Record").collect();
-    records[1].click();
-    h.run();
+    record(&mut h, 1);
     press_combo(&mut h, Modifiers::CTRL | Modifiers::SHIFT, Key::K);
     h.run();
     assert!(h.query_by_label_contains("Also used by Dashboard → Apps → Firefox").is_some());
@@ -471,8 +478,7 @@ fn changes_not_saved_are_asked_about_before_a_profile_switch() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
     settle(&mut h);
-    check(&h, "Show notifications").click();
-    h.run();
+    flip(&mut h, "Show notifications");
     h.get_by_label("New profile").click();
     h.run();
     h.run();
@@ -591,7 +597,7 @@ fn editing_a_reminder_changes_only_what_was_edited_and_keeps_the_rest() {
     let mut h = harness(&dir, [1100.0, 900.0]);
     open(&mut h, "reminders");
     let before = reminders_on_disk(&dir);
-    check(&h, "Enabled").click();
+    h.get_by_role_and_label(egui::Role::CheckBox, "Enabled").click();
     settle(&mut h);
     h.get_by_label("Save & Apply").click();
     h.run();
@@ -687,8 +693,7 @@ fn a_page_that_stops_recording_when_the_overlay_goes_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
     open(&mut h, "general");
-    h.get_all_by_label_contains("Record").next().unwrap().click();
-    h.run();
+    record(&mut h, 0);
     assert!(h.state().ui.busy());
     assert!(h.state_mut().ui.on_hide(), "keys were paused and the app must resume them");
     assert!(!h.state().ui.busy());
@@ -849,8 +854,7 @@ fn saving_keeps_what_was_stored_elsewhere_meanwhile() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
     settle(&mut h);
-    check(&h, "Show notifications").click();
-    h.run();
+    flip(&mut h, "Show notifications");
     // a module switched off from the tray and a reminder made in the palette, with an edit still on the page
     let settings = &mut h.state_mut().settings;
     settings.set("notes.enabled", serde_json::json!(false));
@@ -902,8 +906,7 @@ fn a_recording_ends_when_its_field_is_left() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
     open(&mut h, "general");
-    h.get_all_by_label_contains("Record").nth(1).unwrap().click();
-    h.run();
+    record(&mut h, 1);
     assert!(!h.state_mut().ui.recording_left(), "its field is there");
     h.run();
     h.get_by_label("Animations").click();
@@ -919,8 +922,7 @@ fn a_search_across_sections_with_a_changed_setting() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness_with(state(dir.path(), Look::Dark, Schema::get()), [980.0, 620.0], true);
     settle(&mut h);
-    check(&h, "Show notifications").click();
-    h.run();
+    flip(&mut h, "Show notifications");
     h.get_by_label("Search settings").focus();
     h.run();
     h.get_by_label("Search settings").type_text("notifications show");
@@ -930,4 +932,53 @@ fn a_search_across_sections_with_a_changed_setting() {
         let options = egui_kittest::SnapshotOptions::new().threshold(1.5).max_failed_pixels(300);
         h.snapshot_options("settings_search_dark", &options);
     }
+}
+
+#[test]
+fn parts_fold_and_the_side_list_jumps_to_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    open(&mut h, "general");
+    let drawn = |h: &Harness<'_, State>| h.state().ui.drawn().iter().any(|(k, _)| k == "general.tray_scroll");
+    assert!(drawn(&h));
+    h.get_by_label("Go to Tray").click();
+    settle(&mut h);
+    let heading = h.get_by_role_and_label(egui::Role::Button, "Tray");
+    assert!(heading.rect().min.y > 40.0 && heading.rect().max.y < 200.0, "{:?}", heading.rect());
+    heading.click();
+    settle(&mut h);
+    assert!(!drawn(&h), "folded away");
+    h.get_by_label("Go to Tray").click();
+    settle(&mut h);
+    assert!(drawn(&h), "and it opens again when it is asked for");
+}
+
+#[test]
+fn a_look_is_shown_while_it_is_chosen_and_undo_puts_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    open(&mut h, "appearance");
+    assert!(h.state().settings.get_bool("appearance.theme_style", true));
+    flip(&mut h, "Let themes change shapes and motion");
+    assert!(!h.state().settings.get_bool("appearance.theme_style", true), "tried at once");
+    assert!(h.state().outs.iter().any(|o| o.restyle));
+    assert_eq!(h.state().settings.all()["appearance"]["theme_style"], true, "but not stored");
+    h.get_by_label("Undo changes").click();
+    h.run();
+    assert!(h.state().settings.get_bool("appearance.theme_style", false));
+}
+
+#[test]
+fn the_long_list_with_tick_boxes_is_still_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path(), Look::Dark, Schema::get());
+    state.settings.set("ui.settings_style", serde_json::json!("list"));
+    state.settings.set("ui.settings_switches", serde_json::json!(false));
+    let mut h = harness_with(state, [1000.0, 700.0], cfg!(target_os = "linux"));
+    open(&mut h, "general");
+    h.get_by_role_and_label(egui::Role::CheckBox, "Show notifications");
+    assert!(h.query_by_label("Go to Tray").is_none());
+    // the folder at the top right has another name every time
+    let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(400);
+    h.snapshot_options("settings_as_a_list_dark", &options);
 }

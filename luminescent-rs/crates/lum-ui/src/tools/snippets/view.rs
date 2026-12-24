@@ -17,11 +17,13 @@ use lum_core::snippets::{self, Clip, FolderEntry, Kind, Listing};
 use super::thumbs::Thumbs;
 use crate::fonts::Weight;
 use crate::theme::{Tokens, luminance};
-use crate::widgets::{Button, TextInput, menu};
+use crate::widgets::{Button, EmptyState, IconShape, TextInput, menu};
 
 const PREVIEW_H: f32 = 128.0;
 const FOOT_H: f32 = 34.0;
 const CARD_H: f32 = PREVIEW_H + FOOT_H + 2.0;
+/// Room for what an empty folder or search says.
+const MESSAGE_H: f32 = 220.0;
 const FOLDER_H: f32 = 52.0;
 const GAP: f32 = 12.0;
 const SECTION_GAP: f32 = 20.0;
@@ -720,7 +722,7 @@ fn plan(listing: &Listing, cols: usize) -> Plan {
     plan.clips = section(&mut y, listing.clips.len(), CARD_H, 0.0);
     if !listing.message.is_empty() {
         plan.message = Some(y);
-        y += listing.message.lines().count() as f32 * 20.0 + 40.0;
+        y += if listing.clips.is_empty() { MESSAGE_H } else { 60.0 };
     }
     plan.height = y + 8.0;
     plan
@@ -855,7 +857,8 @@ fn grid(
                     }
                 }
             }
-            if let Some(top) = plan.message {
+            if let Some(top) = plan.message.filter(|_| !listing.clips.is_empty()) {
+                // "Showing the first 300 matches", under them
                 ui.painter().text(
                     area.min + vec2(body.width() / 2.0, top + 20.0),
                     Align2::CENTER_TOP,
@@ -863,6 +866,16 @@ fn grid(
                     tokens.font(13.0, Weight::Regular, false),
                     tokens.p.text_muted,
                 );
+            } else if let Some(top) = plan.message {
+                let from = area.min + vec2(0.0, top);
+                let rect = Rect::from_min_size(from, vec2(body.width(), MESSAGE_H));
+                let said = listing.message.as_str();
+                let (title, text) =
+                    said.split_once('\n').or_else(|| said.split_once(". ")).unwrap_or((said, ""));
+                let icon = if b.query.trim().is_empty() { IconShape::Clipboard } else { IconShape::Search };
+                EmptyState::new(icon, title.trim_end_matches('.'))
+                    .text(text)
+                    .show(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)));
             }
         });
     let (hovered, wanted) = (draw.hovered, draw.wanted);

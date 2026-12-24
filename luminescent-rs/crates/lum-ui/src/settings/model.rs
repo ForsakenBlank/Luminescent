@@ -58,6 +58,35 @@ pub fn has_editor(section: &str, field: &str) -> bool {
     )
 }
 
+/// Options that only change how Luminescent looks, so trying one before Save & Apply does no harm. What the
+/// desktop or a module does with an option is not one of them.
+pub fn is_look(full: &str) -> bool {
+    const LOOKS: &[&str] = &[
+        "ui.text_scale",
+        "ui.overlay_dim",
+        "ui.overlay_dim_apart",
+        "ui.overlay_dim_other",
+        "ui.chrome_backing",
+        "ui.focus_ring",
+        "ui.show_clock",
+        "ui.show_status",
+        "ui.settings_style",
+        "ui.settings_switches",
+        "appearance.contrast",
+        "appearance.icons",
+        "appearance.icon_weight",
+        "appearance.density",
+        "appearance.button_shape",
+        "appearance.border_style",
+        "appearance.shadow",
+        "appearance.theme_style",
+        "appearance.sidebar_width",
+        "appearance.sidebar_collapsed",
+        "appearance.sidebar_marker",
+    ];
+    LOOKS.contains(&full) || full.starts_with("animations.")
+}
+
 /// What a field is drawn as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {

@@ -29,8 +29,10 @@ use serde_json::{Value, json};
 
 use crate::overlay::nav::Side;
 use crate::overlay::{PageFrame, PageSlot};
+use crate::paint;
 use crate::theme::{Tokens, Tone, alpha};
 use crate::themes::pictures::Pictures;
+use crate::widgets::{Button, EmptyState, IconShape};
 use crate::window::Screen;
 
 use dialogs::Ask;
@@ -392,7 +394,7 @@ impl DashboardUi {
         self.paint_guides(ui, &cx);
         self.paint_band(ui, slot);
         if ids.is_empty() && host {
-            self.empty_notice(ui, store, slot);
+            self.empty_notice(ui, store, &cx);
         }
         self.drop_files(ui, &cx);
         self.row_ghost(ui, &cx);
@@ -541,13 +543,17 @@ impl DashboardUi {
         ids
     }
 
-    fn empty_notice(&self, ui: &mut Ui, store: &DashboardStore, slot: &PageSlot<'_>) {
+    fn empty_notice(&mut self, ui: &mut Ui, store: &DashboardStore, cx: &Cx<'_>) {
         let tokens = Tokens::of(ui.ctx());
         let active = store.active_board();
         let away = store.pinned_screens(active.id());
+        if away.is_empty() && !cx.locked {
+            self.first_steps(ui, cx);
+            return;
+        }
+        let slot = cx.slot;
         let text = if away.is_empty() {
-            "This dashboard is empty. Click + Add for a tab of items or a page, or right-click anywhere."
-                .to_owned()
+            "This dashboard is empty, and its layout is locked.".to_owned()
         } else {
             format!(
                 "“{}” is shown on {}. Switch to another dashboard for this screen.",
@@ -565,6 +571,30 @@ impl DashboardUi {
             slot.canvas.min.y + slot.canvas.height() / 3.0,
         );
         crate::overlay::backing::words(ui, at, galley, &tokens);
+    }
+
+    /// A new dashboard offers what people put on one first.
+    fn first_steps(&mut self, ui: &mut Ui, cx: &Cx<'_>) {
+        let area = cx.slot.area;
+        let size = vec2(430.0, 230.0).min(area.size() - vec2(24.0, 24.0));
+        let at = pos2(area.center().x, area.min.y + area.height() * 0.42);
+        let card = Rect::from_center_size(at, size);
+        paint::fill(ui.painter(), card, cx.tokens.r(), &cx.tokens, crate::theme::Role::BgCard, 1.0);
+        ui.painter().rect_stroke(card, cx.tokens.r(), cx.tokens.p.line(), egui::StrokeKind::Inside);
+        let empty = EmptyState::new(IconShape::Dashboard, "This dashboard is empty")
+            .text("Start with one of these, or right-click anywhere for more.")
+            .button(Button::primary("Tab of items"))
+            .button(Button::new("Picture"))
+            .button(Button::new("Media controls"));
+        let mut room = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(8.0)));
+        let Some(chosen) = empty.show(&mut room) else { return };
+        let (at, screen) = (self.free_spot(cx.slot), cx.slot.screen.to_owned());
+        let board = self.board_for(&screen);
+        self.acts.push(match chosen {
+            0 => Act::Ask(Ask::NewTab { at, screen, board }),
+            1 => Act::ChoosePicture { at, screen, board },
+            _ => Act::AddPage { key: "media".into(), at, screen, board, size: Self::page_size(cx.slot, at) },
+        });
     }
 
     // ── selection ───────────────────────────────────────────────────────

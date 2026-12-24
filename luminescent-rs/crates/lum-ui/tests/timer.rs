@@ -128,6 +128,19 @@ fn page_dark() {
 }
 
 #[test]
+fn an_empty_page_starts_a_timer_or_a_stopwatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, true, "[]"), true);
+    photograph(&mut h, "timer_page_empty_dark");
+    h.get_by_label("Stopwatch").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains("No timers yet").is_none());
+    finish(h);
+    assert_eq!(saved(dir.path()).len(), 1);
+}
+
+#[test]
 fn page_light() {
     let dir = tempfile::tempdir().unwrap();
     photograph(&mut harness(make(dir.path(), true, true, SAVED), true), "timer_page_light");

@@ -117,6 +117,9 @@ impl App {
         if out.check_setup {
             self.check_setup();
         }
+        if out.restyle {
+            self.restyle();
+        }
         if out.check_releases {
             self.list_releases();
         }

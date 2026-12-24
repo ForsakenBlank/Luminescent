@@ -15,7 +15,7 @@ use super::markdown;
 use crate::fonts::Weight;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone, mix};
-use crate::widgets::{Button, IconButton, IconShape, TextInput, drag_rows, menu};
+use crate::widgets::{Button, EmptyState, IconButton, IconShape, TextInput, drag_rows, menu};
 
 const DANGER_RED: Color32 = Color32::from_rgb(0xE5, 0x48, 0x4D);
 
@@ -340,20 +340,20 @@ pub fn list(
     let order = notes.order();
     let shown: Vec<usize> = order.iter().copied().filter(|&i| notes.notes[i].matches(&state.query)).collect();
     if shown.is_empty() {
-        let text = if notes.notes.is_empty() {
-            if page {
-                "No notes yet.\nA note can be text or a to-do list. Press New note to make the first one."
-                    .to_owned()
-            } else {
-                "No notes yet.\nPress the edit hotkey and click + to add one.".to_owned()
+        let mut room = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
+        if notes.notes.is_empty() {
+            let empty = EmptyState::new(IconShape::Notes, "No notes yet")
+                .text("A note can be text or a to-do list.")
+                .button(Button::primary("New note"));
+            if empty.show(&mut room).is_some() {
+                events.push(Event::New);
             }
-        } else if page {
-            "No notes match.".to_owned()
         } else {
-            format!("Nothing matches \"{}\".", state.query.trim())
-        };
-        ui.add_space(16.0);
-        ui.vertical_centered(|ui| ui.add(Text::new(text).px(12.0).tone(Tone::Muted)));
+            let empty = EmptyState::new(IconShape::Search, "No notes match").button(Button::new("Clear"));
+            if empty.show(&mut room).is_some() {
+                state.query.clear();
+            }
+        }
         return;
     }
     let reorder = !page && state.query.trim().is_empty();

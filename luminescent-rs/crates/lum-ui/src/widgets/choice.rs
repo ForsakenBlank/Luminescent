@@ -144,11 +144,18 @@ impl Widget for Checkbox<'_> {
 pub struct Switch<'a> {
     on: &'a mut bool,
     text: String,
+    name: Option<String>,
 }
 
 impl<'a> Switch<'a> {
     pub fn new(on: &'a mut bool, text: impl Into<String>) -> Switch<'a> {
-        Switch { on, text: text.into() }
+        Switch { on, text: text.into(), name: None }
+    }
+
+    /// What it is called where its words are drawn beside it.
+    pub fn name(mut self, name: impl Into<String>) -> Switch<'a> {
+        self.name = Some(name.into());
+        self
     }
 }
 
@@ -193,7 +200,8 @@ impl Widget for Switch<'_> {
             }
         }
         pointing(ui, &response);
-        let (enabled, on, text) = (ui.is_enabled(), *self.on, self.text);
+        let (enabled, on) = (ui.is_enabled(), *self.on);
+        let text = self.name.unwrap_or(self.text);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, on, &text));
         response
     }

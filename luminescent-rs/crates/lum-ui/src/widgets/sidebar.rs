@@ -238,6 +238,29 @@ impl SideBar {
         Hit { response, chosen, pin }
     }
 
+    /// A part of the chosen page, under its row. Gives back whether it was clicked.
+    pub fn part(&mut self, ui: &mut Ui, name: &str) -> bool {
+        if self.collapsed {
+            return false;
+        }
+        let tokens = Tokens::of(ui.ctx());
+        let size = vec2(ui.available_width(), tokens.control_h(24.0));
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        if ui.is_rect_visible(rect) {
+            super::focus::inner_ring(ui, &response, rect, tokens.rs(), &tokens);
+            let tone = if response.hovered() { Tone::Primary } else { Tone::Muted };
+            let mut job = Text::new(name).px(12.0).tone(tone).job(&tokens);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 46.0);
+            let galley = ui.painter().layout_job(job);
+            let at = pos2(rect.min.x + 38.0, rect.center().y - galley.size().y / 2.0);
+            ui.painter().vline(rect.min.x + 20.0, rect.y_range(), tokens.p.line());
+            ui.painter().galley(at, galley, tokens.p.text_muted);
+        }
+        let name = format!("Go to {name}");
+        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &name));
+        response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    }
+
     /// Draws the marker behind the chosen row. It slides there from the one before.
     pub fn end(self, ui: &Ui) {
         let Some(to) = self.selected else { return };

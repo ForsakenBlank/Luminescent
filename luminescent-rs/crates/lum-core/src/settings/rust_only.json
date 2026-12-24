@@ -1,4 +1,777 @@
 {
+  "groups": [
+    {
+      "section": "general",
+      "title": "Starting and stopping",
+      "keys": [
+        "run_at_startup",
+        "desktop_entry",
+        "welcome_tour",
+        "restart_when_stuck",
+        "log_to_file",
+        "enter_saves",
+        "ctl_set",
+        "pass_keys",
+        "setup_check",
+        "quit"
+      ]
+    },
+    {
+      "section": "general",
+      "title": "Notifications",
+      "keys": [
+        "notify_style",
+        "toast_position",
+        "toast_style",
+        "toast_width",
+        "toast_time",
+        "toast_max",
+        "toast_opacity",
+        "toast_text",
+        "toast_icon",
+        "toast_avoid_overlay",
+        "toast_test"
+      ]
+    },
+    {
+      "section": "general",
+      "title": "Hotkeys",
+      "keys": [
+        "settings_hotkey",
+        "force_quit_hotkey",
+        "pause_hotkeys_hotkey",
+        "pause_hotkeys_in_game",
+        "alert_keys_delay"
+      ]
+    },
+    {
+      "section": "general",
+      "title": "Tray",
+      "keys": [
+        "tray_messages",
+        "tray_middle_click",
+        "tray_scroll",
+        "tray_items",
+        "start_panels"
+      ]
+    },
+    {
+      "section": "general",
+      "title": "Keep awake",
+      "keys": [
+        "keep_awake_hotkey",
+        "keep_awake_remember",
+        "keep_awake_notice"
+      ]
+    },
+    {
+      "section": "general",
+      "title": "Updates and backups",
+      "keys": [
+        "check_updates",
+        "update_badge",
+        "update_rollback",
+        "whats_new",
+        "updates",
+        "auto_backup",
+        "backup"
+      ]
+    },
+    {
+      "section": "ui",
+      "title": "Hotkeys",
+      "keys": [
+        "overlay_hotkey",
+        "palette_hotkey",
+        "cheatsheet_hotkey",
+        "cheatsheet_toggle",
+        "hotkey_dashboard",
+        "hotkey_automation",
+        "hotkey_themes",
+        "hotkey_clipboard",
+        "hotkey_settings_page",
+        "theme_cycle_hotkey",
+        "theme_prev_hotkey",
+        "panel_screen_hotkey"
+      ]
+    },
+    {
+      "section": "ui",
+      "title": "Look",
+      "keys": [
+        "text_scale",
+        "overlay_dim",
+        "overlay_dim_apart",
+        "overlay_dim_other",
+        "blur",
+        "panel_glass",
+        "overlay_open_style",
+        "chrome_backing",
+        "focus_ring",
+        "performance_mode"
+      ]
+    },
+    {
+      "section": "ui",
+      "title": "On the overlay",
+      "keys": [
+        "show_clock",
+        "show_status",
+        "upcoming_count",
+        "tray_timers",
+        "chrome_on_pages",
+        "dock_hints",
+        "tool_hints",
+        "type_to_search"
+      ]
+    },
+    {
+      "section": "ui",
+      "title": "Opening and closing",
+      "keys": [
+        "start_page",
+        "remember_page",
+        "overlay_screen",
+        "overlay_monitors",
+        "click_outside_closes",
+        "palette_click_outside",
+        "tools_hide_overlay"
+      ]
+    },
+    {
+      "section": "ui",
+      "title": "Panels",
+      "keys": [
+        "panel_place",
+        "panels_as_windows",
+        "panel_snap"
+      ]
+    },
+    {
+      "section": "ui",
+      "title": "The desktop around it",
+      "keys": [
+        "apps_over_overlay",
+        "overlay_over_bars",
+        "overlay_over_fullscreen",
+        "clear_of_side_bars",
+        "fit_caelestia_edge",
+        "edge_overlap",
+        "layer_surfaces"
+      ]
+    },
+    {
+      "section": "ui",
+      "title": "Calendar and Usage",
+      "keys": [
+        "calendar_view",
+        "calendar_remember_day",
+        "calendar_week_numbers",
+        "calendar_daily_dots",
+        "usage_range"
+      ]
+    },
+    {
+      "section": "ui",
+      "title": "The Settings page",
+      "keys": [
+        "settings_style",
+        "settings_switches",
+        "settings_live_preview",
+        "settings_groups",
+        "settings_search_list",
+        "settings_change_marks"
+      ]
+    },
+    {
+      "section": "ui",
+      "title": "Themes and other programs",
+      "keys": [
+        "wallpaper_engine_exe",
+        "wallpaper_command",
+        "terminal_scheme",
+        "own_terminal",
+        "theme_cursor",
+        "theme_cava",
+        "theme_cmatrix"
+      ]
+    },
+    {
+      "section": "dashboard",
+      "title": "Running things",
+      "keys": [
+        "use_terminal",
+        "terminal",
+        "keep_open",
+        "python_path",
+        "single_click_run",
+        "close_after_run",
+        "group_delay_ms",
+        "lock_screen_button"
+      ]
+    },
+    {
+      "section": "dashboard",
+      "title": "Look",
+      "keys": [
+        "show_icons",
+        "run_stats",
+        "toolbar_position",
+        "toolbar_autohide",
+        "show_in_tray",
+        "app_picker"
+      ]
+    },
+    {
+      "section": "dashboard",
+      "title": "Arranging",
+      "keys": [
+        "tidy_style",
+        "tidy_order",
+        "snap",
+        "align_guides",
+        "undo_steps"
+      ]
+    },
+    {
+      "section": "automation",
+      "title": "Running",
+      "keys": [
+        "enabled",
+        "pause_hotkey",
+        "max_rate",
+        "command_timeout",
+        "shell",
+        "escape_json",
+        "idle_respects_inhibit",
+        "notify_failures",
+        "history"
+      ]
+    },
+    {
+      "section": "automation",
+      "title": "The editor",
+      "keys": [
+        "wire_style",
+        "node_style",
+        "grid",
+        "snap",
+        "minimap",
+        "minimap_corner",
+        "pulse_text",
+        "tooltips",
+        "delete_to_bin"
+      ]
+    },
+    {
+      "section": "snippets",
+      "title": "Using it",
+      "keys": [
+        "enabled",
+        "hotkey",
+        "base_path",
+        "type_to_search",
+        "number_keys",
+        "placeholders"
+      ]
+    },
+    {
+      "section": "snippets",
+      "title": "Pasting",
+      "keys": [
+        "auto_paste",
+        "paste_images",
+        "paste_keys",
+        "terminal_classes"
+      ]
+    },
+    {
+      "section": "snippets",
+      "title": "Look",
+      "keys": [
+        "window_width",
+        "window_height",
+        "card_cols",
+        "page_card_size",
+        "name_limit",
+        "overlay_dim"
+      ]
+    },
+    {
+      "section": "notes",
+      "title": "Using it",
+      "keys": [
+        "enabled",
+        "hotkey",
+        "quick_add_hotkey",
+        "edit_hotkey",
+        "open_pinned",
+        "quick_add_note"
+      ]
+    },
+    {
+      "section": "notes",
+      "title": "Writing",
+      "keys": [
+        "markdown",
+        "click_tasks",
+        "done_to_bottom",
+        "font_size",
+        "todo_font_size"
+      ]
+    },
+    {
+      "section": "notes",
+      "title": "The panel",
+      "keys": [
+        "bg_opacity",
+        "overlay_dim",
+        "default_width",
+        "default_height",
+        "min_width",
+        "min_height",
+        "anchor_padding"
+      ]
+    },
+    {
+      "section": "doodle",
+      "title": "Drawing",
+      "keys": [
+        "enabled",
+        "hotkey",
+        "mode",
+        "solo_only",
+        "solo_delay_ms",
+        "clear_on_release",
+        "undo_levels",
+        "esc_closes_blackboard"
+      ]
+    },
+    {
+      "section": "doodle",
+      "title": "Hotkeys",
+      "keys": [
+        "clear_hotkey",
+        "undo_hotkey",
+        "redo_hotkey",
+        "exit_hotkey",
+        "copy_hotkey",
+        "bg_hotkey",
+        "spotlight_hotkey"
+      ]
+    },
+    {
+      "section": "doodle",
+      "title": "Tools",
+      "keys": [
+        "show_tools",
+        "strip_on",
+        "strip_position",
+        "tool_keys",
+        "start_tool",
+        "remember_tool",
+        "step_start"
+      ]
+    },
+    {
+      "section": "doodle",
+      "title": "Pens",
+      "keys": [
+        "brush_style",
+        "colour",
+        "remember_colour",
+        "brush_size",
+        "highlighter_opacity",
+        "arrow_head",
+        "text_size",
+        "pixel_size",
+        "wheel_size"
+      ]
+    },
+    {
+      "section": "doodle",
+      "title": "Copies",
+      "keys": [
+        "copy_what",
+        "copy_clean",
+        "save_copies",
+        "copy_folder"
+      ]
+    },
+    {
+      "section": "doodle",
+      "title": "Blackboard and spotlight",
+      "keys": [
+        "bg_hold_covers",
+        "bg_opacity",
+        "passive_opacity",
+        "spotlight_size"
+      ]
+    },
+    {
+      "section": "doodle",
+      "title": "Smoothness",
+      "keys": [
+        "smoothing",
+        "smoothing_performance",
+        "every_sample"
+      ]
+    },
+    {
+      "section": "timer",
+      "title": "Using it",
+      "keys": [
+        "enabled",
+        "count_sleep",
+        "restore_on_start",
+        "undo_close",
+        "repeat_default"
+      ]
+    },
+    {
+      "section": "timer",
+      "title": "Hotkeys",
+      "keys": [
+        "new_hotkey",
+        "pause_all_hotkey",
+        "edit_hotkey",
+        "lap_hotkey"
+      ]
+    },
+    {
+      "section": "timer",
+      "title": "When one ends",
+      "keys": [
+        "finish_sound",
+        "finish_sound_file",
+        "sound_until_dismissed",
+        "finish_notify",
+        "flash_on_finish"
+      ]
+    },
+    {
+      "section": "timer",
+      "title": "Look",
+      "keys": [
+        "compact",
+        "progress",
+        "card_progress",
+        "add_buttons",
+        "add_step_minutes",
+        "bg_opacity",
+        "default_width",
+        "default_height",
+        "min_width",
+        "min_height",
+        "anchor_padding"
+      ]
+    },
+    {
+      "section": "vault",
+      "title": "Using it",
+      "keys": [
+        "enabled",
+        "hotkey",
+        "storage_path",
+        "decrypt_output",
+        "view",
+        "sort",
+        "thumbnails"
+      ]
+    },
+    {
+      "section": "vault",
+      "title": "Locking",
+      "keys": [
+        "lock_minutes",
+        "lock_on_sleep",
+        "lock_on_screen_lock",
+        "save_edits_on_lock",
+        "dim",
+        "dim_click_locks"
+      ]
+    },
+    {
+      "section": "vault",
+      "title": "Safety",
+      "keys": [
+        "secure_delete_passes",
+        "save_recovery_copy"
+      ]
+    },
+    {
+      "section": "hearing",
+      "title": "Limit",
+      "keys": [
+        "enabled",
+        "hotkey",
+        "mode",
+        "limit_db",
+        "restore_volume",
+        "max_volume"
+      ]
+    },
+    {
+      "section": "hearing",
+      "title": "Your headphones",
+      "keys": [
+        "calibration",
+        "headset_scale",
+        "speakers_mode",
+        "meter_includes_volume"
+      ]
+    },
+    {
+      "section": "hearing",
+      "title": "Warnings",
+      "keys": [
+        "warn_dose",
+        "warn_every_minutes"
+      ]
+    },
+    {
+      "section": "snapper",
+      "title": "Using it",
+      "keys": [
+        "enabled",
+        "gap",
+        "follow_hypr_gaps",
+        "cross_monitors",
+        "custom_spots"
+      ]
+    },
+    {
+      "section": "snapper",
+      "title": "Halves",
+      "keys": [
+        "left_hotkey",
+        "right_hotkey",
+        "up_hotkey",
+        "down_hotkey"
+      ]
+    },
+    {
+      "section": "snapper",
+      "title": "Quarters and thirds",
+      "keys": [
+        "top_left_hotkey",
+        "top_right_hotkey",
+        "bottom_left_hotkey",
+        "bottom_right_hotkey",
+        "centre_third_hotkey"
+      ]
+    },
+    {
+      "section": "snapper",
+      "title": "More hotkeys",
+      "keys": [
+        "tile_hotkey",
+        "other_screen_hotkey",
+        "picker_hotkey"
+      ]
+    },
+    {
+      "section": "syscontrol",
+      "title": "Using it",
+      "keys": [
+        "enabled",
+        "hotkey",
+        "displays_hotkey",
+        "refresh_on_open",
+        "keep",
+        "show_unused_pages",
+        "mark_changed",
+        "bg_opacity"
+      ]
+    },
+    {
+      "section": "syscontrol",
+      "title": "Brightness and night light",
+      "keys": [
+        "brightness_up_hotkey",
+        "brightness_down_hotkey",
+        "brightness_step",
+        "brightness_link",
+        "night_hotkey",
+        "night_schedule",
+        "night_from",
+        "night_to"
+      ]
+    },
+    {
+      "section": "syscontrol",
+      "title": "Mouse",
+      "keys": [
+        "mouse_card",
+        "mouse_keep"
+      ]
+    },
+    {
+      "section": "performance",
+      "title": "Using it",
+      "keys": [
+        "enabled",
+        "hotkey",
+        "game_hotkey",
+        "hud_hotkey",
+        "remember_page"
+      ]
+    },
+    {
+      "section": "performance",
+      "title": "Readings",
+      "keys": [
+        "gpu_details",
+        "gpu_apps",
+        "read_notes",
+        "units",
+        "warm_at",
+        "hot_at"
+      ]
+    },
+    {
+      "section": "performance",
+      "title": "Look",
+      "keys": [
+        "theme_colours",
+        "bg_opacity"
+      ]
+    },
+    {
+      "section": "appearance",
+      "title": "Shape and space",
+      "keys": [
+        "density",
+        "button_shape",
+        "border_style",
+        "shadow",
+        "theme_style"
+      ]
+    },
+    {
+      "section": "appearance",
+      "title": "Text and icons",
+      "keys": [
+        "contrast",
+        "icons",
+        "icon_weight"
+      ]
+    },
+    {
+      "section": "appearance",
+      "title": "Side lists",
+      "keys": [
+        "sidebar_width",
+        "sidebar_collapsed",
+        "sidebar_marker"
+      ]
+    },
+    {
+      "section": "appearance",
+      "title": "Themes and their editor",
+      "keys": [
+        "editor_live",
+        "contrast_warnings",
+        "editor_markers",
+        "keep_shades",
+        "drag_reorder",
+        "module_looks_on_pages"
+      ]
+    },
+    {
+      "section": "appearance",
+      "title": "Pictures",
+      "keys": [
+        "gif_speed",
+        "gif_speed_desktop"
+      ]
+    },
+    {
+      "section": "nav",
+      "title": "Style",
+      "keys": [
+        "style"
+      ]
+    },
+    {
+      "section": "nav",
+      "title": "Place and shape",
+      "keys": [
+        "edge",
+        "place",
+        "gap",
+        "shape",
+        "theme_rounding",
+        "rounding"
+      ]
+    },
+    {
+      "section": "nav",
+      "title": "Pages",
+      "keys": [
+        "pages",
+        "shows",
+        "marker",
+        "motion"
+      ]
+    },
+    {
+      "section": "nav",
+      "title": "Size and text",
+      "keys": [
+        "text_size",
+        "pad",
+        "pad_across",
+        "spacing",
+        "font",
+        "weight",
+        "capitals",
+        "letters"
+      ]
+    },
+    {
+      "section": "nav",
+      "title": "Colours",
+      "keys": [
+        "background",
+        "opacity",
+        "border",
+        "border_width",
+        "accent_line",
+        "accent_width",
+        "shadow",
+        "glow",
+        "dividers",
+        "grow"
+      ]
+    },
+    {
+      "section": "nav",
+      "title": "Behaviour",
+      "keys": [
+        "numbers",
+        "hides",
+        "island"
+      ]
+    },
+    {
+      "section": "nav",
+      "title": "Ends",
+      "keys": [
+        "start",
+        "end"
+      ]
+    },
+    {
+      "section": "nav",
+      "title": "More",
+      "keys": [
+        "temp_page",
+        "wheel",
+        "themes"
+      ]
+    }
+  ],
   "words": [
     {
       "section": "ui",
@@ -4709,6 +5482,66 @@
             "An outline"
           ]
         ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "settings_groups",
+      "field": {
+        "key": "settings_style",
+        "label": "How the Settings pages look",
+        "type": "choice",
+        "default": "cards",
+        "help": "Cards: every page is in parts you can fold, and the list on the left jumps to them. A list: one long list with headings.",
+        "choices": [
+          [
+            "cards",
+            "Cards"
+          ],
+          [
+            "list",
+            "A list"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "settings_groups",
+      "field": {
+        "key": "settings_switches",
+        "label": "Switches for on and off",
+        "type": "bool",
+        "default": true,
+        "help": "Settings that are on or off take one line, with a switch at the right. Off: a tick box beside the explanation.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "settings_change_marks",
+      "field": {
+        "key": "settings_live_preview",
+        "label": "Show how it looks before saving",
+        "type": "bool",
+        "default": true,
+        "help": "Colours, sizes, shapes, the dim and animations change while you try them. Undo changes, or closing Luminescent, puts them back.",
+        "choices": [],
         "min": 0,
         "max": 9999,
         "step": 1,

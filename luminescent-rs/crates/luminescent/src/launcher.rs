@@ -1544,6 +1544,9 @@ impl App {
         self.emit("overlay.closed", "");
         self.automation_ui.hidden();
         let recording = self.dashboard_ui.hidden();
+        if self.settings.try_out(serde_json::Map::new()) {
+            self.restyle();
+        }
         if self.settings_ui.on_hide() || recording {
             self.hotkeys.set_suspended(false);
         }

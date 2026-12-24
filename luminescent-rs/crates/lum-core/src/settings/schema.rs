@@ -62,11 +62,26 @@ pub struct Section {
     pub icon: String,
     pub description: String,
     pub fields: Vec<Field>,
+    /// The parts of a long section, in order. Empty: it is one list.
+    #[serde(default)]
+    pub groups: Vec<Group>,
+}
+
+/// Fields that belong together, under a heading.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Group {
+    pub title: String,
+    pub keys: Vec<String>,
 }
 
 impl Section {
     pub fn field(&self, key: &str) -> Option<&Field> {
         self.fields.iter().find(|f| f.key == key)
+    }
+
+    /// The heading a field is under.
+    pub fn group_of(&self, key: &str) -> Option<&str> {
+        self.groups.iter().find(|g| g.keys.iter().any(|k| k == key)).map(|g| g.title.as_str())
     }
 }
 
@@ -75,11 +90,19 @@ const RUST_ONLY_JSON: &str = include_str!("rust_only.json");
 
 #[derive(Debug, Deserialize)]
 struct RustOnly {
+    groups: Vec<GroupOf>,
     fields: Vec<RustOnlyField>,
     sections: Vec<RustOnlySection>,
     /// Texts of the dump that are no longer true of this app.
     #[serde(default)]
     words: Vec<Words>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupOf {
+    section: String,
+    #[serde(flatten)]
+    group: Group,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,6 +171,11 @@ impl Schema {
             if let Some(s) = self.sections.iter_mut().find(|s| s.key == section) {
                 let at = s.fields.iter().position(|f| f.key == before).unwrap_or(s.fields.len());
                 s.fields.insert(at, field);
+            }
+        }
+        for GroupOf { section, group } in extra.groups {
+            if let Some(s) = self.sections.iter_mut().find(|s| s.key == section) {
+                s.groups.push(group);
             }
         }
         for words in extra.words {

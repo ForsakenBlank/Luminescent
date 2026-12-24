@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use super::{Env, FileAsk, FileJob, SettingsUi};
 use crate::text::{Text, caps};
 use crate::theme::{Tokens, Tone};
-use crate::widgets::{Button, Checkbox, Combo, SpinBox, TextArea, TextInput, Variant, card};
+use crate::widgets::{
+    Button, Checkbox, Combo, EmptyState, IconShape, SpinBox, TextArea, TextInput, Variant, card,
+};
 
 const REPEAT: [(&str, &str); 7] = [
     ("once", "Once (a specific day)"),
@@ -214,7 +216,11 @@ impl SettingsUi {
 
     fn reminder_list(&mut self, ui: &mut Ui, items: &mut Vec<Value>) {
         if items.is_empty() {
-            ui.add(Text::new("No reminders yet. Press Add to make one.").px(12.0).tone(Tone::Muted));
+            let size = egui::vec2(ui.available_width(), 220.0);
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            EmptyState::new(IconShape::Bell, "No reminders yet")
+                .text("Press Add to make the first one.")
+                .show(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)));
         }
         for rem in items.iter() {
             let id = id_of(rem);

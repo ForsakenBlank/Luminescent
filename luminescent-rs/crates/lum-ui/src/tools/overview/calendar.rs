@@ -7,9 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{
-    Align2, Color32, CursorIcon, Id, Key, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
-};
+use egui::{Color32, CursorIcon, Id, Key, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -21,7 +19,7 @@ use crate::fonts::Weight;
 use crate::overlay::PageFrame;
 use crate::theme::Tokens;
 use crate::tools::draw;
-use crate::widgets::{Button, IconButton};
+use crate::widgets::{Button, EmptyState, IconButton, IconShape};
 
 const NARROW: f32 = 760.0;
 const CELL: (f32, f32) = (56.0, 50.0);
@@ -558,13 +556,9 @@ fn paint_agenda(ui: &mut Ui, rect: Rect, cache: &Cache, day: Date, today: Date, 
         draw::line(ui, &day_title(day, today), 13.0, Weight::SemiBold, false, p.text_primary, rect.width());
     ui.painter().galley(rect.min, title, p.text_primary);
     if cache.agenda.is_empty() {
-        ui.painter().text(
-            rect.min + vec2(0.0, 32.0),
-            Align2::LEFT_TOP,
-            "Nothing on this day.",
-            tokens.font(13.0, Weight::Regular, false),
-            p.text_muted,
-        );
+        let below = Rect::from_min_max(rect.min + vec2(0.0, 24.0), rect.max);
+        EmptyState::new(IconShape::Calendar, "Nothing on this day")
+            .show(&mut ui.new_child(UiBuilder::new().max_rect(below)));
         return;
     }
     for (i, item) in cache.agenda.iter().enumerate() {

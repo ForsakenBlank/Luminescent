@@ -3,6 +3,7 @@
 use egui::{Align, Event, Id, Layout, Rect, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use lum_core::settings::Settings;
 
+use super::fields::{fold_key, shown_in};
 use super::model::{self, field_count, section_hits};
 use super::{Ask, Env, Next, Saved, SettingsUi, dialog_id, short_path};
 use crate::dialog::AskDialog;
@@ -247,6 +248,14 @@ impl SettingsUi {
                 query: &q,
             };
             let hit = bar.row(ui, &entry);
+            if entry.selected && self.look.cards && q.is_empty() {
+                for group in section.groups.iter().filter(|g| shown_in(section, g)) {
+                    if bar.part(ui, &group.title) {
+                        self.folded.remove(&fold_key(section, &group.title));
+                        self.jump_to = Some(group.title.clone());
+                    }
+                }
+            }
             if hit.chosen {
                 chose = Some(i);
             }

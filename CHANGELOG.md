@@ -424,6 +424,13 @@
 * **Every page has its name in the same place and size**, with its buttons beside it and its sentence below.
 * **Settings → Appearance** was missing three options: trying a theme while editing it, saying when a text is hard to read,
   and putting theme cards in order by dragging.
+* **Empty pages say what to do**, with buttons that do it: an empty dashboard, Timers, Notes, Today, the Calendar, Reminders and
+  the clipboard page.
+* **Settings pages are in parts**: cards with a heading that fold, listed under the page's name on the left to jump to. Settings
+  that are on or off have a switch at the end of their line. **Settings → Overlay & Interface → The Settings page** has
+  the long list and the tick boxes back.
+* **Looks show while you choose them** in Settings: text size, the dim, shapes, icons and animations change at once. Undo changes
+  puts them back.
 
 ## 2.0.5
 

@@ -193,6 +193,23 @@ fn page_dark() {
 }
 
 #[test]
+fn a_search_that_finds_nothing_can_be_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, true, SAVED), [920.0, 560.0], false);
+    h.run();
+    let label = "Search notes (#tag for a tag)";
+    h.get_by_role_and_label(egui::Role::TextInput, label).focus();
+    h.run();
+    h.get_by_role_and_label(egui::Role::TextInput, label).type_text("zebra");
+    h.run();
+    h.get_by_label_contains("No notes match");
+    h.get_all_by_label("Clear").last().expect("the button under the words").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains("No notes match").is_none());
+}
+
+#[test]
 fn page_light() {
     let dir = tempfile::tempdir().unwrap();
     photograph(&mut harness(make(dir.path(), true, true, SAVED), [920.0, 560.0], true), "notes_page_light");

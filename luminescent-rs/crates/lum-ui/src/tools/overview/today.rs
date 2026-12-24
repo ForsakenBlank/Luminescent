@@ -14,7 +14,7 @@ use crate::fonts::Weight;
 use crate::overlay::PageFrame;
 use crate::theme::Tokens;
 use crate::tools::draw;
-use crate::widgets::IconButton;
+use crate::widgets::{EmptyState, IconButton, IconShape};
 
 const NARROW: f32 = 640.0;
 const HOUR_H: f32 = 30.0;
@@ -191,13 +191,13 @@ impl TodayPage {
         let p = &tokens.p;
         let entries = overview::entries(values);
         if values.is_empty() {
-            let message = if today {
-                "Nothing yet today. Run something from the Dashboard or start a timer and it shows up here."
+            let empty = if today {
+                EmptyState::new(IconShape::Today, "Nothing yet today")
+                    .text("Run something from the Dashboard or start a timer and it shows up here.")
             } else {
-                "Nothing was logged that day."
+                EmptyState::new(IconShape::Today, "Nothing was logged that day")
             };
-            let galley = draw::wrapped(ui, message, 13.0, p.text_muted, rect.width());
-            ui.painter().galley(rect.min, galley, p.text_muted);
+            empty.show(&mut ui.new_child(UiBuilder::new().max_rect(rect)));
             return;
         }
         let mut lines = Vec::new();

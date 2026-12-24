@@ -12,7 +12,7 @@ use crate::UiCx;
 use crate::overlay::PageFrame;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
-use crate::widgets::{Button, TextInput};
+use crate::widgets::{Button, EmptyState, IconShape, TextInput};
 
 const GAP: f32 = 16.0;
 const NARROWEST: f32 = 260.0;
@@ -92,10 +92,19 @@ fn head(m: &mut TimerModule, page: &mut Ui, cx: &mut UiCx<'_>) -> bool {
     m.page.typed = typed;
     if !m.page.hint.is_empty() {
         page.add(Text::new(m.page.hint.clone()).px(12.0).tone(Tone::Muted));
-    } else if m.cards().next().is_none() {
-        page.add_space(4.0);
-        let hint = "No timers yet. Type a time above, or start a stopwatch.";
-        page.add(Text::new(hint).px(12.0).tone(Tone::Muted));
+    }
+    if m.cards().next().is_none() {
+        let empty = EmptyState::new(IconShape::of_page("timers"), "No timers yet")
+            .text("Type a time above, such as 25m focus, or start one here.")
+            .button(Button::primary("5 minutes"))
+            .button(Button::new("Stopwatch"));
+        let mut room = page.new_child(egui::UiBuilder::new().max_rect(page.available_rect_before_wrap()));
+        match empty.show(&mut room) {
+            Some(0) => m.add_panel(TimerState::new(Mode::Timer, 5 * 60, ""), None, cx.settings),
+            Some(_) => m.add_panel(TimerState::new(Mode::Stopwatch, 0, ""), None, cx.settings),
+            None => return changed,
+        }
+        changed = true;
     }
     changed
 }

@@ -125,6 +125,8 @@ pub struct Out {
     pub install: Option<InstallAsk>,
     /// "Skip this version" (a tag) or "Don't skip" (empty): stored in `general.skip_version` at once.
     pub skip_version: Option<String>,
+    /// Looks are being tried, or are back to what is stored: everything is drawn anew.
+    pub restyle: bool,
     /// "Check my setup" was pressed: the answer comes back through [`SettingsUi::setup_checked`].
     pub check_setup: bool,
 }
@@ -152,6 +154,7 @@ impl Out {
             install,
             skip_version,
             check_setup,
+            restyle,
         } = later;
         self.files.extend(files);
         self.notify.extend(notify);
@@ -170,6 +173,7 @@ impl Out {
         self.install = install.or(self.install.take());
         self.skip_version = skip_version.or(self.skip_version.take());
         self.check_setup |= check_setup;
+        self.restyle |= restyle;
     }
 }
 
@@ -207,6 +211,13 @@ pub struct SettingsUi {
     in_section: bool,
     /// `section.key` of the row to bring into view.
     scroll_to: Option<String>,
+    look: fields::PageLook,
+    /// The parts of pages that are folded away.
+    folded: std::collections::HashSet<String>,
+    /// The part to bring into view.
+    jump_to: Option<String>,
+    /// The revision of the draft whose looks are being shown.
+    tried: Option<u64>,
     /// `ui.settings_change_marks`
     change_marks: bool,
     defaults: Map<String, Value>,
@@ -262,6 +273,10 @@ impl SettingsUi {
             query_seen: String::new(),
             in_section: false,
             scroll_to: None,
+            look: fields::PageLook::default(),
+            folded: std::collections::HashSet::new(),
+            jump_to: None,
+            tried: None,
             change_marks: true,
             defaults: Map::new(),
             current: 0,
@@ -300,6 +315,8 @@ impl SettingsUi {
     /// The overlay went away. Gives back whether keys were suspended for a recording.
     pub fn on_hide(&mut self) -> bool {
         self.dialog = None;
+        // the looks being tried end with the overlay; the edits stay on the page
+        self.tried = None;
         self.recording.take().is_some()
     }
 
@@ -318,6 +335,29 @@ impl SettingsUi {
     /// The search lists what it finds from every section, until one of them is picked.
     fn lists_results(&self, settings: &Settings) -> bool {
         !self.query.trim().is_empty() && !self.in_section && Self::wants_list(settings)
+    }
+
+    /// What only changes how things look is shown while it is being chosen (`ui.settings_live_preview`).
+    fn try_looks(&mut self, settings: &mut Settings) {
+        let wanted = settings.get_bool("ui.settings_live_preview", true);
+        let now = wanted.then_some(self.revision);
+        if self.tried == now {
+            return;
+        }
+        self.tried = now;
+        let mut values = Map::new();
+        if let Some(draft) = self.draft.as_ref().filter(|_| wanted) {
+            for (i, field) in draft.changes() {
+                let section = &self.schema.sections[i];
+                let full = full_key(section, field);
+                if model::is_look(&full)
+                    && let Some(value) = draft.value(&section.key, &field.key)
+                {
+                    values.insert(full, value.clone());
+                }
+            }
+        }
+        self.out.restyle |= settings.try_out(values);
     }
 
     fn wants_list(settings: &Settings) -> bool {
@@ -471,6 +511,7 @@ impl SettingsUi {
         self.out = Out::default();
         self.drawn.clear();
         self.change_marks = settings.get_bool("ui.settings_change_marks", true);
+        self.look = fields::PageLook::of(settings);
         if self.query != self.query_seen {
             self.query_seen = self.query.clone();
             self.in_section = false;
@@ -517,6 +558,7 @@ impl SettingsUi {
         if let (Some(test), Some(draft)) = (&mut self.out.toast_test, &self.draft) {
             test.2 = draft.collect(settings.all());
         }
+        self.try_looks(settings);
         std::mem::take(&mut self.out)
     }
 

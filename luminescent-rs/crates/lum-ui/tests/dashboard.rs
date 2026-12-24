@@ -263,6 +263,10 @@ fn an_empty_dashboard_says_so() {
         r#"{"layout": 3, "boards": [{"id": "main", "name": "Main", "tabs": []}]}"#,
     );
     photograph(&mut h, "dashboard_empty");
+    h.get_by_label("Media controls").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains("This dashboard is empty").is_none(), "it has a box now");
 }
 
 #[test]

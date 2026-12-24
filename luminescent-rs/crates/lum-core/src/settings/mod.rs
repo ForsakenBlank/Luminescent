@@ -21,7 +21,7 @@ use serde_json::{Map, Value};
 use crate::paths::Paths;
 use crate::pyjson::Style;
 use crate::store::{self, StoreError};
-pub use schema::{DefaultPlaces, Field, FieldType, Schema, Section};
+pub use schema::{DefaultPlaces, Field, FieldType, Group, Schema, Section};
 
 pub(crate) use migrate::truthy;
 
@@ -71,6 +71,8 @@ pub struct Settings {
     /// settings.json was there but could not be read. It is left alone until the first save, which keeps it
     /// as settings.json.bad instead of writing over it.
     damaged: bool,
+    /// Values being tried on the Settings page: they are what `get` answers, and never reach the file.
+    preview: Map<String, Value>,
     listeners: Vec<Sender<SettingsChange>>,
     new_id: Box<dyn FnMut() -> String + Send>,
     revision: u64,
@@ -94,6 +96,7 @@ impl Settings {
             data: Map::new(),
             raw_saved: Map::new(),
             damaged: false,
+            preview: Map::new(),
             listeners: Vec::new(),
             new_id: Box::new(|| uuid::Uuid::new_v4().simple().to_string()[..10].to_owned()),
             revision: 0,
@@ -225,6 +228,9 @@ impl Settings {
     }
 
     pub fn get(&self, dotted: &str) -> Option<&Value> {
+        if let Some(tried) = self.preview.get(dotted) {
+            return Some(tried);
+        }
         let (section, key) = dotted.split_once('.')?;
         self.data.get(section)?.as_object()?.get(key)
     }
@@ -252,7 +258,16 @@ impl Settings {
         items.map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
     }
 
+    /// Values (by `section.key`) that hold until the next call, whatever is stored. Gives back whether that
+    /// changed anything.
+    pub fn try_out(&mut self, values: Map<String, Value>) -> bool {
+        let new = self.preview != values;
+        self.preview = values;
+        new
+    }
+
     pub fn set(&mut self, dotted: &str, value: Value) {
+        self.preview.remove(dotted);
         let (section, key) = dotted.split_once('.').unwrap_or((dotted, ""));
         let entry = self.data.entry(section.to_owned()).or_insert_with(|| Value::Object(Map::new()));
         if !entry.is_object() {

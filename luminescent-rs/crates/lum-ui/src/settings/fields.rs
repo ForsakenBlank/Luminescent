@@ -2,7 +2,7 @@
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Layout, Rect, ScrollArea, Sense, Ui, vec2};
-use lum_core::settings::{Field, FieldType, Section, Settings};
+use lum_core::settings::{Field, FieldType, Group, Section, Settings};
 use lum_platform::dialogs::Request;
 use serde_json::Value;
 
@@ -10,9 +10,10 @@ use super::model::{self, is_shown};
 use super::{Env, FileAsk, FileJob, LABEL_WIDTH, SettingsUi, full_key};
 use crate::text::{Text, hint, label};
 use crate::theme::{Tokens, Tone, alpha};
+use crate::widgets::layout::Surface;
 use crate::widgets::{
-    Button, Checkbox, ColourButton, Combo, HotkeyField, OpacitySlider, SpinBox, TextInput, recorded_key,
-    recorded_key_or_modifier,
+    Button, Checkbox, ColourButton, Combo, HotkeyField, IconShape, OpacitySlider, SpinBox, Switch, TextInput,
+    recorded_key, recorded_key_or_modifier,
 };
 
 /// Text with every match of the search painted over, like `set_marked`.
@@ -61,6 +62,46 @@ pub(super) fn marked(ui: &mut Ui, text: &Text, plain: &str, query: &str, wrap: b
 /// How tall most controls are, and the row a tick box is in the middle of.
 const CONTROL: f32 = 30.0;
 const BOOL_ROW: f32 = 22.0;
+
+/// Settings → Overlay & Interface: how these pages look.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct PageLook {
+    pub cards: bool,
+    pub switches: bool,
+}
+
+impl PageLook {
+    pub fn of(settings: &Settings) -> PageLook {
+        PageLook {
+            cards: settings.get_str("ui.settings_style") != Some("list"),
+            switches: settings.get_bool("ui.settings_switches", true),
+        }
+    }
+}
+
+pub(super) fn fold_key(section: &Section, title: &str) -> String {
+    format!("{}/{title}", section.key)
+}
+
+/// Whether a part has anything to show on this system.
+pub(super) fn shown_in(section: &Section, group: &Group) -> bool {
+    section.fields.iter().any(|f| is_shown(f) && group.keys.contains(&f.key))
+}
+
+/// The rows under their headings, in the order of the headings.
+fn in_parts<'a>(section: &'a Section, rows: &[&'a Field]) -> Vec<(&'a str, Vec<&'a Field>)> {
+    let mut parts: Vec<(&str, Vec<&Field>)> =
+        section.groups.iter().map(|g| (g.title.as_str(), Vec::new())).collect();
+    parts.push(("", Vec::new()));
+    for &field in rows {
+        let title = section.group_of(&field.key).unwrap_or_default();
+        if let Some((_, fields)) = parts.iter_mut().find(|(t, _)| *t == title) {
+            fields.push(field);
+        }
+    }
+    parts.retain(|(_, fields)| !fields.is_empty());
+    parts
+}
 
 impl SettingsUi {
     /// The page of the current section, drawn into `rect`.
@@ -114,8 +155,8 @@ impl SettingsUi {
                         .filter(|f| is_shown(f))
                         .filter(|f| query.is_empty() || !only || model::field_hit(section, f, &query))
                         .collect();
-                    for (i, field) in rows.iter().enumerate() {
-                        self.row(ui, section, field, &query, i + 1 == rows.len(), env);
+                    for (title, fields) in in_parts(section, &rows) {
+                        self.part(ui, section, title, &fields, &query, env);
                     }
                     if rows.is_empty() {
                         ui.add(hint("Nothing on this page matches the search.").px(13.0));
@@ -124,6 +165,71 @@ impl SettingsUi {
             });
             ui.add_space(26.0);
         });
+    }
+
+    /// One part of a page: a card under its heading, or the rows of the long list.
+    fn part(
+        &mut self,
+        ui: &mut Ui,
+        section: &Section,
+        title: &str,
+        fields: &[&Field],
+        query: &str,
+        env: &Env<'_>,
+    ) {
+        let key = fold_key(section, title);
+        if fields.iter().any(|f| self.scroll_to.as_deref() == Some(full_key(section, f).as_str())) {
+            self.folded.remove(&key);
+        }
+        let start = ui.cursor().min;
+        let mut open = true;
+        if !title.is_empty() {
+            if self.look.cards {
+                let changed = self
+                    .draft
+                    .as_ref()
+                    .filter(|_| self.change_marks)
+                    .is_some_and(|d| fields.iter().any(|f| d.is_changed(section, f)));
+                open = !self.folded.contains(&key) || !query.is_empty();
+                if part_heading(ui, title, open, changed && !open) {
+                    if open {
+                        self.folded.insert(key)
+                    } else {
+                        self.folded.remove(&key)
+                    };
+                }
+            } else {
+                ui.add_space(18.0);
+                ui.add(crate::text::caps(title).px(10.0).spacing(0.14).tone(Tone::Muted));
+                ui.add_space(4.0);
+            }
+        }
+        if self.jump_to.as_deref() == Some(title) {
+            self.jump_to = None;
+            let head = Rect::from_min_size(start, vec2(10.0, 40.0));
+            ui.scroll_to_rect(head, Some(Align::Min));
+        }
+        if !open {
+            return;
+        }
+        let cards = self.look.cards;
+        let mut rows = |ui: &mut Ui| {
+            for (i, field) in fields.iter().enumerate() {
+                self.row(ui, section, field, query, i + 1 == fields.len(), env);
+            }
+        };
+        if cards {
+            let tokens = Tokens::of(ui.ctx());
+            let mut surface = Surface::card(&tokens).margin(egui::Margin::symmetric(20, 4));
+            surface.hover_border = None;
+            surface.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                rows(ui);
+            });
+            ui.add_space(10.0);
+        } else {
+            rows(ui);
+        }
     }
 
     /// What the search found, from every section, under the names of the sections.
@@ -240,21 +346,19 @@ impl SettingsUi {
         let tokens = Tokens::of(ui.ctx());
         let tall =
             field.kind == FieldType::Custom || (field.kind == FieldType::Bool && !field.help.is_empty());
-        let pad = if tall { 14.0 } else { 10.0 };
+        let pad = match (self.look.cards, tall) {
+            (true, _) => 8.0,
+            (false, true) => 14.0,
+            (false, false) => 10.0,
+        };
         let stacked = ui.available_width() < 520.0;
         let hide_label =
             matches!((section.key.as_str(), field.key.as_str()), ("reminders", "items") | ("nav", "style"));
-        if section.key == "nav"
-            && query.is_empty()
-            && let Some(heading) = super::nav::heading_above(&field.key)
-        {
-            ui.add_space(18.0);
-            ui.add(crate::text::caps(heading).px(10.0).spacing(0.14).tone(Tone::Muted));
-            ui.add_space(4.0);
-        }
         let start = ui.cursor().min.y;
         ui.add_space(pad);
-        if stacked {
+        if field.kind == FieldType::Bool && self.look.switches {
+            self.switch_row(ui, section, field, query);
+        } else if stacked {
             if !hide_label {
                 self.field_label(ui, field, query, ui.available_width());
                 ui.add_space(4.0);
@@ -275,8 +379,9 @@ impl SettingsUi {
         }
         ui.add_space(pad);
         let used = ui.cursor().min.y - start;
-        if used < 52.0 {
-            ui.add_space(52.0 - used);
+        let least = if self.look.cards { 42.0 } else { 52.0 };
+        if used < least {
+            ui.add_space(least - used);
         }
         let room = ui.max_rect().x_range();
         let whole = Rect::from_x_y_ranges(room, start..=ui.cursor().min.y);
@@ -384,6 +489,38 @@ impl SettingsUi {
         self.control(ui, section, field, env);
         if !field.help.is_empty() {
             marked(ui, &hint(&field.help).px(12.0), &field.help, query, true);
+        }
+    }
+
+    /// The name and the explanation at the left, the switch at the right end of the same line.
+    fn switch_row(&mut self, ui: &mut Ui, section: &Section, field: &Field, query: &str) {
+        if let Some(control) = model::control_of(&section.key, field) {
+            self.drawn.push((full_key(section, field), control));
+        }
+        let mut on = self.value(&section.key, &field.key).is_some_and(|v| v.as_bool().unwrap_or(false));
+        let mut toggled = false;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let width = (ui.available_width() - 52.0).max(80.0);
+            let words = ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.add_space(self.label_drop(ui, field));
+                self.field_label(ui, field, query, width);
+                if !field.help.is_empty() {
+                    marked(ui, &hint(&field.help).px(12.0), &field.help, query, true);
+                }
+            });
+            toggled = words.response.interact(Sense::click()).clicked();
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                let switch = Switch::new(&mut on, "").name(&field.label);
+                if ui.add(switch).changed() {
+                    self.set_value(&section.key, &field.key, Value::Bool(on));
+                }
+            });
+        });
+        if toggled {
+            self.toggle_bool(section, field);
         }
     }
 
@@ -538,6 +675,29 @@ impl SettingsUi {
             self.picker.open(&target, "Pick a colour", crate::picker::Picked::Colour(rgb), false, self.near);
         }
     }
+}
+
+/// The heading of a card, with the arrow that folds it. Gives back whether it was clicked.
+fn part_heading(ui: &mut Ui, title: &str, open: bool, changed: bool) -> bool {
+    let tokens = Tokens::of(ui.ctx());
+    ui.add_space(8.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    let colour = if response.hovered() { tokens.p.text_primary } else { tokens.p.text_secondary };
+    let icon = if open { IconShape::ChevronDown } else { IconShape::ChevronRight };
+    let at = Rect::from_center_size(egui::pos2(rect.min.x + 8.0, rect.center().y), vec2(13.0, 13.0));
+    icon.paint_line(ui.painter(), at, tokens.p.text_muted);
+    let job = Text::new(title).px(crate::theme::scale::SECTION).semibold().job(&tokens);
+    let galley = ui.painter().layout_job(job);
+    let end = rect.min.x + 22.0 + galley.size().x;
+    let at = egui::pos2(rect.min.x + 22.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley_with_override_text_color(at, galley, colour);
+    if changed {
+        ui.painter().circle_filled(egui::pos2(end + 10.0, rect.center().y), 3.0, tokens.p.primary);
+    }
+    crate::widgets::focus::inner_ring(ui, &response, rect, tokens.rs(), &tokens);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, title));
+    ui.add_space(4.0);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// The dialog for a path box: starts in the folder of what is typed, with the field's file types.

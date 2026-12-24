@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use lum_core::settings::{DefaultPlaces, Schema, Settings, SettingsFiles};
+use lum_core::settings::{DefaultPlaces, FieldType, Schema, Settings, SettingsFiles};
 use serde_json::{Map, Value, json};
 
 fn schema_for(os: &str) -> &'static Schema {
@@ -251,6 +251,36 @@ fn every_option_of_the_rust_app_is_in_its_section() {
             format!("{}.{}", field["section"].as_str().unwrap(), field["field"]["key"].as_str().unwrap());
         assert!(schema.field(&key).is_some(), "{key} is nowhere");
     }
+}
+
+#[test]
+fn a_section_in_parts_has_every_option_in_exactly_one() {
+    for section in Schema::get().sections.iter().filter(|s| !s.groups.is_empty()) {
+        for field in section.fields.iter().filter(|f| f.kind != FieldType::Hidden) {
+            // drawn in Navigation bar
+            if section.key == "ui" && field.key == "nav_order" {
+                continue;
+            }
+            let groups = section.groups.iter().filter(|g| g.keys.contains(&field.key)).count();
+            assert_eq!(groups, 1, "{}.{}", section.key, field.key);
+        }
+    }
+}
+
+#[test]
+fn values_being_tried_never_reach_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = lum_core::Paths::custom(dir.path());
+    paths.create_dirs().unwrap();
+    let mut settings = Settings::load(&paths);
+    let before = settings.get("ui.overlay_dim").cloned();
+    let tried = serde_json::json!({"ui.overlay_dim": 0.9});
+    assert!(settings.try_out(tried.as_object().unwrap().clone()));
+    assert_eq!(settings.get_f64("ui.overlay_dim"), Some(0.9));
+    settings.save(false).unwrap();
+    assert_eq!(Settings::load(&paths).get("ui.overlay_dim").cloned(), before);
+    assert!(settings.try_out(serde_json::Map::new()));
+    assert_eq!(settings.get("ui.overlay_dim").cloned(), before);
 }
 
 #[test]

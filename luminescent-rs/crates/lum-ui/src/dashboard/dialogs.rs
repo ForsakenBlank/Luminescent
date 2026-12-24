@@ -427,6 +427,25 @@ impl DashboardUi {
                     [snap_to(f64::from(at.x), g), snap_to(f64::from(at.y), g), size.x as i64, size.y as i64];
                 store.add_page_tab(&key, &title, rect, &on, &board);
             }
+            Act::AddWidgets { kinds, at, screen, board } => {
+                let on = if screen == self.host { String::new() } else { screen };
+                let g = env.snap;
+                // two columns, filled from the left
+                let mut tops = [at.y, at.y];
+                for (i, kind) in kinds.iter().enumerate() {
+                    let size = super::widget::size_of(kind);
+                    let col = if kinds.len() > 1 { i % 2 } else { 0 };
+                    let x = at.x + col as f32 * (super::widget::size_of("clock").x + 16.0);
+                    let rect = [
+                        snap_to(f64::from(x), g),
+                        snap_to(f64::from(tops[col]), g),
+                        size.x as i64,
+                        size.y as i64,
+                    ];
+                    tops[col] += size.y + 32.0;
+                    store.add_widget(kind, super::widget::name_of(kind), rect, &on, &board);
+                }
+            }
             Act::Ask(ask) => self.ask_for(ask, store),
             Act::EditItem { id, focus } => {
                 if let Some((_, item)) = store.find_item(&id) {

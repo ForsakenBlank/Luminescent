@@ -13,9 +13,14 @@ pub mod app_picker;
 mod boxes;
 mod dialogs;
 pub(crate) mod icons;
+mod look;
 mod menus;
 pub mod tidy;
 mod undo;
+mod widget;
+
+pub use look::BoxLook;
+pub use widget::WidgetData;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -71,6 +76,9 @@ pub struct Env<'a> {
     pub undo_steps: usize,
     /// `dashboard.app_picker`: installed apps can be picked from a list.
     pub app_picker: bool,
+    /// How boxes look when they do not say it themselves (Settings → Dashboard & Scripts).
+    pub look: BoxLook,
+    pub widgets: &'a WidgetData,
     /// Caelestia can lock the screen, and `dashboard.lock_screen_button` wants a button for it on the toolbar.
     pub lock_screen: bool,
 }
@@ -142,6 +150,8 @@ pub struct Out {
     pub hide_overlay: bool,
     /// Lock the screen once the overlay is gone.
     pub lock_screen: bool,
+    /// Lock, sleep, restart or shut down, once the overlay is gone.
+    pub power: Option<&'static str>,
     pub open_page: Option<String>,
     /// Hotkeys must not fire while a key is being recorded.
     pub suspend_keys: Option<bool>,
@@ -167,6 +177,7 @@ enum Act {
     SetSetting(&'static str, Value),
     RestoreTools { x: i64, y: i64, board: String, screen: String },
     AddPaths { tab: String, paths: Vec<String>, index: i64 },
+    AddWidgets { kinds: Vec<&'static str>, at: Pos2, screen: String, board: String },
     AddPage { key: String, at: Pos2, screen: String, board: String, size: Vec2 },
     Ask(Ask),
     EditItem { id: String, focus: dialogs::Focus },
@@ -224,8 +235,8 @@ struct Drawn {
     /// A tab of items, which takes rows and files.
     items: bool,
     collapsed: bool,
-    /// The middle of each row on the desktop, for where a drop lands.
-    rows: Vec<f32>,
+    /// Each row or tile on the desktop, for where a drop lands.
+    rows: Vec<Rect>,
 }
 
 #[derive(Debug, Default)]
@@ -282,6 +293,11 @@ pub struct DashboardUi {
     /// The item to give the focus on this frame.
     focus_row: Option<String>,
     resize: Option<boxes::Resize>,
+    volume: widget::Volume,
+    /// Where the volume slider was dragged to, until the sound server is asked for it.
+    volume_wanted: Option<f64>,
+    /// A power button that was clicked once, and when.
+    power_asked: Option<(&'static str, f64)>,
     /// Screen name to the board pinned to it, for boxes added there.
     pins: HashMap<String, String>,
     /// A page box has a dialog of its own open.
@@ -585,7 +601,7 @@ impl DashboardUi {
             .text("Start with one of these, or right-click anywhere for more.")
             .button(Button::primary("Tab of items"))
             .button(Button::new("Picture"))
-            .button(Button::new("Media controls"));
+            .button(Button::new("Widgets"));
         let mut room = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(8.0)));
         let Some(chosen) = empty.show(&mut room) else { return };
         let (at, screen) = (self.free_spot(cx.slot), cx.slot.screen.to_owned());
@@ -593,7 +609,10 @@ impl DashboardUi {
         self.acts.push(match chosen {
             0 => Act::Ask(Ask::NewTab { at, screen, board }),
             1 => Act::ChoosePicture { at, screen, board },
-            _ => Act::AddPage { key: "media".into(), at, screen, board, size: Self::page_size(cx.slot, at) },
+            _ => {
+                let kinds = vec!["clock", "month", "upcoming", "media", "system"];
+                Act::AddWidgets { kinds, at, screen, board }
+            }
         });
     }
 

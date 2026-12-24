@@ -2275,8 +2275,26 @@ impl App {
         let open = self.overlay.is_open();
         let wants = |kind: &str| MainOverlay::wants(&self.overlay_config, &tokens, kind);
         let (media, timers, system) = (wants("media"), wants("timers"), wants("system"));
+        let widget = |kind: &str| open && self.dashboard.shows_widget(kind);
+        let (rings, soon) = (widget("system"), widget("upcoming"));
         let upcoming = wants("upcoming") && open;
-        let system = self.system_line(ctx, system && open);
+        let line = self.system_line(ctx, (system && open) || rings);
+        let coming = self.upcoming_lines(upcoming || soon, now.datetime());
+        let widget_data = lum_ui::dashboard::WidgetData {
+            time: now.strftime("%H:%M").to_string(),
+            date: now.strftime("%A %d %B").to_string().to_uppercase().replace(" 0", " "),
+            today: now.date(),
+            timers: self.status_lines().into_iter().map(|line| ("⏱".to_owned(), line)).collect(),
+            upcoming: coming.clone(),
+            system: self.perf.latest().filter(|_| rings).map_or_else(Vec::new, |s| {
+                let gpu = s.main_gpu().and_then(|g| g.load).map(|load| ("GPU", load));
+                [Some(("CPU", s.cpu.usage)), gpu, Some(("RAM", s.mem.percent))]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            }),
+        };
+        let system = if system { line } else { Vec::new() };
         let data = lum_ui::overlay::ChromeData {
             time: now.strftime("%H:%M").to_string(),
             date: now.strftime("%A %d %B").to_string().to_uppercase().replace(" 0", " "),
@@ -2289,7 +2307,7 @@ impl App {
                 Vec::new()
             },
             system,
-            upcoming: self.upcoming_lines(upcoming, now.datetime()),
+            upcoming: if upcoming { coming } else { Vec::new() },
             battery: self.battery_line(),
         };
         let mut themes_out = lum_ui::themes::Out::default();
@@ -2325,6 +2343,7 @@ impl App {
         let single_click = self.settings.get_bool("dashboard.single_click_run", false);
         let undo_steps = self.settings.get_f64("dashboard.undo_steps").unwrap_or(50.0).max(0.0) as usize;
         let app_picker = self.settings.get_bool("dashboard.app_picker", true);
+        let box_look = lum_ui::dashboard::BoxLook::from_settings(&self.settings);
         let toolbar = lum_ui::dashboard::Toolbar {
             side: lum_ui::overlay::nav::Side::from_key(
                 self.settings.get_str("dashboard.toolbar_position").unwrap_or("bottom"),
@@ -2404,6 +2423,8 @@ impl App {
                     toolbar,
                     undo_steps,
                     app_picker,
+                    look: box_look,
+                    widgets: &widget_data,
                     lock_screen,
                 };
                 let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| -> PageFrame {
@@ -2464,6 +2485,22 @@ impl App {
                                         .unwrap_or(30),
                                 };
                                 overview.show(other, ui, rect, &mut page_env)
+                            }
+                            other if other.starts_with("widget:") => {
+                                let kind = other.trim_start_matches("widget:");
+                                let keys: Vec<&str> = host.running_refs().map(|m| m.key()).collect();
+                                let mut cx = lum_ui::UiCx::new(ctx, settings);
+                                let drawn = keys.into_iter().any(|key| {
+                                    host.running_module(key)
+                                        .is_some_and(|m| m.widget(ui, rect, kind, &mut cx))
+                                });
+                                if !drawn {
+                                    let words = "Its module is turned off (Settings).";
+                                    ui.centered_and_justified(|ui| {
+                                        ui.add(lum_ui::text::hint(words).px(12.0).wrap());
+                                    });
+                                }
+                                PageFrame::default()
                             }
                             other => {
                                 let owner = host

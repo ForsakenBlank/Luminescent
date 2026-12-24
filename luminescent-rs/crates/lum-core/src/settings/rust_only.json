@@ -214,6 +214,13 @@
       "section": "dashboard",
       "title": "Look",
       "keys": [
+        "box_look",
+        "density",
+        "header_style",
+        "box_opacity",
+        "show_badges",
+        "show_hotkeys",
+        "show_counts",
         "show_icons",
         "run_stats",
         "toolbar_position",
@@ -5541,6 +5548,168 @@
         "type": "bool",
         "default": true,
         "help": "Colours, sizes, shapes, the dim and animations change while you try them. Undo changes, or closing Luminescent, puts them back.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "toolbar_position",
+      "field": {
+        "key": "box_look",
+        "label": "Items in a box",
+        "type": "choice",
+        "default": "list",
+        "help": "A box can have its own: right-click its header, Look.",
+        "choices": [
+          [
+            "list",
+            "A list"
+          ],
+          [
+            "icons",
+            "Icons"
+          ],
+          [
+            "tiles",
+            "Tiles"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "toolbar_position",
+      "field": {
+        "key": "density",
+        "label": "Row size",
+        "type": "choice",
+        "default": "normal",
+        "help": "How tall the rows of a list are.",
+        "choices": [
+          [
+            "compact",
+            "Compact"
+          ],
+          [
+            "normal",
+            "Normal"
+          ],
+          [
+            "large",
+            "Large"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "toolbar_position",
+      "field": {
+        "key": "header_style",
+        "label": "Headers of boxes",
+        "type": "choice",
+        "default": "bar",
+        "help": "None leaves a thin strip at the top to drag the box by.",
+        "choices": [
+          [
+            "bar",
+            "A bar"
+          ],
+          [
+            "filled",
+            "A bar in the accent colour"
+          ],
+          [
+            "plain",
+            "Only the words"
+          ],
+          [
+            "none",
+            "None"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "toolbar_position",
+      "field": {
+        "key": "box_opacity",
+        "label": "How solid boxes are",
+        "type": "opacity",
+        "default": 1.0,
+        "help": "Lower shows more of what is behind them.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "toolbar_position",
+      "field": {
+        "key": "show_badges",
+        "label": "Type badges (APP, CMD, WEB)",
+        "type": "bool",
+        "default": true,
+        "help": "Beside items that have no icon.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "toolbar_position",
+      "field": {
+        "key": "show_hotkeys",
+        "label": "Hotkeys beside items",
+        "type": "bool",
+        "default": true,
+        "help": "Off: they still work.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "dashboard",
+      "before": "toolbar_position",
+      "field": {
+        "key": "show_counts",
+        "label": "Number of items in headers",
+        "type": "bool",
+        "default": true,
+        "help": "At the right of the title.",
         "choices": [],
         "min": 0,
         "max": 9999,

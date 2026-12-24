@@ -431,6 +431,11 @@
   the long list and the tick boxes back.
 * **Looks show while you choose them** in Settings: text size, the dim, shapes, icons and animations change at once. Undo changes
   puts them back.
+* **Widgets for the dashboard** (+ Add → Widget): a big clock, the month, what is coming up, what is playing, rings for the processor,
+  graphics card and memory, the volume, running timers, your pinned note, and lock, sleep, restart and shut down.
+* **Boxes can look different** (right-click a header → Look): a list, icons or tiles, a header in its colour or none,
+  a colour, an icon and a see-through background. **Settings → Dashboard & Scripts** has the look, row size and header for all of
+  them, and can leave out badges, hotkeys and counts.
 
 ## 2.0.5
 

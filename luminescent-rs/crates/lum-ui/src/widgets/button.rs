@@ -334,6 +334,7 @@ pub struct IconButton {
     size: f32,
     font_px: f32,
     ghost: bool,
+    checked: bool,
     tooltip: Option<String>,
     shape: Option<IconShape>,
 }
@@ -345,6 +346,7 @@ impl IconButton {
             size: 26.0,
             font_px: 13.0,
             ghost: false,
+            checked: false,
             tooltip: None,
             shape: None,
         }
@@ -377,6 +379,12 @@ impl IconButton {
         self
     }
 
+    /// Drawn as chosen.
+    pub fn checked(mut self, on: bool) -> IconButton {
+        self.checked = on;
+        self
+    }
+
     pub fn ghost(mut self) -> IconButton {
         self.ghost = true;
         self
@@ -397,7 +405,7 @@ impl Widget for IconButton {
             let (fill, border, text) = look(
                 &tokens,
                 variant,
-                false,
+                self.checked,
                 ui.is_enabled(),
                 response.hovered(),
                 response.is_pointer_button_down_on(),

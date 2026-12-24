@@ -69,6 +69,8 @@ pub(super) fn of_act(act: &Act, store: &DashboardStore) -> Option<Change> {
         Act::SetPin(screen, _) => change(format!("Changed what {screen} shows")),
         Act::RestoreTools { .. } => change("Brought back the Tools tab"),
         Act::AddPaths { .. } => change("Added items"),
+        Act::AddWidgets { kinds, .. } if kinds.len() > 1 => change("Added widgets"),
+        Act::AddWidgets { .. } => change("Added a widget"),
         Act::AddPage { .. } => change("Added a page"),
         Act::AddSeparator { .. } => change("Added a separator"),
         Act::Tidy(_) => offered("Tidied up"),

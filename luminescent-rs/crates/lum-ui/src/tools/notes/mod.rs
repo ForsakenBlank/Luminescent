@@ -1071,6 +1071,55 @@ impl UiModule for NotesModule {
         PageFrame { busy: self.dialog.is_some() }
     }
 
+    /// The first pinned note, or the first of all: its words, or its open tasks to tick.
+    fn widget(&mut self, ui: &mut Ui, rect: Rect, kind: &str, cx: &mut UiCx<'_>) -> bool {
+        let Some(notes) = self.notes.as_mut().filter(|_| kind == "note") else { return false };
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(vec2(14.0, 10.0)))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let Some(note) = notes.first_pinned().or(Some(0)).and_then(|i| notes.notes.get(i)).cloned() else {
+            ui.add(crate::text::Text::new("No notes yet").px(12.5).tone(crate::theme::Tone::Muted));
+            return true;
+        };
+        let title =
+            crate::text::Text::new(&note.name).px(13.5).semibold().elide().sense(egui::Sense::click());
+        let title =
+            ui.add(title).on_hover_text("Open this note").on_hover_cursor(egui::CursorIcon::PointingHand);
+        if title.clicked() {
+            self.services.send(Request::OpenNote(note.id.clone()));
+        }
+        ui.add_space(4.0);
+        let mut ticked = None;
+        egui::ScrollArea::vertical().id_salt("note-widget").auto_shrink([false, false]).show(&mut ui, |ui| {
+            if !note.is_todo() {
+                markdown::show(ui, &note.content, 12.5, false);
+                return;
+            }
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for item in note.items.iter().filter(|i| !i.checked) {
+                let mut done = false;
+                if ui.add(crate::widgets::Checkbox::new(&mut done, item.text.as_str())).changed() {
+                    ticked = Some(item.id.clone());
+                }
+            }
+            if note.items.iter().all(|i| i.checked) {
+                ui.add(crate::text::Text::new("All done").px(12.5).tone(crate::theme::Tone::Muted));
+            }
+        });
+        if let Some(item) = ticked {
+            if let Some(note) = notes.notes.iter_mut().find(|n| n.id == note.id)
+                && let Some(item) = note.items.iter_mut().find(|i| i.id == item)
+            {
+                item.checked = true;
+            }
+            self.handle_one(Event::Changed(note.id.clone()), false);
+            self.after(cx.ctx);
+        }
+        true
+    }
+
     fn palette_entries(&self) -> Vec<Entry> {
         let Some(notes) = &self.notes else { return Vec::new() };
         notes

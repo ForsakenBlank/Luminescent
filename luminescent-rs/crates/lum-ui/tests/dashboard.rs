@@ -9,7 +9,7 @@ use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 use lum_core::dashboard::DashboardStore;
-use lum_ui::dashboard::{DashboardUi, Env, Hints, Out as DashOut, Toolbar};
+use lum_ui::dashboard::{BoxLook, DashboardUi, Env, Hints, Out as DashOut, Toolbar, WidgetData};
 use lum_ui::overlay::{ChromeData, Config, MainOverlay, PageFrame, PageSlot, pages};
 use lum_ui::themes::demo::{Demo, Look};
 use lum_ui::window::Screen;
@@ -30,6 +30,19 @@ struct State {
     single_click: bool,
     hints: Hints,
     toolbar: Toolbar,
+    look: BoxLook,
+}
+
+fn data() -> WidgetData {
+    let line = |icon: &str, text: &str| (icon.to_owned(), text.to_owned());
+    WidgetData {
+        time: "14:30".into(),
+        date: "MONDAY 23 NOVEMBER".into(),
+        today: jiff::civil::date(2026, 11, 23),
+        timers: vec![line("⏱", "Focus: 12:30 left")],
+        upcoming: vec![line("⏰", "17:00  Stretch"), line("📅", "Tue 09:30  Stand-up with the whole team")],
+        system: vec![("CPU", 12.0), ("GPU", 64.0), ("RAM", 41.0)],
+    }
 }
 
 fn wall() -> String {
@@ -107,6 +120,7 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
         single_click: false,
         hints: Hints::Shown,
         toolbar: Toolbar::default(),
+        look: BoxLook::default(),
     };
     let builder = Harness::builder().with_size(SIZE).with_pixels_per_point(1.0);
     let builder = if render && cfg!(target_os = "linux") { builder.wgpu() } else { builder };
@@ -127,6 +141,7 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
                 single_click,
                 hints,
                 toolbar,
+                look,
             } = state;
             let is_running = |id: &str| running.iter().any(|r| r == id);
             let owner = |_: &str| None::<String>;
@@ -147,6 +162,8 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
                 undo_steps: 50,
                 app_picker: true,
                 lock_screen: false,
+                look: *look,
+                widgets: &data(),
             };
             let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| {
                 let mut sub = |ui: &mut egui::Ui, key: &str, rect: Rect| {
@@ -263,10 +280,63 @@ fn an_empty_dashboard_says_so() {
         r#"{"layout": 3, "boards": [{"id": "main", "name": "Main", "tabs": []}]}"#,
     );
     photograph(&mut h, "dashboard_empty");
-    h.get_by_label("Media controls").click();
+    h.get_by_label("Widgets").click();
     h.run();
     h.run();
-    assert!(h.query_by_label_contains("This dashboard is empty").is_none(), "it has a box now");
+    assert!(h.query_by_label_contains("This dashboard is empty").is_none(), "it has boxes now");
+    photograph(&mut h, "dashboard_widgets");
+}
+
+#[test]
+fn boxes_have_looks_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let items = r#"[{"id": "ID1", "name": "Firefox", "path": "firefox"}, {"id": "ID2", "name": "Files", "path": "nautilus",
+        "hotkey": "ctrl+alt+f"}, {"id": "ID3", "name": "Visual Studio Code", "path": "code"}, {"id": "ID4", "kind":
+        "heading", "name": "Games"}, {"id": "ID5", "name": "Steam", "path": "steam"}]"#;
+    let tab = |id: &str, x: i64, y: i64, look: &str| {
+        let items = items.replace("ID", id);
+        format!(
+            r#"{{"id": "{id}", "kind": "items", "title": "Apps {id}", "x": {x}, "y": {y}, "w": 288, "items": {items}{look}}}"#
+        )
+    };
+    let tabs = [
+        tab("a", 40, 220, ""),
+        tab("b", 344, 220, r##", "view": "icons", "accent": "#E5484D", "icon": "Gamepad""##),
+        tab("c", 648, 220, r##", "view": "tiles", "header": "filled", "accent": "#30A46C""##),
+        tab("d", 952, 220, r#", "header": "none", "solid": 0.45"#),
+        r#"{"id": "clock", "kind": "widget", "widget": "clock", "x": 40, "y": 560, "w": 420, "h": 160, "items": []}"#
+            .to_owned(),
+        r#"{"id": "power", "kind": "widget", "widget": "power", "x": 480, "y": 560, "title": "Power", "w": 296, "h": 72, "header": "bar",
+            "items": []}"#
+            .to_owned(),
+    ];
+    let json = format!(
+        r#"{{"layout": 3, "boards": [{{"id": "main", "name": "Main", "tabs": [{}]}}]}}"#,
+        tabs.join(",")
+    );
+    let mut h = shot_harness(&dir, Look::Dark, &json);
+    photograph(&mut h, "dashboard_box_looks");
+}
+
+#[test]
+fn shutting_down_takes_two_clicks() {
+    let dir = tempfile::tempdir().unwrap();
+    let json = r#"{"layout": 3, "boards": [{"id": "main", "name": "Main", "tabs": [
+        {"id": "p", "kind": "widget", "widget": "power", "x": 400, "y": 300, "w": 400, "h": 72, "items": []}]}]}"#;
+    let mut h = harness(&dir, Look::Dark, json);
+    h.run();
+    let press = |h: &mut Harness<'_, State>, name: &str| {
+        h.get_by_label(name).click();
+        h.step();
+        h.step();
+    };
+    let asked = |h: &Harness<'_, State>| h.state().outs.iter().rev().find_map(|o| o.power);
+    press(&mut h, "Shut down");
+    assert_eq!(asked(&h), None);
+    press(&mut h, "Shut down now");
+    assert_eq!(asked(&h), Some("shutdown"));
+    press(&mut h, "Lock");
+    assert_eq!(asked(&h), Some("lock"), "that one can not lose anything");
 }
 
 #[test]
@@ -844,6 +914,8 @@ mod two_screens {
                     undo_steps: 50,
                     app_picker: true,
                     lock_screen: false,
+                    look: Default::default(),
+                    widgets: &Default::default(),
                 };
                 for (i, screen) in state.screens.clone().iter().enumerate() {
                     let canvas = Rect::from_min_size(pos2(800.0 * i as f32, 0.0), vec2(800.0, 800.0));

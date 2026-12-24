@@ -474,6 +474,11 @@ pub trait UiModule: Module {
         PageFrame::default()
     }
 
+    /// Draws one of the dashboard's small boxes into `rect`: "media", "note". `false` when it is not this module's.
+    fn widget(&mut self, _ui: &mut egui::Ui, _rect: egui::Rect, _kind: &str, _cx: &mut UiCx<'_>) -> bool {
+        false
+    }
+
     /// A page that panicked is started again from scratch.
     fn reset_page(&mut self) {}
 

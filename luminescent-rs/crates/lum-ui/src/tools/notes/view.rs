@@ -190,7 +190,7 @@ pub fn note_menu(ui: &mut Ui, note: &Meta, kind: &MenuKind, events: &mut Vec<Eve
     }
     crate::widgets::menu::submenu(ui, "Colour", |ui| {
         for (name, hex) in COLOURS {
-            if swatch_entry(ui, name, hex, note.colour.eq_ignore_ascii_case(hex)).clicked() {
+            if menu::swatch_item(ui, name, hex, note.colour.eq_ignore_ascii_case(hex)).clicked() {
                 events.push(Event::Colour(id.clone(), hex.to_owned()));
                 ui.close();
             }
@@ -228,29 +228,6 @@ pub fn note_menu(ui: &mut Ui, note: &Meta, kind: &MenuKind, events: &mut Vec<Eve
 }
 
 /// A colour in the Colour menu: a dot and its name, ticked when it is the note's.
-fn swatch_entry(ui: &mut Ui, name: &str, hex: &str, on: bool) -> Response {
-    let tokens = Tokens::of(ui.ctx());
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width().max(150.0), 28.0), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
-    if response.hovered() {
-        ui.painter().rect_filled(rect, tokens.rs(), tokens.p.bg_card_hover);
-    }
-    let dot = pos2(rect.min.x + 18.0, rect.center().y);
-    ui.painter().circle_filled(dot, 5.5, parse_colour(hex).unwrap_or(tokens.p.primary));
-    if on {
-        ui.painter().circle_stroke(dot, 8.0, Stroke::new(1.5, tokens.p.text_primary));
-    }
-    ui.painter().text(
-        pos2(rect.min.x + 34.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        name,
-        tokens.font(13.0, Weight::Regular, false),
-        tokens.p.text_primary,
-    );
-    response
-}
-
 fn badge(ui: &mut Ui, at_right: f32, y: f32, text: &str, tokens: &Tokens) -> f32 {
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),

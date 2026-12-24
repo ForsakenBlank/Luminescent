@@ -453,6 +453,18 @@ impl UiModule for MediaModule {
         }
     }
 
+    fn widget(&mut self, ui: &mut Ui, rect: Rect, kind: &str, cx: &mut UiCx<'_>) -> bool {
+        if kind != "media" || self.media.is_none() {
+            return false;
+        }
+        self.page_pass = crate::window::root_pass(cx.ctx);
+        self.refresh_wants(cx.ctx);
+        let tokens = cx.tokens.clone();
+        let pressed = self.draw(ui, rect, &tokens);
+        self.pressed(pressed);
+        true
+    }
+
     fn page(&mut self, ui: &mut Ui, rect: Rect, cx: &mut UiCx<'_>) -> PageFrame {
         if self.media.is_none() {
             return PageFrame::default();

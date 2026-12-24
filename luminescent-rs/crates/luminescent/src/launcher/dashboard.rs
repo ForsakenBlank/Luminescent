@@ -392,7 +392,16 @@ impl App {
 
     /// What the page decided on the last frame: runs, stops, terminals, settings it changed.
     pub(super) fn dashboard_out(&mut self, out: Out) {
-        let locks = out.lock_screen;
+        let locks = out.lock_screen || out.power.is_some();
+        if let Some(action) = out.power {
+            let services = self.services.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(AFTER_HIDING);
+                if let Err(text) = lum_platform::control::power(action) {
+                    services.send(lum_ui::Request::Notify { title: "Dashboard".into(), text, ms: 5000 });
+                }
+            });
+        }
         if out.lock_screen {
             // once the overlay has faded out: Caelestia blurs what is on screen behind its lock screen
             let services = self.services.clone();

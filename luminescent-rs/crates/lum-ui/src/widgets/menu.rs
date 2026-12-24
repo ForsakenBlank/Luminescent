@@ -166,6 +166,27 @@ pub fn check_item(ui: &mut Ui, text: &str, on: &mut bool) -> Response {
     response
 }
 
+/// A colour to pick, with a dot of it before its name.
+pub fn swatch_item(ui: &mut Ui, name: &str, hex: &str, on: bool) -> Response {
+    let tokens = Tokens::of(ui.ctx());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width().max(150.0), 28.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, tokens.rs(), tokens.p.bg_card_hover);
+    }
+    let dot = pos2(rect.min.x + 18.0, rect.center().y);
+    let colour = lum_theme::Rgb::parse(hex).map_or(tokens.p.primary, crate::theme::colour);
+    ui.painter().circle_filled(dot, 5.5, colour);
+    if on {
+        ui.painter().circle_stroke(dot, 8.0, Stroke::new(1.5, tokens.p.text_primary));
+    }
+    let font = tokens.font(13.0, Weight::Regular, false);
+    let at = pos2(rect.min.x + 34.0, rect.center().y);
+    ui.painter().text(at, egui::Align2::LEFT_CENTER, name, font, tokens.p.text_primary);
+    response
+}
+
 /// An entry that opens another menu beside it when the mouse rests on it (or Right / Enter is pressed), drawn
 /// like the other entries with a `›` on the right. Outside a menu it opens its menu on a click instead. Gives
 /// back what `content` returned, while it is open.

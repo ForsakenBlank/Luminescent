@@ -77,6 +77,11 @@ pub fn luminance(c: Color32) -> f32 {
     0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b())
 }
 
+/// Black or white, whichever can be read on `c`.
+pub fn readable_on(c: Color32) -> Color32 {
+    colour(lum_theme::tones::readable_on(lum_theme::Rgb::new(c.r(), c.g(), c.b()), None))
+}
+
 pub fn colour(c: lum_theme::Rgb) -> Color32 {
     Color32::from_rgb(c.r, c.g, c.b)
 }

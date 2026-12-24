@@ -609,6 +609,29 @@ impl DashboardStore {
         self.push_tab(board, tab)
     }
 
+    /// A small box that shows one thing (the time, what is playing).
+    pub fn add_widget(
+        &mut self,
+        widget: &str,
+        title: &str,
+        rect: [i64; 4],
+        screen: &str,
+        board: &str,
+    ) -> String {
+        let tab = json!({
+            "id": self.make_id(), "kind": "widget", "widget": widget, "title": title, "x": rect[0], "y": rect[1],
+            "w": rect[2], "h": rect[3], "collapsed": false, "screen": screen, "items": [],
+        });
+        self.push_tab(board, tab)
+    }
+
+    /// A board that is on screen has this widget.
+    pub fn shows_widget(&self, widget: &str) -> bool {
+        self.all_tabs()
+            .filter(|(b, _)| b.id() == self.active_id() || !self.pinned_screens(b.id()).is_empty())
+            .any(|(_, t)| t.kind() == "widget" && t.widget() == widget)
+    }
+
     /// A picture or GIF as a box on a board.
     pub fn add_picture_tab(&mut self, path: &str, rect: [i64; 4], screen: &str, board: &str) -> String {
         let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

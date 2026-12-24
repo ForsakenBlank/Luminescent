@@ -211,6 +211,34 @@ pub fn imported_workspace(file: &Value) -> Option<Value> {
     Some(copy_workspace(&ws, &name))
 }
 
+/// How many deleted workspaces can be brought back.
+const BIN: usize = 10;
+
+/// Keeps a deleted workspace in the document's `bin`, which older versions leave alone.
+pub fn throw_away(doc: &mut Value, ws: Value) {
+    let Some(doc) = doc.as_object_mut() else { return };
+    let bin = doc.entry("bin").or_insert_with(|| json!([]));
+    if !bin.is_array() {
+        *bin = json!([]);
+    }
+    if let Some(bin) = bin.as_array_mut() {
+        bin.push(ws);
+        let over = bin.len().saturating_sub(BIN);
+        bin.drain(..over);
+    }
+}
+
+/// A workspace's frames: titled areas that nodes sit in, `[{"id", "x", "y", "w", "h", "title", "colour"}]`. The key
+/// is only there when there are some, so a file without them stays as older versions wrote it.
+pub fn set_frames(ws: &mut Value, frames: &Value) {
+    let Some(ws) = ws.as_object_mut() else { return };
+    if frames.as_array().is_some_and(|f| !f.is_empty()) {
+        ws.insert("frames".into(), frames.clone());
+    } else {
+        ws.shift_remove("frames");
+    }
+}
+
 /// How many of a workspace's nodes this version does not know.
 pub fn unknown_nodes(ws: &Value) -> usize {
     let nodes = ws["nodes"].as_array().into_iter().flatten();

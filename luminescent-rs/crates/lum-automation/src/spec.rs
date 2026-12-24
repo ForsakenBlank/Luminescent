@@ -126,7 +126,23 @@ fn node(n: &Value) -> NodeSpec {
 
 /// The outputs only this app has.
 fn own_outs(id: &str) -> Option<String> {
-    matches!(id, "type_text" | "set_clipboard").then(|| "failed".to_owned())
+    let can_fail = matches!(
+        id,
+        "type_text"
+            | "set_clipboard"
+            | "lum_action"
+            | "dash_item"
+            | "switch_board"
+            | "theme"
+            | "open"
+            | "open_note"
+            | "timer"
+            | "volume"
+            | "speak"
+            | "keep_awake"
+            | "power"
+    );
+    can_fail.then(|| "failed".to_owned())
 }
 
 /// What the editor shows for a node type this version does not know (a file from a newer one).

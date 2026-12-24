@@ -1,0 +1,48 @@
+{
+  "name": "Wallpaper slideshow",
+  "nodes": [
+    {
+      "id": "tick",
+      "type": "interval",
+      "x": -440,
+      "y": -120,
+      "title": "Every 30 minutes",
+      "fields": {
+        "seconds": 1800,
+        "autostart": true,
+        "fire_now": true
+      }
+    },
+    {
+      "id": "wall",
+      "type": "wallpaper",
+      "x": -80,
+      "y": -120,
+      "fields": {
+        "mode": "random",
+        "path": "~/Pictures/Wallpapers"
+      }
+    },
+    {
+      "id": "n",
+      "type": "comment",
+      "x": 280,
+      "y": -120,
+      "fields": {
+        "text": "A random picture from the folder every 30 minutes. Choose your folder, or take them in order with “The next one in a folder”."
+      }
+    }
+  ],
+  "wires": [
+    {
+      "src": [
+        "tick",
+        "out:tick"
+      ],
+      "dst": [
+        "wall",
+        "in:run"
+      ]
+    }
+  ]
+}

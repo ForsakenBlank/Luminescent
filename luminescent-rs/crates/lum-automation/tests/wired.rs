@@ -167,6 +167,12 @@ impl Rig {
         }
     }
 
+    /// The themes asked for since the last look.
+    fn themes(&self) -> Vec<String> {
+        let ids = |o| if let Out::Theme { id, .. } = o { Some(id) } else { None };
+        self.desk.take().into_iter().filter_map(ids).collect()
+    }
+
     fn status(&self, nid: &str) -> String {
         self.engine.info("w", nid).map(|s| s.text).unwrap_or_default()
     }
@@ -465,11 +471,11 @@ fn simple_actions_ask_the_app_and_pass_the_pulse_on() {
         r.pulse(id, "x");
     }
     let outs = r.desk.take();
-    assert_eq!(outs[0], Out::RunAction("colorpicker:pick".into()));
+    assert!(matches!(&outs[0], Out::RunAction { id, .. } if id == "colorpicker:pick"));
     assert_eq!(outs[1], Out::Overlay { mode: "toggle".into(), page: "dashboard".into() });
-    assert_eq!(outs[2], Out::RunItem("i1".into()));
-    assert_eq!(outs[3], Out::SwitchBoard("b2".into()));
-    assert_eq!(outs[4], Out::Theme("previous".into()));
+    assert!(matches!(&outs[2], Out::RunItem { id, .. } if id == "i1"));
+    assert!(matches!(&outs[3], Out::SwitchBoard { id, .. } if id == "b2"));
+    assert!(matches!(&outs[4], Out::Theme { id, .. } if id == "previous"));
     assert_eq!(outs[5], Out::Card { title: "Hi x".into(), text: "x".into(), ms: 6000 });
     assert_eq!(outs[6], Out::Toast { title: "Luminescent".into(), text: "m".into(), ms: 8000 });
     assert!(matches!(&outs[7], Out::Alert { level, reply: None, .. } if level == "info"));
@@ -535,6 +541,7 @@ fn timers_notes_and_programs_answer_back() {
         wires.push(wire(id, &format!("out:{port}"), &show, "in:in"));
     }
     let mut r = rig(nodes, wires);
+    r.engine.set_config(Config { notify_failures: false, ..Config::default() });
     r.desk.take();
     r.pulse("timer", "soon");
     assert_eq!(r.status("timer"), "⚠ could not read that time");
@@ -580,6 +587,7 @@ fn speech_volume_keep_awake_and_typing() {
         wires.push(wire(id, "out:done", &show, "in:in"));
     }
     let mut r = rig(nodes, wires);
+    r.engine.set_config(Config { notify_failures: false, ..Config::default() });
     r.desk.take();
     r.pulse("say", "");
     assert_eq!(r.status("show:say"), "(empty)");
@@ -992,7 +1000,7 @@ fn a_choice_left_open_says_so() {
     r.desk.take();
     r.pulse("item", "");
     assert_eq!(r.status("item"), "⚠ Choose one");
-    assert!(r.desk.take().is_empty());
+    assert!(matches!(&r.desk.take()[..], [Out::Failed { why, .. }] if why == "Choose one"));
 }
 
 #[test]
@@ -1027,7 +1035,7 @@ fn an_event_this_workspace_caused_does_not_fire_it_again() {
     r.desk.take();
     r.engine.event("theme.changed", "Dark");
     r.settle();
-    assert_eq!(r.desk.take(), [Out::Theme("next".into())]);
+    assert_eq!(r.themes(), ["next"]);
     r.engine.event("theme.changed", "Light");
     r.settle();
     assert!(r.desk.take().is_empty(), "its own doing");
@@ -1035,14 +1043,14 @@ fn an_event_this_workspace_caused_does_not_fire_it_again() {
     r.run_for(5.0);
     r.engine.event("theme.changed", "Dark");
     r.settle();
-    assert_eq!(r.desk.take(), [Out::Theme("next".into())], "someone else changed it");
+    assert_eq!(r.themes(), ["next"], "someone else changed it");
     r.run_for(5.0);
     // a theme switched elsewhere in the workspace is no loop
     r.pulse("btn", "");
     r.desk.take();
     r.engine.event("theme.changed", "Light");
     r.settle();
-    assert_eq!(r.desk.take(), [Out::Theme("next".into())]);
+    assert_eq!(r.themes(), ["next"]);
 }
 
 #[cfg(unix)]
@@ -1118,7 +1126,7 @@ fn undo_leaves_what_did_not_change_running() {
     let (mut nodes, wires) = (before["nodes"].clone(), before["wires"].clone());
     nodes[0]["x"] = json!(500);
     nodes[3]["fields"]["seconds"] = json!(10);
-    r.engine.put_back("w", nodes, wires);
+    r.engine.put_back("w", &json!({"nodes": nodes, "wires": wires}));
     r.run_for(10.0);
     assert_eq!(r.status("tick"), "next in 10 s", "this one was changed, so it started again");
     r.run_for(20.0);
@@ -1196,4 +1204,144 @@ fn a_download_that_breaks_off_leaves_the_older_file() {
     assert_eq!(r.shown("done"), "");
     assert_eq!(std::fs::read_to_string(dir.path().join("a.bin")).unwrap(), "the older one");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no half file is left");
+}
+
+#[test]
+fn inserted_text_can_not_break_a_json_body() {
+    let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+    let (url, seen) = serve(vec![ok, ok, ok]);
+    let hook = |body: &str| json!({"method": "POST", "url": url.clone(), "body": body});
+    let nodes = vec![
+        node("quoted", "http", hook("{\"content\": \"{input}\", \"at\": \"{date}\"}")),
+        node("whole", "http", hook("{\"content\": {input}}")),
+    ];
+    let mut r = rig(nodes, vec![]);
+    let said = "a \"b\"\nc \\ d";
+    r.pulse("quoted", said);
+    let body = |i: usize| {
+        let request = seen.lock().unwrap()[i].clone();
+        request.split_once("\r\n\r\n").unwrap().1.to_owned()
+    };
+    let sent: Value = serde_json::from_str(&body(0)).unwrap();
+    assert_eq!(sent["content"], said);
+    // text outside of quotes is JSON of its own already
+    r.pulse("whole", "[1, \"two\"]");
+    assert_eq!(body(1), "{\"content\": [1, \"two\"]}");
+    r.engine.set_config(Config { escape_json: false, ..Config::default() });
+    r.pulse("quoted", "a \"b\"");
+    assert!(body(2).starts_with("{\"content\": \"a \"b\"\""), "{}", body(2));
+}
+
+#[test]
+fn a_step_that_fails_says_so_once_a_minute() {
+    let (nodes, mut wires) = shown("tool", "lum_action", json!({"action": "timer:new_timer"}), &["done"]);
+    let mut r = rig(nodes.clone(), wires.clone());
+    let fail = |r: &mut Rig| -> usize {
+        r.pulse("tool", "in");
+        let outs = r.desk.take();
+        let Some(Out::RunAction { reply, .. }) = outs.last().cloned() else { panic!("{outs:?}") };
+        r.answer(&reply, Answer::Failed("Timer is turned off".into()));
+        let cards = r.desk.take();
+        for card in &cards {
+            let Out::Failed { node, workspace, why } = card else { panic!("{card:?}") };
+            assert_eq!((node.as_str(), workspace.as_str()), ("Luminescent tool", "Test"));
+            assert_eq!(why, "Timer is turned off");
+        }
+        cards.len()
+    };
+    r.desk.take();
+    assert_eq!(fail(&mut r), 1);
+    assert_eq!((r.status("tool"), r.shown("done")), ("⚠ Timer is turned off".into(), String::new()));
+    assert_eq!(fail(&mut r), 0, "one card a minute");
+    r.run_for(61.0);
+    assert_eq!(fail(&mut r), 1);
+    let last = r.engine.history().entries().next_back().cloned().unwrap();
+    assert_eq!((last.port.as_str(), last.failed, last.input.as_str()), ("failed", true, "in"));
+
+    // a flow that deals with it does not need the card
+    wires.push(wire("tool", "out:failed", "show:done", "in:in"));
+    let mut r = rig(nodes, wires);
+    r.desk.take();
+    assert_eq!(fail(&mut r), 0);
+    assert_eq!(r.shown("done"), "Timer is turned off");
+}
+
+#[test]
+fn the_history_keeps_what_ran_and_sends_it_again() {
+    let nodes = vec![
+        node("btn", "manual", json!({})),
+        node("set", "var_set", json!({"name": "n", "mode": "add", "value": "{input}"})),
+    ];
+    let mut r = rig(nodes, vec![wire("btn", "out:fire", "set", "in:run")]);
+    r.pulse("btn", "2");
+    r.pulse("btn", "two");
+    let list: Vec<_> = r.engine.history().entries().cloned().collect();
+    let what: Vec<_> = list.iter().map(|e| (e.node.as_str(), e.port.as_str(), e.failed)).collect();
+    assert_eq!(
+        what,
+        [("btn", "fire", false), ("set", "done", false), ("btn", "fire", false), ("set", "", true)]
+    );
+    assert_eq!((list[3].input.as_str(), list[3].status.as_str()), ("two", "⚠ not a number"));
+    // the node alone, then the trigger with all behind it
+    r.engine.send_again(list[1].seq);
+    r.settle();
+    assert_eq!(r.engine.get_var("n"), "4");
+    r.engine.send_again(list[0].seq);
+    r.settle();
+    assert_eq!(r.engine.get_var("n"), "6");
+    for i in 0..600 {
+        r.pulse("btn", &i.to_string());
+        r.clock.advance(0.1);
+    }
+    assert_eq!(r.engine.history().entries().len(), lum_automation::history::KEPT);
+    r.engine.set_config(Config { history: false, ..Config::default() });
+    r.engine.clear_history();
+    r.pulse("btn", "1");
+    assert_eq!(r.engine.history().entries().len(), 0);
+}
+
+#[test]
+fn a_command_that_waited_is_in_the_history_with_its_own_input() {
+    let (nodes, wires) = shown("cmd", "command", json!({"commands": "test {input} = b"}), &["done"]);
+    let mut r = rig(nodes, wires);
+    r.engine.run_node("w", "cmd", "a");
+    r.engine.run_node("w", "cmd", "b");
+    r.settle();
+    let of_cmd: Vec<_> = r.engine.history().entries().filter(|e| e.node == "cmd").cloned().collect();
+    let what: Vec<_> = of_cmd.iter().map(|e| (e.input.as_str(), e.failed)).collect();
+    assert_eq!(what, [("a", true), ("b", false)]);
+}
+
+#[test]
+fn a_deleted_workspace_comes_back_with_its_wires() {
+    let (nodes, wires) = shown("btn", "manual", json!({}), &["fire"]);
+    let mut r = rig(nodes, wires);
+    let before = r.engine.workspace("w").cloned().unwrap();
+    r.engine.delete_workspace("w");
+    assert!(r.engine.workspace("w").is_none());
+    assert_eq!(r.engine.deleted_workspaces(), [("w".to_owned(), "Test".to_owned())]);
+    // the file as it is saved now, read again
+    let saved = r.engine.to_json();
+    let mut again = Engine::new(Some(saved), r.clock.clone(), r.desk.clone(), Config::default());
+    again.start();
+    assert!(again.restore_workspace("w") && !again.restore_workspace("w"));
+    assert_eq!((again.workspace("w"), again.active()), (Some(&before), "w".to_owned()));
+    for i in 0..12 {
+        let id = again.add_workspace(&format!("{i}"), None);
+        again.delete_workspace(&id);
+    }
+    let names: Vec<String> = again.deleted_workspaces().into_iter().map(|(_, n)| n).collect();
+    assert_eq!((names.len(), names[0].as_str(), names[9].as_str()), (10, "11", "2"));
+}
+
+#[test]
+fn a_recipe_fills_an_empty_workspace_and_stays_off() {
+    let mut r = rig(vec![node("a", "show", json!({}))], vec![]);
+    let recipe = lum_automation::recipes::recipe("break").unwrap().flow();
+    assert!(!r.engine.fill_workspace("w", &recipe), "not over what is there");
+    let empty = r.engine.add_workspace("Workspace", None);
+    assert!(r.engine.fill_workspace(&empty, &recipe));
+    let ws = r.engine.workspace(&empty).unwrap();
+    assert_eq!((ws["name"].as_str(), ws["enabled"].as_bool()), (Some("Break reminder"), Some(false)));
+    assert!(!r.engine.is_running(&empty));
 }

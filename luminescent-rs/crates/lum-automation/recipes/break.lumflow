@@ -1,0 +1,79 @@
+{
+  "name": "Break reminder",
+  "nodes": [
+    {
+      "id": "tick",
+      "type": "interval",
+      "x": -440,
+      "y": -160,
+      "title": "Every 50 minutes",
+      "fields": {
+        "seconds": 3000,
+        "autostart": true,
+        "fire_now": false
+      }
+    },
+    {
+      "id": "idle",
+      "type": "idle",
+      "x": -440,
+      "y": 120,
+      "title": "Away from the PC",
+      "fields": {
+        "minutes": 5
+      }
+    },
+    {
+      "id": "card",
+      "type": "notify",
+      "x": -80,
+      "y": -160,
+      "fields": {
+        "title": "Time for a break",
+        "message": "Look at something far away and stretch for a minute.",
+        "style": "card"
+      }
+    },
+    {
+      "id": "n",
+      "type": "comment",
+      "x": 280,
+      "y": -160,
+      "fields": {
+        "text": "Every 50 minutes a card reminds you to take a break. Five minutes away from the PC count as one, so the time starts again when you are back.\n\nChange the seconds on the left, or use a warning in the middle of the screen."
+      }
+    }
+  ],
+  "wires": [
+    {
+      "src": [
+        "tick",
+        "out:tick"
+      ],
+      "dst": [
+        "card",
+        "in:run"
+      ]
+    },
+    {
+      "src": [
+        "idle",
+        "out:idle"
+      ],
+      "dst": [
+        "tick",
+        "in:stop"
+      ]
+    },
+    {
+      "src": [
+        "idle",
+        "out:back"
+      ],
+      "dst": [
+        "tick",
+        "in:start"
+      ]
+    }
+  ]
+}

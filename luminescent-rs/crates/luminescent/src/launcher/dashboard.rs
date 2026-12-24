@@ -131,9 +131,25 @@ impl App {
 
     /// Runs an item: a program, file, folder, link or command, a Luminescent action, or every item of a group.
     pub fn run_dashboard_item(&mut self, iid: &str, args: Option<String>) {
-        let Some((_, item)) = self.dashboard.find_item(iid) else { return };
-        if !item.runnable() {
+        if self.dashboard.find_item(iid).is_none_or(|(_, item)| !item.runnable()) {
             return;
+        }
+        if let Err((title, why)) = self.try_dashboard_item(iid, args) {
+            self.notifier.notify(&title, &why, 4000);
+        }
+    }
+
+    /// The same without a card: gives back a title and why it did not work.
+    pub(super) fn try_dashboard_item(
+        &mut self,
+        iid: &str,
+        args: Option<String>,
+    ) -> Result<(), (String, String)> {
+        let Some((_, item)) = self.dashboard.find_item(iid) else {
+            return Err(("Dashboard".into(), "that item is gone".into()));
+        };
+        if !item.runnable() {
+            return Err((item.name().to_owned(), "that is not something to run".into()));
         }
         let (name, path, action, cwd) =
             (item.name().to_owned(), item.path().to_owned(), item.action().to_owned(), item.cwd().to_owned());
@@ -153,22 +169,18 @@ impl App {
         );
         self.emit("dashboard.item_run", &name);
         if kind == "group" {
-            self.run_group(iid, &name, group);
-            return;
+            return self.run_group(iid, &name, group);
         }
         if !action.is_empty() {
             let answer = self.run_action(&action);
-            if let Some(e) = answer.strip_prefix("error: ") {
-                self.notifier.notify(&name, e, 4000);
-            }
-            return;
+            return answer.strip_prefix("error: ").map_or(Ok(()), |e| Err((name, e.to_owned())));
         }
         if args.is_none() && ask {
             self.ask_arguments(iid, if name.is_empty() { &path } else { &name }, &own_args);
-            return;
+            return Ok(());
         }
         let args = args.unwrap_or(own_args);
-        let title = if name.is_empty() { "Dashboard" } else { &name };
+        let title = if name.is_empty() { "Dashboard".to_owned() } else { name.clone() };
         let terminal_setting = self.settings.get_str("dashboard.terminal").unwrap_or_default().to_owned();
         let expanded = runner::expand(&path);
         if terminal && !path.trim().is_empty() && !Path::new(&expanded).exists() && !path.contains("://") {
@@ -177,10 +189,7 @@ impl App {
             let result =
                 runner::open_terminal(Path::new(&runner::expand(&home)), &line, "", &terminal_setting);
             runner::log_command(&self.paths.data_file("command_log.txt"), &line);
-            if let Err(e) = result {
-                self.notifier.notify(title, &e, 4000);
-            }
-            return;
+            return result.map(|_| ()).map_err(|e| (title, e));
         }
         let options = runner::Options {
             use_terminal: self.settings.get_bool("dashboard.use_terminal", true),
@@ -193,7 +202,7 @@ impl App {
             no_shell: false,
         };
         match runner::launch(&path, &args, &name, &options, &self.paths.data_file("command_log.txt")) {
-            Err(e) => self.notifier.notify(title, &e, 4000),
+            Err(e) => return Err((title, e)),
             Ok(Some(child)) => {
                 self.dash.procs.entry(iid.to_owned()).or_default().push(child);
                 self.dash.check_at.get_or_insert_with(|| Instant::now() + CHECK_EVERY);
@@ -201,22 +210,22 @@ impl App {
             }
             Ok(None) => {}
         }
+        Ok(())
     }
 
-    fn run_group(&mut self, own: &str, name: &str, ids: Vec<String>) {
+    fn run_group(&mut self, own: &str, name: &str, ids: Vec<String>) -> Result<(), (String, String)> {
+        let title = if name.is_empty() { "Group" } else { name }.to_owned();
         let ids: Vec<String> = ids.into_iter().filter(|i| i != own).collect();
         let had = ids.len();
         let ids: Vec<String> = ids.into_iter().filter(|i| self.dashboard.find_item(i).is_some()).collect();
         if ids.is_empty() && had > 0 {
-            let title = if name.is_empty() { "Group" } else { name };
-            let text = "The items of this group are gone (right-click → Edit… to pick others).";
-            self.notifier.notify(title, text, 5000);
-            return;
+            return Err((
+                title,
+                "The items of this group are gone (right-click → Edit… to pick others).".into(),
+            ));
         }
         if ids.is_empty() {
-            let title = if name.is_empty() { "Group" } else { name };
-            self.notifier.notify(title, "This group has no items yet (right-click → Edit…).", 4000);
-            return;
+            return Err((title, "This group has no items yet (right-click → Edit…).".into()));
         }
         let delay = self.group_delay();
         let now = Instant::now();
@@ -224,6 +233,7 @@ impl App {
             self.dash.due.push(Due { at: now + delay * n as u32, id, args: None, of_group: true });
         }
         self.waker.wake();
+        Ok(())
     }
 
     /// An item that wants its arguments each time asks in a dialog of its own, since the overlay may be closed.

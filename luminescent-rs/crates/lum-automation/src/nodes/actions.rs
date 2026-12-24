@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::engine::{Answer, Cx, NodeRuntime, Out};
+use crate::engine::{Answer, Cx, NodeRuntime, Out, Reply};
 use crate::spec::Choices;
-use crate::text::{self, MAX_TEXT, clip_chars, expand_user, last_chars};
+use crate::text::{self, Filter, MAX_TEXT, clip_chars, expand_user, last_chars};
 use crate::work::{Job, JobHandle, JobMsg};
 
 /// The inputs of requests still waiting for the app's answer, by token.
@@ -76,7 +76,7 @@ impl NodeRuntime for VarSet {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
         let name = cx.raw_str("name").trim().to_owned();
         if name.is_empty() {
-            cx.set_status("⚠ give it a name", None);
+            cx.fail("give it a name");
             return;
         }
         let value = cx.f("value", input);
@@ -88,7 +88,7 @@ impl NodeRuntime for VarSet {
                 match (as_number(&old), as_number(&value)) {
                     (Some(a), Some(b)) => text::fmt_number(a + b),
                     _ => {
-                        cx.set_status("⚠ not a number", None);
+                        cx.fail("not a number");
                         return;
                     }
                 }
@@ -145,13 +145,14 @@ const POLL: u64 = 2;
 
 impl Command {
     fn run(&mut self, input: &str, cx: &mut Cx<'_>) {
+        cx.working_on(input);
         let (mut lines, given) = if keeps_text_apart(cx) {
             quoted_lines(input, cx)
         } else {
             (split_commands(&cx.f("commands", input)), Vec::new())
         };
         if lines.is_empty() {
-            cx.set_status("⚠ no commands", None);
+            cx.fail("no commands");
             return;
         }
         let folder = cx.raw_str("folder").trim().to_owned();
@@ -178,8 +179,7 @@ impl Command {
         let marker = std::env::temp_dir().join(format!("lum-auto-{}.code", crate::doc::new_id()));
         match cx.host().clone().run_in_terminal(cwd, lines, shell, stop, &marker) {
             Err(e) => {
-                cx.set_status(format!("⚠ {e}"), None);
-                cx.fire("failed", &e);
+                cx.fail(&e);
             }
             Ok(script) => {
                 cx.set_status("running in a terminal", None);
@@ -198,6 +198,11 @@ impl Command {
     fn finished(&mut self, failed: bool, code: &str, output: String, cx: &mut Cx<'_>) {
         self.output = output;
         cx.set_status(if failed { format!("failed (exit code {code})") } else { "done".to_owned() }, None);
+        if failed {
+            let last = self.output.lines().rev().find(|l| !l.trim().is_empty() && *l != code);
+            let said = last.map(|l| format!(": {}", clip_chars(l.trim(), 160))).unwrap_or_default();
+            cx.tell_failed(&format!("exit code {code}{said}"));
+        }
         let output = self.output.clone();
         cx.fire(if failed { "failed" } else { "done" }, &output);
         self.next_in_queue(cx);
@@ -229,18 +234,18 @@ fn quoted_lines(input: &str, cx: &mut Cx<'_>) -> (Vec<String>, Vec<(String, Stri
             if !token.is_outside() {
                 return token.value;
             }
+            // as a variable it is one word already
+            let plain = matches!(token.filter, None | Some(Filter::Shell));
             let name = match token.name {
-                "input" => "LUM_INPUT".to_owned(),
-                "clipboard" => "LUM_CLIPBOARD".to_owned(),
+                "input" if plain => "LUM_INPUT".to_owned(),
+                "clipboard" if plain => "LUM_CLIPBOARD".to_owned(),
                 _ => format!("LUM_TEXT_{}", given.len() + 1),
             };
             let inserted = text::shell_variable(&name, token.before);
             if !given.iter().any(|(n, _)| *n == name) {
-                let mut end = token.value.len().min(LONGEST_GIVEN);
-                while !token.value.is_char_boundary(end) {
-                    end -= 1;
-                }
-                given.push((name, token.value[..end].replace('\0', "")));
+                let value = if plain { token.value } else { token.text() };
+                let end = value.floor_char_boundary(LONGEST_GIVEN);
+                given.push((name, value[..end].replace('\0', "")));
             }
             inserted
         }));
@@ -470,7 +475,7 @@ impl NodeRuntime for Open {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
         let target = cx.f("target", input).trim().to_owned();
         if target.is_empty() {
-            cx.set_status("⚠ nothing to open", None);
+            cx.fail("nothing to open");
             return;
         }
         let args = cx.f("args", input);
@@ -484,7 +489,7 @@ impl NodeRuntime for Open {
                 cx.set_status("", None);
                 cx.fire("done", &target);
             }
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             Answer::Cancelled => {}
         }
     }
@@ -513,16 +518,6 @@ impl NodeRuntime for CloseProgram {
     }
 }
 
-/// Luminescent tool: anything from the Dashboard's Tools tab.
-pub struct LumAction;
-
-impl NodeRuntime for LumAction {
-    fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
-        cx.send(Out::RunAction(cx.raw_str("action")));
-        cx.fire("done", input);
-    }
-}
-
 /// Open / close Luminescent.
 pub struct Overlay;
 
@@ -537,21 +532,36 @@ impl NodeRuntime for Overlay {
     }
 }
 
-const CHOOSE: &str = "⚠ Choose one";
+const CHOOSE: &str = "Choose one";
 
-/// Run a dashboard item, Switch dashboard and Switch theme: ask the app, then pass the pulse on.
-pub struct AskApp(pub fn(String) -> Out, pub &'static str);
+/// Luminescent tool, Run a dashboard item, Switch dashboard and Switch theme: ask the app, and pass the pulse on
+/// once it was done.
+pub struct AskApp {
+    ask: fn(String, Reply) -> Out,
+    field: &'static str,
+    waiting: Waiting,
+}
+
+impl AskApp {
+    pub fn new(field: &'static str, ask: fn(String, Reply) -> Out) -> AskApp {
+        AskApp { ask, field, waiting: Waiting::default() }
+    }
+}
 
 impl NodeRuntime for AskApp {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
-        let choice = cx.raw_str(self.1);
+        let choice = cx.raw_str(self.field);
         if choice.is_empty() {
-            cx.set_status(CHOOSE, None);
+            cx.fail(CHOOSE);
             return;
         }
         cx.set_status("", None);
-        cx.send((self.0)(choice));
-        cx.fire("done", input);
+        let reply = cx.reply(self.waiting.push(input));
+        cx.send((self.ask)(choice, reply));
+    }
+
+    fn answer(&mut self, token: u64, answer: Answer, cx: &mut Cx<'_>) {
+        done_or_failed(&mut self.waiting, token, answer, cx);
     }
 }
 
@@ -565,7 +575,7 @@ impl NodeRuntime for Timer {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
         let typed = cx.f("time", input);
         let Some((ms, label)) = lum_calc::timer::parse_entry(&typed, cx.local()) else {
-            cx.set_status("⚠ could not read that time", None);
+            cx.fail("could not read that time");
             return;
         };
         let shown = if label.is_empty() { typed } else { label.clone() };
@@ -577,7 +587,7 @@ impl NodeRuntime for Timer {
         let Some(shown) = self.waiting.take(token) else { return };
         match answer {
             Answer::Done(_) => cx.fire("started", &shown),
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             Answer::Cancelled => {}
         }
     }
@@ -703,6 +713,7 @@ pub struct Speak {
 
 impl Speak {
     fn say(&mut self, input: &str, cx: &mut Cx<'_>) -> bool {
+        cx.working_on(input);
         let text = cx.f("text", input).trim().to_owned();
         if text.is_empty() {
             cx.fire("done", input);
@@ -732,7 +743,7 @@ impl NodeRuntime for Speak {
     fn answer(&mut self, token: u64, answer: Answer, cx: &mut Cx<'_>) {
         let Some(input) = self.waiting.take(token) else { return };
         match answer {
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             _ => cx.fire("done", &input),
         }
         self.next(cx);
@@ -758,16 +769,14 @@ impl NodeRuntime for Wallpaper {
             };
             let mut last = cx.state()["last"].as_str().unwrap_or_default().to_owned();
             let Some(picked) = lum_core::wallpaper::pick_from_folder(&folder, &mode, &mut last) else {
-                cx.set_status("⚠ no pictures in that folder", None);
-                cx.fire("failed", input);
+                cx.fail_with("no pictures in that folder", input);
                 return;
             };
             cx.save_state("last", json!(last));
             path = picked.to_string_lossy().into_owned();
         }
         if path.is_empty() {
-            cx.set_status("⚠ pick a picture", None);
-            cx.fire("failed", input);
+            cx.fail_with("pick a picture", input);
             return;
         }
         let shown =
@@ -781,8 +790,7 @@ impl NodeRuntime for Wallpaper {
         let Some(path) = self.waiting.take(token) else { return };
         match answer {
             Answer::Failed(e) => {
-                cx.set_status(format!("⚠ {e}"), None);
-                cx.fire("failed", &e);
+                cx.fail(&e);
             }
             _ => cx.fire("done", &path),
         }
@@ -794,8 +802,7 @@ fn done_or_failed(waiting: &mut Waiting, token: u64, answer: Answer, cx: &mut Cx
     let Some(input) = waiting.take(token) else { return };
     match answer {
         Answer::Failed(e) => {
-            cx.set_status(format!("⚠ {e}"), None);
-            cx.fire("failed", &e);
+            cx.fail(&e);
         }
         _ => {
             cx.set_status("", None);
@@ -875,12 +882,13 @@ pub struct Http {
 
 impl Http {
     fn ask(&mut self, input: &str, cx: &mut Cx<'_>) {
+        cx.working_on(input);
         let url = cx.f("url", input).trim().to_owned();
         let method = match cx.raw_str("method") {
             m if m.is_empty() => "GET".to_owned(),
             m => m,
         };
-        let data = cx.f("body", input);
+        let data = body(input, cx);
         let mut headers = vec![("User-Agent".to_owned(), "Luminescent".to_owned())];
         for line in text::split_lines(&cx.raw_str("headers")) {
             let (k, v) = line.split_once(':').unwrap_or((line, ""));
@@ -905,6 +913,23 @@ impl Http {
     }
 }
 
+/// The body with its tokens filled in. In JSON, what goes between quotes is escaped: a quote or a line break in the
+/// output of a command made the server refuse it.
+fn body(input: &str, cx: &mut Cx<'_>) -> String {
+    let template = cx.raw_str("body");
+    let json = template.trim_start().starts_with(['{', '[']);
+    if !json || !cx.config().escape_json || cx.is_wired("body") {
+        return cx.f("body", input);
+    }
+    cx.expand_with(&template, input, &mut |token| {
+        if token.filter.is_none() && text::in_json_text(token.before) {
+            Filter::Json.apply(&token.value)
+        } else {
+            token.text()
+        }
+    })
+}
+
 impl NodeRuntime for Http {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
         if self.line.go(input) {
@@ -916,9 +941,15 @@ impl NodeRuntime for Http {
         let JobMsg::Done { ok, text, code } = msg else { return };
         self.body = text;
         self.code = code;
-        cx.set_status(if ok { self.code.clone() } else { format!("⚠ failed {}", self.code) }, None);
         let body = self.body.clone();
-        cx.fire(if ok { "done" } else { "failed" }, &body);
+        if ok {
+            cx.set_status(self.code.clone(), None);
+            cx.fire("done", &body);
+        } else {
+            // without a code the server never answered, and the text says why
+            let why = if self.code.is_empty() { clip_chars(&body, 160) } else { &self.code };
+            cx.fail_with(&format!("failed {why}"), &body);
+        }
         if let Some(input) = self.line.next() {
             self.ask(&input, cx);
         }
@@ -970,6 +1001,7 @@ pub struct Download {
 
 impl Download {
     fn fetch(&mut self, input: &str, cx: &mut Cx<'_>) {
+        cx.working_on(input);
         let url = cx.f("url", input).trim().to_owned();
         let folder = match cx.raw_str("folder") {
             f if f.is_empty() => "~/Downloads".to_owned(),
@@ -1016,8 +1048,7 @@ impl NodeRuntime for Download {
             cx.set_status("done", None);
             cx.fire("done", &text);
         } else {
-            cx.set_status(format!("⚠ {text}"), None);
-            cx.fire("failed", &text);
+            cx.fail(&text);
         }
         if let Some(input) = self.line.next() {
             self.fetch(&input, cx);
@@ -1154,8 +1185,7 @@ impl FileOp {
         if hole && op == "delete" {
             // "~/Downloads/{input}" with nothing in it is all of Downloads
             let text = "nothing was deleted: a part of the path is empty";
-            cx.set_status(format!("⚠ {text}"), None);
-            cx.fire("failed", text);
+            cx.fail(text);
             return false;
         }
         let (dst, _) = path_field("dst", input, cx);
@@ -1189,8 +1219,7 @@ impl NodeRuntime for FileOp {
             cx.set_status("", None);
             cx.fire("done", &text);
         } else {
-            cx.set_status(format!("⚠ {text}"), None);
-            cx.fire("failed", &text);
+            cx.fail(&text);
         }
         self.next(cx);
     }
@@ -1292,10 +1321,7 @@ impl NodeRuntime for WriteFile {
         let append = cx.raw_str("mode") == "append";
         match write_file(&path, &text, append) {
             Ok(()) => cx.fire("done", &path.to_string_lossy()),
-            Err(e) => {
-                cx.set_status(format!("⚠ {e}"), None);
-                cx.fire("failed", &e.to_string());
-            }
+            Err(e) => cx.fail(&e.to_string()),
         }
     }
 }
@@ -1360,7 +1386,7 @@ impl NodeRuntime for Volume {
                 cx.set_status(status, None);
                 cx.fire("done", &input);
             }
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             Answer::Cancelled => {}
         }
     }
@@ -1408,7 +1434,7 @@ impl NodeRuntime for Power {
                 self.go(action, &input, cx);
             }
         } else if let Answer::Failed(e) = answer {
-            cx.set_status(format!("⚠ {e}"), None);
+            cx.fail(&e);
         }
     }
 
@@ -1452,7 +1478,7 @@ impl NodeRuntime for KeepAwake {
                 cx.set_status(status, None);
                 cx.fire("done", &input);
             }
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             Answer::Cancelled => {}
         }
     }
@@ -1472,7 +1498,7 @@ impl NodeRuntime for OpenNote {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
         let id = cx.raw_str("note");
         if id.is_empty() {
-            cx.set_status(CHOOSE, None);
+            cx.fail(CHOOSE);
             return;
         }
         cx.set_status("", None);
@@ -1484,7 +1510,7 @@ impl NodeRuntime for OpenNote {
         let Some(input) = self.waiting.take(token) else { return };
         match answer {
             Answer::Done(_) => cx.fire("done", &input),
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             Answer::Cancelled => {}
         }
     }

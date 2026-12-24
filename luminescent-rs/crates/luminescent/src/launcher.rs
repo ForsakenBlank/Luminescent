@@ -2281,6 +2281,7 @@ impl App {
         let auto_minimap = self.settings.get_bool("automation.minimap", true);
         let auto_snap = self.settings.get_f64("automation.snap").unwrap_or(8.0).max(0.0) as f32;
         let auto_tooltips = self.settings.get_bool("automation.tooltips", true);
+        let auto_history = self.settings.get_bool("automation.history", true);
         let auto_style = lum_ui::automation::Style::from_settings(&self.settings);
         let auto_recent = self.settings.get_str_list("automation.recent_nodes");
         let map_corner = match self.settings.get_str("automation.minimap_corner").unwrap_or_default() {
@@ -2373,6 +2374,7 @@ impl App {
                                     minimap: auto_minimap,
                                     map_corner,
                                     tooltips: auto_tooltips,
+                                    history: auto_history,
                                     style: auto_style,
                                     recent: &auto_recent,
                                     hints: automation_hints,

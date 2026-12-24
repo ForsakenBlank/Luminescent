@@ -261,3 +261,148 @@ fn closing_a_panel_forgets_the_timer() {
     finish(h);
     assert_eq!(saved(dir.path()).len(), 2);
 }
+
+fn running(n: usize, elapsed: f64) -> String {
+    let list: Vec<serde_json::Value> = (0..n)
+        .map(|i| {
+            serde_json::json!({"label": format!("Timer {i}"), "mode": "timer", "show_ms": false,
+            "duration_ms": 120_000, "x": 20 + 280 * (i % 3), "y": 20 + 180 * (i / 3), "w": 260, "h": 160, "laps": [],
+            "elapsed_ms": elapsed, "running": true, "finished": false,
+            "saved_at": lum_calc::timer::wall_seconds()})
+        })
+        .collect();
+    serde_json::to_string(&list).unwrap()
+}
+
+fn act(h: &mut Harness<'_, State>, id: &str) {
+    h.state().module.actions().iter().find(|a| a.id == id).unwrap().run();
+    h.step();
+    h.step();
+}
+
+#[test]
+fn many_cards_scroll_and_long_labels_are_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list: Vec<serde_json::Value> = serde_json::from_str(SAVED).unwrap();
+    let long = serde_json::json!({"label": "A label that is much too long for the head of a card", "mode": "stopwatch",
+        "duration_ms": 0, "x": 0, "y": 0, "w": 260, "h": 160, "laps": [], "elapsed_ms": 1000.0, "running": false});
+    list.resize(15, long);
+    list[0]["repeat"] = serde_json::json!(true);
+    let saved = serde_json::to_string(&list).unwrap();
+    photograph(&mut harness(make(dir.path(), false, true, &saved), true), "timer_page_many_dark");
+}
+
+#[test]
+fn a_narrow_page_has_fewer_cards_beside_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, true, SAVED);
+    state.settings.set("timer.card_progress", serde_json::json!("fill"));
+    let narrow = Harness::builder().with_size([420.0, 620.0]).with_pixels_per_point(1.0);
+    let narrow = if cfg!(target_os = "linux") { narrow.wgpu() } else { narrow };
+    let mut h = narrow.build_ui_state(
+        |ui, state: &mut State| {
+            if !state.ready {
+                lum_ui::fonts::install(ui.ctx());
+                lum_ui::Motion::off().install(ui.ctx());
+                Tokens::dark().install(ui.ctx());
+                state.ready = true;
+            }
+            let ctx = ui.ctx().clone();
+            let rect = ui.max_rect();
+            state.module.page(ui, rect, &mut UiCx::new(&ctx, &state.settings));
+        },
+        state,
+    );
+    photograph(&mut h, "timer_page_narrow_dark");
+}
+
+#[test]
+fn just_the_digits_until_the_mouse_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, false, SAVED);
+    state.settings.set("timer.compact", serde_json::json!(true));
+    let mut h = harness(state, true);
+    h.hover_at(egui::pos2(430.0, 100.0));
+    photograph(&mut h, "timer_panels_compact_dark");
+}
+
+#[test]
+fn a_finished_timer_says_so_and_goes_on_with_a_minute_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, false, &running(1, 119_900.0)), false);
+    std::thread::sleep(Duration::from_millis(150));
+    h.step();
+    h.step();
+    let said = h.state().services.take();
+    assert!(said.iter().any(|r| matches!(r, Request::Toast { title, .. } if title == "Timer 0")), "{said:?}");
+    for button in ["Restart", "Dismiss"] {
+        h.get_by_role_and_label(egui::Role::Button, button);
+    }
+    h.get_by_role_and_label(egui::Role::Button, "+1").click();
+    h.step();
+    h.step();
+    let line = h.state().module.status_lines()[0].clone();
+    assert!(line.starts_with("Timer 0: 00:00:5") || line.starts_with("Timer 0: 00:01:00"), "{line}");
+    act(&mut h, "add_time");
+    let line = h.state().module.status_lines()[0].clone();
+    assert!(line.starts_with("Timer 0: 00:05:5") || line.starts_with("Timer 0: 00:06:00"), "{line}");
+}
+
+#[test]
+fn a_repeating_timer_starts_again_and_dismiss_can_be_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list: Vec<serde_json::Value> = serde_json::from_str(&running(1, 119_900.0)).unwrap();
+    list[0]["repeat"] = serde_json::json!(true);
+    let saved_as = serde_json::to_string(&list).unwrap();
+    let mut h = harness(make(dir.path(), false, false, &saved_as), false);
+    std::thread::sleep(Duration::from_millis(150));
+    h.step();
+    h.step();
+    assert!(h.state().services.take().iter().any(|r| matches!(r, Request::Emit { .. })));
+    let line = h.state().module.status_lines()[0].clone();
+    assert!(line.starts_with("Timer 0: 00:01:5") || line.starts_with("Timer 0: 00:02:00"), "{line}");
+    h.get_by_role_and_label(egui::Role::Button, "Close").click();
+    h.run_steps(3);
+    assert!(h.state().module.status_lines().is_empty());
+    act(&mut h, "reopen");
+    assert_eq!(h.state().module.status_lines().len(), 1);
+    finish(h);
+    assert_eq!(saved(dir.path())[0]["repeat"], true);
+}
+
+#[test]
+fn resume_starts_only_what_pause_all_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut list: Vec<serde_json::Value> = serde_json::from_str(&running(3, 1000.0)).unwrap();
+    list[1]["running"] = serde_json::json!(false);
+    let mut h = harness(make(dir.path(), false, false, &serde_json::to_string(&list).unwrap()), false);
+    h.step();
+    let names = |h: &Harness<'_, State>| -> Vec<String> {
+        let lines = h.state().module.status_lines();
+        lines.iter().map(|l| l.split(':').next().unwrap().to_owned()).collect()
+    };
+    assert_eq!(names(&h), ["Timer 0", "Timer 2"]);
+    h.state_mut().module.bind_pressed("pause_all");
+    h.step();
+    assert!(names(&h).is_empty());
+    h.state_mut().module.bind_pressed("pause_all");
+    h.step();
+    assert_eq!(names(&h), ["Timer 0", "Timer 2"]);
+}
+
+#[test]
+fn a_card_can_be_renamed_without_starting_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, true, &running(1, 60_000.0)), false);
+    h.step();
+    h.get_by_role_and_label(egui::Role::Button, "Change the time and the label").click();
+    h.step();
+    h.step();
+    h.event(egui::Event::Text(" for two".into()));
+    h.step();
+    h.key_press(Key::Enter);
+    h.step();
+    h.step();
+    let line = h.state().module.status_lines()[0].clone();
+    assert!(line.starts_with("Timer 0 for two: 00:00:5"), "{line}");
+}

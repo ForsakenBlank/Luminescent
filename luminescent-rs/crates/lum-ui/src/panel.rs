@@ -187,6 +187,12 @@ fn resized(rect: Rect, dir: ResizeDirection, delta: Vec2, min: Vec2) -> Rect {
 }
 
 const NAMED: &str = "lum-named";
+const BARE: &str = "lum-bare";
+
+/// Whether the panel is drawn without its frame right now.
+pub fn is_bare(ui: &Ui) -> bool {
+    ui.stack().has_class(BARE)
+}
 
 /// Room for a page under a header that says its name already.
 pub fn named_space() -> UiBuilder {
@@ -223,6 +229,8 @@ pub struct FloatingPanel {
     back: Option<String>,
     /// The colour and length of the line under the header's left end (the theme's accent and 40 px by default).
     accent: Option<(Color32, f32)>,
+    /// Without its frame until the mouse is over it.
+    bare: bool,
     open: bool,
     closing: bool,
     /// Opened while the overlay was up, so it is a layer above it until the overlay goes.
@@ -247,6 +255,7 @@ pub struct FloatingPanel {
 }
 
 /// What a frame of the panel needs from outside its own state.
+#[derive(Default)]
 struct Drawn {
     close: bool,
     back: bool,
@@ -284,6 +293,7 @@ impl FloatingPanel {
             header_height: 38.0,
             back: None,
             accent: None,
+            bare: false,
             open: false,
             closing: false,
             above: false,
@@ -342,6 +352,11 @@ impl FloatingPanel {
     /// Colours the tick under the header (a note's own colour on its sticky).
     pub fn set_accent(&mut self, accent: Option<(Color32, f32)>) {
         self.accent = accent;
+    }
+
+    /// Only its contents, without header and background, while the mouse is somewhere else.
+    pub fn set_bare(&mut self, bare: bool) {
+        self.bare = bare;
     }
 
     pub fn id(&self) -> Id {
@@ -798,6 +813,12 @@ impl FloatingPanel {
         };
         ui.multiply_opacity(fade_in * fade_out);
         let panel = Rect::from_min_max(rect.min + vec2(0.0, rise.max(0.0)), rect.max);
+        let held = self.hold.is_some() || self.moving || self.edit_mode;
+        if self.bare && !held && !ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| rect.contains(at)) {
+            let space = named_space().with_class(BARE).max_rect(panel).layout(Layout::top_down(Align::Min));
+            body(&mut ui.new_child(space));
+            return Drawn::default();
+        }
         let p = &tokens.p;
         let radius = tokens.r();
         let painter = ui.painter().clone();

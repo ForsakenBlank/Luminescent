@@ -5,7 +5,9 @@
 
 pub mod doc;
 pub mod engine;
+pub mod history;
 mod nodes;
+pub mod recipes;
 mod runner;
 pub mod spec;
 pub mod text;

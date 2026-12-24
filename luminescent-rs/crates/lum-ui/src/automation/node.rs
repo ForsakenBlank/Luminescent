@@ -158,6 +158,8 @@ pub struct Look<'a> {
     pub flash: f32,
     pub status: Status,
     pub card: Card,
+    /// A colour of its own, instead of its kind's.
+    pub colour: Option<Color32>,
     /// Which of its ports have a wire.
     pub wired: &'a dyn Fn(&str) -> bool,
 }
@@ -165,7 +167,7 @@ pub struct Look<'a> {
 /// The node's body, header, ports and status line, at `origin` on the canvas.
 pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, look: &Look<'_>) {
     let p = &tokens.p;
-    let colour = category_colour(&look.spec.category);
+    let colour = look.colour.unwrap_or_else(|| category_colour(&look.spec.category));
     let r = Rect::from_min_size(origin, layout.size);
     let w = layout.size.x;
     if look.flash > 0.0 {
@@ -180,7 +182,11 @@ pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, 
     let fill = if look.selected { theme::mix(p.bg_card, p.primary, 0.07) } else { p.bg_card };
     painter.rect_filled(r, 10.0, fill);
     let head = Rect::from_min_size(origin, vec2(w, HEAD));
-    let header = if look.card == Card::Header { theme::mix(p.bg_header, colour, 0.38) } else { p.bg_header };
+    let header = if look.card == Card::Header || look.colour.is_some() {
+        theme::mix(p.bg_header, colour, 0.38)
+    } else {
+        p.bg_header
+    };
     painter.rect_filled(head.shrink(0.5), egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, header);
     painter.line_segment(
         [pos2(r.min.x + 0.5, head.max.y), pos2(r.max.x - 0.5, head.max.y)],
@@ -304,6 +310,8 @@ fn number_value(text: &str) -> Value {
 /// Where the editors ask the app for things: dynamic choice lists, and whether a field's hotkey is being
 /// recorded.
 pub struct FieldEnv<'a> {
+    /// Say which tokens a text field takes when the mouse is on it.
+    pub tips: bool,
     pub choices: &'a dyn Fn(&str) -> Vec<(String, String)>,
     pub recording: Option<&'a str>,
     /// A hotkey can be typed as well (Press keys): Ctrl+Alt+Del and the like never reach the recorder.
@@ -340,7 +348,17 @@ pub fn fields(
             child.disable();
             child.set_opacity(0.9);
         }
-        if let Some(d) = editor(&mut child, id, rect, f, value, env) {
+        let changed = editor(&mut child, id, rect, f, value, env);
+        if env.tips
+            && (f.pin && matches!(f.kind.as_str(), "text" | "multiline" | "file") || f.key == "headers")
+        {
+            let over = child.interact(rect, id.with("tokens"), egui::Sense::hover());
+            // not over what you are typing
+            if !child.ctx().egui_wants_keyboard_input() {
+                over.on_hover_text(lum_automation::text::TOKENS_HELP);
+            }
+        }
+        if let Some(d) = changed {
             did.push((f.key.clone(), d));
         }
     }

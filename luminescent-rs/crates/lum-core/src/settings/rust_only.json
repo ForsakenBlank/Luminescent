@@ -3473,6 +3473,223 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "automation",
+      "before": "shell",
+      "field": {
+        "key": "escape_json",
+        "label": "Escape inserted text in JSON",
+        "type": "bool",
+        "default": true,
+        "help": "What {input}, {clipboard} and variables bring into a Web request's JSON body can not break it, with quotes and line breaks in it too.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "shell",
+      "field": {
+        "key": "notify_failures",
+        "label": "Tell me when a step fails",
+        "type": "bool",
+        "default": true,
+        "help": "A card with the node's name and what went wrong, at most once a minute for each. Not for a node whose failed output goes somewhere: there the workspace deals with it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "automation",
+      "before": "shell",
+      "field": {
+        "key": "history",
+        "label": "Keep a run history",
+        "type": "bool",
+        "default": true,
+        "help": "What ran and what failed, also while the overlay was closed: the History button on the Automation page. Only the last 500 steps, and only until Luminescent closes.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "timer",
+      "before": "restore_on_start",
+      "field": {
+        "key": "add_buttons",
+        "label": "Buttons for more time",
+        "type": "bool",
+        "default": true,
+        "help": "On a countdown while the mouse is over it, and when it has run out: a bit more time without typing it again.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "timer",
+      "before": "restore_on_start",
+      "field": {
+        "key": "add_step_minutes",
+        "label": "Minutes the first of them adds",
+        "type": "int",
+        "default": 1,
+        "help": "The second one adds five times as many.",
+        "choices": [],
+        "min": 1,
+        "max": 60,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "timer",
+      "before": "restore_on_start",
+      "field": {
+        "key": "finish_notify",
+        "label": "Send a notification when a timer finishes",
+        "type": "bool",
+        "default": true,
+        "help": "Also over a full-screen app, and it stays in the history of your desktop.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "timer",
+      "before": "restore_on_start",
+      "field": {
+        "key": "sound_until_dismissed",
+        "label": "Repeat the sound until you react",
+        "type": "bool",
+        "default": false,
+        "help": "Every 3 seconds, for up to 2 minutes, until you click the timer.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "timer",
+      "before": "restore_on_start",
+      "field": {
+        "key": "repeat_default",
+        "label": "New timers start again when they finish",
+        "type": "bool",
+        "default": false,
+        "help": "Right-click a timer for just that one.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "timer",
+      "before": "restore_on_start",
+      "field": {
+        "key": "compact",
+        "label": "Show just the digits",
+        "type": "bool",
+        "default": false,
+        "help": "The frame and the buttons come back while the mouse is over the timer. Right-click a timer for just that one.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "timer",
+      "before": "restore_on_start",
+      "field": {
+        "key": "undo_close",
+        "label": "Offer to bring a closed timer back",
+        "type": "bool",
+        "default": true,
+        "help": "For a few seconds on the Timers page. “Bring back the timer closed last” in the command palette does it later too.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "timer",
+      "before": "restore_on_start",
+      "field": {
+        "key": "card_progress",
+        "label": "Progress on the Timers page",
+        "type": "choice",
+        "default": "ring",
+        "help": "How a card shows what is left.",
+        "choices": [
+          [
+            "ring",
+            "Ring"
+          ],
+          [
+            "bar",
+            "Bar"
+          ],
+          [
+            "fill",
+            "Filled card"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "timer",
+      "before": "edit_hotkey",
+      "field": {
+        "key": "pause_all_hotkey",
+        "label": "Pause or resume all timers",
+        "type": "hotkey",
+        "default": "",
+        "help": "Pauses what runs, and the next press starts those again. Empty for none.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

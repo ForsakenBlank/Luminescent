@@ -23,6 +23,7 @@ use jiff::civil::DateTime;
 use serde_json::{Map, Value, json};
 
 use crate::doc::{self, str_of};
+use crate::history::{self, Again, Entry, History};
 use crate::spec::{self, NodeSpec};
 use crate::text::{self, MAX_TEXT, clip_chars};
 use crate::work::{
@@ -156,18 +157,36 @@ pub enum Out {
         yes: String,
         reply: Reply,
     },
-    /// A tool action, `<module>:<id>`.
-    RunAction(String),
+    /// A tool action, `<module>:<id>`: `Failed` when its module is off or it is gone.
+    RunAction {
+        id: String,
+        reply: Reply,
+    },
     /// `open` (on `page`), `close` or `toggle` the overlay.
     Overlay {
         mode: String,
         page: String,
     },
-    /// `next`, `previous` or a theme's id.
-    Theme(String),
-    /// A dashboard item, as if it was double-clicked.
-    RunItem(String),
-    SwitchBoard(String),
+    /// `next`, `previous` or a theme's id: `Failed` when it is gone.
+    Theme {
+        id: String,
+        reply: Reply,
+    },
+    /// A dashboard item, as if it was double-clicked: `Failed` when it is gone or does not start.
+    RunItem {
+        id: String,
+        reply: Reply,
+    },
+    SwitchBoard {
+        id: String,
+        reply: Reply,
+    },
+    /// A step went wrong and nothing in the flow deals with it: a card says which and why.
+    Failed {
+        node: String,
+        workspace: String,
+        why: String,
+    },
     /// A Timer panel, already running: `Done` with what it is called, `Failed` when the Timer module is off.
     StartTimer {
         ms: f64,
@@ -251,13 +270,13 @@ impl Out {
     /// The events Luminescent sends because of this, for the event triggers. `*` when it can be any of them.
     fn causes(&self) -> &'static [&'static str] {
         match self {
-            Out::Theme(_) => &["theme.changed"],
-            Out::SwitchBoard(_) => &["dashboard.switched"],
-            Out::RunItem(_) => &["dashboard.item_run"],
+            Out::Theme { .. } => &["theme.changed"],
+            Out::SwitchBoard { .. } => &["dashboard.switched"],
+            Out::RunItem { .. } => &["dashboard.item_run"],
             Out::Overlay { .. } => &["overlay.opened", "overlay.closed"],
             Out::KeepAwake { .. } => &["keepawake.changed"],
             Out::SetClipboard { .. } => &["clipboard.changed"],
-            Out::RunAction(_) => &["*"],
+            Out::RunAction { .. } => &["*"],
             _ => &[],
         }
     }
@@ -346,6 +365,12 @@ pub struct Config {
     pub command_timeout: u64,
     /// Deleted files go to the bin.
     pub delete_to_bin: bool,
+    /// What tokens put between the quotes of a JSON body can not break it.
+    pub escape_json: bool,
+    /// A card when a step fails and nothing is wired to its `failed`.
+    pub notify_failures: bool,
+    /// Keep what ran for the History panel.
+    pub history: bool,
 }
 
 impl Default for Config {
@@ -356,6 +381,9 @@ impl Default for Config {
             shell: "bash".into(),
             command_timeout: 0,
             delete_to_bin: false,
+            escape_json: true,
+            notify_failures: true,
+            history: true,
         }
     }
 }
@@ -476,11 +504,13 @@ pub struct Updates {
     /// Workspaces added, removed, renamed, switched on or off.
     pub workspaces: bool,
     pub vars: bool,
+    /// Something was added to the history.
+    pub history: bool,
 }
 
 impl Updates {
     pub fn is_empty(&self) -> bool {
-        self.pulses.is_empty() && self.nodes.is_empty() && !self.workspaces && !self.vars
+        self.pulses.is_empty() && self.nodes.is_empty() && !self.workspaces && !self.vars && !self.history
     }
 }
 
@@ -497,6 +527,8 @@ const WATCH_EVERY: f64 = 2.0;
 const RESTART_AFTER: f64 = 0.8;
 /// An event this soon after a node caused it is that node's doing. The clipboard is only looked at every two seconds.
 const CAUSED_FOR: f64 = 3.0;
+/// The same node says at most this often, in seconds, that it failed.
+const TELL_EVERY: f64 = 60.0;
 /// More pulses than this waiting: what a job prints stays where it is until they are through.
 const FULL: usize = 1000;
 
@@ -553,11 +585,26 @@ struct TimerTarget {
     token: u64,
 }
 
+/// How a node stood when it fired: by the time that is delivered, it may work on its next input.
+struct State {
+    status: String,
+    input: Option<Input>,
+}
+
 enum Effect {
-    Fire { ws: String, node: String, port: String, text: String },
+    Fire { ws: String, node: String, port: String, text: String, state: Option<State> },
     SaveState { ws: String, node: String, key: String, value: Value },
     SetEnabled { ws: String, on: Option<bool> },
     VarsChanged,
+}
+
+/// The last thing that came into a node.
+#[derive(Clone)]
+struct Input {
+    port: String,
+    text: Arc<str>,
+    /// The node said itself which one it works on, so what waits behind it does not count.
+    told: bool,
 }
 
 /// Everything a node may change while it runs. Kept apart from the document and the running nodes, which are
@@ -578,6 +625,10 @@ struct Core {
     watch_pulses: bool,
     dirty: bool,
     last: HashMap<(String, String), String>,
+    inputs: HashMap<(String, String), Input>,
+    history: History,
+    /// When a node last had a card about a failure.
+    told: HashMap<(String, String), f64>,
     next_born: u64,
     jobs_tx: Sender<JobNote>,
     jobs_rx: Receiver<JobNote>,
@@ -646,6 +697,9 @@ impl Engine {
                 watch_pulses: false,
                 dirty: false,
                 last: HashMap::new(),
+                inputs: HashMap::new(),
+                history: History::default(),
+                told: HashMap::new(),
                 next_born: 1,
                 jobs_tx,
                 jobs_rx,
@@ -785,14 +839,52 @@ impl Engine {
         }
     }
 
-    /// The last workspace can not go.
+    /// Puts a ready-made workspace into an empty one, which takes its name when it had none of its own. It is off
+    /// until you switch it on.
+    pub fn fill_workspace(&mut self, wid: &str, file: &Value) -> bool {
+        let Some(new) = doc::imported_workspace(file) else { return false };
+        let Some(ws) = doc::workspace_mut(&mut self.doc, wid) else { return false };
+        if ws["nodes"].as_array().is_some_and(|n| !n.is_empty()) {
+            return false;
+        }
+        if matches!(str_of(ws, "name"), "" | "Workspace") {
+            ws["name"] = new["name"].clone();
+        }
+        ws["nodes"] = new["nodes"].clone();
+        ws["wires"] = new["wires"].clone();
+        ws["enabled"] = json!(false);
+        self.core.dirty = true;
+        self.build(wid, false);
+        self.workspaces_changed();
+        true
+    }
+
+    /// Deleted workspaces that can come back, the last one first: id and name.
+    pub fn deleted_workspaces(&self) -> Vec<(String, String)> {
+        let bin = self.doc["bin"].as_array().into_iter().flatten().rev();
+        bin.map(|w| (str_of(w, "id").to_owned(), str_of(w, "name").to_owned())).collect()
+    }
+
+    /// Brings a deleted workspace back as it was, and shows it.
+    pub fn restore_workspace(&mut self, wid: &str) -> bool {
+        let Some(bin) = self.doc.get_mut("bin").and_then(Value::as_array_mut) else { return false };
+        let Some(at) = bin.iter().rposition(|w| w["id"] == wid) else { return false };
+        let ws = bin.remove(at);
+        self.push_workspace(ws);
+        true
+    }
+
+    /// The last workspace can not go. The others stay in the bin for a while.
     pub fn delete_workspace(&mut self, wid: &str) {
         if doc::workspaces(&self.doc).len() < 2 {
             return;
         }
         self.stop_workspace(wid);
-        if let Some(list) = self.doc["workspaces"].as_array_mut() {
-            list.retain(|w| w["id"] != wid);
+        if let Some(list) = self.doc["workspaces"].as_array_mut()
+            && let Some(at) = list.iter().position(|w| w["id"] == wid)
+        {
+            let gone = list.remove(at);
+            doc::throw_away(&mut self.doc, gone);
         }
         if self.doc["active"] == wid {
             self.doc["active"] = doc::workspaces(&self.doc)[0]["id"].clone();
@@ -930,7 +1022,8 @@ impl Engine {
 
     /// The editor put back an earlier version (undo, redo). Only the nodes that differ start again, and what a node
     /// counted since stays.
-    pub fn put_back(&mut self, wid: &str, mut nodes: Value, wires: Value) {
+    pub fn put_back(&mut self, wid: &str, snapshot: &Value) {
+        let (mut nodes, wires) = (snapshot["nodes"].clone(), snapshot["wires"].clone());
         let Some(ws) = doc::workspace_mut(&mut self.doc, wid) else { return };
         let mut changed = Vec::new();
         for n in nodes.as_array_mut().into_iter().flatten() {
@@ -942,6 +1035,7 @@ impl Engine {
         }
         ws["nodes"] = nodes;
         ws["wires"] = wires;
+        doc::set_frames(ws, &snapshot["frames"]);
         self.core.dirty = true;
         for nid in changed {
             self.stop_node(wid, &nid);
@@ -1129,9 +1223,48 @@ impl Engine {
         self.core.last.get(&(wid.to_owned(), nid.to_owned())).map(String::as_str)
     }
 
+    pub fn history(&self) -> &History {
+        &self.core.history
+    }
+
+    pub fn clear_history(&mut self) {
+        self.core.history.clear();
+    }
+
+    /// "Send this input again" in the History panel: the node gets what it got then, a trigger fires as it did.
+    pub fn send_again(&mut self, seq: u64) {
+        let Some(entry) = self.core.history.get(seq).cloned() else { return };
+        let Some(again) = &entry.again else { return };
+        if !self.can_run(&entry.workspace) {
+            return;
+        }
+        if again.into.is_empty() {
+            let state = State { status: String::new(), input: None };
+            self.deliver_fire(&entry.workspace, &entry.node, &entry.port, again.text.clone(), Some(state));
+        } else {
+            self.queue.push_back(Queued::Pulse {
+                ws: entry.workspace.clone(),
+                node: entry.node.clone(),
+                port: again.into.clone(),
+                text: again.text.clone(),
+            });
+        }
+    }
+
     /// ▶ on a node (or the palette, the tray).
     pub fn run_node(&mut self, wid: &str, nid: &str, input: &str) {
-        let Some(ws) = self.workspace(wid) else { return };
+        if self.can_run(wid) {
+            self.queue.push_back(Queued::Run {
+                ws: wid.to_owned(),
+                node: nid.to_owned(),
+                text: input.to_owned(),
+            });
+        }
+    }
+
+    /// Whether the workspace runs. If not, a card says why.
+    fn can_run(&self, wid: &str) -> bool {
+        let Some(ws) = self.workspace(wid) else { return false };
         if !self.running(ws) {
             let why = if self.paused() {
                 "Automations are paused".to_owned()
@@ -1143,13 +1276,9 @@ impl Engine {
                 text: format!("{why}. Turn it on at the bottom of the Automation page."),
                 ms: 6000,
             });
-            return;
+            return false;
         }
-        self.queue.push_back(Queued::Run {
-            ws: wid.to_owned(),
-            node: nid.to_owned(),
-            text: input.to_owned(),
-        });
+        true
     }
 
     /// When [`Engine::step`] has something to do next, on the clock's `mono` scale. `None`: nothing until
@@ -1184,6 +1313,7 @@ impl Engine {
             } else if let Some(next) = self.queue.pop_front() {
                 match next {
                     Queued::Pulse { ws, node, port, text } => {
+                        self.core.came_in(&ws, &node, &port, &text);
                         self.with_node(&ws, &node, |rt, cx| rt.receive(&port, &text, cx));
                     }
                     Queued::Switch { ws, on } => {
@@ -1193,6 +1323,10 @@ impl Engine {
                         self.set_enabled(&ws, on.unwrap_or(!was));
                     }
                     Queued::Run { ws, node, text } => {
+                        let into = self.live.get(&ws).and_then(|l| l.nodes.get(&node)?.spec.ins.first());
+                        if let Some(port) = into {
+                            self.core.came_in(&ws, &node, port, &text);
+                        }
                         self.with_node(&ws, &node, |rt, cx| rt.run_now(&text, cx));
                     }
                 }
@@ -1449,7 +1583,7 @@ impl Engine {
         };
         if catch_unwind(AssertUnwindSafe(|| f(&mut **rt, &mut cx))).is_err() {
             tracing::error!("automation node {} ({nid}) failed", node.spec.id);
-            cx.set_status("⚠ it went wrong (see the log)", None);
+            cx.fail("it went wrong (see the log)");
         }
     }
 
@@ -1459,7 +1593,9 @@ impl Engine {
             let mut vars_changed = false;
             for effect in effects {
                 match effect {
-                    Effect::Fire { ws, node, port, text } => self.deliver_fire(&ws, &node, &port, text),
+                    Effect::Fire { ws, node, port, text, state } => {
+                        self.deliver_fire(&ws, &node, &port, text, state);
+                    }
                     Effect::SaveState { ws, node, key, value } => {
                         let state = doc::workspace_mut(&mut self.doc, &ws)
                             .and_then(|w| doc::node_in_mut(w, &node))
@@ -1487,13 +1623,17 @@ impl Engine {
         }
     }
 
-    fn deliver_fire(&mut self, wid: &str, nid: &str, port: &str, text: String) {
+    fn deliver_fire(&mut self, wid: &str, nid: &str, port: &str, text: String, state: Option<State>) {
         let Some(live) = self.live.get(wid) else { return };
         if !live.nodes.contains_key(nid) {
             return;
         }
         let text = clip_chars(&text, MAX_TEXT).to_owned();
         self.core.last.insert((wid.to_owned(), nid.to_owned()), text.clone());
+        if let Some(state) = state {
+            self.remember(wid, nid, port, &text, state);
+        }
+        let Some(live) = self.live.get(wid) else { return };
         let key = (nid.to_owned(), format!("out:{port}"));
         let Some(wires) = live.out.get(&key) else { return };
         // what a command prints is no loop, however long the list is
@@ -1521,7 +1661,81 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// Adds one line to the history.
+    fn remember(&mut self, wid: &str, nid: &str, port: &str, text: &str, state: State) {
+        let Some(node) = self.live.get(wid).and_then(|l| l.nodes.get(nid)) else { return };
+        let ws = doc::workspace(&self.doc, wid).unwrap_or(&NULL);
+        let label = label_of(doc::node_in(ws, nid).unwrap_or(&NULL), node.spec);
+        let trigger = node.spec.is_trigger();
+        self.core.remember(
+            wid,
+            str_of(ws, "name"),
+            nid,
+            label,
+            trigger,
+            Said { port, text, state, failed: port == "failed" },
+        );
+    }
+}
+
+/// What a node said, on its way into the history.
+struct Said<'a> {
+    port: &'a str,
+    text: &'a str,
+    state: State,
+    failed: bool,
+}
+
+/// The node's own title, or its type's.
+fn label_of(node: &Value, spec: &NodeSpec) -> String {
+    match str_of(node, "title") {
+        "" => spec.title.clone(),
+        title => title.to_owned(),
+    }
+}
+
 impl Core {
+    fn remember(&mut self, wid: &str, name: &str, nid: &str, label: String, trigger: bool, said: Said<'_>) {
+        let input = said.state.input;
+        let again = match &input {
+            _ if trigger => Again::of("", said.text),
+            Some(input) => Again::of(&input.port, &input.text),
+            None => None,
+        };
+        self.history.add(Entry {
+            seq: 0,
+            at: self.clock.local(),
+            workspace: wid.to_owned(),
+            workspace_name: name.to_owned(),
+            node: nid.to_owned(),
+            label,
+            port: said.port.to_owned(),
+            text: history::peek(said.text),
+            input: input.filter(|_| !trigger).map(|i| history::peek(&i.text)).unwrap_or_default(),
+            status: said.state.status,
+            failed: said.failed,
+            again,
+        });
+        // a closed page does not take updates, but there is nothing to pile up here either
+        self.updates.history = true;
+    }
+
+    fn came_in(&mut self, wid: &str, nid: &str, port: &str, text: &str) {
+        if !self.config.history {
+            return;
+        }
+        let input = self.inputs.entry((wid.to_owned(), nid.to_owned())).or_insert_with(|| Input {
+            port: String::new(),
+            text: "".into(),
+            told: false,
+        });
+        if !input.told {
+            input.port = port.to_owned();
+            input.text = text.into();
+        }
+    }
+
     fn rate_ok(&mut self, wid: &str, nid: &str, doc: &Value) -> bool {
         let now = self.clock.mono();
         let r = self.rate.entry(wid.to_owned()).or_insert((now, 0));
@@ -1670,10 +1884,7 @@ impl Cx<'_> {
 
     /// The node's own title, or its type's.
     pub fn label(&self) -> String {
-        match str_of(self.node_doc, "title") {
-            "" => self.spec.title.clone(),
-            title => title.to_owned(),
-        }
+        label_of(self.node_doc, self.spec)
     }
 
     /// A field as saved, or its default.
@@ -1781,7 +1992,14 @@ impl Cx<'_> {
             node: self.nid.to_owned(),
             port: port.to_owned(),
             text: text.to_owned(),
+            state: self.stands(),
         });
+    }
+
+    /// For the history. `None` while none is kept.
+    fn stands(&self) -> Option<State> {
+        let input = || self.core.inputs.get(&(self.wid.to_owned(), self.nid.to_owned())).cloned();
+        self.core.config.history.then(|| State { status: self.status(), input: input() })
     }
 
     pub fn set_status(&mut self, text: impl Into<String>, progress: Option<f32>) {
@@ -1794,6 +2012,53 @@ impl Cx<'_> {
 
     pub fn status(&self) -> String {
         self.status.borrow().text.clone()
+    }
+
+    /// The step did not work: its status says why, `failed` fires with it, and a card tells you when nothing is
+    /// wired to `failed`.
+    pub fn fail(&mut self, why: &str) {
+        self.fail_with(why, why);
+    }
+
+    /// [`Cx::fail`] with another text for the `failed` output.
+    pub fn fail_with(&mut self, why: &str, text: &str) {
+        self.set_status(format!("⚠ {why}"), None);
+        self.tell_failed(why);
+        if self.has_failed_port() {
+            self.fire("failed", text);
+        } else {
+            let Some(state) = self.stands() else { return };
+            let said = Said { port: "", text: why, state, failed: true };
+            let (name, label) = (self.workspace_name().to_owned(), self.label());
+            self.core.remember(self.wid, &name, self.nid, label, self.spec.is_trigger(), said);
+        }
+    }
+
+    fn has_failed_port(&self) -> bool {
+        self.spec.outs.iter().any(|p| p == "failed")
+    }
+
+    /// The card about a step that did not work, for a node that fires `failed` itself.
+    pub fn tell_failed(&mut self, why: &str) {
+        let key = (self.nid.to_owned(), "out:failed".to_owned());
+        if !self.core.config.notify_failures || self.ws.out.contains_key(&key) {
+            return;
+        }
+        let (now, id) = (self.mono(), (self.wid.to_owned(), self.nid.to_owned()));
+        if self.core.told.get(&id).is_some_and(|at| now - at < TELL_EVERY) {
+            return;
+        }
+        self.core.told.insert(id, now);
+        let (node, workspace) = (self.label(), self.workspace_name().to_owned());
+        self.core.host.send(Out::Failed { node, workspace, why: why.to_owned() });
+    }
+
+    /// Says which input the node works on now, when others wait behind it: the history shows that one.
+    pub fn working_on(&mut self, input: &str) {
+        if let Some(i) = self.core.inputs.get_mut(&(self.wid.to_owned(), self.nid.to_owned())) {
+            i.text = input.into();
+            i.told = true;
+        }
     }
 
     /// Calls the node's `timer(token)` in `secs` seconds. The id cancels it.

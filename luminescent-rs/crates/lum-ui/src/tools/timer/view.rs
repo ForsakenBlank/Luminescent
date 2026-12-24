@@ -9,7 +9,7 @@ use lum_calc::timer::{Mode, TimerState, fmt_clock};
 use crate::fonts::Weight;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
-use crate::widgets::{Button, TextInput};
+use crate::widgets::{Button, IconButton, IconShape, TextInput, menu};
 
 pub const RUN_GREEN: egui::Color32 = egui::Color32::from_rgb(0x3F, 0xBF, 0x74);
 
@@ -39,6 +39,32 @@ pub enum Act {
     Submit(String),
     /// Esc in the box.
     CloseEntry,
+    /// This many minutes more.
+    Add(i64),
+    /// From the start again, after it ran out.
+    Restart,
+    /// It ran out and has been seen: its panel goes.
+    Dismiss,
+    Repeat(bool),
+    Compact(bool),
+    CopyLaps,
+}
+
+/// The settings the drawing needs, and the time it is.
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    pub now: Instant,
+    pub progress: Progress,
+    pub card: CardProgress,
+    /// Buttons for more time.
+    pub add_buttons: bool,
+    /// Minutes the first of them adds; the second adds five times that.
+    pub step: i64,
+    pub compact: bool,
+}
+
+fn more(minutes: i64) -> String {
+    if minutes == 1 { "1 more minute".to_owned() } else { format!("{minutes} more minutes") }
 }
 
 /// The typing box of one panel.
@@ -52,6 +78,10 @@ pub struct Entry {
 impl Entry {
     pub fn open() -> Entry {
         Entry { focus: true, ..Entry::default() }
+    }
+
+    pub fn with(text: String) -> Entry {
+        Entry { text, ..Entry::open() }
     }
 }
 
@@ -69,6 +99,45 @@ fn play_text(state: &TimerState, now: Instant) -> &'static str {
     } else {
         "▶  Resume"
     }
+}
+
+/// A ring of `d` across that shows the part that is left.
+fn ring(painter: &egui::Painter, c: egui::Pos2, d: f32, left: f32, colour: egui::Color32, tokens: &Tokens) {
+    let width = (d / 9.0).max(2.5);
+    painter.circle_stroke(c, d / 2.0, Stroke::new(width, tokens.p.bg_frame));
+    if left <= 0.0 {
+        return;
+    }
+    // it runs down clockwise from the top
+    let steps = ((left * 72.0).ceil() as usize).max(2);
+    let points: Vec<_> = (0..=steps)
+        .map(|i| {
+            let a = -std::f32::consts::FRAC_PI_2 + i as f32 / steps as f32 * left * std::f32::consts::TAU;
+            pos2(c.x + d / 2.0 * a.cos(), c.y + d / 2.0 * a.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, Stroke::new(width, colour)));
+}
+
+/// The box for a new time. Gives back what was typed on Enter.
+fn entry_box(ui: &mut Ui, id: egui::Id, typing: &mut Entry) -> Option<String> {
+    let response = ui.add(
+        TextInput::new(&mut typing.text)
+            .hint("5m, 1h30, 5m tea, at 17:30…  (empty: stopwatch)")
+            .invalid(typing.invalid)
+            .id(id),
+    );
+    if std::mem::take(&mut typing.focus) {
+        response.request_focus();
+    }
+    if typing.invalid {
+        response.clone().on_hover_text("Could not read a time. Try 5m, 1h30, 90s, 2:30 or at 17:30.");
+    }
+    let entered = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    entered.then(|| {
+        typing.focus = true;
+        typing.text.clone()
+    })
 }
 
 /// The big time, centred in `rect`, with the countdown's ring just left of it.
@@ -103,22 +172,7 @@ fn big_time(
     let left = rect.center().x - (text_w + ring_w) / 2.0;
     let y = rect.center().y;
     if ring {
-        let c = pos2(left + d / 2.0, y);
-        let width = (d / 9.0).max(2.5);
-        painter.circle_stroke(c, d / 2.0, Stroke::new(width, tokens.p.bg_frame));
-        let left_frac = 1.0 - state.progress(now) as f32;
-        if left_frac > 0.0 {
-            // what is left runs down clockwise from the top
-            let steps = ((left_frac * 72.0).ceil() as usize).max(2);
-            let points: Vec<_> = (0..=steps)
-                .map(|i| {
-                    let a = -std::f32::consts::FRAC_PI_2
-                        + i as f32 / steps as f32 * left_frac * std::f32::consts::TAU;
-                    pos2(c.x + d / 2.0 * a.cos(), c.y + d / 2.0 * a.sin())
-                })
-                .collect();
-            painter.add(egui::Shape::line(points, Stroke::new(width, colour)));
-        }
+        self::ring(painter, pos2(left + d / 2.0, y), d, 1.0 - state.progress(now) as f32, colour, tokens);
     }
     let text_left = left + ring_w;
     let hit = Rect::from_min_size(pos2(left, y - px * 0.7), vec2(text_w + ring_w, px * 1.4));
@@ -138,20 +192,60 @@ fn big_time(
     response.clicked()
 }
 
+/// The right-click menu of a panel.
+fn panel_menu(ui: &mut Ui, state: &TimerState, opts: &Options, acts: &mut Vec<Act>) {
+    if state.mode == Mode::Timer {
+        let mut repeat = state.repeat;
+        if menu::check_item(ui, "Start again when it finishes", &mut repeat).clicked() {
+            acts.push(Act::Repeat(repeat));
+        }
+    }
+    let mut compact = state.compact.unwrap_or(opts.compact);
+    if menu::check_item(ui, "Just the digits", &mut compact).clicked() {
+        acts.push(Act::Compact(compact));
+    }
+    menu::separator(ui);
+    if !state.laps.is_empty() && menu::item(ui, "Copy laps").clicked() {
+        acts.push(Act::CopyLaps);
+    }
+    if menu::item(ui, "Type a new time…").clicked() {
+        acts.push(Act::AskTime);
+    }
+    if menu::item(ui, "Reset").clicked() {
+        acts.push(Act::Reset);
+    }
+}
+
+/// Only the time, on a soft patch so it can be read over anything.
+fn bare_body(ui: &mut Ui, salt: egui::Id, state: &TimerState, opts: &Options, tokens: &Tokens) {
+    let rect = ui.max_rect();
+    let time = Rect::from_center_size(rect.center(), vec2(rect.width(), rect.height().min(90.0)));
+    let px = time_px(rect.width(), rect.height(), state.show_ms, false);
+    let patch = Rect::from_center_size(time.center(), vec2(rect.width() * 0.96, px * 1.5));
+    ui.painter().rect_filled(patch, px * 0.4, tokens.p.bg_base.gamma_multiply(0.6));
+    big_time(ui, salt, time, state, opts.now, opts.progress, tokens, rect.size());
+}
+
 /// Draws a panel's body into `ui` (its `max_rect`).
-#[allow(clippy::too_many_arguments)]
 pub fn panel_body(
     ui: &mut Ui,
     salt: egui::Id,
     state: &TimerState,
     entry: &mut Option<Entry>,
     edit_mode: bool,
-    progress: Progress,
-    now: Instant,
+    opts: &Options,
     tokens: &Tokens,
 ) -> Vec<Act> {
     let mut acts = Vec::new();
+    if crate::panel::is_bare(ui) {
+        bare_body(ui, salt, state, opts, tokens);
+        return acts;
+    }
+    let (now, progress) = (opts.now, opts.progress);
     let rect = ui.max_rect();
+    ui.interact(rect, salt.with("menu"), Sense::click())
+        .context_menu(|ui| panel_menu(ui, state, opts, &mut acts));
+    let hovered = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p));
     let stopwatch = state.mode == Mode::Stopwatch;
     let bar = !stopwatch && progress == Progress::Bar;
     let lap_rows = if stopwatch { state.laps.len() } else { 0 };
@@ -185,23 +279,7 @@ pub fn panel_body(
         let mut row = ui.new_child(
             UiBuilder::new().max_rect(Rect::from_center_size(time.center(), vec2(time.width(), 36.0))),
         );
-        let id = salt.with("entry");
-        let response = row.add(
-            TextInput::new(&mut typing.text)
-                .hint("5m, 1h30, 5m tea, at 17:30…  (empty: stopwatch)")
-                .invalid(typing.invalid)
-                .id(id),
-        );
-        if std::mem::take(&mut typing.focus) {
-            response.request_focus();
-        }
-        if typing.invalid {
-            response.clone().on_hover_text("Could not read a time. Try 5m, 1h30, 90s, 2:30 or at 17:30.");
-        }
-        if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            acts.push(Act::Submit(typing.text.clone()));
-            typing.focus = true;
-        }
+        acts.extend(entry_box(&mut row, salt.with("entry"), typing).map(Act::Submit));
     } else if big_time(ui, salt, time, state, now, progress, tokens, vec2(rect.width(), rect.height() + 36.0))
     {
         acts.push(Act::PlayPause);
@@ -216,14 +294,30 @@ pub fn panel_body(
     let mut row =
         ui.new_child(UiBuilder::new().max_rect(buttons).layout(Layout::left_to_right(Align::Center)));
     row.spacing_mut().item_spacing.x = 8.0;
-    let lap = stopwatch;
-    let widths = 118.0 + if lap { 8.0 + 64.0 } else { 0.0 };
-    row.add_space(((buttons.width() - widths) / 2.0).max(0.0));
-    if row.add(Button::primary(play_text(state, now)).min_width(118.0)).clicked() {
-        acts.push(Act::PlayPause);
-    }
-    if lap && row.add(Button::ghost("Lap").min_width(64.0)).clicked() {
-        acts.push(Act::Lap);
+    if !stopwatch && state.finished {
+        done_buttons(&mut row, buttons.width(), opts, &mut acts);
+    } else {
+        // more time on both sides, so Start stays where it is when they come
+        let more_time = !stopwatch && opts.add_buttons && hovered && state.elapsed_ms(now) > 0.0;
+        let sides = if more_time { 2.0 * (44.0 + 8.0) } else { 0.0 };
+        let play = (buttons.width() - 2.0 * (44.0 + 8.0)).clamp(70.0, 118.0);
+        let widths = play + sides + if stopwatch { 8.0 + 64.0 } else { 0.0 };
+        row.add_space(((buttons.width() - widths) / 2.0).max(0.0));
+        let mut add = |row: &mut Ui, minutes: i64| {
+            let button = Button::ghost(format!("+{minutes}")).min_width(44.0);
+            if more_time && row.add(button).on_hover_text(more(minutes)).clicked() {
+                acts.push(Act::Add(minutes));
+            }
+        };
+        add(&mut row, opts.step);
+        let played = row.add(Button::primary(play_text(state, now)).min_width(play)).clicked();
+        add(&mut row, opts.step * 5);
+        if played {
+            acts.push(Act::PlayPause);
+        }
+        if stopwatch && row.add(Button::ghost("Lap").min_width(64.0)).clicked() {
+            acts.push(Act::Lap);
+        }
     }
 
     if let Some(r) = edit_row {
@@ -259,10 +353,38 @@ pub fn panel_body(
             pos2(rect.max.x - 1.0, rect.max.y - 1.0),
         );
         ui.painter().rect_filled(line, 0.0, tokens.p.bg_frame);
-        let done = line.width() * state.progress(now) as f32;
-        ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(done, 2.0)), 0.0, tokens.p.primary);
+        // what is left, like the ring
+        let left = line.width() * (1.0 - state.progress(now) as f32);
+        ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(left, 2.0)), 0.0, tokens.p.primary);
     }
     acts
+}
+
+/// Restart, a bit more and Dismiss, for a countdown that has run out.
+fn done_buttons(row: &mut Ui, width: f32, opts: &Options, acts: &mut Vec<Act>) {
+    let long = format!("+{} min", opts.step);
+    let made = |more: &str| {
+        let mut out = vec![(Button::primary("Restart"), Act::Restart)];
+        if opts.add_buttons {
+            out.push((Button::new(more), Act::Add(opts.step)));
+        }
+        out.push((Button::ghost("Dismiss"), Act::Dismiss));
+        out
+    };
+    row.spacing_mut().item_spacing.x = 6.0;
+    let taken = |row: &Ui, all: &[(Button, Act)]| {
+        all.iter().map(|(b, _)| b.size(row).x).sum::<f32>() + 6.0 * all.len().saturating_sub(1) as f32
+    };
+    let mut all = made(&long);
+    if taken(row, &all) > width {
+        all = made(&format!("+{}", opts.step));
+    }
+    row.add_space(((width - taken(row, &all)) / 2.0).max(0.0));
+    for (button, act) in all {
+        if row.add(button).clicked() {
+            acts.push(act);
+        }
+    }
 }
 
 fn laps_box(ui: &mut Ui, area: Rect, state: &TimerState, tokens: &Tokens) {
@@ -292,80 +414,142 @@ fn laps_box(ui: &mut Ui, area: Rect, state: &TimerState, tokens: &Tokens) {
     });
 }
 
-/// One timer as a card on the Timers page.
+/// How a card on the Timers page shows what is left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardProgress {
+    Ring,
+    Bar,
+    Fill,
+}
+
+impl CardProgress {
+    pub fn from_setting(value: Option<&str>) -> CardProgress {
+        match value {
+            Some("bar") => CardProgress::Bar,
+            Some("fill") => CardProgress::Fill,
+            _ => CardProgress::Ring,
+        }
+    }
+}
+
+pub const CARD_H: f32 = 178.0;
+
+/// What was clicked on a card, besides what a panel can do.
+#[derive(Debug, Default)]
+pub struct CardDid {
+    pub acts: Vec<Act>,
+    pub close: bool,
+    pub show_panel: bool,
+    pub edit: bool,
+}
+
+/// One timer as a card on the Timers page. With `entry` it asks for a new time and label.
 pub fn card(
     ui: &mut Ui,
     rect: Rect,
     state: &TimerState,
-    now: Instant,
+    entry: Option<&mut Entry>,
+    opts: &Options,
     tokens: &Tokens,
-) -> (Vec<Act>, bool, bool) {
-    let mut acts = Vec::new();
-    let (mut close, mut show_panel) = (false, false);
-    ui.painter().rect_filled(rect, tokens.r(), tokens.p.bg_card);
-    ui.painter().rect_stroke(rect, tokens.r(), Stroke::new(1.0, tokens.p.border), egui::StrokeKind::Inside);
-    let inner = rect.shrink2(vec2(18.0, 14.0));
-    let mut card = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
-    card.spacing_mut().item_spacing.y = 8.0;
-    card.horizontal(|ui| {
-        let kind = state.mode.title().to_uppercase();
-        let label = if state.label.is_empty() {
-            String::new()
-        } else {
-            format!("  ·  {}", state.label.to_uppercase())
-        };
-        let done = if state.finished { "  ·  DONE" } else { "" };
-        ui.add(
-            crate::text::caps(format!("{kind}{label}{done}"))
-                .px(10.5)
-                .semibold()
-                .spacing(0.12)
-                .tone(Tone::Muted),
+) -> CardDid {
+    let mut did = CardDid::default();
+    let now = opts.now;
+    let counts_down = state.mode == Mode::Timer && state.duration_ms > 0;
+    let left = 1.0 - state.progress(now) as f32;
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, tokens.r(), tokens.p.bg_card);
+    if counts_down && opts.card == CardProgress::Fill {
+        let filled = Rect::from_min_size(rect.min, vec2(rect.width() * left, rect.height()));
+        painter.with_clip_rect(filled.intersect(ui.clip_rect())).rect_filled(
+            rect,
+            tokens.r(),
+            tokens.p.primary_muted,
         );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(
-                    crate::widgets::IconButton::new("✕")
-                        .size(24.0)
-                        .font_px(10.0)
-                        .ghost()
-                        .tooltip("Close this timer"),
-                )
-                .clicked()
-            {
-                close = true;
-            }
-        });
-    });
-    let tone = if state.finished { Tone::Accent2 } else { Tone::Primary };
-    card.add(Text::new(fmt_clock(state.display_ms(now), false).0).px(40.0).medium().mono().tone(tone));
-    let (line, _) = card.allocate_exact_size(vec2(inner.width(), 3.0), Sense::hover());
-    if state.mode == Mode::Timer && state.duration_ms > 0 {
-        card.painter().rect_filled(line, 1.0, tokens.p.bg_frame);
-        let done = line.width() * state.progress(now) as f32;
-        card.painter().rect_filled(Rect::from_min_size(line.min, vec2(done, 3.0)), 1.0, tokens.p.primary);
     }
-    card.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        let play = if state.is_running() {
-            "Pause"
-        } else if state.elapsed_ms(now) <= 0.0 || state.finished {
-            "Start"
-        } else {
-            "Resume"
-        };
-        if ui.add(Button::primary(play)).clicked() {
-            acts.push(Act::PlayPause);
+    let edge = if state.finished { tokens.p.primary } else { tokens.p.border };
+    painter.rect_stroke(rect, tokens.r(), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    let inner = rect.shrink2(vec2(18.0, 14.0));
+    let part = |top: f32, height: f32| {
+        Rect::from_min_size(pos2(inner.min.x, inner.min.y + top), vec2(inner.width(), height))
+    };
+
+    let mut head =
+        ui.new_child(UiBuilder::new().max_rect(part(0.0, 24.0)).layout(Layout::right_to_left(Align::Center)));
+    head.spacing_mut().item_spacing.x = 2.0;
+    let close =
+        crate::widgets::IconButton::new("✕").size(24.0).font_px(10.0).ghost().tooltip("Close this timer");
+    did.close = head.add(close).clicked();
+    let edit = IconButton::shape(IconShape::Edit).size(24.0).ghost().tooltip("Change the time and the label");
+    did.edit = head.add(edit).clicked();
+    head.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        let mut kind = state.mode.title().to_uppercase();
+        if !state.label.is_empty() {
+            kind = format!("{kind}  ·  {}", state.label.to_uppercase());
         }
-        if ui.add(Button::ghost("Reset")).clicked() {
-            acts.push(Act::Reset);
+        if state.finished {
+            kind = format!("DONE  ·  {kind}");
+        } else if state.repeat && counts_down {
+            kind = format!("{kind}  ·  REPEATS");
         }
-        if state.mode == Mode::Stopwatch && ui.add(Button::ghost("Lap")).clicked() {
-            acts.push(Act::Lap);
-        }
-        if ui.add(Button::ghost("Panel")).on_hover_text("Show its floating panel").clicked() {
-            show_panel = true;
-        }
+        ui.add(crate::text::caps(kind).px(10.5).semibold().spacing(0.12).tone(Tone::Muted).elide());
     });
-    (acts, close, show_panel)
+
+    let time = part(32.0, 52.0);
+    if let Some(entry) = entry {
+        let mut row = ui.new_child(
+            UiBuilder::new().max_rect(Rect::from_center_size(time.center(), vec2(time.width(), 36.0))),
+        );
+        if let Some(text) = entry_box(&mut row, ui.scope_id().with("card-entry"), entry) {
+            did.acts.push(Act::Submit(text));
+        }
+    } else {
+        let colour = if state.finished { tokens.p.primary } else { tokens.p.text_primary };
+        let text = fmt_clock(state.display_ms(now), false).0;
+        let digits = painter.layout_no_wrap(text, tokens.font(40.0, Weight::Medium, true), colour);
+        painter.galley(pos2(time.min.x, time.center().y - digits.size().y / 2.0), digits, colour);
+        if counts_down && opts.card == CardProgress::Ring {
+            ring(&painter, pos2(time.max.x - 20.0, time.center().y), 36.0, left, colour, tokens);
+        }
+    }
+    if counts_down && opts.card == CardProgress::Bar {
+        let line = part(92.0, 3.0);
+        painter.rect_filled(line, 1.0, tokens.p.bg_frame);
+        let rest = Rect::from_min_size(line.min, vec2(line.width() * left, 3.0));
+        painter.rect_filled(rest, 1.0, tokens.p.primary);
+    }
+
+    let mut row = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(pos2(inner.min.x, inner.max.y - 34.0), inner.max))
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    row.spacing_mut().item_spacing.x = 4.0;
+    let icon = |shape, tip: &str| IconButton::shape(shape).size(30.0).ghost().tooltip(tip);
+    did.show_panel = row.add(icon(IconShape::Window, "Show its floating panel")).clicked();
+    if state.mode == Mode::Stopwatch && row.add(icon(IconShape::Flag, "Lap")).clicked() {
+        did.acts.push(Act::Lap);
+    }
+    if row.add(icon(IconShape::Undo, "Reset")).clicked() {
+        did.acts.push(Act::Reset);
+    }
+    if counts_down && opts.add_buttons {
+        for minutes in [opts.step * 5, opts.step] {
+            if row.add(Button::ghost(format!("+{minutes}"))).on_hover_text(more(minutes)).clicked() {
+                did.acts.push(Act::Add(minutes));
+            }
+        }
+    }
+    row.add_space(4.0);
+    let play = if state.is_running() {
+        "Pause"
+    } else if state.elapsed_ms(now) <= 0.0 || state.finished {
+        "Start"
+    } else {
+        "Resume"
+    };
+    let room = row.available_width().max(60.0);
+    if row.add(Button::primary(play).min_width(room)).clicked() {
+        did.acts.push(Act::PlayPause);
+    }
+    did
 }

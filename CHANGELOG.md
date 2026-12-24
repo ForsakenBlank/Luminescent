@@ -354,6 +354,24 @@
   volume. The menu can list your themes, the overlay's pages and an update check (Settings → General → Tray menu).
 * **Safer updates:** a download is checked against the hash GitHub has for it, and when a new version fails to start
   twice, the one before is put back and started.
+* **Automations say when a step fails.** A card names the node and the reason, at most once a minute, and thirteen more
+  nodes have a "failed" output to wire. Until now most of it was only on the canvas or in the log (Settings →
+  Automation).
+* **History of your automations:** the History button on the Automation page lists what ran and what failed, also while
+  the overlay was closed, with what went in and out. A click goes to the node, and "Send this input again" tries it
+  once more.
+* **Text you put into a web request can not break it.** In a JSON body, quotes and line breaks in {input} are escaped,
+  and {input:json}, {input:url} and {input:q} do it anywhere else.
+* **Bigger automations are easier to keep in order:** coloured frames that move what is in them, nodes in a colour of
+  their own or folded to their ports, lining up, Tidy up, Ctrl+F to find a node, arrow keys to nudge and a tap of Space
+  to add one. Right-click a node or the canvas.
+* **Five automations to start from** on an empty workspace: a break reminder, Game mode with a game, a wallpaper
+  slideshow, a battery warning and a morning set-up. A deleted workspace can be brought back from the workspace menu.
+* **Timers:** a bit more time with +1 and +5 on a running or finished timer, timers that start again by themselves, one
+  key to pause or resume them all, and "Just the digits" without a frame (right-click a timer). A finished one sends a
+  notification, can ring until you react, and offers Restart and Dismiss. Laps can be copied into a spreadsheet.
+* **The Timers page scrolls**, cards can be renamed and given a new time in place, what is left shows as a ring, a bar
+  or the filled card, and a timer closed by mistake can be brought back.
 
 ## 2.0.5
 

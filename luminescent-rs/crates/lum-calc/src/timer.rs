@@ -89,6 +89,14 @@ pub struct TimerState {
     pub finished: bool,
     /// Typed time not asked for yet: a panel opened by the hotkey.
     pub fresh: bool,
+    /// Starts again each time it runs out.
+    pub repeat: bool,
+    /// Its panel shows only the digits (`None`: as Settings says).
+    pub compact: Option<bool>,
+    /// Paused by "Pause all timers", so "Resume all timers" starts it again.
+    pub held: bool,
+    /// Time added while it ran. Starting over is from the time it was set to.
+    added_ms: i64,
     accum_ms: f64,
     started: Option<Instant>,
     finish_at: Option<Instant>,
@@ -123,6 +131,10 @@ impl TimerState {
             laps: Vec::new(),
             finished: false,
             fresh: false,
+            repeat: false,
+            compact: None,
+            held: false,
+            added_ms: 0,
             accum_ms: 0.0,
             started: None,
             finish_at: None,
@@ -165,6 +177,7 @@ impl TimerState {
 
     /// Starts, or pauses. A finished timer starts again from its full time.
     pub fn play_pause(&mut self, now: Instant) -> Logged {
+        self.held = false;
         if self.is_running() {
             let logged = self.log(now);
             self.accum_ms = self.elapsed_ms(now);
@@ -186,9 +199,58 @@ impl TimerState {
         self.started = None;
         self.finish_at = None;
         self.finished = false;
+        self.held = false;
+        self.duration_ms -= std::mem::take(&mut self.added_ms);
         self.accum_ms = 0.0;
         self.laps.clear();
         logged
+    }
+
+    /// From the start and running, also when it has run out.
+    pub fn restart(&mut self, now: Instant) -> Logged {
+        let logged = self.reset(now);
+        self.play_pause(now);
+        logged
+    }
+
+    /// More time for a countdown, on top of what is left. One that has run out goes on with just that. Gives back
+    /// whether it is a countdown at all.
+    pub fn add_ms(&mut self, ms: i64, now: Instant) -> bool {
+        if self.mode != Mode::Timer || self.duration_ms <= 0 {
+            return false;
+        }
+        self.duration_ms += ms;
+        self.added_ms += ms;
+        if self.finished || self.finish_at.take().is_some() {
+            self.finished = false;
+            self.started = Some(now);
+        }
+        true
+    }
+
+    /// What to type to get this timer again: `1h 30m tea`.
+    pub fn entry_text(&self) -> String {
+        let total = (self.duration_ms - self.added_ms) / 1000;
+        let parts = [(total / 3600, "h"), (total % 3600 / 60, "m"), (total % 60, "s")];
+        let mut words: Vec<String> =
+            parts.iter().filter(|(n, _)| *n > 0).map(|(n, unit)| format!("{n}{unit}")).collect();
+        words.extend((!self.label.is_empty()).then(|| self.label.clone()));
+        words.join(" ")
+    }
+
+    /// The laps for a spreadsheet: number, lap and total with tabs between them.
+    pub fn laps_text(&self) -> String {
+        let clock = |ms: f64| {
+            let (main, frac) = fmt_clock(ms, true);
+            main + &frac
+        };
+        let mut previous = 0.0;
+        let mut out = String::new();
+        for (i, total) in self.laps.iter().enumerate() {
+            out.push_str(&format!("{}\t{}\t{}\n", i + 1, clock(total - previous), clock(*total)));
+            previous = *total;
+        }
+        out
     }
 
     pub fn switch_mode(&mut self, now: Instant) -> Logged {
@@ -209,6 +271,7 @@ impl TimerState {
         }
         self.mode = if ms > 0.0 { Mode::Timer } else { Mode::Stopwatch };
         self.duration_ms = ms as i64;
+        self.added_ms = 0;
         let logged = self.reset(now);
         self.play_pause(now);
         Some(logged)
@@ -284,6 +347,9 @@ impl TimerState {
             .and_then(Value::as_array)
             .map(|l| l.iter().filter_map(Value::as_f64).collect())
             .unwrap_or_default();
+        state.repeat = cfg.get("repeat").and_then(Value::as_bool).unwrap_or(false);
+        state.compact = cfg.get("compact").and_then(Value::as_bool);
+        state.added_ms = cfg.get("added_ms").and_then(Value::as_i64).unwrap_or(0).min(state.duration_ms);
         state.fresh = cfg.get("ask").and_then(Value::as_bool).unwrap_or(false);
         let mut elapsed = cfg.get("elapsed_ms").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
         let running = cfg.get("running").and_then(Value::as_bool).unwrap_or(false);
@@ -310,6 +376,18 @@ impl TimerState {
         let mut out = self.extra.clone();
         if !self.label.is_empty() {
             out.insert("label".to_owned(), json!(self.label));
+        }
+        // only there when used, so other files stay as older versions wrote them
+        let own = [
+            ("repeat", self.repeat.then(|| json!(true))),
+            ("compact", self.compact.map(|on| json!(on))),
+            ("added_ms", (self.added_ms != 0).then(|| json!(self.added_ms))),
+        ];
+        for (key, value) in own {
+            match value {
+                Some(value) => out.insert(key.to_owned(), value),
+                None => out.shift_remove(key),
+            };
         }
         let mut put = |key: &str, value: Value| {
             out.insert(key.to_owned(), value);
@@ -405,6 +483,52 @@ mod tests {
         watch.play_pause(at(100, t0));
         assert_eq!(watch.play_pause(at(110, t0)), Logged(Some(10.0)));
         assert_eq!(watch.elapsed_ms(at(500, t0)), 13_000.0);
+    }
+
+    #[test]
+    fn more_time_goes_on_top_and_starting_over_forgets_it() {
+        let t0 = Instant::now();
+        let mut timer = TimerState::new(Mode::Timer, 120_000, "");
+        timer.play_pause(t0);
+        assert!(timer.add_ms(60_000, at(30, t0)));
+        assert_eq!(timer.display_ms(at(30, t0)), 150_000.0);
+        assert!(timer.tick(at(179, t0)).is_none());
+        assert!(timer.tick(at(180, t0)).is_some());
+        // it has run out: a minute more is a minute
+        assert!(timer.add_ms(60_000, at(200, t0)));
+        assert!(timer.is_running() && !timer.finished);
+        assert_eq!(timer.display_ms(at(200, t0)), 60_000.0);
+        assert!(timer.tick(at(260, t0)).is_some());
+        let saved = timer.to_json([0; 4], 0.0, at(260, t0));
+        let mut again = TimerState::from_json(saved.as_object().unwrap(), 0.0, t0);
+        again.restart(t0);
+        assert_eq!(again.display_ms(t0), 120_000.0);
+        assert!(!TimerState::new(Mode::Stopwatch, 0, "").add_ms(60_000, t0));
+    }
+
+    #[test]
+    fn own_keys_are_only_there_when_used() {
+        let t0 = Instant::now();
+        let mut timer = TimerState::new(Mode::Timer, 5_400_000, "tea");
+        let keys = |t: &TimerState| t.to_json([0; 4], 0.0, t0);
+        assert!(["repeat", "compact", "added_ms"].iter().all(|k| keys(&timer).get(k).is_none()));
+        (timer.repeat, timer.compact) = (true, Some(false));
+        let saved = keys(&timer);
+        assert_eq!((&saved["repeat"], &saved["compact"]), (&json!(true), &json!(false)));
+        let mut back = TimerState::from_json(saved.as_object().unwrap(), 0.0, t0);
+        assert_eq!((back.repeat, back.compact), (true, Some(false)));
+        (back.repeat, back.compact) = (false, None);
+        assert!(keys(&back).get("repeat").is_none() && keys(&back).get("compact").is_none());
+        let now = DateTime::constant(2026, 11, 23, 14, 30, 0, 0);
+        assert_eq!(back.entry_text(), "1h 30m tea");
+        assert_eq!(parse_entry(&back.entry_text(), now), Some((5_400_000.0, "tea".into())));
+    }
+
+    #[test]
+    fn laps_go_into_a_spreadsheet() {
+        let mut watch = TimerState::new(Mode::Stopwatch, 0, "");
+        watch.laps = vec![12_340.0, 72_340.0];
+        assert_eq!(watch.laps_text(), "1\t00:12.34\t00:12.34\n2\t01:00.00\t01:12.34\n");
     }
 
     #[test]

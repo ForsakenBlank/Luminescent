@@ -584,29 +584,37 @@ fn screen_tools(app: &mut App) -> Result<(), String> {
     };
     // other tools' panels may still be fading out: count once things are still
     let settled = |app: &mut App| (0..5).map(|_| drawn(app)).last().unwrap_or(0);
+    // a frozen screen is a picture of its own: shapes alone also change with a card that comes or goes
+    let pictures = |app: &mut App, events: &[egui::Event]| {
+        let output = lum_ui::headless_pass(&ctx, input(events), |ui| app.show_modules(ui.ctx()));
+        let drawn = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let of_its_own = |p: &&egui::ClippedPrimitive| matches!(&p.primitive, egui::epaint::Primitive::Mesh(m) if m.texture_id != egui::TextureId::default());
+        drawn.iter().filter(of_its_own).count()
+    };
+    // where there is no snippets folder yet, the question about it is still up from before and takes the first Esc
+    pictures(app, &[key(egui::Key::Escape, egui::Modifiers::NONE)]);
     for action in ["colorpicker:pick", "ruler:measure", "textgrab:grab"] {
-        let before = settled(app);
+        settled(app);
+        let before = pictures(app, &[]);
         let answer = app.run_action(action);
         if answer != "ok" {
             return Err(format!("{action}: {answer}"));
         }
-        let mut shapes = 0;
-        for _ in 0..40 {
-            let output = lum_ui::headless_pass(&ctx, input(&[]), |ui| app.show_modules(ui.ctx()));
-            shapes = ctx.tessellate(output.shapes, output.pixels_per_point).len();
-            // a picture for each of the two screens at least
-            if shapes >= before + 2 {
+        let mut shown = 0;
+        for _ in 0..100 {
+            shown = pictures(app, &[]);
+            // one for each of the two screens
+            if shown >= before + 2 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        if shapes < before + 2 {
+        if shown < before + 2 {
             return Err(format!("{action} showed no frozen screens"));
         }
-        lum_ui::headless_pass(&ctx, input(&[key(egui::Key::Escape, egui::Modifiers::NONE)]), |ui| {
-            app.show_modules(ui.ctx())
-        });
-        if settled(app) > before {
+        pictures(app, &[key(egui::Key::Escape, egui::Modifiers::NONE)]);
+        settled(app);
+        if pictures(app, &[]) > before {
             return Err(format!("Esc left {action}'s frozen screens behind"));
         }
     }

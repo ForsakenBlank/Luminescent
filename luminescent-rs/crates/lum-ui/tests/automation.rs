@@ -60,6 +60,7 @@ fn harness(state: State, render: bool) -> Harness<'static, State> {
                 minimap: true,
                 map_corner: egui::Align2::RIGHT_BOTTOM,
                 tooltips: true,
+                history: true,
                 style: state.style,
                 recent: &[],
                 hints: lum_ui::dashboard::Hints::Shown,
@@ -437,6 +438,7 @@ fn without_the_engine_the_page_offers_to_start_it() {
             minimap: true,
             map_corner: egui::Align2::RIGHT_BOTTOM,
             tooltips: true,
+            history: true,
             style: Style::default(),
             recent: &[],
             hints: lum_ui::dashboard::Hints::Shown,
@@ -575,4 +577,184 @@ fn an_open_choice_says_choose_and_a_node_from_a_newer_version_is_kept() {
     assert_ne!(ws["nodes"][1]["x"], 60);
     h.run();
     assert_eq!(h.run_ok(), Some(1), "a page where nothing moves is not painted again");
+}
+
+fn node_of(h: &Harness<'_, State>, id: &str) -> Value {
+    doc::node_in(&workspace(h.state()), id).cloned().unwrap()
+}
+
+fn place(h: &Harness<'_, State>, id: &str) -> (f64, f64) {
+    let n = node_of(h, id);
+    (n["x"].as_f64().unwrap(), n["y"].as_f64().unwrap())
+}
+
+fn right_click(h: &mut Harness<'_, State>, at: Pos2) {
+    h.hover_at(at);
+    button(h, at, true, egui::PointerButton::Secondary);
+    h.step();
+    button(h, at, false, egui::PointerButton::Secondary);
+    h.step();
+    h.step();
+}
+
+#[test]
+fn an_empty_workspace_offers_recipes_and_a_deleted_one_comes_back() {
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().unwrap();
+    let empty = json!({"version": 1, "vars": {}, "workspaces": [
+        {"id": "w", "name": "Workspace", "enabled": true, "nodes": [], "wires": []}]});
+    let mut h = harness(make(dir.path(), Some(empty), false), true);
+    photograph(&mut h, "automation_empty_dark");
+    h.get_by_label("Low battery warning").click();
+    h.run();
+    h.run();
+    let ws = workspace(h.state());
+    assert_eq!((ws["name"].as_str(), ws["enabled"].as_bool()), (Some("Low battery warning"), Some(false)));
+    assert_eq!(ws["nodes"].as_array().unwrap().len(), 3);
+    photograph(&mut h, "automation_recipe_dark");
+
+    h.get_by_label("Workspaces").click();
+    h.run();
+    h.get_by_label("New from a recipe").hover();
+    h.run();
+    h.get_by_label("Break reminder").click();
+    h.run();
+    let wires = workspace(h.state())["wires"].clone();
+    assert_eq!(wires.as_array().unwrap().len(), 3);
+    h.get_by_label("Workspaces").click();
+    h.run();
+    h.get_by_label("Delete “Break reminder”…").click();
+    h.run();
+    h.get_by_label("Delete").click();
+    h.run();
+    assert_eq!(workspace(h.state())["name"], "Low battery warning");
+    h.get_by_label("Workspaces").click();
+    h.run();
+    h.get_by_label("Restore deleted").hover();
+    h.run();
+    h.get_by_label("Break reminder").click();
+    h.run();
+    assert_eq!(workspace(h.state())["wires"], wires);
+}
+
+#[test]
+fn the_history_lists_what_ran_and_sends_it_again() {
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().unwrap();
+    let saved = json!({"version": 1, "vars": {}, "workspaces": [{"id": "w", "name": "Sums", "enabled": true, "nodes": [
+        {"id": "btn", "type": "manual", "x": -560, "y": -100, "fields": {"label": "Go"}},
+        {"id": "add", "type": "var_set", "x": -240, "y": -100, "title": "Add it up",
+         "fields": {"name": "n", "mode": "add", "value": "{input}"}}
+    ], "wires": [{"id": "w1", "src": ["btn", "out:fire"], "dst": ["add", "in:run"]}]}]});
+    let state = make(dir.path(), Some(saved), false);
+    // while the page is closed
+    state.auto.with(|e| e.run_node("w", "btn", "2"));
+    state.auto.with(|e| e.run_node("w", "btn", "two"));
+    let mut h = harness(state, true);
+    assert!(wait_for(&mut h, |s| s.auto.read(|e| e.history().entries().len() == 4)));
+    h.run();
+    h.get_by_label("History").click();
+    h.run();
+    h.get_by_label("Only failures").click();
+    h.run();
+    h.get_by_label("Add it up failed: not a number").click();
+    h.run();
+    assert_eq!(h.state().page.selection(), ["add"]);
+    h.get_by_label("Only failures").click();
+    h.run();
+    h.get_by_label("Add it up done: 2").click();
+    h.run();
+    h.get_by_label("Send this input again").click();
+    assert!(wait_for(&mut h, |s| s.auto.read(|e| e.get_var("n") == "4")));
+    h.run();
+    h.hover_at(pos2(300.0, 150.0));
+    // the times of day would be in the picture
+    if cfg!(target_os = "linux") {
+        assert!(h.query_by_label("Add it up done: 4").is_some());
+    }
+    h.get_by_label("Clear").click();
+    h.run();
+    assert_eq!(h.state().auto.read(|e| e.history().entries().len()), 0);
+}
+
+#[test]
+fn a_frame_moves_what_stands_in_it_and_every_step_can_be_undone() {
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().unwrap();
+    let mut saved = two_nodes();
+    saved["workspaces"][0]["frames"] =
+        json!([{"id": "f", "x": -340, "y": -160, "w": 340, "h": 240, "title": "Start", "colour": "#5DBB74"}]);
+    saved["workspaces"][0]["nodes"][1]["colour"] = json!("#A277E8");
+    saved["workspaces"][0]["nodes"][1]["folded"] = json!(true);
+    let mut h = harness(make(dir.path(), Some(saved), false), true);
+    photograph(&mut h, "automation_frame_dark");
+    drag(&mut h, at(-200.0, -146.0), at(-120.0, -66.0));
+    let frame = |h: &Harness<'_, State>| workspace(h.state())["frames"][0].clone();
+    assert_eq!((frame(&h)["x"].as_f64(), frame(&h)["y"].as_f64()), (Some(-256.0), Some(-80.0)));
+    assert_eq!((place(&h, "btn"), place(&h, "show")), ((-216.0, -20.0), (100.0, -100.0)));
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!((frame(&h)["x"].as_f64(), place(&h, "btn")), (Some(-340.0), (-300.0, -100.0)));
+    // its corner
+    drag(&mut h, at(-6.0, 74.0), at(34.0, 114.0));
+    assert_eq!(frame(&h)["w"].as_f64(), Some(372.0));
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(frame(&h)["w"].as_f64(), Some(340.0));
+    right_click(&mut h, at(-200.0, -146.0));
+    h.get_by_label("Delete the frame (its nodes stay)").click();
+    h.run();
+    assert!(workspace(h.state())["frames"].is_null(), "no key left behind for older versions to meet");
+    assert_eq!(workspace(h.state())["nodes"].as_array().unwrap().len(), 2);
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(frame(&h)["title"], "Start");
+}
+
+#[test]
+fn arrows_nudge_and_nodes_line_up() {
+    use egui_kittest::kittest::Queryable;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), Some(two_nodes()), false), false);
+    h.run();
+    click(&mut h, at(-250.0, -84.0));
+    key(&mut h, Key::ArrowRight, Modifiers::NONE);
+    key(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(place(&h, "btn"), (-292.0, -60.0));
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    assert_eq!(place(&h, "btn"), (-300.0, -100.0), "one step for all of them");
+    key(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    right_click(&mut h, at(150.0, -84.0));
+    h.get_by_label("Line up").hover();
+    h.run();
+    h.get_by_label("Top edges").click();
+    h.run();
+    assert_eq!((place(&h, "btn").1, place(&h, "show").1), (-100.0, -100.0));
+}
+
+#[test]
+fn find_brings_a_node_to_the_middle_and_a_tap_of_space_adds_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut saved = two_nodes();
+    saved["workspaces"][0]["nodes"][1]["x"] = json!(4000);
+    let mut h = harness(make(dir.path(), Some(saved), false), false);
+    h.run();
+    key(&mut h, Key::F, Modifiers::COMMAND);
+    h.run();
+    h.event(egui::Event::Text("show".into()));
+    h.run();
+    assert_eq!(h.state().page.selection(), ["show"]);
+    assert!((h.state().page.view().center.x - 4130.0).abs() < 1.0);
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.run();
+    h.hover_at(at(0.0, 0.0));
+    for pressed in [true, false] {
+        h.event(egui::Event::Key {
+            key: Key::Space,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    assert!(h.state().page.picking());
 }

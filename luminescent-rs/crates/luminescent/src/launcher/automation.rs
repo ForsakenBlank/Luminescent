@@ -145,8 +145,15 @@ pub(super) fn config(settings: &lum_core::settings::Settings, safe_mode: bool) -
         max_rate: settings.get_f64("automation.max_rate").unwrap_or(200.0).max(1.0) as u32,
         shell: settings.get_str("automation.shell").unwrap_or(control::default_shell()).to_owned(),
         delete_to_bin: settings.get_bool("automation.delete_to_bin", true),
+        escape_json: settings.get_bool("automation.escape_json", true),
+        notify_failures: settings.get_bool("automation.notify_failures", true),
+        history: settings.get_bool("automation.history", true),
         command_timeout: settings.get_f64("automation.command_timeout").unwrap_or(0.0).max(0.0) as u64,
     }
+}
+
+fn done_if(ok: bool, why: &str) -> Answer {
+    if ok { Answer::Done(String::new()) } else { Answer::Failed(why.to_owned()) }
 }
 
 impl App {
@@ -466,29 +473,50 @@ impl App {
                 );
                 self.auto_dialog(reply, DialogKind::Confirm, dialog);
             }
-            Out::RunAction(id) => {
-                let answer = self.run_action(&id);
-                if let Some(e) = answer.strip_prefix("error: ") {
-                    tracing::warn!("automation: {id}: {e}");
-                }
+            Out::Failed { node, workspace, why } => {
+                tracing::warn!("automation: {workspace}: {node}: {why}");
+                self.notifier.notify(
+                    &format!("{node} did not work"),
+                    &format!("{why}\nIn {workspace}."),
+                    8000,
+                );
+            }
+            Out::RunAction { id, reply } => {
+                let answer = match self.run_action(&id).strip_prefix("error: ") {
+                    Some(e) => Answer::Failed(e.to_owned()),
+                    None => Answer::Done(String::new()),
+                };
+                self.answer_node(&reply, answer);
             }
             Out::Overlay { mode, page } => match mode.as_str() {
                 "close" => self.hide_overlay(),
                 "toggle" if self.overlay.is_open() => self.hide_overlay(),
                 _ => self.open_overlay(&page),
             },
-            Out::Theme(id) => match id.as_str() {
-                "next" => self.next_theme(1),
-                "previous" => self.next_theme(-1),
-                _ => self.apply_theme(&id),
-            },
-            Out::RunItem(id) => self.run_dashboard_item(&id, None),
-            Out::SwitchBoard(id) => {
+            Out::Theme { id, reply } => {
+                let there = matches!(id.as_str(), "next" | "previous") || self.themes.get(&id).is_some();
+                match id.as_str() {
+                    "next" => self.next_theme(1),
+                    "previous" => self.next_theme(-1),
+                    _ => self.apply_theme(&id),
+                }
+                self.answer_node(&reply, done_if(there, "that theme is gone"));
+            }
+            Out::RunItem { id, reply } => {
+                let answer = match self.try_dashboard_item(&id, None) {
+                    Ok(()) => Answer::Done(String::new()),
+                    Err((_, why)) => Answer::Failed(why),
+                };
+                self.answer_node(&reply, answer);
+            }
+            Out::SwitchBoard { id, reply } => {
+                let there = self.dashboard.boards().any(|b| b.id() == id);
                 if self.dashboard.switch_board(&id) {
                     let name = self.dashboard.active_board().name().to_owned();
                     self.emit("dashboard.switched", &name);
                     self.waker.wake();
                 }
+                self.answer_node(&reply, done_if(there, "that dashboard is gone"));
             }
             Out::StartTimer { ms, label, reply } => {
                 let mut started = false;

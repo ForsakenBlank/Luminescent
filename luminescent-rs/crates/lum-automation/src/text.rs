@@ -12,10 +12,19 @@ pub const MAX_TEXT: usize = 200_000;
 fn token_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"\{(input|date|time|now|clipboard|newline|var:[^{}\n]+)\}")
+        Regex::new(r"\{(date|time|now|newline|(?:input|clipboard)(?::(?:json|url|q))?|var:[^{}\n]+)\}")
             .expect("a fixed pattern that compiles")
     })
 }
+
+/// What the editor shows for a field that takes tokens.
+pub const TOKENS_HELP: &str = "You can write in here:\n\
+{input}  what the pulse carries\n\
+{var:name}  a variable\n\
+{clipboard}  the copied text\n\
+{date}  {time}  {now}  {newline}\n\
+Add :json, :url or :q to the first three to make the text safe inside JSON, a web address or a shell command, \
+like {input:url}.";
 
 /// Fills in `{input}`, `{var:name}`, `{date}`, `{time}`, `{now}`, `{clipboard}` and `{newline}`. Other braces are
 /// left alone, so shell and awk code is safe. The clipboard is only read when the text asks for it.
@@ -26,7 +35,73 @@ pub fn expand(
     vars: &Map<String, Value>,
     clipboard: &mut dyn FnMut() -> String,
 ) -> String {
-    expand_with(text, input, now, vars, clipboard, &mut |t| t.value)
+    expand_with(text, input, now, vars, clipboard, &mut |t| t.text())
+}
+
+/// What a token's text is made safe for: the `:json` in `{input:json}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    /// Between the quotes of a JSON text.
+    Json,
+    /// A part of a web address.
+    Url,
+    /// One word of a shell command.
+    Shell,
+}
+
+impl Filter {
+    fn named(name: &str) -> Option<Filter> {
+        match name {
+            "json" => Some(Filter::Json),
+            "url" => Some(Filter::Url),
+            "q" => Some(Filter::Shell),
+            _ => None,
+        }
+    }
+
+    pub fn apply(self, text: &str) -> String {
+        match self {
+            Filter::Json => {
+                let quoted = Value::from(text).to_string();
+                quoted[1..quoted.len() - 1].to_owned()
+            }
+            Filter::Url => {
+                let mut out = String::with_capacity(text.len());
+                for b in text.bytes() {
+                    if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                        out.push(char::from(b));
+                    } else {
+                        out.push_str(&format!("%{b:02X}"));
+                    }
+                }
+                out
+            }
+            // the backslash goes outside the quotes too: fish reads one inside them
+            Filter::Shell => {
+                let mut out = "'".to_owned();
+                for c in text.chars() {
+                    match c {
+                        '\'' => out.push_str(r"'\''"),
+                        '\\' => out.push_str(r"'\\'"),
+                        c => out.push(c),
+                    }
+                }
+                out + "'"
+            }
+        }
+    }
+}
+
+/// The variable a `var:` token means, and its filter. A variable whose own name ends in `:json` is still that one.
+fn var_and_filter<'t>(token: &'t str, vars: &Map<String, Value>) -> (&'t str, Option<Filter>) {
+    let name = token[4..].trim();
+    if vars.contains_key(name) {
+        return (name, None);
+    }
+    match name.rsplit_once(':').and_then(|(n, f)| Some((n.trim(), Filter::named(f)?))) {
+        Some((name, filter)) => (name, Some(filter)),
+        None => (name, None),
+    }
 }
 
 /// One `{token}` that is being filled in.
@@ -35,11 +110,17 @@ pub struct Token<'t> {
     /// `input`, `clipboard`, `var:name`...
     pub name: &'t str,
     pub value: String,
+    pub filter: Option<Filter>,
     /// The text in front of it.
     pub before: &'t str,
 }
 
 impl Token<'_> {
+    /// Its value, made safe for what its filter says.
+    pub fn text(&self) -> String {
+        self.filter.map_or_else(|| self.value.clone(), |f| f.apply(&self.value))
+    }
+
     /// Its text comes from somewhere else (another app, a web page), unlike the date or a line break.
     pub fn is_outside(&self) -> bool {
         self.name == "input" || self.name == "clipboard" || self.name.starts_with("var:")
@@ -60,17 +141,23 @@ pub fn expand_with(
     }
     token_re()
         .replace_all(text, |caps: &regex::Captures<'_>| {
-            let value = match &caps[1] {
+            let token = caps.get(1).map_or("", |m| m.as_str());
+            let (name, filter) = match token.split_once(':') {
+                Some((name @ ("input" | "clipboard"), filter)) => (name, Filter::named(filter)),
+                Some(_) => (token, var_and_filter(token, vars).1),
+                None => (token, None),
+            };
+            let value = match name {
                 "input" => input.to_owned(),
                 "newline" => "\n".to_owned(),
                 "date" => now.strftime("%Y-%m-%d").to_string(),
                 "time" => now.strftime("%H:%M").to_string(),
                 "now" => now.strftime("%Y-%m-%d %H:%M:%S").to_string(),
                 "clipboard" => clipboard(),
-                var => vars.get(var[4..].trim()).map(py_str).unwrap_or_default(),
+                var => vars.get(var_and_filter(var, vars).0).map(py_str).unwrap_or_default(),
             };
             let start = caps.get(0).map_or(0, |m| m.start());
-            fill(Token { name: caps.get(1).map_or("", |m| m.as_str()), value, before: &text[..start] })
+            fill(Token { name, value, filter, before: &text[..start] })
         })
         .into_owned()
 }
@@ -79,8 +166,24 @@ pub fn expand_with(
 pub fn has_outside_text(text: &str) -> bool {
     token_re().captures_iter(text).any(|c| {
         let name = c.get(1).map_or("", |m| m.as_str());
-        Token { name, value: String::new(), before: "" }.is_outside()
+        matches!(name.split(':').next(), Some("input" | "clipboard" | "var"))
     })
+}
+
+/// Whether the place right after `before` is between the quotes of a JSON text.
+pub fn in_json_text(before: &str) -> bool {
+    let mut inside = false;
+    let mut chars = before.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => inside = !inside,
+            '\\' if inside => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    inside
 }
 
 /// How a shell reads the place right after `before`.
@@ -456,6 +559,24 @@ mod tests {
         assert_eq!(format_g(1234567.0, 6), "1.23457e+06");
         assert_eq!(format_g(0.0001, 6), "0.0001");
         assert_eq!(format_g(f64::INFINITY, 6), "inf");
+    }
+
+    #[test]
+    fn filters_make_inserted_text_safe() {
+        let vars =
+            serde_json::json!({"who": "a&b", "x:json": "kept"}).as_object().cloned().unwrap_or_default();
+        let fill = |text: &str, input: &str| {
+            expand(text, input, DateTime::default(), &vars, &mut || "c d".to_owned())
+        };
+        assert_eq!(fill(r#"{"a": "{input:json}"}"#, "a \"b\"\nc"), r#"{"a": "a \"b\"\nc"}"#);
+        assert_eq!(
+            fill("?q={input:url}&c={clipboard:url}&v={var:who:url}", "é =1"),
+            "?q=%C3%A9%20%3D1&c=c%20d&v=a%26b"
+        );
+        assert_eq!(fill("echo {input:q}", r"it's a\"), r"echo 'it'\''s a'\\''");
+        assert_eq!(fill("{var:x:json} {input:other}", "i"), "kept {input:other}");
+        assert!(has_outside_text("{var:who:json}") && !has_outside_text("{date}"));
+        assert!(in_json_text(r#"{"a\"": ""#) && !in_json_text(r#"{"a": "#));
     }
 
     #[test]

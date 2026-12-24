@@ -7,7 +7,12 @@
 //! The page only edits the workspace; the engine runs it, overlay open or not. It keeps its own copy of the
 //! workspace it shows and hands every change to the engine straight away, so the two never drift apart.
 
+mod arrange;
 mod canvas;
+mod edit;
+mod find;
+mod frames;
+mod log;
 mod node;
 mod picker;
 mod pulses;
@@ -17,7 +22,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use egui::{Key, Modifiers, PointerButton, Pos2, Rect, Sense, Ui, pos2, vec2};
-use lum_automation::{Handle, Status, doc};
+use lum_automation::{Handle, Status, doc, recipes};
 use serde_json::{Value, json};
 
 use crate::dialog::{AskDialog, Outcome};
@@ -43,6 +48,8 @@ pub struct Env<'a> {
     pub map_corner: egui::Align2,
     /// `automation.tooltips`: pointing at a node's header explains it, at its foot shows all of its status.
     pub tooltips: bool,
+    /// `automation.history`: the button for what ran is there.
+    pub history: bool,
     pub style: Style,
     /// The node types added last, newest first, as they were stored.
     pub recent: &'a [String],
@@ -99,6 +106,12 @@ enum Drag {
     Move {
         start: Pos2,
         origin: Vec<(String, f32, f32)>,
+        /// The frames that go along.
+        frames: Vec<(String, f32, f32)>,
+    },
+    /// Pulling the corner of a frame.
+    Size {
+        frame: String,
     },
     /// A selection box from this canvas point.
     Band {
@@ -116,6 +129,7 @@ enum Drag {
 enum MenuOn {
     Node(String),
     Wire(String),
+    Frame(String),
     Canvas,
     /// The ▾ on the dock: switch, new, rename, export...
     Workspaces,
@@ -132,6 +146,7 @@ struct Menu {
 
 enum Asking {
     Rename(String),
+    RenameFrame(String),
     /// A new workspace, a copy of this one when given.
     NewWorkspace(Option<String>),
     RenameWorkspace(String),
@@ -170,6 +185,19 @@ pub struct AutomationUi {
     order: Vec<String>,
     drag: Drag,
     space: bool,
+    /// Space went down at this time and nothing was dragged since: letting go opens the picker.
+    space_at: Option<f64>,
+    find: Option<find::Find>,
+    log: Option<log::Log>,
+    /// Where the History panel was last frame: the wheel there is its own.
+    log_rect: Option<Rect>,
+    keeps_history: bool,
+    /// A step picked in the history from another workspace: its workspace and node, once that one is shown.
+    go_after: Option<(String, String)>,
+    /// The workspace was just filled: show all of it.
+    fit_next: bool,
+    /// The snap grid of the last frame.
+    grid: f32,
     picker: Option<Picker>,
     menu: Option<Menu>,
     ask: Option<Ask>,
@@ -239,6 +267,14 @@ impl AutomationUi {
             order: Vec::new(),
             drag: Drag::None,
             space: false,
+            space_at: None,
+            find: None,
+            log: None,
+            log_rect: None,
+            keeps_history: false,
+            go_after: None,
+            fit_next: false,
+            grid: 8.0,
             picker: None,
             menu: None,
             ask: None,
@@ -300,6 +336,7 @@ impl AutomationUi {
         self.save_view();
         self.picker = None;
         self.menu = None;
+        self.find = None;
         self.drag = Drag::None;
         if self.recording.take().is_some() {
             self.out.suspend_keys = Some(false);
@@ -447,8 +484,10 @@ impl AutomationUi {
     fn push(&mut self, how: Push) {
         let Some(handle) = &self.handle else { return };
         let (wid, mut nodes, wires) = (self.wid.clone(), self.ws["nodes"].clone(), self.ws["wires"].clone());
+        let frames = self.ws["frames"].clone();
         handle.with(|e| {
             if let Some(ws) = doc::workspace_mut(e.doc_mut(), &wid) {
+                doc::set_frames(ws, &frames);
                 // counters and "fired already" marks are the engine's: this copy has them as they were when the
                 // page was opened
                 for node in nodes.as_array_mut().into_iter().flatten() {
@@ -468,7 +507,7 @@ impl AutomationUi {
     }
 
     fn snapshot(&self) -> Value {
-        json!({"nodes": self.ws["nodes"], "wires": self.ws["wires"]})
+        json!({"nodes": self.ws["nodes"], "wires": self.ws["wires"], "frames": self.ws["frames"]})
     }
 
     /// Remembers the workspace before a change. Typing in one field (`key`) counts as one change.
@@ -505,13 +544,13 @@ impl AutomationUi {
         to.entry(self.wid.clone()).or_default().push(current);
         self.ws["nodes"] = snap["nodes"].clone();
         self.ws["wires"] = snap["wires"].clone();
+        doc::set_frames(&mut self.ws, &snap["frames"]);
         self.last_step = (String::new(), f64::NEG_INFINITY);
         let still: BTreeSet<String> = self.nodes().iter().map(|n| doc::str_of(n, "id").to_owned()).collect();
         self.selected.retain(|id| still.contains(id));
         self.wires_selected.clear();
         let Some(handle) = &self.handle else { return };
-        let (wid, nodes, wires) = (self.wid.clone(), snap["nodes"].clone(), snap["wires"].clone());
-        handle.with(|e| e.put_back(&wid, nodes, wires));
+        handle.with(|e| e.put_back(&self.wid, &snap));
     }
 
     /// Ctrl+C: the selected nodes and the wires between them.
@@ -876,10 +915,14 @@ impl AutomationUi {
         let mut escape_used = false;
         let layouts = {
             let folds = env.style.node == node::Card::Compact;
-            let folded = |id: &str| folds && !self.selected.contains(id);
+            let small: BTreeSet<&str> =
+                self.nodes().iter().filter(|n| n["folded"] == true).map(|n| doc::str_of(n, "id")).collect();
+            let folded = |id: &str| small.contains(id) || (folds && !self.selected.contains(id));
             canvas::layouts(ui.painter(), &tokens, self.nodes(), folded)
         };
+        self.fit_once(rect, &layouts);
         self.style = env.style;
+        self.grid = env.snap;
         self.recent = env.recent.to_vec();
 
         let bg = ui.interact(rect, ui.scope_id().with("automation-canvas-bg"), Sense::click_and_drag());
@@ -889,6 +932,7 @@ impl AutomationUi {
             || self.menu.is_some()
             || self.ask.is_some()
             || self.vars.is_some()
+            || self.find.is_some()
             // the keys are for the field that records: F fitted the view, Delete deleted the node
             || self.recording.is_some();
         if !modal {
@@ -915,11 +959,13 @@ impl AutomationUi {
         }
 
         if layouts.is_empty() {
-            empty_hint(ui, rect, &tokens);
+            self.empty_page(ui, rect, &tokens);
         } else if env.minimap && layouts.len() >= MINIMAP_FROM {
             self.minimap(ui, rect, &layouts, &tokens, env.map_corner);
         }
-        self.dock(ui, rect, &tokens, &layouts, env.hints);
+        self.dock(ui, rect, &tokens, &layouts, env);
+        self.show_log(ui, rect, &layouts, env.history);
+        self.show_find(ui, rect, &layouts);
         self.show_menu(ui, rect, &layouts, now);
         self.show_picker(ui, rect, env);
         self.show_ask(ui);
@@ -940,6 +986,7 @@ impl AutomationUi {
                 || self.picker.is_some()
                 || self.menu.is_some()
                 || self.ask.is_some()
+                || self.find.is_some()
                 || self.vars.is_some(),
         }
     }
@@ -992,7 +1039,7 @@ impl AutomationUi {
                 .sum();
             (i.pointer.hover_pos(), pressed, wheel, i.pointer.any_released(), i.pointer.any_down())
         });
-        let over_field = |p: Pos2| self.field_rects.iter().any(|r| r.contains(p));
+        let over_field = |p: Pos2| self.field_rects.iter().chain(&self.log_rect).any(|r| r.contains(p));
         if let Some(at) = hover.filter(|p| rect.contains(*p) && !over_field(*p))
             && wheel != 0.0
         {
@@ -1003,6 +1050,7 @@ impl AutomationUi {
             && !over_field(at)
             && (button != PointerButton::Primary || self.space)
         {
+            self.space_at = None;
             self.drag = Drag::Pan { last: at, start: at, button, moved: false };
         }
         match self.drag.clone() {
@@ -1051,7 +1099,7 @@ impl AutomationUi {
                     }
                 }
             }
-            Drag::Move { .. } | Drag::None => {}
+            Drag::Move { .. } | Drag::Size { .. } | Drag::None => {}
         }
         if bg.drag_started_by(PointerButton::Primary)
             && !self.space
@@ -1130,14 +1178,31 @@ impl AutomationUi {
             }
             (down.is_some(), up.is_some())
         });
+        let now = ui.input(|i| i.time);
+        let on_control = ctx.memory(|m| m.focused().is_some());
         if space_down && !typing {
             self.space = true;
+            self.space_at = (!on_control).then_some(now);
         }
         if space_up {
             self.space = false;
+            // a tap, not the start of a drag
+            if self.space_at.take().is_some_and(|at| now - at < TAP)
+                && let Some(at) = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p))
+            {
+                self.picker = Some(Picker::new(at, self.view.to_scene(rect, at), None, &self.recent));
+                return false;
+            }
         }
         if typing {
             return false;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            self.find = Some(find::Find::default());
+            return false;
+        }
+        if !self.selected.is_empty() && !on_control {
+            self.nudge(ui, now);
         }
         let mut used_escape = false;
         ctx.input_mut(|i| {
@@ -1183,7 +1248,6 @@ impl AutomationUi {
                 i.consume_key(Modifiers::COMMAND, Key::D),
             )
         });
-        let now = ui.input(|i| i.time);
         if undo || redo {
             self.undo(redo);
         }
@@ -1239,6 +1303,8 @@ impl AutomationUi {
         let mut canvas_ui = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(scene_rect));
         canvas_ui.set_clip_rect(scene_rect);
         let painter = canvas_ui.painter().clone();
+
+        self.draw_frames(&mut canvas_ui, rect, layouts, tokens);
 
         // wires under the nodes
         for w in self.wires() {
@@ -1302,6 +1368,7 @@ impl AutomationUi {
                 flash,
                 status: status.clone(),
                 card: env.style.node,
+                colour: frames::parse_colour(&n["colour"]),
                 wired: &is_wired,
             };
             node::paint(&node_painter, tokens, *origin, &layout.layout, &look);
@@ -1362,6 +1429,7 @@ impl AutomationUi {
             }
             let recording = self.recording.as_ref().filter(|(n, _)| n == nid).map(|(_, k)| k.as_str());
             let fenv = node::FieldEnv {
+                tips: env.tooltips && self.drag == Drag::None,
                 choices: &|name| self.choices(name, env),
                 recording,
                 by_hand: spec.id == "keys",
@@ -1414,32 +1482,48 @@ impl AutomationUi {
                         .iter()
                         .filter_map(|id| layouts.get(id).map(|(o, _)| (id.clone(), o.x, o.y)))
                         .collect();
-                    self.drag = Drag::Move { start, origin };
+                    self.drag = Drag::Move { start, origin, frames: Vec::new() };
                 }
                 self.bring_to_front(nid);
             }
         }
         self.field_rects = field_rects;
 
-        if let Drag::Move { start, origin } = self.drag.clone() {
+        if let Drag::Move { start, origin, frames } = self.drag.clone() {
             let (down, at) = canvas_ui.input(|i| (i.pointer.primary_down(), i.pointer.hover_pos()));
             if let Some(at) = at {
-                let d = self.view.to_scene(rect, at) - start;
+                let mut d = self.view.to_scene(rect, at) - start;
+                let mut grid = env.snap;
+                if let Some((_, x, y)) = frames.first() {
+                    // the frame goes to the grid and what stands in it keeps its place there
+                    d = vec2(canvas::snap(x + d.x, grid) - x, canvas::snap(y + d.y, grid) - y);
+                    grid = 0.0;
+                }
                 for (id, x, y) in &origin {
-                    let (nx, ny) = (canvas::snap(x + d.x, env.snap), canvas::snap(y + d.y, env.snap));
+                    let (nx, ny) = (canvas::snap(x + d.x, grid), canvas::snap(y + d.y, grid));
                     if let Some(n) = self.node_mut(id) {
                         n["x"] = json!(f64::from(nx));
                         n["y"] = json!(f64::from(ny));
                     }
                 }
+                for (id, x, y) in &frames {
+                    if let Some(f) = self.frame_mut(id) {
+                        f["x"] = json!(f64::from(x + d.x));
+                        f["y"] = json!(f64::from(y + d.y));
+                    }
+                }
             }
             if !down {
                 self.drag = Drag::None;
-                let moved = origin.iter().any(|(id, x, y)| {
-                    self.node(id).is_some_and(|n| {
-                        n["x"].as_f64() != Some(f64::from(*x)) || n["y"].as_f64() != Some(f64::from(*y))
-                    })
+                let shifted = frames.iter().any(|(id, x, y)| {
+                    frames::all(&self.ws).iter().any(|f| f.id == *id && f.rect.min != pos2(*x, *y))
                 });
+                let moved = shifted
+                    || origin.iter().any(|(id, x, y)| {
+                        self.node(id).is_some_and(|n| {
+                            n["x"].as_f64() != Some(f64::from(*x)) || n["y"].as_f64() != Some(f64::from(*y))
+                        })
+                    });
                 if moved {
                     if let Some(before) = self.before_move.take() {
                         self.remember(before);
@@ -1447,6 +1531,25 @@ impl AutomationUi {
                     self.push(Push::Quiet);
                 }
                 self.before_move = None;
+            }
+        }
+
+        if let Drag::Size { frame } = self.drag.clone() {
+            let (down, at) = canvas_ui.input(|i| (i.pointer.primary_down(), i.pointer.hover_pos()));
+            let now = frames::all(&self.ws).into_iter().find(|f| f.id == frame).map(|f| f.rect);
+            if let (Some(at), Some(rect_now)) = (at, now) {
+                let at = self.view.to_scene(rect, at);
+                let corner = pos2(canvas::snap(at.x, env.snap), canvas::snap(at.y, env.snap));
+                if let Some(f) = self.frame_mut(&frame) {
+                    frames::put(f, frames::sized(rect_now, corner));
+                }
+            }
+            if !down {
+                self.drag = Drag::None;
+                if let Some(before) = self.before_move.take() {
+                    self.remember(before);
+                }
+                self.push(Push::Quiet);
             }
         }
 
@@ -1532,6 +1635,8 @@ impl AutomationUi {
             canvas::wire_at(scene, self.wires(), layouts, 6.0 / self.view.zoom.max(0.2), self.style.wire)
         {
             MenuOn::Wire(wire)
+        } else if let Some(f) = frames::all(&self.ws).iter().rev().find(|f| f.head().contains(scene)) {
+            MenuOn::Frame(f.id.clone())
         } else {
             MenuOn::Canvas
         };
@@ -1610,6 +1715,7 @@ impl AutomationUi {
                             if menu::item_with_hint(ui, "Cut", "Ctrl+X").clicked() {
                                 act = Some(Box::new(AutomationUi::cut));
                             }
+                            self.look_menu(ui, &nid, layouts, now, &mut act);
                             let all_off =
                                 sel.iter().all(|id| self.node(id).is_some_and(|n| n["off"] == true));
                             let label =
@@ -1629,6 +1735,7 @@ impl AutomationUi {
                             }
                         }
                         MenuOn::Workspaces => self.workspace_menu(ui, &mut act),
+                        MenuOn::Frame(id) => self.frame_menu(ui, id, layouts, &mut act),
                         MenuOn::Wire(wid) => {
                             if menu::danger(ui, "Delete wire").clicked() {
                                 let ids = BTreeSet::from([wid.clone()]);
@@ -1671,6 +1778,22 @@ impl AutomationUi {
                             }
                             if menu::item_with_hint(ui, "Select all", "Ctrl+A").clicked() {
                                 act = Some(Box::new(AutomationUi::select_all));
+                            }
+                            if menu::item_with_hint(ui, "Find a node…", "Ctrl+F").clicked() {
+                                act = Some(Box::new(|s| s.find = Some(find::Find::default())));
+                            }
+                            let any = !layouts.is_empty();
+                            let tidy = ui.add_enabled_ui(any, |ui| menu::item(ui, "Tidy up")).inner;
+                            if tidy
+                                .on_hover_text("Lays the nodes out from left to right, the way the wires run")
+                                .clicked()
+                            {
+                                let boxes = boxes(layouts, |_| true);
+                                act = Some(Box::new(move |s| s.tidy(&boxes)));
+                            }
+                            if menu::item(ui, "Add a frame").clicked() {
+                                let rect = Rect::from_min_size(m.scene, vec2(420.0, 300.0));
+                                act = Some(Box::new(move |s| s.add_frame(rect)));
                             }
                             if menu::item_with_hint(ui, "Fit everything in view", "F").clicked() {
                                 let fitted = canvas::fit(rect, layouts);
@@ -1741,6 +1864,7 @@ impl AutomationUi {
                 let Some(handle) = self.handle.clone() else { return };
                 match ask.what {
                     Asking::Rename(nid) => self.rename(&nid, &text),
+                    Asking::RenameFrame(id) => self.change_frame(&id, "title", json!(text.trim())),
                     Asking::NewWorkspace(copy) => {
                         let name = text.trim().to_owned();
                         if name.is_empty() {
@@ -1769,19 +1893,13 @@ impl AutomationUi {
     }
 
     /// The bar at the bottom: workspace tabs and their menu, the switch, Add node, Fit, the zoom and Variables.
-    fn dock(
-        &mut self,
-        ui: &mut Ui,
-        rect: Rect,
-        tokens: &Tokens,
-        layouts: &canvas::Layouts,
-        hints: crate::dashboard::Hints,
-    ) {
+    fn dock(&mut self, ui: &mut Ui, rect: Rect, tokens: &Tokens, layouts: &canvas::Layouts, env: &Env<'_>) {
+        let hints = env.hints;
         let current = self.tabs.iter().find(|(id, _, _)| *id == self.wid).cloned();
         let (name, on) = current.map(|(_, n, e)| (n, e)).unwrap_or_default();
         let several = self.tabs.len() > 1;
         let tabs_width: f32 = self.tabs.iter().map(|(_, n, _)| n.chars().count() as f32 * 8.0 + 30.0).sum();
-        let compact = several && tabs_width + 900.0 > rect.width() - 80.0;
+        let compact = several && tabs_width + 970.0 > rect.width() - 80.0;
         let mut switch_to = None;
         let mut menu_at = None;
         let area = egui::Area::new(egui::Id::unique(("automation-dock", ui.scope_id())))
@@ -1849,6 +1967,9 @@ impl AutomationUi {
                             }
                             if ui.add(crate::widgets::Button::ghost("Variables")).clicked() {
                                 self.open_vars();
+                            }
+                            if env.history {
+                                self.history_button(ui);
                             }
                             use crate::dashboard::Hints;
                             if hints != Hints::Never && (rect.width() > 1100.0 || hints == Hints::Folded) {
@@ -1921,6 +2042,23 @@ impl AutomationUi {
             );
             *act = Some(ask(Asking::NewWorkspace(None), d));
         }
+        menu::submenu(ui, "New from a recipe", |ui| {
+            for r in &recipes::RECIPES {
+                if menu::item(ui, r.name).on_hover_text(r.about).clicked() {
+                    *act = Some(Box::new(move |s| s.add_recipe(r)));
+                }
+            }
+        });
+        let deleted = self.handle.as_ref().map(|h| h.read(|e| e.deleted_workspaces())).unwrap_or_default();
+        if !deleted.is_empty() {
+            menu::submenu(ui, "Restore deleted", |ui| {
+                for (id, name) in deleted {
+                    if menu::item(ui, &name).clicked() {
+                        *act = Some(Box::new(move |s| s.restore(&id)));
+                    }
+                }
+            });
+        }
         if menu::item(ui, &format!("Duplicate “{name}”…")).clicked() {
             let d = AskDialog::ask_text(
                 egui::Id::unique("automation-ws-new"),
@@ -1941,7 +2079,8 @@ impl AutomationUi {
         }
         menu::separator(ui);
         if menu::item(ui, "Export to a file…").clicked() {
-            let file = json!({"name": name, "nodes": self.ws["nodes"], "wires": self.ws["wires"]});
+            let mut file = json!({"name": name, "nodes": self.ws["nodes"], "wires": self.ws["wires"]});
+            doc::set_frames(&mut file, &self.ws["frames"]);
             let name = name.clone();
             *act = Some(Box::new(move |s| s.out.export = Some((name, file))));
         }
@@ -1953,7 +2092,9 @@ impl AutomationUi {
         let enabled = self.tabs.len() > 1;
         if ui.add_enabled_ui(enabled, |ui| menu::item(ui, &format!("Delete “{name}”…"))).inner.clicked()
         {
-            let text = format!("Delete “{name}” with its {count} node(s)?");
+            let text = format!(
+                "Delete “{name}” with its {count} node(s)? You can bring it back from this menu, with Restore deleted."
+            );
             let d = AskDialog::confirm(
                 egui::Id::unique("automation-ws-delete"),
                 "Delete workspace",
@@ -1976,15 +2117,16 @@ pub fn scene_to_screen(view: &View, rect: Rect, p: Pos2) -> Pos2 {
 const MINIMAP_FROM: usize = 8;
 const MINIMAP_W: f32 = 200.0;
 
-/// What to do on an empty workspace, in the middle of the canvas.
-fn empty_hint(ui: &Ui, rect: Rect, tokens: &Tokens) {
-    let text = "Nothing here yet.\nRight-click or double-click to add a node, or use + Add node below.";
-    let galley = ui.painter().layout(
-        text.to_owned(),
-        tokens.font(13.0, crate::fonts::Weight::Regular, false),
-        tokens.p.text_muted,
-        (rect.width() - 48.0).clamp(40.0, 420.0),
-    );
-    let at = rect.center() - galley.size() / 2.0;
-    ui.painter().galley(at, galley, tokens.p.text_muted);
+/// Space held for less than this, in seconds, is a tap.
+const TAP: f64 = 0.35;
+
+/// The nodes that `which` picks, with where they are.
+fn boxes(layouts: &canvas::Layouts, which: impl Fn(&str) -> bool) -> Vec<arrange::Placed> {
+    let mut out: Vec<arrange::Placed> = layouts
+        .iter()
+        .filter(|(id, _)| which(id))
+        .map(|(id, (at, l))| (id.clone(), Rect::from_min_size(*at, l.layout.size)))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }

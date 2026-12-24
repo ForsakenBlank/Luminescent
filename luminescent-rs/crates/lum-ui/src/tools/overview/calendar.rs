@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align2, Color32, CursorIcon, Id, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Align2, Color32, CursorIcon, Id, Key, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -16,7 +16,7 @@ use jiff::tz::TimeZone;
 use lum_calc::calendar::{self, Calendar, Item, Kind};
 use serde_json::Value;
 
-use super::{Env, Out, returning};
+use super::{Env, Out, page_key, returning};
 use crate::fonts::Weight;
 use crate::overlay::PageFrame;
 use crate::theme::Tokens;
@@ -41,6 +41,8 @@ struct Cache {
     /// What is on each day of the grid, up to three: a colour of its own, and what it is.
     dots: Vec<Vec<(Option<String>, Kind)>>,
     agenda: Vec<Item>,
+    /// The days of the chosen week with what is on them, for the week view.
+    week: Vec<(Date, Vec<Item>)>,
     events: usize,
     tasks: usize,
     last_sync_ms: i64,
@@ -99,6 +101,14 @@ fn work_out(
         day,
         dots: weeks.iter().flatten().map(busy).collect(),
         weeks,
+        week: calendar::week_of(day)
+            .into_iter()
+            .map(|d| {
+                let mut items = calendar::items_on(d, calendar, reminders, &tz);
+                items.retain(|i| !i.is_constant());
+                (d, items)
+            })
+            .collect(),
         agenda: calendar::items_on(day, calendar, reminders, &tz),
         events: calendar.events.len(),
         tasks: calendar.tasks.len(),
@@ -152,6 +162,42 @@ impl CalendarPage {
         self.stale = true;
     }
 
+    fn step_day(&mut self, days: i64, today: Date) {
+        let day = self.day.unwrap_or(today);
+        self.pick(day.checked_add(days.days()).unwrap_or(day));
+    }
+
+    fn back_to_today(&mut self) {
+        (self.month, self.day) = (None, None);
+        self.stale = true;
+    }
+
+    /// The arrows move the day, Page Up and Page Down the month, and T goes back to today.
+    fn keys(&mut self, ui: &Ui, today: Date) {
+        let ours = [
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::PageUp,
+            Key::PageDown,
+            Key::T,
+        ];
+        let Some(key) = page_key(ui, &ours) else { return };
+        match key {
+            Key::ArrowLeft => self.step_day(-1, today),
+            Key::ArrowRight => self.step_day(1, today),
+            Key::ArrowUp => self.step_day(-7, today),
+            Key::ArrowDown => self.step_day(7, today),
+            Key::PageUp | Key::PageDown => {
+                let day = self.day.unwrap_or(today);
+                let month = if key == Key::PageUp { -1i64 } else { 1 };
+                self.pick(day.checked_add(month.months()).unwrap_or(day));
+            }
+            _ => self.back_to_today(),
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, env: &mut Env<'_>, out: &mut Out) -> PageFrame {
         if returning(ui.ctx(), &mut self.pass) {
             if !env.remember_day {
@@ -159,6 +205,7 @@ impl CalendarPage {
             }
             self.stale = true;
         }
+        self.keys(ui, env.today);
         if std::mem::take(&mut self.stale) {
             self.refresh(ui.ctx(), env);
         }
@@ -173,15 +220,20 @@ impl CalendarPage {
         let month = shown.map_or(today.first_of_month(), |c| c.month);
         let day = shown.map_or(today, |c| c.day);
 
-        let title = month.strftime("%B %Y").to_string();
-        let title_room = if narrow { area.width() } else { area.width() - 330.0 };
+        let title = if env.week_view {
+            format!("Week {}, {}", day.iso_week_date().week(), day.strftime("%B %Y"))
+        } else {
+            month.strftime("%B %Y").to_string()
+        };
+        let controls_w = if narrow { area.width() } else { 480.0 };
+        let title_room = if narrow { area.width() } else { area.width() - controls_w };
         let galley = draw::line(ui, &title, 15.0, Weight::SemiBold, false, p.text_primary, title_room);
         ui.painter().galley(pos2(area.min.x, area.min.y + 7.0), galley, p.text_primary);
         // in a small box the buttons go on a line of their own under the month
         let controls = if narrow {
             Rect::from_min_max(pos2(area.min.x, area.min.y + 34.0), pos2(area.max.x, area.min.y + 68.0))
         } else {
-            Rect::from_min_max(pos2(area.max.x - 330.0, area.min.y), pos2(area.max.x, area.min.y + 34.0))
+            Rect::from_min_max(pos2(area.max.x - controls_w, area.min.y), pos2(area.max.x, area.min.y + 34.0))
         };
         let mut bar = ui.new_child(
             UiBuilder::new().max_rect(controls).layout(egui::Layout::right_to_left(egui::Align::Center)),
@@ -195,26 +247,34 @@ impl CalendarPage {
         if bar.add(sync).clicked() {
             out.open_settings = Some("atlas_sync".to_owned());
         }
-        if bar.add(IconButton::new("›").size(30.0).font_px(14.0).tooltip("Month after")).clicked() {
-            self.step_month(1, today);
+        let (after, before) =
+            if env.week_view { ("Week after", "Week before") } else { ("Month after", "Month before") };
+        if bar.add(IconButton::new("›").size(30.0).font_px(14.0).tooltip(after)).clicked() {
+            if env.week_view { self.step_day(7, today) } else { self.step_month(1, today) }
         }
         if bar.add(Button::ghost("Today")).clicked() {
-            (self.month, self.day) = (None, None);
-            self.stale = true;
+            self.back_to_today();
         }
-        if bar.add(IconButton::new("‹").size(30.0).font_px(14.0).tooltip("Month before")).clicked() {
-            self.step_month(-1, today);
+        if bar.add(IconButton::new("‹").size(30.0).font_px(14.0).tooltip(before)).clicked() {
+            if env.week_view { self.step_day(-7, today) } else { self.step_month(-1, today) }
+        }
+        let views = if narrow { ["M", "W"] } else { ["Month", "Week"] };
+        if let Some(view) = crate::widgets::segmented(&mut bar, &views, usize::from(env.week_view)) {
+            out.save = Some(("ui.calendar_view", ["month", "week"][view].to_owned()));
         }
 
         let body_top = area.min.y + if narrow { 80.0 } else { 48.0 };
         let body = Rect::from_min_max(pos2(area.min.x, body_top), area.max);
-        let cell_w = cell_width(body.width() - 8.0);
+        let numbers = if env.week_numbers { WEEK_W } else { 0.0 };
+        let cell_w = cell_width(body.width() - 8.0 - numbers);
         let grid_w = (cell_w + 4.0) * 7.0 - 4.0;
         let mut picked = None;
         let mut child = ui.new_child(UiBuilder::new().max_rect(body));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
         let Some(cache) = self.cache.as_ref() else { return PageFrame::default() };
-        if narrow {
+        if env.week_view {
+            picked = week(&mut child, body, cache, day, today, &tokens);
+        } else if narrow {
             egui::ScrollArea::vertical().id_salt("lum-calendar-stacked").auto_shrink([false, false]).show(
                 &mut child,
                 |ui| {
@@ -231,7 +291,7 @@ impl CalendarPage {
                 },
             );
         } else {
-            let left = Rect::from_min_size(body.min, vec2(grid_w.max(420.0), body.height()));
+            let left = Rect::from_min_size(body.min, vec2((grid_w + numbers).max(420.0), body.height()));
             picked = self.left(&mut child, left, cache, month, day, today, env, cell_w, &tokens);
             let right = Rect::from_min_max(pos2(left.max.x + 24.0, body.min.y), body.max);
             let mut agenda_ui = ui.new_child(UiBuilder::new().max_rect(right));
@@ -273,7 +333,7 @@ impl CalendarPage {
         let p = &tokens.p;
         let mut picked = None;
         let grid_w = (cell_w + 4.0) * 7.0 - 4.0;
-        let left = rect.min.x;
+        let left = rect.min.x + if env.week_numbers { WEEK_W } else { 0.0 };
         for (i, name) in WEEKDAYS.iter().enumerate() {
             let g = draw::caps(ui, name, 9.5, p.text_muted);
             let cx = left + i as f32 * (cell_w + 4.0) + cell_w / 2.0;
@@ -281,6 +341,16 @@ impl CalendarPage {
         }
         let mut n = 0;
         for (r, week) in cache.weeks.iter().enumerate() {
+            if env.week_numbers {
+                let number = week[0].iso_week_date().week().to_string();
+                let g = ui.painter().layout_no_wrap(
+                    number,
+                    tokens.font(10.5, Weight::Regular, true),
+                    p.text_muted,
+                );
+                let y = rect.min.y + 20.0 + r as f32 * (CELL.1 + 4.0) + 10.0;
+                ui.painter().galley(pos2(rect.min.x, y), g, p.text_muted);
+            }
             for (c, d) in week.iter().enumerate() {
                 let cell = Rect::from_min_size(
                     pos2(left + c as f32 * (cell_w + 4.0), rect.min.y + 20.0 + r as f32 * (CELL.1 + 4.0)),
@@ -365,6 +435,84 @@ impl CalendarPage {
         ui.painter().galley(pos2(rect.min.x, y), galley, p.text_muted);
         picked
     }
+}
+
+/// Seven days beside each other with everything on them, or under each other where there is no room.
+fn week(ui: &mut Ui, body: Rect, cache: &Cache, day: Date, today: Date, tokens: &Tokens) -> Option<Date> {
+    let stacked = body.width() < 620.0;
+    let mut picked = None;
+    egui::ScrollArea::vertical().id_salt("lum-calendar-week").auto_shrink([false, false]).show(ui, |ui| {
+        let room = body.width() - 10.0;
+        let gap = 8.0;
+        let width = if stacked { room } else { (room - 6.0 * gap) / 7.0 };
+        let height = |items: &[Item]| WEEK_HEAD + items.len().max(1) as f32 * WEEK_ROW + 8.0;
+        let all = if stacked {
+            cache.week.iter().map(|(_, items)| height(items) + gap).sum()
+        } else {
+            cache.week.iter().map(|(_, items)| height(items)).fold(body.height() - 4.0, f32::max)
+        };
+        let (area, _) = ui.allocate_exact_size(vec2(room, all), Sense::hover());
+        let mut y = area.min.y;
+        for (i, (d, items)) in cache.week.iter().enumerate() {
+            let column = if stacked {
+                let r = Rect::from_min_size(pos2(area.min.x, y), vec2(width, height(items)));
+                y = r.max.y + gap;
+                r
+            } else {
+                Rect::from_min_size(area.min + vec2(i as f32 * (width + gap), 0.0), vec2(width, all))
+            };
+            if week_day(ui, column, *d, items, (*d == day, *d == today), tokens) {
+                picked = Some(*d);
+            }
+        }
+    });
+    picked
+}
+
+const WEEK_W: f32 = 26.0;
+const WEEK_HEAD: f32 = 44.0;
+const WEEK_ROW: f32 = 40.0;
+
+fn week_day(
+    ui: &mut Ui,
+    rect: Rect,
+    d: Date,
+    items: &[Item],
+    (selected, is_today): (bool, bool),
+    tokens: &Tokens,
+) -> bool {
+    let p = &tokens.p;
+    let response = ui.interact(rect, Id::unique(("lum-calendar-week-day", d.to_string())), Sense::click());
+    let name = d.strftime("%A %-d %B").to_string();
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, name.clone()));
+    let fill = if selected { p.primary_muted } else { p.bg_card };
+    ui.painter().rect_filled(rect, tokens.rs(), fill);
+    let edge = if is_today { p.primary } else { p.border };
+    ui.painter().rect_stroke(rect, tokens.rs(), Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    let tone = if is_today { p.primary_text } else { p.text_primary };
+    let head = draw::caps(ui, &d.strftime("%a").to_string().to_uppercase(), 9.5, p.text_muted);
+    let at = rect.min + vec2(10.0, 12.0);
+    let number_x = at.x + head.size().x + 8.0;
+    ui.painter().galley(at + vec2(0.0, 3.0), head, p.text_muted);
+    let number =
+        ui.painter().layout_no_wrap(d.day().to_string(), tokens.font(15.0, Weight::SemiBold, false), tone);
+    ui.painter().galley(pos2(number_x, at.y - 2.0), number, tone);
+    for (i, item) in items.iter().enumerate() {
+        let top = rect.min.y + WEEK_HEAD + i as f32 * WEEK_ROW;
+        let colour = item_colour(item.colour.as_deref(), item.kind, p);
+        let bar = Rect::from_min_size(pos2(rect.min.x + 10.0, top), vec2(3.0, WEEK_ROW - 8.0));
+        ui.painter().rect_filled(bar, 1.5, colour);
+        let room = rect.width() - 28.0;
+        let when = draw::line(ui, &item.when, 10.0, Weight::Regular, true, p.text_muted, room);
+        ui.painter().galley(pos2(rect.min.x + 19.0, top), when, p.text_muted);
+        let done = if item.kind == Kind::Done { p.text_muted } else { p.text_primary };
+        let title = draw::line(ui, &item.title, 12.0, Weight::Regular, false, done, room);
+        ui.painter().galley(pos2(rect.min.x + 19.0, top + 14.0), title, done);
+        let row = Rect::from_min_size(pos2(rect.min.x, top), vec2(rect.width(), WEEK_ROW));
+        ui.interact(row, response.id.with(i), Sense::hover())
+            .on_hover_text(format!("{}  {}", item.when, item.title));
+    }
+    response.clicked()
 }
 
 /// The colour of something on a day, in the grid and in the list beside it.

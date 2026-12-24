@@ -294,6 +294,11 @@ impl AskDialog {
         self.choice.as_ref().and_then(|(options, at)| options.get(*at)).map_or("", String::as_str)
     }
 
+    /// The number of the entry picked in the drop-down.
+    pub fn chosen_at(&self) -> Option<usize> {
+        self.choice.as_ref().map(|(_, at)| *at)
+    }
+
     /// The moment picked in an `ask_datetime` dialog.
     pub fn when(&self) -> Option<jiff::civil::DateTime> {
         self.when.as_ref().map(WhenState::value)

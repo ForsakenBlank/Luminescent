@@ -57,6 +57,9 @@ pub struct Env<'a> {
     pub module: &'a dyn Fn(&str) -> Option<ModuleInfo>,
     /// The themes as (id, name), for a reminder that switches the theme.
     pub themes: &'a dyn Fn() -> Vec<(String, String)>,
+    /// The dashboard's items and the notes, for a reminder that opens one.
+    pub items: &'a dyn Fn() -> Vec<(String, String)>,
+    pub notes: &'a dyn Fn() -> Vec<(String, String)>,
     pub version: &'a str,
     /// Today as `2026-11-27`, for the name of an exported backup.
     pub today: &'a str,

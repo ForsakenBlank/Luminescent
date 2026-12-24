@@ -2262,6 +2262,12 @@ impl App {
         } else {
             Default::default()
         };
+        // for the reminders in Settings, which can also be a box on the dashboard
+        let (item_names, note_names) = if self.overlay.is_open() {
+            (self.item_choices(), self.host.running_refs().flat_map(|m| m.note_choices()).collect())
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let module_looks = self.settings.get_bool("appearance.module_looks_on_pages", true);
         let guides = self.settings.get_bool("dashboard.align_guides", true);
         let lock_screen =
@@ -2325,6 +2331,8 @@ impl App {
                     dashboard_keys: &key_list,
                     module: &module,
                     themes: &theme_list,
+                    items: &|| item_names.clone(),
+                    notes: &|| note_names.clone(),
                     version: VERSION,
                     today: &today,
                     now: now.datetime(),
@@ -2398,6 +2406,12 @@ impl App {
                                     atlas_file: paths.data_file("atlas_sync.json"),
                                     remember_day: settings.get_bool("ui.calendar_remember_day", false),
                                     daily_dots: settings.get_bool("ui.calendar_daily_dots", false),
+                                    week_view: settings.get_str("ui.calendar_view") == Some("week"),
+                                    week_numbers: settings.get_bool("ui.calendar_week_numbers", false),
+                                    range: settings
+                                        .get_str("ui.usage_range")
+                                        .and_then(|r| r.parse().ok())
+                                        .unwrap_or(30),
                                 };
                                 overview.show(other, ui, rect, &mut page_env)
                             }
@@ -2471,7 +2485,17 @@ impl App {
         }
         self.unsaved_settings();
         self.themes_out(themes_out);
-        if let Some(section) = self.overview.take_out().open_settings {
+        let overview_out = self.overview.take_out();
+        if let Some((key, value)) = overview_out.save {
+            self.settings.set(key, serde_json::json!(value));
+            if let Err(e) = self.settings.save_quiet() {
+                tracing::warn!("could not store {key}: {e}");
+            }
+        }
+        if overview_out.open_today {
+            self.open_overlay("today");
+        }
+        if let Some(section) = overview_out.open_settings {
             // the Calendar's Sync with Atlas starts hosting when Atlas Sync runs, as Python's page does
             if section == "atlas_sync" && self.host.is_running("atlas_sync") {
                 self.run_action("atlas_sync:host");

@@ -3690,6 +3690,164 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "reminders",
+      "before": "",
+      "field": {
+        "key": "missed_summary",
+        "label": "Show what I missed",
+        "type": "bool",
+        "default": true,
+        "help": "One card with the reminders that were due while the PC was off or asleep, too long ago to go off now.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "notes",
+      "before": "edit_hotkey",
+      "field": {
+        "key": "quick_add_hotkey",
+        "label": "Quick note hotkey",
+        "type": "hotkey",
+        "default": "",
+        "help": "A small box for one line on the screen with the mouse. Enter adds it to the note you choose there, as a task in a to-do list. Empty for none.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "notes",
+      "before": "",
+      "field": {
+        "key": "quick_add_note",
+        "label": "",
+        "type": "hidden",
+        "default": "",
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snippets",
+      "before": "window_width",
+      "field": {
+        "key": "type_to_search",
+        "label": "Type to search",
+        "type": "bool",
+        "default": true,
+        "help": "In the window the hotkey opens: letters go straight into the search box, the arrows choose a card and Enter pastes it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snippets",
+      "before": "window_width",
+      "field": {
+        "key": "number_keys",
+        "label": "Number keys use the first nine clips",
+        "type": "bool",
+        "default": true,
+        "help": "In the window the hotkey opens, while the search box is empty. With Ctrl it presses Enter after pasting.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "remember_page",
+      "field": {
+        "key": "calendar_view",
+        "label": "The Calendar shows",
+        "type": "choice",
+        "default": "month",
+        "help": "The buttons above it change this too.",
+        "choices": [
+          [
+            "month",
+            "A month"
+          ],
+          [
+            "week",
+            "A week"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "remember_page",
+      "field": {
+        "key": "calendar_week_numbers",
+        "label": "Week numbers in the Calendar",
+        "type": "bool",
+        "default": false,
+        "help": "Left of each week of the month.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "remember_page",
+      "field": {
+        "key": "usage_range",
+        "label": "Days in the chart of the Usage page",
+        "type": "choice",
+        "default": "30",
+        "help": "The buttons above it change this too.",
+        "choices": [
+          [
+            "7",
+            "7 days"
+          ],
+          [
+            "30",
+            "30 days"
+          ],
+          [
+            "120",
+            "120 days"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

@@ -339,6 +339,12 @@ pub fn upcoming(
 
 /// The weeks of a month for the grid, Monday first: from the Monday on or before the 1st to the Sunday on or
 /// after the last day, so the days of the months either side fill the first and last row.
+/// The seven days from Monday that `day` is in.
+pub fn week_of(day: Date) -> Vec<Date> {
+    let monday = day.checked_sub(i64::from(day.weekday().to_monday_zero_offset()).days()).unwrap_or(day);
+    (0..7).filter_map(|i: i64| monday.checked_add(i.days()).ok()).collect()
+}
+
 pub fn month_weeks(first_of_month: Date) -> Vec<[Date; 7]> {
     let first = first_of_month.first_of_month();
     let last = first.last_of_month();

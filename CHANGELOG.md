@@ -372,6 +372,15 @@
   notification, can ring until you react, and offers Restart and Dismiss. Laps can be copied into a spreadsheet.
 * **The Timers page scrolls**, cards can be renamed and given a new time in place, what is left shows as a ring, a bar
   or the filled card, and a timer closed by mistake can be brought back.
+* **The clipboard window without the mouse:** type to search, the arrows choose a card, Enter pastes, Shift+Enter copies
+  and Ctrl+Enter also presses Enter. 1 to 9 use the first nine clips.
+* **Write and change snippets in the app:** "New snippet" on the Clipboard page, and Edit… when you right-click a text.
+* **Quick note:** a hotkey (Settings → Notes) opens a box for one line that goes into the note you choose. "note: buy
+  milk" in the command palette does the same.
+* **Reminders you missed** while the PC was off are listed on one card, which can come back in ten minutes. A reminder
+  can also run a dashboard item, open a note or start a timer.
+* **Calendar:** a week view, week numbers, and the arrow keys, Page Up, Page Down and T. **Usage:** 7, 30 or 120 days, and
+  a click on a bar opens that day.
 
 ## 2.0.5
 

@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, SnapshotOptions};
 use jiff::civil::DateTime;
 use lum_core::Paths;
@@ -28,6 +28,9 @@ struct State {
     key: &'static str,
     light: bool,
     ready: bool,
+    week: bool,
+    numbers: bool,
+    range: i64,
 }
 
 fn at(text: &str) -> DateTime {
@@ -64,7 +67,19 @@ fn make(dir: &Path, key: &'static str, light: bool) -> State {
     let settings = lum_fixtures::read_json("sample_home/settings.json");
     let reminders = settings["reminders"]["items"].as_array().cloned();
     let usage = Usage::new(&paths, Arc::new(FixedClock::new(at(NOW))));
-    State { overview: Overview::new(), usage, paths, reminders, atlas_on: true, key, light, ready: false }
+    State {
+        overview: Overview::new(),
+        usage,
+        paths,
+        reminders,
+        atlas_on: true,
+        key,
+        light,
+        ready: false,
+        week: false,
+        numbers: false,
+        range: 30,
+    }
 }
 
 fn harness(state: State, size: [f32; 2], render: bool) -> Harness<'static, State> {
@@ -89,6 +104,9 @@ fn harness(state: State, size: [f32; 2], render: bool) -> Harness<'static, State
                 daily_dots: false,
                 atlas_file: state.paths.data_file("atlas_sync.json"),
                 remember_day: false,
+                week_view: state.week,
+                week_numbers: state.numbers,
+                range: state.range,
             };
             state.overview.show(state.key, ui, rect, &mut env);
         },
@@ -335,4 +353,66 @@ fn sync_with_atlas_opens_its_settings() {
     let out = h.state_mut().overview.take_out();
     assert_eq!(out.open_settings.as_deref(), Some("atlas_sync"));
     assert_eq!(h.state_mut().overview.take_out().open_settings, None, "asked for once");
+}
+
+#[test]
+fn a_week_with_everything_on_its_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), "calendar", false);
+    state.week = true;
+    photograph(&mut harness(state, PAGE, true), "calendar_week_dark");
+}
+
+#[test]
+fn week_numbers_stand_left_of_the_weeks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), "calendar", true);
+    state.numbers = true;
+    photograph(&mut harness(state, PAGE, true), "calendar_numbers_light");
+}
+
+#[test]
+fn the_calendar_from_the_keyboard() {
+    use egui::Key;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), "calendar", false), PAGE, false);
+    h.run();
+    for (key, day) in [
+        (Key::ArrowRight, "Tuesday 24 November"),
+        (Key::ArrowDown, "Tuesday 1 December"),
+        (Key::PageUp, "Sunday 1 November"),
+        (Key::T, "Monday 23 November"),
+    ] {
+        h.key_press(key);
+        h.run();
+        h.run();
+        let node = h.get_by_role_and_label(egui::Role::Button, day);
+        assert_eq!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "{day}");
+    }
+}
+
+#[test]
+fn a_bar_of_the_usage_chart_opens_that_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), "stats", false);
+    state.range = 7;
+    let mut h = harness(state, PAGE, true);
+    photograph(&mut h, "usage_week_dark");
+    h.get_by_label("120 days").click();
+    h.run();
+    assert_eq!(h.state_mut().overview.take_out().save, Some(("ui.usage_range", "120".to_owned())));
+    let bar = h
+        .query_all_by_role(egui::Role::Button)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.contains("22 Nov")));
+    bar.unwrap().click();
+    h.run();
+    assert!(h.state_mut().overview.take_out().open_today);
+    h.state_mut().key = "today";
+    h.run();
+    h.run();
+    // the log is read on a thread
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    h.run();
+    assert!(h.query_all_by_label_contains("").count() > 0);
+    photograph(&mut h, "today_from_usage_dark");
 }

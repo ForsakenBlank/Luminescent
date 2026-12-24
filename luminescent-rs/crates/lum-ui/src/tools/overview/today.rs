@@ -59,6 +59,11 @@ impl TodayPage {
         }
     }
 
+    pub(super) fn show_day(&mut self, day: Date) {
+        self.day = Some(day);
+        self.wanted = true;
+    }
+
     fn step(&mut self, env: &mut Env<'_>, days: i64) {
         let day = self.day.unwrap_or(env.today);
         let next = day.checked_add(days.days()).unwrap_or(day).min(env.today);
@@ -72,6 +77,18 @@ impl TodayPage {
             self.load(ui.ctx(), env);
         }
         self.arrived();
+        match super::page_key(ui, &[egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::T]) {
+            Some(egui::Key::ArrowLeft) => self.step(env, -1),
+            Some(egui::Key::ArrowRight) => self.step(env, 1),
+            Some(_) => {
+                self.day = None;
+                self.wanted = true;
+            }
+            None => {}
+        }
+        if self.wanted {
+            ui.ctx().request_repaint();
+        }
         let Some((day, values)) = self.loaded.as_ref() else { return PageFrame::default() };
         let tokens = Tokens::of(ui.ctx());
         let p = &tokens.p;

@@ -92,6 +92,15 @@ pub enum Request {
     ReminderEdit(lum_calc::reminder::Edit),
     /// Switch to the theme with this id (a reminder that changes the theme at a set time).
     ApplyTheme(String),
+    /// Runs a dashboard item, as if it was double-clicked.
+    RunItem(String),
+    /// The Notes panel on that note.
+    OpenNote(String),
+    /// A timer that runs straight away.
+    StartTimer {
+        ms: f64,
+        label: String,
+    },
     /// A desktop notification and nothing else: no card of ours, whatever the notification style is.
     SystemNotice {
         title: String,

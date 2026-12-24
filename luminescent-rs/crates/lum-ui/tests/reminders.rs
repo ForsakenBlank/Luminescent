@@ -276,3 +276,65 @@ fn a_reminder_with_a_theme_asks_for_the_switch() {
     assert!(h.state().services.take().iter().any(|r| matches!(r, Request::ApplyTheme(id) if id == "light")));
     finish(h);
 }
+
+#[test]
+fn what_was_missed_is_listed_on_one_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, vec![once_due(180)]);
+    // the app was closed since yesterday
+    state.module.stop(&mut ModuleCx {
+        settings: &mut state.settings,
+        events: &EventBus::new(),
+        notifier: &LogNotifier,
+        safe_mode: false,
+    });
+    let path = dir.path().join("data/reminders_state.json");
+    let mut saved = state_file(dir.path());
+    let yesterday = ZonedDateTime::now().datetime().checked_sub(1.day()).unwrap();
+    saved["r1"]["last"] = json!(stamp(yesterday));
+    std::fs::write(&path, saved.to_string()).unwrap();
+    state
+        .module
+        .start(&mut ModuleCx {
+            settings: &mut state.settings,
+            events: &EventBus::new(),
+            notifier: &LogNotifier,
+            safe_mode: false,
+        })
+        .unwrap();
+    let mut h = harness(state, false);
+    h.step();
+    std::thread::sleep(std::time::Duration::from_millis(1600));
+    h.run();
+    assert!(h.query_by_label("While you were away").is_some());
+    let asked = h.state().services.take();
+    assert!(!asked.iter().any(|r| matches!(r, Request::Emit { .. })), "it does not go off as well");
+    assert!(asked.iter().any(|r| matches!(r, Request::ReminderEdit(Edit::Disable(id)) if id == "r1")));
+    h.get_by_label("Done").click();
+    h.run();
+    assert!(h.query_by_label("While you were away").is_none());
+    finish(h);
+}
+
+#[test]
+fn a_reminder_can_open_a_note_run_an_item_and_start_a_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rem = weekly_rem();
+    rem["actions"]["note"] = json!("n1");
+    rem["actions"]["item"] = json!("i1");
+    rem["actions"]["timer"] = json!("25m focus");
+    let mut state = make(dir.path(), false, vec![rem.clone()]);
+    state.module.preview_reminder(&rem);
+    let mut h = harness(state, true);
+    h.run();
+    let asked = h.state().services.take();
+    let has = |r: Request| asked.contains(&r);
+    assert!(has(Request::OpenNote("n1".into())) && has(Request::RunItem("i1".into())), "{asked:?}");
+    assert!(has(Request::StartTimer { ms: 1_500_000.0, label: "focus".into() }), "{asked:?}");
+    photograph(&mut h, "reminders_popup_open_dark");
+    h.get_by_label("Open the note").click();
+    h.run();
+    assert!(h.state().services.take().contains(&Request::OpenNote("n1".into())));
+    assert!(h.query_by_label("Done").is_some(), "the pop-up stays");
+    finish(h);
+}

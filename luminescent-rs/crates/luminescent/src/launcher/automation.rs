@@ -182,6 +182,21 @@ impl App {
         self.automation = Some(auto);
     }
 
+    /// Every dashboard item that runs something: id and where it is.
+    pub(super) fn item_choices(&self) -> Vec<(String, String)> {
+        let several = self.dashboard.board_count() > 1;
+        let mut items = Vec::new();
+        for board in self.dashboard.boards() {
+            for tab in board.tabs() {
+                for item in tab.items().filter(|i| matches!(i.kind(), "item" | "group")) {
+                    let head = if several { format!("{} › ", board.name()) } else { String::new() };
+                    items.push((item.id().to_owned(), format!("{head}{} › {}", tab.title(), item.name())));
+                }
+            }
+        }
+        items
+    }
+
     /// The lists the page's choice fields show that only the app knows, by the Python function's name.
     pub(super) fn automation_choices(
         &self,
@@ -201,17 +216,7 @@ impl App {
             "_pages",
             lum_ui::overlay::pages::all_pages().map(|(k, t)| ((*k).to_owned(), (*t).to_owned())).collect(),
         );
-        let several = self.dashboard.board_count() > 1;
-        let mut items = Vec::new();
-        for board in self.dashboard.boards() {
-            for tab in board.tabs() {
-                for item in tab.items().filter(|i| matches!(i.kind(), "item" | "group")) {
-                    let head = if several { format!("{} › ", board.name()) } else { String::new() };
-                    items.push((item.id().to_owned(), format!("{head}{} › {}", tab.title(), item.name())));
-                }
-            }
-        }
-        out.insert("_items", items);
+        out.insert("_items", self.item_choices());
         out.insert(
             "_boards",
             self.dashboard.boards().map(|b| (b.id().to_owned(), b.name().to_owned())).collect(),

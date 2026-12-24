@@ -404,3 +404,25 @@ fn an_unreadable_file_is_kept_and_notes_starts_with_the_first_note() {
     assert!(dir.path().join("data/notes.json.bad").exists());
     finish(h);
 }
+
+#[test]
+fn a_quick_line_goes_into_the_chosen_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_with(dir.path(), false, false, SAVED, false);
+    state.module.bind_pressed("quick_add");
+    let mut h = harness(state, TALL, false);
+    h.run();
+    h.event(egui::Event::Text("buy milk".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let first = |h: &Harness<'_, State>| h.state().module.palette_live("note: and eggs");
+    let rows = first(&h);
+    assert_eq!(rows[0].label, "Add to My First Note: and eggs");
+    assert!(h.state().module.palette_live("notebook").is_empty());
+    let services = h.state().services.clone();
+    assert!(h.state_mut().module.run_palette(&rows[0].id, &services));
+    finish(h);
+    let text = saved(dir.path())["notes"][0]["content"].as_str().unwrap().to_owned();
+    assert!(text.ends_with("\nbuy milk\nand eggs"), "{text}");
+}

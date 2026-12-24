@@ -220,6 +220,17 @@ impl App {
                 Request::TodoReminder(sync) => self.todo_reminder(&sync),
                 Request::ReminderEdit(edit) => self.edit_reminders(&edit),
                 Request::ApplyTheme(id) => self.apply_theme(&id),
+                Request::RunItem(id) => self.run_dashboard_item(&id, None),
+                Request::OpenNote(id) => {
+                    self.host.each_running("opening a note", |m| {
+                        m.show_note(&id);
+                    });
+                }
+                Request::StartTimer { ms, label } => {
+                    self.host.each_running("starting a timer", |m| {
+                        m.start_timer(ms, &label);
+                    });
+                }
                 Request::SystemNotice { title, text, ms } => {
                     lum_platform::notify::show(&title, &text, ms, None)
                 }

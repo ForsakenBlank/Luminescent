@@ -44,7 +44,12 @@ pub struct RemindersModule {
     check_at: Instant,
     seen_items: Value,
     next: Option<(DateTime, String)>,
+    /// The card about missed ones, to show again when it was put off.
+    missed_again: Option<(Instant, Value)>,
 }
+
+/// The id of the card that lists what was missed, which is no reminder of its own.
+const MISSED: &str = "missed-summary";
 
 impl std::fmt::Debug for RemindersModule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -82,6 +87,39 @@ impl RemindersModule {
             check_at: Instant::now(),
             seen_items: Value::Null,
             next: None,
+            missed_again: None,
+        }
+    }
+
+    /// One card for all that was due while nobody was there.
+    fn show_missed(&mut self, missed: &[lum_calc::reminder::Missed], settings: &Settings) {
+        for m in missed.iter().filter(|m| m.once) {
+            self.services.send(Request::ReminderEdit(Edit::Disable(m.id.clone())));
+        }
+        if missed.is_empty() || !settings.get_bool("reminders.missed_summary", true) {
+            return;
+        }
+        let today = now().date();
+        let mut lines: Vec<String> = missed
+            .iter()
+            .take(8)
+            .map(|m| {
+                let day = if m.when.date() == today { "" } else { "%a %d %b, " };
+                format!("{}  {}", m.when.strftime(&format!("{day}%H:%M")), m.title)
+            })
+            .collect();
+        if missed.len() > lines.len() {
+            lines.push(format!("and {} more", missed.len() - lines.len()));
+        }
+        let card = json!({"id": MISSED, "title": "While you were away", "message": lines.join("\n"),
+                          "schedule": {"type": "once"}, "actions": {}});
+        self.show_popup(card, settings);
+    }
+
+    /// The things a reminder does besides telling you.
+    fn run_actions(&self, acts: &Value) {
+        for action in Runs::of(acts) {
+            self.services.send(action);
         }
     }
 
@@ -107,6 +145,7 @@ impl RemindersModule {
         let catch_up = whole(settings, "catch_up_minutes", 120);
         let wake = state.next_wake(list, at, catch_up);
         self.next = state.next_reminder(list, at);
+        let missed = state.take_missed();
         if changed {
             state.save();
         }
@@ -115,6 +154,7 @@ impl RemindersModule {
             Duration::from_secs_f64(secs + 0.25).min(LONGEST_NAP)
         });
         self.check_at = Instant::now() + nap;
+        self.show_missed(&missed, settings);
         for f in fired {
             if let Some(rem) = find(list, &f.id) {
                 self.fire(rem.clone(), settings, false);
@@ -136,6 +176,7 @@ impl RemindersModule {
         if let Some(theme) = acts.get("theme").and_then(Value::as_str).filter(|t| !t.is_empty()) {
             self.services.send(Request::ApplyTheme(theme.to_owned()));
         }
+        self.run_actions(&acts);
         let mut kind = acts.get("sound").and_then(Value::as_str).unwrap_or("default").to_owned();
         let mut file = acts.get("sound_file").and_then(Value::as_str).unwrap_or_default().to_owned();
         if kind == "default" {
@@ -192,7 +233,20 @@ impl RemindersModule {
 
     fn answer(&mut self, serial: u64, answer: Answer) {
         let Some(at) = self.popups.iter().position(|p| p.serial == serial) else { return };
+        if answer == Answer::Open {
+            // it stays up: opening something is not being done with it
+            let again = Runs::shown(&self.popups[at].rem["actions"]);
+            again.into_iter().for_each(|r| self.services.send(r));
+            return;
+        }
         let popup = self.popups.remove(at);
+        if popup.rem["id"] == MISSED {
+            if let Answer::Snooze(minutes) = answer {
+                let later = Instant::now() + Duration::from_secs(minutes.max(1) as u64 * 60);
+                self.missed_again = Some((later, popup.rem));
+            }
+            return;
+        }
         if let Answer::Snooze(minutes) = answer
             && !popup.preview
             && popup.rem.get("id").and_then(Value::as_str).is_some()
@@ -264,6 +318,28 @@ impl RemindersModule {
     }
 }
 
+/// What a reminder opens, runs or starts.
+struct Runs;
+
+impl Runs {
+    /// The note and the dashboard item, which the pop-up can open once more.
+    fn shown(acts: &Value) -> Vec<Request> {
+        let id =
+            |key: &str| acts.get(key).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned);
+        let (item, note) = (id("item").map(Request::RunItem), id("note").map(Request::OpenNote));
+        item.into_iter().chain(note).collect()
+    }
+
+    fn of(acts: &Value) -> Vec<Request> {
+        let mut all = Runs::shown(acts);
+        let typed = acts.get("timer").and_then(Value::as_str).unwrap_or_default();
+        if let Some((ms, label)) = lum_calc::timer::parse_entry(typed, now()).filter(|(ms, _)| *ms > 0.0) {
+            all.push(Request::StartTimer { ms, label });
+        }
+        all
+    }
+}
+
 fn uuid_hex() -> String {
     lum_core::notes::new_id() + &lum_core::notes::new_id() + &lum_core::notes::new_id()
 }
@@ -293,6 +369,7 @@ impl Module for RemindersModule {
     fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
         self.popups.clear();
         self.sounds.clear();
+        self.missed_again = None;
         self.next = None;
         if let Some(state) = self.state.take() {
             state.save();
@@ -336,6 +413,12 @@ impl UiModule for RemindersModule {
         }
         let at = now();
         self.look(cx.settings, at);
+        if let Some((_, card)) = self.missed_again.take_if(|(when, _)| *when <= Instant::now()) {
+            self.show_popup(card, cx.settings);
+        }
+        if let Some((when, _)) = &self.missed_again {
+            cx.ctx.request_repaint_after(when.saturating_duration_since(Instant::now()));
+        }
         self.run_due_sounds_and_startups(cx.settings, cx.ctx);
         let mut answers = Vec::new();
         let mut offsets: Vec<(String, f32)> = Vec::new();

@@ -5,6 +5,7 @@
 //! Listing a folder, making thumbnails, copying, pasting, saving the clipboard and the Trash all happen off the
 //! UI thread and report back through the module's inbox.
 
+mod editor;
 mod thumbs;
 mod view;
 
@@ -51,6 +52,8 @@ enum Cmd {
     Open,
     Reopen(PathBuf),
     SaveAndTell,
+    /// Write a new text snippet.
+    New,
     Loaded {
         place: Place,
         generation: u64,
@@ -62,6 +65,9 @@ enum Cmd {
         result: Result<Vec<PathBuf>, String>,
     },
     Trashed(Result<(), String>),
+    /// A text clip was read for the editor.
+    Edit(PathBuf, Result<String, String>),
+    Written(editor::Save, Result<(), String>),
 }
 
 #[derive(Debug)]
@@ -96,6 +102,7 @@ pub struct SnippetsModule {
     page: PageState,
     thumbs: Thumbs,
     dialog: Option<(DialogWindow, Ask)>,
+    editor: Option<editor::Editor>,
     colour: Option<ColourDialog>,
     colour_for: Option<PathBuf>,
     screens: Vec<Screen>,
@@ -143,6 +150,7 @@ impl SnippetsModule {
             page: PageState { browser: Browser::new("page"), pass: None },
             thumbs: Thumbs::default(),
             dialog: None,
+            editor: None,
             colour: None,
             colour_for: None,
             screens: Vec::new(),
@@ -250,6 +258,30 @@ impl SnippetsModule {
             Event::Search => self.browser_mut(place).wanted = true,
             Event::Use { path, ctrl } => self.use_clip(place, path, ctrl),
             Event::Copy(path) => self.copy_only(path, self.copying),
+            Event::CopyAndClose(path) => {
+                match place {
+                    Place::Popup => self.popup.panel.close(),
+                    Place::Page => self.services.send(Request::HideOverlay),
+                }
+                self.copy_only(path, self.copying);
+            }
+            Event::NewSnippet => {
+                let folder = self.browser_mut(place).path.clone();
+                self.editor = Some(editor::Editor::new(&folder, dialog_screen()));
+            }
+            Event::Edit(path) => {
+                let inbox = self.inbox.clone();
+                self.on_thread("snippets-read", move || {
+                    let long = std::fs::metadata(&path).is_ok_and(|m| m.len() > editor::LONGEST);
+                    let text = if long {
+                        Err("That is too long for this window. “Open file” opens it in your editor."
+                            .to_owned())
+                    } else {
+                        std::fs::read_to_string(&path).map_err(|e| e.to_string())
+                    };
+                    inbox.push(Cmd::Edit(path, text));
+                });
+            }
             Event::CopyFile(path) => self.copy_only(path, Copying { pictures: false, ..self.copying }),
             Event::OpenFile(path) => {
                 if let Err(e) = lum_platform::runner::open_path(&path.to_string_lossy()) {
@@ -571,6 +603,7 @@ impl SnippetsModule {
                         self.open_popup(ctx, settings, Some(path));
                     }
                 }
+                Cmd::New => self.editor = Some(editor::Editor::new(&self.base, dialog_screen())),
                 Cmd::SaveAndTell => {
                     let base = self.base.clone();
                     self.save_clipboard(base, true);
@@ -578,17 +611,49 @@ impl SnippetsModule {
                 Cmd::Loaded { place, generation, listing } => {
                     let browser = self.browser_mut(place);
                     if browser.generation == generation {
-                        browser.listing = Some(listing);
+                        browser.arrived(listing);
                     }
                 }
                 Cmd::Thumb(made) => self.thumbs.arrived(ctx, made),
                 Cmd::Saved { tell, result } => self.saved(tell, result),
+                Cmd::Edit(path, Ok(text)) => {
+                    self.editor = Some(editor::Editor::of(&path, text, dialog_screen()));
+                }
+                Cmd::Edit(_, Err(e)) => self.tell_error("Edit snippet", &e),
+                Cmd::Written(save, Ok(())) => {
+                    self.editor = None;
+                    if let Some(old) = &save.from {
+                        self.meta.path_moved(old, &save.to);
+                        self.meta_changed();
+                    }
+                    self.reload_all();
+                }
+                Cmd::Written(_, Err(e)) => {
+                    if let Some(editor) = &mut self.editor {
+                        (editor.error, editor.saving) = (e, false);
+                    }
+                }
                 Cmd::Trashed(result) => {
                     if let Err(e) = result {
                         self.tell_error("Delete", &e);
                     }
                     self.reload_all();
                 }
+            }
+        }
+    }
+
+    fn show_editor(&mut self, ctx: &egui::Context) {
+        let Some(editor) = &mut self.editor else { return };
+        match editor.show(ctx, self.copying.placeholders) {
+            editor::Did::Nothing => {}
+            editor::Did::Closed => self.editor = None,
+            editor::Did::Save(save) => {
+                let (inbox, new) = (self.inbox.clone(), editor.is_new());
+                self.on_thread("snippets-write", move || {
+                    let done = editor::write(&save, new);
+                    inbox.push(Cmd::Written(save, done));
+                });
             }
         }
     }
@@ -627,10 +692,17 @@ impl SnippetsModule {
         let thumbs = &self.thumbs;
         let response = self.popup.panel.show(cx.ctx, |ui| {
             let rect = ui.max_rect();
-            let look = Look { cols, pad: 16.0, narrow: rect.width() < NARROW, size: None };
+            let look = Look {
+                cols,
+                pad: 16.0,
+                narrow: rect.width() < NARROW,
+                size: None,
+                type_to_search: cx.settings.get_bool("snippets.type_to_search", true),
+                number_keys: cx.settings.get_bool("snippets.number_keys", true),
+            };
             view::show(ui, rect, browser, thumbs, look, &mut events.borrow_mut());
         });
-        if response.closed || response.escape {
+        if response.closed || (response.escape && self.editor.is_none()) {
             self.popup.panel.close();
         }
         self.handle(Place::Popup, events.into_inner(), cx.ctx);
@@ -692,11 +764,19 @@ impl SnippetsModule {
         } else {
             columns
         };
-        let look = Look { cols, pad: if narrow { 12.0 } else { 24.0 }, narrow, size: Some(size) };
+        let look = Look {
+            cols,
+            pad: if narrow { 12.0 } else { 24.0 },
+            narrow,
+            size: Some(size),
+            // letters typed on a page of the overlay go to the command palette
+            type_to_search: false,
+            number_keys: false,
+        };
         let mut events = Vec::new();
         view::show(ui, rect, &mut self.page.browser, &self.thumbs, look, &mut events);
         self.handle(Place::Page, events, cx.ctx);
-        self.dialog.is_some() || self.page.browser.dragging()
+        self.dialog.is_some() || self.editor.is_some() || self.page.browser.dragging()
     }
 }
 
@@ -756,6 +836,12 @@ fn bad_name(name: &str) -> Option<&'static str> {
     }
 }
 
+/// The screen with the mouse, for a window of its own.
+fn dialog_screen() -> Option<Screen> {
+    let screens = crate::window::screens();
+    crate::window::cursor_screen(&screens).or((!screens.is_empty()).then_some(0)).map(|i| screens[i].clone())
+}
+
 fn read_clipboard() -> Saving {
     let contents = clipboard::contents();
     let picture_png = contents.picture.and_then(|p| {
@@ -789,6 +875,7 @@ impl Module for SnippetsModule {
         self.popup.panel.close();
         self.thumbs.clear();
         self.dialog = None;
+        self.editor = None;
         self.colour = None;
         self.running = false;
         self.writer = None;
@@ -805,6 +892,7 @@ impl Module for SnippetsModule {
     fn actions(&self) -> Vec<Action> {
         vec![
             self.inbox.action("open", "Open Snippets", || Cmd::Open),
+            self.inbox.action("new", "New text snippet…", || Cmd::New),
             self.inbox.action("save_clipboard", "Save the clipboard to Snippets", || Cmd::SaveAndTell),
         ]
     }
@@ -840,6 +928,7 @@ impl UiModule for SnippetsModule {
         }
         self.sync(cx.settings);
         self.take_commands(cx.ctx, cx.settings);
+        self.show_editor(cx.ctx);
         self.show_dialog(cx.ctx, cx.settings);
         self.show_colour(cx.ctx);
         if self.popup.panel.is_open() {

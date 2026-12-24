@@ -31,6 +31,12 @@ pub struct Env<'a> {
     pub atlas_file: std::path::PathBuf,
     /// The Calendar opens again on the day it showed last, not on today.
     pub remember_day: bool,
+    /// `ui.calendar_view` is a week.
+    pub week_view: bool,
+    /// `ui.calendar_week_numbers`.
+    pub week_numbers: bool,
+    /// `ui.usage_range`: how many days the chart goes back.
+    pub range: i64,
 }
 
 /// What a page asks the app for.
@@ -38,6 +44,10 @@ pub struct Env<'a> {
 pub struct Out {
     /// A Settings section to open ("atlas_sync").
     pub open_settings: Option<String>,
+    /// The Today page, on the day it was given.
+    pub open_today: bool,
+    /// Something chosen on a page that is kept in Settings.
+    pub save: Option<(&'static str, String)>,
 }
 
 pub const KEYS: [&str; 3] = ["today", "stats", "calendar"];
@@ -63,7 +73,14 @@ impl Overview {
     pub fn show(&mut self, key: &str, ui: &mut Ui, rect: Rect, env: &mut Env<'_>) -> PageFrame {
         match key {
             "today" => self.today.show(ui, rect, env),
-            "stats" => self.usage.show(ui, rect, env),
+            "stats" => {
+                let (frame, day) = self.usage.show(ui, rect, env, &mut self.out);
+                if let Some(day) = day {
+                    self.today.show_day(day);
+                    self.out.open_today = true;
+                }
+                frame
+            }
             "calendar" => self.calendar.show(ui, rect, env, &mut self.out),
             _ => PageFrame::default(),
         }
@@ -82,6 +99,18 @@ impl Overview {
     pub fn take_out(&mut self) -> Out {
         std::mem::take(&mut self.out)
     }
+}
+
+/// The keys pressed for a page, when no text box or button has the keyboard. Never in a box on the dashboard, which
+/// has keys of its own.
+pub(crate) fn page_key(ui: &Ui, keys: &[egui::Key]) -> Option<egui::Key> {
+    if crate::panel::is_named(ui) || ui.memory(|m| m.focused().is_some()) {
+        return None;
+    }
+    let key = ui.input_mut(|i| keys.iter().copied().find(|k| i.consume_key(egui::Modifiers::NONE, *k)))?;
+    // a letter would go on into the command palette
+    ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+    Some(key)
 }
 
 /// Whether the page has come back after being away: it was not drawn in the pass before this one.

@@ -1,11 +1,11 @@
 //! The Usage page: what you use most. Dashboard items, hotkeys and tools, each with how often and when last, and
 //! a bar for each of the last 30 days. Reset forgets the counts (the Today log stays).
 
-use egui::{Align2, Id, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use egui::{Align2, Id, Key, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use lum_core::overview::{self, Row};
 use lum_platform::hotkeys;
 
-use super::{Env, returning};
+use super::{Env, Out, page_key, returning};
 use crate::dialog::{AskDialog, DialogWindow, Outcome};
 use crate::fonts::Weight;
 use crate::overlay::PageFrame;
@@ -15,7 +15,8 @@ use crate::widgets::Button;
 
 const NARROW: f32 = 640.0;
 const ROW_H: f32 = 34.0;
-const ROWS_SHOWN: usize = 25;
+const ROWS_SHOWN: usize = 100;
+const RANGES: [i64; 3] = [7, 30, 120];
 const COLUMNS: [(&str, &str); 3] = [("items", "dashboard items"), ("hotkeys", "hotkeys"), ("tools", "tools")];
 
 #[derive(Default)]
@@ -31,7 +32,14 @@ impl std::fmt::Debug for UsagePage {
 }
 
 impl UsagePage {
-    pub fn show(&mut self, ui: &mut Ui, rect: Rect, env: &mut Env<'_>) -> PageFrame {
+    /// Draws the page. Gives back the day whose bar was clicked as well.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        env: &mut Env<'_>,
+        out: &mut Out,
+    ) -> (PageFrame, Option<jiff::civil::Date>) {
         if returning(ui.ctx(), &mut self.pass) {
             env.usage.flush();
         }
@@ -79,10 +87,24 @@ impl UsagePage {
             self.dialog = Some(dialog_window(dialog));
         }
 
-        let head = draw::caps(ui, "last 30 days", 9.5, p.text_muted);
+        let range = RANGES.iter().position(|r| *r == env.range).unwrap_or(1);
+        let head = draw::caps(ui, &format!("last {} days", RANGES[range]), 9.5, p.text_muted);
         ui.painter().galley(pos2(area.min.x, area.min.y + 44.0), head, p.text_muted);
+        let mut switch = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_size(pos2(area.max.x - 310.0, area.min.y), vec2(210.0, 30.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        let labels = if narrow { ["7", "30", "120"] } else { ["7 days", "30 days", "120 days"] };
+        let clicked = crate::widgets::segmented(&mut switch, &labels, range);
+        let by_key = page_key(ui, &[Key::ArrowLeft, Key::ArrowRight])
+            .map(|k| if k == Key::ArrowLeft { range.saturating_sub(1) } else { (range + 1).min(2) });
+        if let Some(next) = clicked.or(by_key).filter(|next| *next != range) {
+            out.save = Some(("ui.usage_range", RANGES[next].to_string()));
+        }
         let chart = Rect::from_min_size(pos2(area.min.x, area.min.y + 62.0), vec2(area.width(), 90.0));
-        paint_chart(ui, chart, &overview::day_series(&days, env.today), env.today, &tokens);
+        let series = overview::day_series(&days, env.today, RANGES[range]);
+        let day = paint_chart(ui, chart, &series, env.today, &tokens);
 
         let body = Rect::from_min_max(pos2(area.min.x, chart.max.y + 14.0), area.max);
         let now = env.now;
@@ -102,7 +124,7 @@ impl UsagePage {
                 column(ui, r, title, rows, hotkeys, now, &tokens, i);
             }
         }
-        PageFrame { busy: self.dialog.is_some() }
+        (PageFrame { busy: self.dialog.is_some() }, day)
     }
 
     /// In a small box the three columns go one under the other in a single list.
@@ -223,25 +245,28 @@ fn paint_rows(
     }
 }
 
-/// Uses per day for the last 30 days, with the date under every seventh bar and under today's.
+/// Uses per day, with the date under some of the bars and under today's. Gives back the day that was clicked.
 fn paint_chart(
     ui: &mut Ui,
     rect: Rect,
     days: &[(jiff::civil::Date, i64)],
     today: jiff::civil::Date,
     tokens: &Tokens,
-) {
+) -> Option<jiff::civil::Date> {
     let p = &tokens.p;
     let plot = Rect::from_min_max(rect.min + vec2(0.0, 4.0), rect.max - vec2(0.0, 16.0));
     ui.painter().hline(plot.x_range(), plot.max.y + 0.5, Stroke::new(1.0, p.border));
     let top = days.iter().map(|(_, n)| *n).max().unwrap_or(1).max(1);
     let n = days.len().max(1) as f32;
-    let gap = 4.0;
+    let gap = if days.len() > 60 { 2.0 } else { 4.0 };
+    let every = if days.len() < 14 { 1 } else { 7 };
     let w = (plot.width() - gap * (n - 1.0)) / n;
     // from the newest back, so a date that would touch the one after it is left out
     let mut free_until = plot.max.x;
     let mut labels = Vec::new();
-    for (i, (day, _)) in days.iter().enumerate().rev().filter(|(i, (day, _))| i % 7 == 2 || *day == today) {
+    for (i, (day, _)) in
+        days.iter().enumerate().rev().filter(|(i, (day, _))| i % every == 2 % every || *day == today)
+    {
         let text = if *day == today {
             "TODAY".to_owned()
         } else {
@@ -258,6 +283,7 @@ fn paint_chart(
     for (x, g) in labels {
         ui.painter().galley(pos2(x, plot.max.y + 3.0), g, p.text_muted);
     }
+    let mut picked = None;
     for (i, (day, count)) in days.iter().enumerate() {
         let x = plot.min.x + i as f32 * (w + gap);
         if *count > 0 {
@@ -266,8 +292,16 @@ fn paint_chart(
             ui.painter().rect_filled(Rect::from_min_size(pos2(x, plot.max.y - h), vec2(w, h)), 2.0, colour);
         }
         let column = Rect::from_min_max(pos2(x - gap / 2.0, plot.min.y), pos2(x + w + gap / 2.0, plot.max.y));
+        let response = ui.interact(column, ui.scope_id().with(("usage-bar", i)), Sense::click());
+        if response.hovered() {
+            ui.painter().rect_filled(column, 2.0, p.text_primary.gamma_multiply(0.08));
+        }
         let uses = if *count == 1 { "1 use".to_owned() } else { format!("{count} uses") };
-        ui.interact(column, ui.scope_id().with(("usage-bar", i)), Sense::hover())
-            .on_hover_text(format!("{}: {uses}", day.strftime("%a %-d %b")));
+        let words = format!("{}: {uses}", day.strftime("%a %-d %b"));
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, words.clone()));
+        if response.on_hover_text(format!("{words}\nClick to see that day")).clicked() {
+            picked = Some(*day);
+        }
     }
+    picked
 }

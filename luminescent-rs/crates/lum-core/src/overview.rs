@@ -129,8 +129,8 @@ pub fn ago(iso: &str, now: DateTime) -> String {
 }
 
 /// The bars of the Usage page: uses on each of the last 30 days, oldest first, today last.
-pub fn day_series(days: &Map<String, Value>, today: Date) -> Vec<(Date, i64)> {
-    (0..30i64)
+pub fn day_series(days: &Map<String, Value>, today: Date, count: i64) -> Vec<(Date, i64)> {
+    (0..count)
         .rev()
         .filter_map(|back| today.checked_sub(back.days()).ok())
         .map(|d| (d, days.get(&d.to_string()).map_or(0, count_of)))
@@ -290,7 +290,7 @@ mod tests {
     fn thirty_days_of_bars_end_today() {
         let today: Date = "2026-11-27".parse().expect("a date");
         let counts = json!({"2026-11-22": 30, "2026-11-23": "25", "2025-01-01": 9});
-        let series = day_series(counts.as_object().expect("object"), today);
+        let series = day_series(counts.as_object().expect("object"), today, 30);
         assert_eq!(series.len(), 30);
         assert_eq!(series[29], (today, 0));
         assert_eq!(series[0].0.to_string(), "2026-10-29");

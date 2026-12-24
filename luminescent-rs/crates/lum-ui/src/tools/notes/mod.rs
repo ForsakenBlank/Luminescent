@@ -38,6 +38,7 @@ enum Cmd {
     Toggle,
     ToggleEdit,
     NewNote,
+    QuickAdd,
 }
 
 /// The two kinds of note as the New note dialog names them.
@@ -46,6 +47,8 @@ const NEW_KINDS: [&str; 2] = ["Text note", "To-do list"];
 #[derive(Debug)]
 enum Ask {
     New,
+    /// One line for a note: the ids behind the drop-down.
+    QuickAdd(Vec<String>),
     Rename(String),
     Tags(String),
     /// The note, the task and the question, which a warning is added to.
@@ -88,6 +91,8 @@ pub struct NotesModule {
     open_pinned: bool,
     screens: Vec<Screen>,
     save_due: Option<Instant>,
+    /// `notes.quick_add_note`: where the last quick line went.
+    quick_note: String,
 }
 
 impl std::fmt::Debug for NotesModule {
@@ -137,6 +142,7 @@ impl NotesModule {
             open_pinned: true,
             screens: Vec::new(),
             save_due: None,
+            quick_note: String::new(),
         }
     }
 
@@ -161,6 +167,49 @@ impl NotesModule {
         self.panel.opacity = number(settings, "bg_opacity", 0.85);
         self.panel
             .set_min_size(vec2(number(settings, "min_width", 250.0), number(settings, "min_height", 180.0)));
+    }
+
+    /// The note quick lines went into last, or else the pinned one or the first.
+    fn quick_target(&self) -> Option<usize> {
+        let notes = self.notes.as_ref()?;
+        let last = (!self.quick_note.is_empty()).then(|| notes.index_of(&self.quick_note)).flatten();
+        last.or_else(|| notes.first_pinned()).or((!notes.notes.is_empty()).then_some(0))
+    }
+
+    fn ask_quick(&mut self) {
+        let at = self.quick_target().unwrap_or(0);
+        let Some(notes) = self.notes.as_ref() else { return };
+        let ids: Vec<String> = notes.notes.iter().map(|n| n.id.clone()).collect();
+        let names: Vec<&str> = notes.notes.iter().map(|n| n.name.as_str()).collect();
+        let mut dialog = AskDialog::ask_text(dialog_id("note-quick"), "Quick note", "Add this line to:", "");
+        if !names.is_empty() {
+            dialog = dialog.with_choice(&names, at);
+        }
+        self.open_dialog(dialog, Ask::QuickAdd(ids));
+    }
+
+    /// Adds a line to a note, or a task to a to-do list. Without a note there is a new one for it.
+    fn add_line(&mut self, id: Option<&str>, line: &str) {
+        let line = line.trim();
+        let Some(notes) = self.notes.as_mut().filter(|_| !line.is_empty()) else { return };
+        let at = id.and_then(|id| notes.index_of(id)).unwrap_or_else(|| notes.add("Quick notes", Kind::Note));
+        let id = notes.notes[at].id.clone();
+        if let Some(note) = notes.note_mut(&id) {
+            if note.is_todo() {
+                note.add_item(line);
+            } else {
+                if !note.content.is_empty() && !note.content.ends_with('\n') {
+                    note.content.push('\n');
+                }
+                note.content.push_str(line);
+            }
+        }
+        self.changed(&id);
+        if self.quick_note != id {
+            self.quick_note.clone_from(&id);
+            let value = serde_json::json!(id);
+            self.services.send(Request::SaveSetting { key: "notes.quick_add_note".into(), value });
+        }
     }
 
     // ── what the views ask for ─────────────────────────────────────────────
@@ -425,6 +474,7 @@ impl NotesModule {
         let text = window.dialog.text().trim().to_owned();
         let chosen = window.dialog.chosen().to_owned();
         let when = window.dialog.when();
+        let picked = window.dialog.chosen_at();
         let Some((_, ask)) = self.dialog.take() else { return };
         if !matches!(outcome, Outcome::Accepted(_)) {
             return;
@@ -443,6 +493,10 @@ impl NotesModule {
                 self.page.current = Some(id.clone());
                 self.page.note.reset_note();
                 self.open_in_panel(&id);
+            }
+            Ask::QuickAdd(ids) => {
+                let id = picked.and_then(|i| ids.get(i)).cloned();
+                self.add_line(id.as_deref(), &text);
             }
             Ask::Rename(id) => {
                 if let Some(notes) = self.notes.as_mut()
@@ -485,6 +539,7 @@ impl NotesModule {
                     }
                     self.set_edit(!self.edit, cx.ctx);
                 }
+                Cmd::QuickAdd => self.ask_quick(),
                 Cmd::NewNote => {
                     self.panel.open();
                     self.current = None;
@@ -892,6 +947,7 @@ impl Module for NotesModule {
         let open = notes.open_note().map(|i| notes.notes[i].id.clone());
         self.notes = Some(notes);
         self.open_pinned = cx.settings.get_bool("notes.open_pinned", true);
+        self.quick_note = cx.settings.get_str("notes.quick_add_note").unwrap_or_default().to_owned();
         self.place_panel(cx.settings);
         let opacity = self.panel.opacity;
         self.current = open;
@@ -923,6 +979,7 @@ impl Module for NotesModule {
     /// Opacity, sizes and the font change in place; the open note and the stickies stay where they are.
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
         self.open_pinned = cx.settings.get_bool("notes.open_pinned", true);
+        self.quick_note = cx.settings.get_str("notes.quick_add_note").unwrap_or_default().to_owned();
         let opacity = number(cx.settings, "bg_opacity", 0.85);
         self.panel.opacity = opacity;
         self.panel.set_min_size(vec2(
@@ -940,6 +997,7 @@ impl Module for NotesModule {
             self.inbox.action("toggle", "Show / hide Notes", || Cmd::Toggle),
             self.inbox.action("edit", "Notes edit mode", || Cmd::ToggleEdit),
             self.inbox.action("new", "New note…", || Cmd::NewNote),
+            self.inbox.action("quick_add", "Quick note (one line)…", || Cmd::QuickAdd),
         ]
     }
 }
@@ -958,6 +1016,7 @@ impl UiModule for NotesModule {
         vec![
             Bind { setting: "hotkey", id: "toggle", label: "show/hide notes" },
             Bind { setting: "edit_hotkey", id: "edit", label: "notes edit mode" },
+            Bind { setting: "quick_add_hotkey", id: "quick_add", label: "quick note" },
         ]
     }
 
@@ -965,6 +1024,7 @@ impl UiModule for NotesModule {
         match id {
             "toggle" => self.inbox.push(Cmd::Toggle),
             "edit" => self.inbox.push(Cmd::ToggleEdit),
+            "quick_add" => self.inbox.push(Cmd::QuickAdd),
             _ => {}
         }
     }
@@ -1028,7 +1088,24 @@ impl UiModule for NotesModule {
             .collect()
     }
 
+    /// "note: buy milk" adds the line without opening anything.
+    fn palette_live(&self, text: &str) -> Vec<Entry> {
+        let line = text.split_once(':').filter(|(head, _)| head.trim().eq_ignore_ascii_case("note"));
+        let Some(line) = line.map(|(_, line)| line.trim()).filter(|l| !l.is_empty()) else {
+            return Vec::new();
+        };
+        let Some(notes) = &self.notes else { return Vec::new() };
+        let into = self.quick_target().map_or("Quick notes", |at| notes.notes[at].name.as_str());
+        vec![Entry::new(format!("note-add:{line}"), format!("Add to {into}: {line}"), "NOTE", "note")]
+    }
+
     fn run_palette(&mut self, id: &str, _services: &Services) -> bool {
+        if let Some(line) = id.strip_prefix("note-add:") {
+            let target = self.quick_target().and_then(|at| Some(self.notes.as_ref()?.notes[at].id.clone()));
+            self.add_line(target.as_deref(), line);
+            self.save_now();
+            return true;
+        }
         let Some(note) = id.strip_prefix("note:") else { return false };
         self.open_in_panel(note);
         self.panel.open();

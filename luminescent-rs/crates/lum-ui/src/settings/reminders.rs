@@ -558,6 +558,37 @@ fn form(
                 set(rem, "actions", "theme", json!(value));
             }
         });
+        for (key, label, none, choices) in [
+            ("item", "Dashboard item", "(run nothing)", (env.items)()),
+            ("note", "Note", "(open no note)", (env.notes)()),
+        ] {
+            form_row(ui, label, |ui| {
+                let chosen = text(&actions, key, "").to_owned();
+                let mut labels = vec![none.to_owned()];
+                labels.extend(choices.iter().map(|(_, name)| name.clone()));
+                let mut at = choices.iter().position(|(id, _)| *id == chosen).map_or(0, |i| i + 1);
+                if at == 0 && !chosen.is_empty() {
+                    labels.push("(it is gone)".to_owned());
+                    at = labels.len() - 1;
+                }
+                if ui.add(Combo::new(id.with(key), &mut at, &labels).width(260.0)).changed() {
+                    let value = match at {
+                        0 => String::new(),
+                        at => choices.get(at - 1).map_or(chosen.clone(), |(id, _)| id.clone()),
+                    };
+                    set(rem, "actions", key, json!(value));
+                }
+            });
+        }
+        form_row(ui, "Start a timer", |ui| {
+            let mut typed = text(&actions, "timer", "").to_owned();
+            let reads = typed.trim().is_empty()
+                || lum_calc::timer::parse_entry(&typed, env.now).is_some_and(|(ms, _)| ms > 0.0);
+            let edit = TextInput::new(&mut typed).id(id.with("timer")).hint("25m focus").invalid(!reads);
+            if ui.add(edit.width(260.0).name("Timer to start")).changed() {
+                set(rem, "actions", "timer", json!(typed));
+            }
+        });
         ui.add(
             Text::new("Untick the pop-up and notification for a silent theme switch, for example to Light at 08:00 and Dark at 20:00.")
                 .px(11.0)

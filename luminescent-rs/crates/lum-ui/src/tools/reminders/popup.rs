@@ -37,6 +37,8 @@ const RISE: f32 = 16.0;
 pub enum Answer {
     Done,
     Snooze(i64),
+    /// Open its note or run its dashboard item.
+    Open,
 }
 
 #[derive(Debug)]
@@ -238,6 +240,17 @@ fn content(
         ui.horizontal(|ui| {
             ui.add_space(indent);
             ui.add(Text::new(format!("\u{21bb}  {repeat}")).px(11.0).medium().tone(Tone::Muted));
+        });
+    }
+    let opens =
+        |key: &str| popup.rem["actions"].get(key).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
+    if opens("note") || opens("item") {
+        ui.horizontal(|ui| {
+            ui.add_space(indent);
+            let label = if opens("note") { "Open the note" } else { "Open it again" };
+            if ui.add(Button::new(label)).clicked() {
+                *answer = Some(Answer::Open);
+            }
         });
     }
     ui.add_space(-6.0);

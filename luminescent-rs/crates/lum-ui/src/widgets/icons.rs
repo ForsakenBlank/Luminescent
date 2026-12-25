@@ -140,6 +140,9 @@ pub enum IconShape {
     List,
     Mouse,
     Globe,
+    Shuffle,
+    Repeat,
+    Link,
 }
 
 impl IconShape {
@@ -366,6 +369,19 @@ impl IconShape {
                 "O 12 12 8.7 M 3.3 12 H 20.7 M 12 3.3 C 8 \
                  7.5 8 16.5 12 20.7 M 12 3.3 C 16 7.5 16 16.5 12 20.7"
             }
+            IconShape::Shuffle => {
+                "M 3.5 7 H 6.5 C 11 7 12 17 17 17 H 20.5 M 3.5 17 H 6.5 C 8.6 17 9.8 14.9 10.9 12.7 \
+                 M 13 9.6 C 14 8 15.2 7 17 7 H 20.5 M 17.7 4.2 L 20.5 7 L 17.7 9.8 M 17.7 14.2 L 20.5 17 L 17.7 19.8"
+            }
+            IconShape::Repeat => {
+                "M 4 11 V 10 C 4 7.8 5.3 6.5 7.5 6.5 H 19.5 M 16.7 3.7 L 19.5 6.5 L 16.7 9.3 \
+                 M 20 13 V 14 C 20 16.2 18.7 17.5 16.5 17.5 H 4.5 M 7.3 14.7 L 4.5 17.5 L 7.3 20.3"
+            }
+            IconShape::Link => {
+                "M 10 14 C 11.6 15.6 13.8 15.6 15.4 14 L 18.9 10.5 C 20.5 8.9 20.5 6.6 18.9 5.1 \
+                 C 17.4 3.5 15.1 3.5 13.5 5.1 L 12 6.6 M 14 10 C 12.4 8.4 10.2 8.4 8.6 10 L 5.1 13.5 \
+                 C 3.5 15.1 3.5 17.4 5.1 18.9 C 6.6 20.5 8.9 20.5 10.5 18.9 L 12 17.4"
+            }
         }
     }
 
@@ -541,7 +557,7 @@ impl IconLook {
 }
 
 /// Every icon.
-pub const ALL: [IconShape; 96] = [
+pub const ALL: [IconShape; 99] = [
     IconShape::Copy,
     IconShape::Keypad,
     IconShape::Clock,
@@ -638,6 +654,9 @@ pub const ALL: [IconShape; 96] = [
     IconShape::List,
     IconShape::Mouse,
     IconShape::Globe,
+    IconShape::Shuffle,
+    IconShape::Repeat,
+    IconShape::Link,
 ];
 
 /// The symbols that stand in labels, and the icon each is drawn as.

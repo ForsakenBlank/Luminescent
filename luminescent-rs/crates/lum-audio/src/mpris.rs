@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use zbus::zvariant::{OwnedValue, Value};
 
-use crate::media::{Backend, Control, Cover, Player, cover_from};
+use crate::media::{Able, Backend, Control, Cover, Player, Repeat, cover_from};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -24,6 +24,8 @@ pub struct Mpris {
     web: Option<PathBuf>,
     /// The addresses being downloaded, or that did not work.
     asked: Arc<Mutex<HashSet<String>>>,
+    /// What is playing in each player as it calls it: a place in a track is asked for by that name.
+    tracks: HashMap<String, String>,
 }
 
 /// More than there are players open at once.
@@ -196,6 +198,8 @@ impl Backend for Mpris {
         let mut players = Vec::new();
         for (name, values) in found {
             let mut player = player_from(&name, &values);
+            let track = values.get("Metadata").and_then(|m| metadata(m).get("mpris:trackid").and_then(text));
+            self.tracks.insert(name.clone(), track.unwrap_or_default());
             let url = values.get("Metadata").and_then(|m| metadata(m).get("mpris:artUrl").and_then(text));
             player.cover = self.cover(&url.unwrap_or_default());
             players.push(player);
@@ -204,11 +208,7 @@ impl Backend for Mpris {
     }
 
     fn control(&mut self, id: &str, what: Control) {
-        let method = match what {
-            Control::PlayPause => "PlayPause",
-            Control::Next => "Next",
-            Control::Previous => "Previous",
-        };
+        let track = self.tracks.get(id).cloned().unwrap_or_default();
         let Ok((runtime, bus)) = self.bus() else { return };
         let target = if id.is_empty() { None } else { Some(id.to_owned()) };
         let sent = runtime.block_on(async {
@@ -227,10 +227,10 @@ impl Backend for Mpris {
             if target.is_empty() {
                 return Ok(());
             }
-            bus.call_method(Some(target.as_str()), PATH, Some(PLAYER), method, &()).await.map(|_| ())
+            tell(bus, &target, what, &track).await
         });
         if let Err(e) = sent {
-            tracing::info!("media {method} failed: {e}");
+            tracing::info!("media {what:?} failed: {e}");
         }
     }
 
@@ -246,6 +246,50 @@ impl Backend for Mpris {
     }
 }
 
+async fn tell(bus: &zbus::Connection, player: &str, what: Control, track: &str) -> zbus::Result<()> {
+    let plain = match what {
+        Control::PlayPause => "PlayPause",
+        Control::Next => "Next",
+        Control::Previous => "Previous",
+        Control::Raise => {
+            let root = Some("org.mpris.MediaPlayer2");
+            return bus.call_method(Some(player), PATH, root, "Raise", &()).await.map(|_| ());
+        }
+        Control::Seek(to) => {
+            // a player only goes to a place in the track it was asked about
+            let Ok(track) = zbus::zvariant::ObjectPath::try_from(track) else {
+                return Ok(());
+            };
+            let place = (track, to);
+            return bus
+                .call_method(Some(player), PATH, Some(PLAYER), "SetPosition", &place)
+                .await
+                .map(|_| ());
+        }
+        Control::Volume(percent) => return set(bus, player, "Volume", f64::from(percent) / 100.0).await,
+        Control::Shuffle(on) => return set(bus, player, "Shuffle", on).await,
+        Control::Repeat(how) => {
+            let word = match how {
+                Repeat::Off => "None",
+                Repeat::Track => "Track",
+                Repeat::All => "Playlist",
+            };
+            return set(bus, player, "LoopStatus", word).await;
+        }
+    };
+    bus.call_method(Some(player), PATH, Some(PLAYER), plain, &()).await.map(|_| ())
+}
+
+async fn set<'v>(
+    bus: &zbus::Connection,
+    player: &str,
+    key: &str,
+    value: impl Into<Value<'v>>,
+) -> zbus::Result<()> {
+    let properties = Some("org.freedesktop.DBus.Properties");
+    bus.call_method(Some(player), PATH, properties, "Set", &(PLAYER, key, value.into())).await.map(|_| ())
+}
+
 /// `org.mpris.MediaPlayer2.firefox.instance_1_74` is shown as `firefox`, as playerctl's `playerName`.
 fn player_name(bus_name: &str) -> String {
     let name = bus_name.strip_prefix(PREFIX).unwrap_or(bus_name);
@@ -255,6 +299,9 @@ fn player_name(bus_name: &str) -> String {
 fn player_from(bus_name: &str, values: &HashMap<String, OwnedValue>) -> Player {
     let meta = values.get("Metadata").map(metadata).unwrap_or_default();
     let field = |key: &str| meta.get(key).and_then(text).unwrap_or_default();
+    let flag = |key: &str| values.get(key).and_then(|v| bool::try_from(v).ok());
+    let volume = values.get("Volume").and_then(|v| f64::try_from(v).ok()).filter(|v| v.is_finite());
+    let track = meta.get("mpris:trackid").and_then(text).unwrap_or_default();
     Player {
         id: bus_name.to_owned(),
         name: player_name(bus_name),
@@ -265,6 +312,20 @@ fn player_from(bus_name: &str, values: &HashMap<String, OwnedValue>) -> Player {
         position: values.get("Position").and_then(number).unwrap_or(0),
         length: meta.get("mpris:length").and_then(number).unwrap_or(0),
         cover: None,
+        able: Able {
+            next: flag("CanGoNext").unwrap_or(true),
+            previous: flag("CanGoPrevious").unwrap_or(true),
+            // "NoTrack" is what a player says with nothing in it
+            seek: flag("CanSeek").unwrap_or(false) && track.starts_with('/') && !track.ends_with("/NoTrack"),
+            raise: true,
+        },
+        volume: volume.map(|v| (v * 100.0).round().clamp(0.0, 100.0) as u8),
+        shuffle: flag("Shuffle"),
+        repeat: values.get("LoopStatus").and_then(text).map(|word| match word.as_str() {
+            "Track" => Repeat::Track,
+            "Playlist" => Repeat::All,
+            _ => Repeat::Off,
+        }),
     }
 }
 
@@ -385,7 +446,29 @@ mod tests {
         );
         assert_eq!((player.artist.as_str(), player.album.as_str()), ("A, B", "Album"));
         assert_eq!((player.position, player.length), (5_000_000, 200_000_000));
+        assert!(player.able.next && !player.able.seek, "it has not said what it can do");
+        assert_eq!((player.volume, player.shuffle, player.repeat), (None, None, None));
         let empty = player_from("org.mpris.MediaPlayer2.vlc", &HashMap::new());
         assert_eq!((empty.status.as_str(), empty.length), ("Stopped", 0));
+    }
+
+    #[test]
+    fn what_a_player_can_do() {
+        let meta: HashMap<String, Value<'_>> =
+            HashMap::from([("mpris:trackid".to_owned(), Value::from("/org/mpris/MediaPlayer2/Track/9"))]);
+        let word = |w: &'static str| OwnedValue::from(zbus::zvariant::Str::from(w));
+        let mut values: HashMap<String, OwnedValue> = HashMap::from([
+            ("Metadata".to_owned(), OwnedValue::try_from(Value::from(meta)).expect("owned")),
+            ("CanSeek".to_owned(), OwnedValue::from(true)),
+            ("CanGoNext".to_owned(), OwnedValue::from(false)),
+            ("Volume".to_owned(), OwnedValue::from(0.456f64)),
+            ("Shuffle".to_owned(), OwnedValue::from(true)),
+            ("LoopStatus".to_owned(), word("Playlist")),
+        ]);
+        let player = player_from("org.mpris.MediaPlayer2.spotify", &values);
+        assert!(player.able.seek && !player.able.next && player.able.previous);
+        assert_eq!((player.volume, player.shuffle, player.repeat), (Some(46), Some(true), Some(Repeat::All)));
+        values.remove("Metadata");
+        assert!(!player_from("x", &values).able.seek, "there is no track to go to a place in");
     }
 }

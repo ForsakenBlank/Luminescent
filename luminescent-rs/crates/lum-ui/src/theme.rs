@@ -77,6 +77,14 @@ pub fn luminance(c: Color32) -> f32 {
     0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b())
 }
 
+/// `c`, lighter or darker until it can be seen on `behind`.
+pub fn seen_on(c: lum_theme::Rgb, behind: Color32) -> Color32 {
+    let c = colour(c);
+    let to = readable_on(behind);
+    let steps = (0..=10).map(|i| mix(c, to, i as f32 / 10.0));
+    steps.into_iter().find(|c| contrast_of(*c, behind) >= 3.5).unwrap_or(to)
+}
+
 /// Black or white, whichever can be read on `c`.
 pub fn readable_on(c: Color32) -> Color32 {
     colour(lum_theme::tones::readable_on(lum_theme::Rgb::new(c.r(), c.g(), c.b()), None))

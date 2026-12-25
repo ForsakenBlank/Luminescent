@@ -6085,6 +6085,70 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "media",
+      "before": "web_covers",
+      "field": {
+        "key": "style",
+        "label": "Look",
+        "type": "choice",
+        "default": "compact",
+        "help": "The overlay page has the room for a large cover either way.",
+        "choices": [
+          [
+            "compact",
+            "A small cover beside the words"
+          ],
+          [
+            "large",
+            "A large cover above the words"
+          ],
+          [
+            "behind",
+            "The cover behind everything"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "media",
+      "before": "web_covers",
+      "field": {
+        "key": "accent_from_art",
+        "label": "Colours from the cover",
+        "type": "bool",
+        "default": false,
+        "help": "The bar and the name of the player take the strongest colour of the cover.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "media",
+      "before": "web_covers",
+      "field": {
+        "key": "wheel_volume",
+        "label": "The wheel changes the volume",
+        "type": "bool",
+        "default": true,
+        "help": "Over the player: the player's own volume, for players that have one (Spotify and mpv do).",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

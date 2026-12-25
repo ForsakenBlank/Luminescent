@@ -570,7 +570,7 @@ fn toolbar(ui: &mut Ui, note: &mut Note, state: &mut State, edit: Id, env: &Env,
                 let button = match tip {
                     "List" => IconButton::shape(IconShape::List),
                     "Tasks" => IconButton::shape(IconShape::Ticked),
-                    "Link" => IconButton::shape(IconShape::Globe),
+                    "Link" => IconButton::shape(IconShape::Link),
                     _ => IconButton::new(label).font_px(13.0),
                 };
                 let button = button.size(26.0).ghost().tooltip(tip);

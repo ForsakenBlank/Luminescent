@@ -16,14 +16,56 @@ const POLL: Duration = Duration::from_secs(1);
 /// After a button press, how long the player gets before it is asked again (300 ms on Linux and 400 ms on
 /// Windows in Python, whose Windows control call took longer).
 const AFTER_CONTROL: Duration = Duration::from_millis(350);
-/// The cover's side in pixels: the panel shows it at 84 points, so this is sharp at 2x.
-pub const COVER_PX: u32 = 168;
+/// The cover's side in pixels: sharp where it is large, and still a small picture in memory.
+pub const COVER_PX: u32 = 360;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
     PlayPause,
     Next,
     Previous,
+    /// To this place in the track, in microseconds.
+    Seek(i64),
+    /// The player's own volume, in percent.
+    Volume(u8),
+    Shuffle(bool),
+    Repeat(Repeat),
+    /// Brings the player's window to the front.
+    Raise,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    Track,
+    /// The playlist or album.
+    All,
+}
+
+impl Repeat {
+    /// The one after it, for a button that goes round.
+    pub fn next(self) -> Repeat {
+        match self {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::Track,
+            Repeat::Track => Repeat::Off,
+        }
+    }
+}
+
+/// What a player says it can do. One that says nothing gets its buttons, as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Able {
+    pub next: bool,
+    pub previous: bool,
+    pub seek: bool,
+    pub raise: bool,
+}
+
+impl Default for Able {
+    fn default() -> Able {
+        Able { next: true, previous: true, seek: false, raise: false }
+    }
 }
 
 /// A cover picture, already cut to a square of `COVER_PX` pixels.
@@ -50,6 +92,11 @@ pub struct Player {
     pub position: i64,
     pub length: i64,
     pub cover: Option<Cover>,
+    pub able: Able,
+    /// In percent, for a player that has a volume of its own.
+    pub volume: Option<u8>,
+    pub shuffle: Option<bool>,
+    pub repeat: Option<Repeat>,
 }
 
 impl Player {

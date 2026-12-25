@@ -22,6 +22,8 @@ fn live() -> bool {
 
 struct Pretend {
     skipped: Arc<AtomicU32>,
+    /// Where it was sent, and its volume.
+    place: Arc<std::sync::Mutex<(String, i64, f64)>>,
 }
 
 #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
@@ -31,6 +33,26 @@ impl Pretend {
     }
 
     fn previous(&self) {}
+
+    fn set_position(&self, track: zbus::zvariant::ObjectPath<'_>, to: i64) {
+        let mut place = self.place.lock().expect("place");
+        (place.0, place.1) = (track.to_string(), to);
+    }
+
+    #[zbus(property)]
+    fn can_seek(&self) -> bool {
+        true
+    }
+
+    #[zbus(property)]
+    fn volume(&self) -> f64 {
+        self.place.lock().expect("place").2
+    }
+
+    #[zbus(property)]
+    fn set_volume(&mut self, to: f64) {
+        self.place.lock().expect("place").2 = to;
+    }
 
     fn play_pause(&self) {}
 
@@ -51,6 +73,10 @@ impl Pretend {
             ("xesam:title".to_owned(), entry(Value::from("A song"))),
             ("xesam:artist".to_owned(), entry(Value::from(vec!["Someone"]))),
             ("mpris:length".to_owned(), entry(Value::from(180_000_000i64))),
+            (
+                "mpris:trackid".to_owned(),
+                entry(Value::from(zbus::zvariant::ObjectPath::from_static_str_unchecked("/track/7"))),
+            ),
         ])
     }
 }
@@ -61,6 +87,7 @@ fn a_player_is_listed_and_told_to_skip() {
         return;
     }
     let skipped = Arc::new(AtomicU32::new(0));
+    let place = Arc::new(std::sync::Mutex::new((String::new(), 0, 0.4)));
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().expect("runtime");
     let _player = runtime.block_on(async {
@@ -68,7 +95,7 @@ fn a_player_is_listed_and_told_to_skip() {
             .expect("session bus")
             .name("org.mpris.MediaPlayer2.pretend.instance_42")
             .expect("name")
-            .serve_at("/org/mpris/MediaPlayer2", Pretend { skipped: skipped.clone() })
+            .serve_at("/org/mpris/MediaPlayer2", Pretend { skipped: skipped.clone(), place: place.clone() })
             .expect("serve")
             .build()
             .await
@@ -86,6 +113,11 @@ fn a_player_is_listed_and_told_to_skip() {
 
     mpris.control(&player.id, Control::Next);
     assert_eq!(skipped.load(Ordering::SeqCst), 1);
+    assert!(player.able.seek);
+    assert_eq!(player.volume, Some(40));
+    mpris.control(&player.id, Control::Seek(90_000_000));
+    mpris.control(&player.id, Control::Volume(65));
+    assert_eq!(*place.lock().expect("place"), ("/track/7".to_owned(), 90_000_000, 0.65));
     mpris.control("", Control::Next);
     assert_eq!(skipped.load(Ordering::SeqCst), 2, "with nothing chosen the first player is told");
     mpris.rest();

@@ -31,6 +31,18 @@ pub enum Watch {
     Window,
     Internet,
     Clipboard,
+    Media,
+    Usb,
+    Lock,
+}
+
+/// What the player that is in charge now plays.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Playing {
+    pub player: String,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
 }
 
 /// A level the threshold trigger watches.
@@ -56,6 +68,11 @@ pub struct Readings {
     pub online: Option<Option<bool>>,
     /// The clipboard's text, only when it changed since the last round.
     pub clipboard: Option<String>,
+    pub media: Option<Playing>,
+    /// Each device's name, a line break and where it is plugged in.
+    pub usb: Option<BTreeSet<String>>,
+    /// Whether the lock screen is up (`Some(None)`: this desktop does not say).
+    pub locked: Option<Option<bool>>,
 }
 
 impl Readings {
@@ -73,6 +90,9 @@ pub(crate) struct Want {
     pub window: bool,
     pub online: bool,
     pub clipboard: bool,
+    pub media: bool,
+    pub usb: bool,
+    pub lock: bool,
 }
 
 impl Want {
@@ -84,6 +104,9 @@ impl Want {
             window: self.window.then(|| host.focused_window()),
             online: self.online.then(|| host.online()),
             clipboard: self.clipboard.then(|| host.clipboard_text()),
+            media: self.media.then(|| host.now_playing().unwrap_or_default()),
+            usb: self.usb.then(|| host.usb_devices()),
+            locked: self.lock.then(|| host.screen_locked()),
         }
     }
 }
@@ -99,7 +122,7 @@ pub(crate) struct NodeAddr {
 
 pub(crate) enum JobWhat {
     Msg(JobMsg),
-    Readings(Readings),
+    Readings(Box<Readings>),
 }
 
 pub(crate) struct JobNote {

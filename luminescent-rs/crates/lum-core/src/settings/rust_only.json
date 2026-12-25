@@ -657,7 +657,8 @@
         "hotkey",
         "game_hotkey",
         "hud_hotkey",
-        "remember_page"
+        "remember_page",
+        "boost_restore"
       ]
     },
     {
@@ -6466,6 +6467,23 @@
         "type": "text",
         "default": "primary",
         "help": "primary: always the first monitor. mouse: the one the mouse is on when the first card comes. Or the name of a monitor, such as HDMI-A-2.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "performance",
+      "before": "remember_page",
+      "field": {
+        "key": "boost_restore",
+        "label": "Put the last Boost profile back at login",
+        "type": "bool",
+        "default": false,
+        "help": "Performance, Boost has profiles (Quiet, Balanced, Gaming and your own). The one used last is set again a few seconds after you log in, and only what differs. Processor, memory and graphics card settings ask for your password then.",
         "choices": [],
         "min": 0,
         "max": 9999,

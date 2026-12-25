@@ -17,6 +17,8 @@ pub mod marker;
 pub mod workspaces;
 
 #[cfg(unix)]
+pub mod act;
+#[cfg(unix)]
 pub mod events;
 #[cfg(all(unix, feature = "fake"))]
 pub mod fake;

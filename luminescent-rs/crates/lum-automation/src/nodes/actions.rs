@@ -18,13 +18,13 @@ use crate::work::{Job, JobHandle, JobMsg};
 
 /// The inputs of requests still waiting for the app's answer, by token.
 #[derive(Default)]
-struct Waiting {
+pub(super) struct Waiting {
     next: u64,
     inputs: HashMap<u64, String>,
 }
 
 impl Waiting {
-    fn push(&mut self, input: &str) -> u64 {
+    pub(super) fn push(&mut self, input: &str) -> u64 {
         self.next += 1;
         self.inputs.insert(self.next, input.to_owned());
         self.next
@@ -798,7 +798,7 @@ impl NodeRuntime for Wallpaper {
 }
 
 /// The answer of a node that says `done` once it happened, or `failed` with why.
-fn done_or_failed(waiting: &mut Waiting, token: u64, answer: Answer, cx: &mut Cx<'_>) {
+pub(super) fn done_or_failed(waiting: &mut Waiting, token: u64, answer: Answer, cx: &mut Cx<'_>) {
     let Some(input) = waiting.take(token) else { return };
     match answer {
         Answer::Failed(e) => {

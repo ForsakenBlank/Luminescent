@@ -8,9 +8,11 @@ pub mod capture;
 pub mod clipboard;
 pub mod control;
 pub mod desktop;
+pub mod devices;
 pub mod dialogs;
 pub mod fonts;
 pub mod frame;
+pub mod heard;
 pub mod hotkeys;
 #[cfg(target_os = "linux")]
 mod idle;

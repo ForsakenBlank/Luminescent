@@ -2213,11 +2213,13 @@ impl App {
                     lum_ui::window::refresh_screens_after(Duration::from_millis(200), move || waker.wake());
                 }
                 if let DesktopEvent::Fullscreen(screens) = &event {
-                    self.fullscreen.clone_from(screens);
+                    let before = std::mem::replace(&mut self.fullscreen, screens.clone());
+                    self.automation_fullscreen(&before);
                     self.follow_fullscreen();
                     self.refresh_quiet();
                     self.waker.wake();
                 }
+                self.automation_news(&event);
                 if let DesktopEvent::ForeignWindow { addr, .. } = &event {
                     self.foreign_opened(addr);
                 }

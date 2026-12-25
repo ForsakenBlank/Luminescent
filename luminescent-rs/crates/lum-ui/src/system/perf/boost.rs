@@ -13,7 +13,7 @@ use crate::system::pages::{heading, hint, scroll_page, split_row, wide_card};
 use crate::system::rows::{Pending, option_row, slider_value};
 use crate::text::Text;
 use crate::theme::Tone;
-use crate::widgets::Button;
+use crate::widgets::{Button, Checkbox, IconButton, TextInput};
 
 /// A slider waits this long after the last move before it changes the setting: a password prompt per tick
 /// would be awful.
@@ -27,11 +27,29 @@ pub struct State {
     pub places: Vec<(&'static str, PathBuf, Option<u64>)>,
     /// Sliders that moved and have not been sent yet.
     pending: Pending,
+    /// Your own profiles, by name, and the one applied last.
+    pub profiles: Vec<String>,
+    pub last: String,
+    /// `performance.boost_restore`: the last one is put back at login.
+    pub restore: bool,
+    /// The name being typed for a new one.
+    naming: String,
 }
+
+/// The profiles that are always there: what they are called and [`lum_perf::tweaks::preset`]'s name.
+pub const PRESETS: [(&str, &str); 3] = [("Quiet", "quiet"), ("Balanced", "balanced"), ("Gaming", "gaming")];
 
 impl Default for State {
     fn default() -> State {
-        State { tweaks: None, places: Vec::new(), pending: Pending::new(SETTLE) }
+        State {
+            tweaks: None,
+            places: Vec::new(),
+            pending: Pending::new(SETTLE),
+            profiles: Vec::new(),
+            last: String::new(),
+            restore: false,
+            naming: String::new(),
+        }
     }
 }
 
@@ -64,10 +82,23 @@ impl State {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
-    Set { key: String, label: String, value: Val },
+    Set {
+        key: String,
+        label: String,
+        value: Val,
+    },
     FreeMemory,
-    Empty { name: &'static str, path: PathBuf },
+    Empty {
+        name: &'static str,
+        path: PathBuf,
+    },
     AddUltimate,
+    /// A profile by its name.
+    Apply(String),
+    /// What is set now, under this name.
+    Keep(String),
+    Forget(String),
+    Restore(bool),
 }
 
 pub fn page(ui: &mut Ui, rect: Rect, state: &mut State) -> Vec<Act> {
@@ -85,7 +116,10 @@ pub fn page(ui: &mut Ui, rect: Rect, state: &mut State) -> Vec<Act> {
             Some(list) if list.is_empty() => {
                 hint(ui, "No speed settings could be read on this computer.");
             }
-            Some(_) => groups(ui, state, &mut acts),
+            Some(_) => {
+                profiles(ui, state, &mut acts);
+                groups(ui, state, &mut acts);
+            }
         }
         if !lum_perf::reads::gpu() {
             hint(
@@ -96,6 +130,54 @@ pub fn page(ui: &mut Ui, rect: Rect, state: &mut State) -> Vec<Act> {
         clean_up(ui, state, &mut acts);
     });
     acts
+}
+
+/// Several settings at once under one name.
+fn profiles(ui: &mut Ui, state: &mut State, acts: &mut Vec<Act>) {
+    heading(ui, "✦  Profiles");
+    wide_card(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            for (name, _) in PRESETS {
+                if ui.add(Button::new(name).checked(state.last == name)).clicked() {
+                    acts.push(Act::Apply(name.to_owned()));
+                }
+            }
+            for name in &state.profiles {
+                if ui.add(Button::new(name).checked(state.last == *name)).clicked() {
+                    acts.push(Act::Apply(name.clone()));
+                }
+                let forget = IconButton::close().size(22.0).tooltip(format!("Delete the profile {name}"));
+                if ui.add(forget).clicked() {
+                    acts.push(Act::Forget(name.clone()));
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let field =
+                TextInput::new(&mut state.naming).hint("Name").width(170.0).name("Name of the profile");
+            let enter = ui.add(field).lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let name = state.naming.trim().to_owned();
+            let own = !name.is_empty() && !PRESETS.iter().any(|(p, _)| p.eq_ignore_ascii_case(&name));
+            let save = ui.add_enabled(own, Button::ghost("Keep what is set now under this name"));
+            if own && (save.clicked() || enter) {
+                acts.push(Act::Keep(name));
+                state.naming.clear();
+            }
+        });
+        let mut on = state.restore;
+        if ui.add(Checkbox::new(&mut on, "Put the last one back at login")).changed() {
+            state.restore = on;
+            acts.push(Act::Restore(on));
+        }
+        let note = if cfg!(windows) {
+            "Only what differs is changed."
+        } else {
+            "Only what differs is changed, with one password for all of it. At login that means a password question as well when the processor, memory or graphics card has to be set."
+        };
+        hint(ui, note);
+    });
 }
 
 fn groups(ui: &mut Ui, state: &mut State, acts: &mut Vec<Act>) {

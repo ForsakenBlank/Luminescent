@@ -68,6 +68,15 @@ enum Cmd {
         result: Result<(), String>,
         now: Option<Val>,
     },
+    /// A profile is set: its name, how many settings changed and what did not work.
+    Profiled {
+        name: String,
+        changed: Vec<(String, Val)>,
+        failed: Vec<String>,
+        quiet: bool,
+    },
+    /// What is set now, to keep under this name.
+    Keep(String, lum_perf::tweaks::Values),
     Size(PathBuf, u64),
     Startup(Vec<StartupApp>),
     StartupFailed(String, String),
@@ -315,7 +324,12 @@ impl PerformanceModule {
                 Cmd::Tweaks(list) => self.boost.tweaks = Some(list),
                 Cmd::TweakDone { key, label, result, now } => {
                     match result {
-                        Ok(()) => self.notify_as("Boost", format!("{label}: done.")),
+                        Ok(()) => {
+                            if let Some(value) = &now {
+                                self.keep_hypr(&key, value);
+                            }
+                            self.notify_as("Boost", format!("{label}: done."));
+                        }
                         Err(e) => {
                             self.notify_as("Boost", format!("{label}: {e}"));
                             self.boost.put(&key, now);
@@ -323,6 +337,31 @@ impl PerformanceModule {
                     }
                     // one can move others: the power mode sets the governor and the energy preference
                     self.work("boost", || Some(Cmd::Tweaks(lum_perf::tweaks::read_all())));
+                }
+                Cmd::Profiled { name, changed, failed, quiet } => {
+                    for (key, value) in &changed {
+                        self.keep_hypr(key, value);
+                    }
+                    if !failed.is_empty() {
+                        self.notify_as("Boost", format!("{name}: {}", failed.join("\n")));
+                    } else if !quiet {
+                        let text = match changed.len() {
+                            0 => format!("{name}: everything was so already."),
+                            1 => format!("{name}: 1 setting changed."),
+                            n => format!("{name}: {n} settings changed."),
+                        };
+                        self.notify_as("Boost", text);
+                    }
+                    self.work("boost", || Some(Cmd::Tweaks(lum_perf::tweaks::read_all())));
+                }
+                Cmd::Keep(name, values) => {
+                    if !self.data["boost_profiles"].is_object() {
+                        self.data["boost_profiles"] = json!({});
+                    }
+                    self.data["boost_profiles"][&name] = Value::Object(values);
+                    self.data["boost_last"] = json!(name);
+                    self.boost_names();
+                    self.save();
                 }
                 Cmd::Size(path, size) => {
                     if let Some(place) = self.boost.places.iter_mut().find(|p| p.1 == path) {
@@ -818,6 +857,43 @@ impl PerformanceModule {
         });
     }
 
+    /// The profiles as the page lists them.
+    fn boost_names(&mut self) {
+        let own = self.data["boost_profiles"].as_object();
+        self.boost.profiles = own.map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        self.boost.last = self.data["boost_last"].as_str().unwrap_or_default().to_owned();
+    }
+
+    /// Hyprland forgets what is changed in it when its config reloads: System Settings puts its options back then, and
+    /// had an older value of these.
+    fn keep_hypr(&self, key: &str, value: &Val) {
+        if key.starts_with("hypr:") {
+            self.services.send(Request::KeepOption { key: key.to_owned(), value: value.to_json() });
+        }
+    }
+
+    /// Sets a profile after `delay`. `quiet`: it says something only when that did not work.
+    fn boost_profile(&mut self, name: String, delay: Duration, quiet: bool) {
+        let own = self.data["boost_profiles"][&name].as_object().cloned();
+        let ready = boost::PRESETS.iter().find(|(n, _)| *n == name).map(|(_, id)| *id);
+        if own.is_none() && ready.is_none() {
+            return;
+        }
+        if self.boost.last != name {
+            self.data["boost_last"] = json!(name);
+            self.boost_names();
+            self.save();
+        }
+        self.work("boost-profile", move || {
+            std::thread::sleep(delay);
+            let now = lum_perf::tweaks::read_all();
+            let values = own.unwrap_or_else(|| lum_perf::tweaks::preset(ready.unwrap_or_default(), &now));
+            let changed = lum_perf::tweaks::differing(&values, &now);
+            let failed = lum_perf::tweaks::set_many(&changed);
+            Some(Cmd::Profiled { name, changed, failed, quiet })
+        });
+    }
+
     fn handle_boost(&mut self, act: boost::Act) {
         match act {
             boost::Act::Set { key, label, value } => self.work("tweak", move || {
@@ -826,6 +902,26 @@ impl PerformanceModule {
                 let now = if result.is_err() { lum_perf::tweaks::read(&key) } else { Some(value) };
                 Some(Cmd::TweakDone { key, label, result, now })
             }),
+            boost::Act::Apply(name) => self.boost_profile(name, Duration::ZERO, false),
+            boost::Act::Keep(name) => self.work("boost-keep", move || {
+                let now = lum_perf::tweaks::read_all().into_iter();
+                let values = now.filter_map(|t| Some((t.key, t.value?.to_json()))).collect();
+                Some(Cmd::Keep(name, values))
+            }),
+            boost::Act::Forget(name) => {
+                if let Some(all) = self.data["boost_profiles"].as_object_mut() {
+                    all.shift_remove(&name);
+                }
+                if self.data["boost_last"] == name.as_str() {
+                    self.data["boost_last"] = Value::Null;
+                }
+                self.boost_names();
+                self.save();
+            }
+            boost::Act::Restore(on) => {
+                let key = "performance.boost_restore".to_owned();
+                self.services.send(Request::SetSetting { key, value: json!(on) });
+            }
             boost::Act::FreeMemory => self.work("drop-caches", || {
                 let text = match lum_perf::clean::drop_caches() {
                     Ok(()) => "Cached memory freed.".to_owned(),
@@ -1162,6 +1258,12 @@ impl Module for PerformanceModule {
                 None
             });
         }
+        self.boost.restore = cx.settings.get_bool("performance.boost_restore", false);
+        self.boost_names();
+        if self.boost.restore && !self.boost.last.is_empty() {
+            // the desktop and the power daemon have to be there first
+            self.boost_profile(self.boost.last.clone(), Duration::from_secs(8), true);
+        }
         if self.data["hud"]["on"] == true && self.data["hud"]["remember"].as_bool().unwrap_or(true) {
             self.show_hud();
         }
@@ -1207,6 +1309,7 @@ impl Module for PerformanceModule {
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
         self.remembers = cx.settings.get_bool("performance.remember_page", true);
         self.panel.opacity = cx.settings.get_f64("performance.bg_opacity").unwrap_or(0.95) as f32;
+        self.boost.restore = cx.settings.get_bool("performance.boost_restore", false);
         // whether the graphics card may be read decides what Boost lists
         self.boost_asked = false;
         Ok(())

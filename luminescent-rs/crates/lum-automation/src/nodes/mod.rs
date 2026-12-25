@@ -1,6 +1,7 @@
 //! The node types, grouped as `core/automation.py` groups them.
 
 mod actions;
+mod desk;
 mod logic;
 mod triggers;
 mod values;
@@ -78,6 +79,18 @@ pub fn make(spec: &NodeSpec) -> Box<dyn NodeRuntime> {
         "random_num" => Box::new(values::RandomNum),
 
         "wallpaper" => Box::<actions::Wallpaper>::default(),
+
+        "hypr_window" | "hypr_workspace" | "hypr_monitor" | "hypr_fullscreen" | "hypr_submap" | "notice" => {
+            Box::new(desk::News::default())
+        }
+        "track" => Box::new(desk::Track::default()),
+        "usb" => Box::new(desk::Usb::default()),
+        "session_lock" => Box::new(desk::SessionLock::default()),
+        "sun" => Box::new(desk::Sun::default()),
+        "hypr_go" | "hypr_move" | "hypr_state" | "hypr_launch" | "hypr_dispatch" | "media_control"
+        | "cael_drawer" | "cael_scheme" | "screen_light" | "screenshot" | "sound_output" => {
+            Box::new(desk::Do::default())
+        }
 
         "comment" => Box::new(Plain),
         _ => Box::new(Unavailable),

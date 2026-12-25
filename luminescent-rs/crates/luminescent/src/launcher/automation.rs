@@ -4,11 +4,13 @@
 //! answers the node through the engine's handle.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lum_automation::{Answer, Automation, Config, Engine, Handle, Host, Level, Out, Reply, SystemClock};
+use lum_automation::{
+    Answer, Automation, Config, Engine, Handle, Host, Level, Out, Playing, Reply, SystemClock,
+};
 use lum_core::module::Notifier;
 use lum_platform::{clipboard, control, hotkeys, runner, sounds};
 use lum_ui::Request;
@@ -35,6 +37,12 @@ pub(super) struct AppHost {
     idle_respects_inhibit: Arc<AtomicBool>,
     /// Settings → Dashboard & Scripts → Terminal, for commands shown in a terminal.
     terminal: Arc<Mutex<String>>,
+    /// Asked for what plays, once something wants to know.
+    player: Mutex<Option<lum_audio::media::NowPlaying>>,
+    /// How many triggers want Hyprland's events, and how many other programs' notifications.
+    wants_desktop: Arc<AtomicUsize>,
+    wants_notices: Arc<AtomicUsize>,
+    notice_round: Arc<AtomicUsize>,
 }
 
 impl Host for AppHost {
@@ -120,6 +128,62 @@ impl Host for AppHost {
     fn volume(&self) -> Option<(f64, bool)> {
         control::volume()
     }
+
+    fn now_playing(&self) -> Option<Playing> {
+        let mut player = self.player.lock().ok()?;
+        let p = player.get_or_insert_default().ask()?;
+        Some(Playing {
+            player: p.name.clone(),
+            title: p.title.clone(),
+            artist: p.artist.clone(),
+            playing: p.status == "Playing",
+        })
+    }
+
+    fn usb_devices(&self) -> std::collections::BTreeSet<String> {
+        lum_platform::devices::usb()
+    }
+
+    fn screen_locked(&self) -> Option<bool> {
+        lum_platform::power::screen_locked()
+    }
+
+    fn listen(&self, type_id: &str, on: bool) {
+        let count = if type_id == "notice" { &self.wants_notices } else { &self.wants_desktop };
+        let before = if on {
+            count.fetch_add(1, Ordering::SeqCst)
+        } else {
+            count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).unwrap_or(0)
+        };
+        if type_id != "notice" {
+            lum_platform::desktop::listen_for(count.load(Ordering::SeqCst) > 0);
+        } else if on && before == 0 {
+            let (wanted, mailbox) = (count.clone(), self.mailbox.clone());
+            // one that is stopping and starts again would hear everything twice
+            let round = self.notice_round.fetch_add(1, Ordering::SeqCst) + 1;
+            let rounds = self.notice_round.clone();
+            let still = move || wanted.load(Ordering::SeqCst) > 0 && rounds.load(Ordering::SeqCst) == round;
+            lum_platform::heard::listen(still, move |heard| {
+                let values = [("app", heard.app), ("title", heard.title), ("text", heard.text)];
+                let values = values.into_iter().map(|(k, v)| (k.to_owned(), json!(v))).collect();
+                let news =
+                    lum_platform::desktop::DesktopEvent::News { what: "notice", port: "arrived", values };
+                mailbox.send(AppMsg::Desktop(news));
+            });
+        }
+    }
+
+    fn missing(&self, type_id: &str) -> Option<String> {
+        let lacks = |program: &str| lum_platform::terminal::which(program).is_none();
+        match type_id {
+            "cael_drawer" | "cael_scheme" if lacks("caelestia") => Some("needs Caelestia".to_owned()),
+            "sound_output" if lacks("pactl") => Some("needs pactl".to_owned()),
+            id if id.starts_with("hypr_") && !lum_platform::desktop::is_hyprland() => {
+                Some("needs Hyprland".to_owned())
+            }
+            _ => None,
+        }
+    }
 }
 
 const CLOSE_ALL: &str = "Close all from this workspace";
@@ -172,6 +236,10 @@ impl App {
             online: Mutex::new((None, None)),
             keep_awake: self.auto_keep_awake.clone(),
             terminal: self.auto_terminal.clone(),
+            player: Mutex::default(),
+            wants_desktop: Arc::default(),
+            wants_notices: Arc::default(),
+            notice_round: Arc::default(),
         });
         let config = config(&self.settings, self.safe_mode);
         let engine = Engine::new(saved, Arc::new(SystemClock::default()), host, config);
@@ -605,12 +673,101 @@ impl App {
                     }),
                 })
             }
+            Out::Desk { what, fields, reply } => self.do_on_desktop(&what, fields, reply),
             Out::Power { action, reply } => self.answer_later(reply, move || match control::power(&action) {
                 Ok(()) => Answer::Done(String::new()),
                 Err(e) => Answer::Failed(e),
             }),
             Out::HotkeysChanged => self.register_automation_hotkeys(),
             Out::WorkspacesChanged => self.refresh_tray(),
+        }
+    }
+
+    /// The desktop's own actions: windows, players, Caelestia, the sound.
+    fn do_on_desktop(
+        &mut self,
+        what: &str,
+        fields: serde_json::Map<String, serde_json::Value>,
+        reply: Reply,
+    ) {
+        let text = |key: &str| {
+            fields.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().trim().to_owned()
+        };
+        // these are the modules' own actions
+        let action = match what {
+            "screen_light" => Some(format!("syscontrol:{}", text("action"))),
+            "screenshot" => Some(format!("screenshot:{}", text("what"))),
+            _ => None,
+        };
+        if let Some(action) = action {
+            let answer = match self.run_action(&action).strip_prefix("error: ") {
+                Some(e) => Answer::Failed(e.to_owned()),
+                None => Answer::Done(String::new()),
+            };
+            return self.answer_node(&reply, answer);
+        }
+        let answer = |done: Result<String, String>| done.map_or_else(Answer::Failed, Answer::Done);
+        let nothing = |done: Result<(), String>| done.map(|()| String::new());
+        match what {
+            "media_control" => {
+                let to = match text("action").as_str() {
+                    "next" => lum_audio::media::Control::Next,
+                    "previous" => lum_audio::media::Control::Previous,
+                    _ => lum_audio::media::Control::PlayPause,
+                };
+                self.answer_later(reply, move || {
+                    answer(nothing(lum_audio::media::NowPlaying::default().control(to)))
+                });
+            }
+            "sound_output" => {
+                let name = text("name");
+                self.answer_later(reply, move || answer(lum_platform::devices::switch_output(&name)));
+            }
+            "cael_drawer" => {
+                let drawer = text("drawer");
+                self.answer_later(reply, move || {
+                    use lum_desktop::caelestia::shell;
+                    let tool = shell::TOOLS.iter().find(|t| t.id == drawer);
+                    let done = tool.ok_or_else(|| format!("{drawer} is not a part of Caelestia"));
+                    answer(nothing(done.and_then(|t| shell::run(&lum_desktop::Tools::system(), t))))
+                });
+            }
+            "cael_scheme" => {
+                let [name, flavour, mode, variant] = ["name", "flavour", "mode", "variant"].map(text);
+                self.answer_later(reply, move || {
+                    let tools = lum_desktop::Tools::system();
+                    let done =
+                        lum_desktop::caelestia::shell::set_scheme(&tools, &name, &flavour, &mode, &variant);
+                    answer(nothing(done))
+                });
+            }
+            _ => {
+                let what = what.to_owned();
+                self.answer_later(reply, move || answer(nothing(lum_platform::desktop::act(&what, &fields))));
+            }
+        }
+    }
+
+    /// What Hyprland said goes to the triggers that wait for it.
+    pub(super) fn automation_news(&self, event: &lum_platform::desktop::DesktopEvent) {
+        use lum_platform::desktop::DesktopEvent;
+        let Some(auto) = &self.automation else { return };
+        match event {
+            DesktopEvent::News { what, port, values } => auto.with(|e| e.news(what, port, values)),
+            DesktopEvent::Focused { app, title } => auto.with(|e| e.window_focused(app, title)),
+            _ => {}
+        }
+    }
+
+    /// The monitors that show a full-screen window changed from `before` to what they are now.
+    pub(super) fn automation_fullscreen(&self, before: &[String]) {
+        let Some(auto) = &self.automation else { return };
+        let now = &self.fullscreen;
+        let gone = before.iter().filter(|m| !now.contains(m)).map(|m| ("normal", m));
+        let come = now.iter().filter(|m| !before.contains(m)).map(|m| ("full", m));
+        for (port, monitor) in gone.chain(come) {
+            let values = serde_json::Map::from_iter([("monitor".to_owned(), json!(monitor))]);
+            auto.with(|e| e.news("hypr_fullscreen", port, &values));
         }
     }
 

@@ -20,6 +20,7 @@ pub mod qr;
 pub mod settings;
 pub mod snippets;
 pub mod store;
+pub mod sun;
 pub mod usage;
 pub mod version;
 pub mod wallpaper;

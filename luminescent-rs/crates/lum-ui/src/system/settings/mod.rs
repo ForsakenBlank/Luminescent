@@ -1633,6 +1633,14 @@ impl UiModule for SystemModule {
         vec![("toggle".into(), "System settings".into()), ("displays".into(), "Display settings".into())]
     }
 
+    fn keep_option(&mut self, key: &str, value: &Value) {
+        if self.saved.keep
+            && let Some(value) = Val::from_json(value)
+        {
+            self.remember(key, &value);
+        }
+    }
+
     fn show(&mut self, cx: &mut UiCx<'_>) {
         self.take_commands();
         if !self.running {

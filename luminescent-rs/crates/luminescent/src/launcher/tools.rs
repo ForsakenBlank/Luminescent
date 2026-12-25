@@ -250,6 +250,9 @@ impl App {
                     }
                     self.hotkeys.send(&combo);
                 }
+                Request::KeepOption { key, value } => {
+                    self.host.each_running("keeping an option", |m| m.keep_option(&key, &value));
+                }
                 Request::SetSetting { key, value } => {
                     self.settings.set(&key, value);
                     if let Err(e) = self.settings.save_quiet() {

@@ -9,6 +9,8 @@ use std::sync::OnceLock;
 use serde_json::Value;
 
 const NODES_JSON: &str = include_str!("../../../fixtures/automation_nodes.json");
+/// The nodes Python does not have, written the same way.
+const OWN_JSON: &str = include_str!("own_nodes.json");
 
 /// The colour of each category's header, and its name in the node picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +105,8 @@ fn parse(text: &str) -> Specs {
         .map(|c| Category { id: s(&c["id"]), label: s(&c["label"]), colour: s(&c["colour"]) })
         .collect();
     let compare_ops = pairs(&root["compare_ops"]);
-    let nodes = list(&root["nodes"]).iter().map(node).collect();
+    let own: Value = serde_json::from_str(OWN_JSON).expect("our own nodes are valid JSON");
+    let nodes = list(&root["nodes"]).iter().chain(list(&own)).map(node).collect();
     Specs { categories, compare_ops, nodes }
 }
 
@@ -259,11 +262,11 @@ mod tests {
     #[test]
     fn every_node_type_is_there() {
         let specs = specs();
-        assert_eq!(specs.nodes.len(), 65);
+        assert_eq!(specs.nodes.len(), 65 + 21);
         let count = |cat: &str| specs.nodes.iter().filter(|n| n.category == cat).count();
         assert_eq!(
             (count("trigger"), count("action"), count("logic"), count("value"), count("other")),
-            (13, 30, 10, 11, 1)
+            (13 + 10, 30 + 11, 10, 11, 1)
         );
         assert_eq!(specs.categories[1].label, "Actions");
         assert_eq!(specs.compare_ops[10], ("ge".to_owned(), "≥".to_owned()));

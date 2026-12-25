@@ -40,6 +40,24 @@ pub fn run(tools: &Tools, tool: &Tool) -> Result<(), String> {
     ask(tools, tool.args.iter().map(|a| (*a).to_owned()).collect())
 }
 
+/// Changes its colour scheme as `caelestia scheme set` does; what is empty stays.
+pub fn set_scheme(tools: &Tools, name: &str, flavour: &str, mode: &str, variant: &str) -> Result<(), String> {
+    let mut args = vec!["scheme".to_owned(), "set".to_owned()];
+    for (option, value) in [("-n", name), ("-f", flavour), ("-m", mode), ("-v", variant)] {
+        let value = value.trim();
+        if value.starts_with('-') {
+            return Err(format!("{value} is not a name"));
+        }
+        if !value.is_empty() {
+            args.extend([option.to_owned(), value.to_owned()]);
+        }
+    }
+    if args.len() == 2 {
+        return Err("say what to change".to_owned());
+    }
+    ask(tools, args)
+}
+
 /// A notice as one of Caelestia's toasts, at the bottom of the screen.
 pub fn toast(tools: &Tools, title: &str, message: &str) -> Result<(), String> {
     // words that start with a dash would be taken for an option

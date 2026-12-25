@@ -241,7 +241,7 @@ fn the_picker_adds_the_node_you_search_for_on_the_grid() {
     assert!(!h.state().page.picking());
     click(&mut h, spot);
     assert!(h.state().page.picking(), "a double-click on the open space opens the picker");
-    h.event(egui::Event::Text("notification".into()));
+    h.event(egui::Event::Text("show a notification".into()));
     h.step();
     h.key_press(Key::Enter);
     h.step();

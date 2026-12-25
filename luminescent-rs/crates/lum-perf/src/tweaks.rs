@@ -224,6 +224,140 @@ pub(crate) fn set_with(
     root(&writes)
 }
 
+/// What a profile sets, by the key of each setting.
+pub type Values = serde_json::Map<String, serde_json::Value>;
+
+/// Whether two values are the same setting: a slider's 60 and 60.0 are.
+fn same(a: &Val, b: &Val) -> bool {
+    a == b
+        || matches!((a, b), (Val::Int(_) | Val::Float(_), Val::Int(_) | Val::Float(_)) if a.as_float() == b.as_float())
+}
+
+/// A ready-made profile for what this computer has: `quiet`, `balanced` or `gaming`.
+pub fn preset(which: &str, tweaks: &[Tweak]) -> Values {
+    let list: &[(&str, &[&str])] = match which {
+        "quiet" => &[
+            ("power:profile", &["power-saver"]),
+            ("linux:governor", &["powersave", "schedutil"]),
+            ("linux:epp", &["power", "balance_power"]),
+            ("linux:boost", &["false"]),
+        ],
+        "gaming" => &[
+            ("power:profile", &["performance"]),
+            ("linux:governor", &["performance"]),
+            ("linux:epp", &["performance"]),
+            ("linux:boost", &["true"]),
+            ("hypr:animations:enabled", &["false"]),
+            ("hypr:decoration:blur:enabled", &["false"]),
+            ("hypr:decoration:shadow:enabled", &["false"]),
+            ("hypr:render:direct_scanout", &["2"]),
+        ],
+        _ => &[
+            ("power:profile", &["balanced"]),
+            ("linux:governor", &["powersave", "schedutil"]),
+            ("linux:epp", &["balance_performance"]),
+            ("linux:boost", &["true"]),
+        ],
+    };
+    let mut out = Values::new();
+    for (key, wanted) in list {
+        let Some(t) = tweaks.iter().find(|t| t.key == *key) else { continue };
+        let value = match &t.kind {
+            // the first that this processor offers
+            Kind::Choice(choices) => wanted
+                .iter()
+                .find_map(|w| choices.iter().find(|(v, _)| v.text() == *w))
+                .map(|(v, _)| v.clone()),
+            Kind::Bool => Some(Val::Bool(wanted[0] == "true")),
+            _ => None,
+        };
+        if let Some(value) = value {
+            out.insert((*key).to_owned(), value.to_json());
+        }
+    }
+    out
+}
+
+/// The parts of `values` that are not so already, in the order they have to be set: the power mode sets the governor and
+/// the energy preference, and that is refused while the governor is Performance.
+pub fn differing(values: &Values, now: &[Tweak]) -> Vec<(String, Val)> {
+    let mut out: Vec<(String, Val)> = values
+        .iter()
+        .filter_map(|(key, v)| {
+            let want = Val::from_json(v)?;
+            let t = now.iter().find(|t| t.key == *key)?;
+            let there = t.value.as_ref().is_some_and(|v| same(v, &want));
+            // the power mode may change it on the way
+            let follows = matches!(key.as_str(), "linux:governor" | "linux:epp");
+            let mode_differs = follows
+                && values.get("power:profile").and_then(Val::from_json).is_some_and(|p| {
+                    now.iter().find(|t| t.key == "power:profile").is_some_and(|t| t.value != Some(p))
+                });
+            (!there || mode_differs).then(|| (key.clone(), want))
+        })
+        .collect();
+    let place = |key: &str| match key {
+        "power:profile" => 0,
+        "linux:governor" => 1,
+        "linux:epp" => 2,
+        _ => 3,
+    };
+    out.sort_by_key(|(key, _)| place(key));
+    out
+}
+
+/// Whether setting these asks for the password.
+pub fn needs_root(list: &[(String, Val)]) -> bool {
+    let without = |key: &str| key == "power:profile" || key.starts_with("hypr:") || key.starts_with("win:");
+    list.iter().any(|(key, _)| !without(key))
+}
+
+/// Sets all of them, everything that needs root with one password. What did not work, each with why.
+pub fn set_many(list: &[(String, Val)]) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    return many_with(&linux::Sys::real(), list, &mut |w: &[Write]| crate::root::run(w), &mut set_common);
+    #[cfg(not(target_os = "linux"))]
+    list.iter().filter_map(|(key, v)| set(key, v).err().map(|e| format!("{key}: {e}"))).collect()
+}
+
+/// `None`: that setting needs root.
+#[cfg(target_os = "linux")]
+type Done = Option<Result<(), String>>;
+
+#[cfg(target_os = "linux")]
+fn many_with(
+    sys: &linux::Sys,
+    list: &[(String, Val)],
+    root: &mut dyn FnMut(&[Write]) -> Result<(), String>,
+    common: &mut dyn FnMut(&str, &Val) -> Done,
+) -> Vec<String> {
+    let mut failed = Vec::new();
+    let mut writes = Vec::new();
+    for (key, value) in list {
+        match key.as_str() {
+            "nv:power_limit" => match u32::try_from(value.as_int()) {
+                Ok(watts) => writes.push(Write::NvidiaPowerLimit(watts)),
+                Err(_) => failed.push(format!("{key}: that is not a power limit")),
+            },
+            "nv:persistence" => writes.push(Write::NvidiaPersistence(value.as_bool())),
+            _ => match common(key, value) {
+                Some(Ok(())) => {}
+                Some(Err(e)) => failed.push(e),
+                None => match linux::writes(sys, key, value) {
+                    Ok(mut w) => writes.append(&mut w),
+                    Err(e) => failed.push(e),
+                },
+            },
+        }
+    }
+    if !writes.is_empty()
+        && let Err(e) = root(&writes)
+    {
+        failed.push(e);
+    }
+    failed
+}
+
 #[cfg(not(target_os = "linux"))]
 fn set_with(key: &str, value: &Val) -> Result<(), String> {
     if let Some(r) = set_common(key, value) {
@@ -823,5 +957,42 @@ mod tests {
         assert_eq!(linux::bracketed("always [madvise] never").as_deref(), Some("madvise"));
         assert_eq!(linux::bracketed("[never]").as_deref(), Some("never"));
         assert_eq!(linux::bracketed("always madvise"), None);
+    }
+
+    #[test]
+    fn a_profile_changes_only_what_differs_with_one_password() {
+        let dir = fake();
+        let sys = Sys::at(dir.path());
+        let mut now = linux::cpu(&sys);
+        now.extend(linux::memory(&sys));
+        let modes = ["power-saver", "balanced", "performance"].map(|m| (Val::Text(m.into()), m.to_owned()));
+        let power = Tweak::new("power", "power:profile", "Power mode", Kind::Choice(modes.to_vec()));
+        now.push(power.value(Some(Val::Text("balanced".into()))));
+        let quiet = preset("quiet", &now);
+        assert_eq!(quiet["linux:governor"], "powersave");
+        assert!(!quiet.contains_key("hypr:animations:enabled"));
+        let list = differing(&quiet, &now);
+        let keys: Vec<&str> = list.iter().map(|(k, _)| k.as_str()).collect();
+        // the governor is the same already, but the power mode may change it
+        assert_eq!(keys, ["power:profile", "linux:governor", "linux:epp", "linux:boost"]);
+        assert!(needs_root(&list));
+        let (mut asked, mut set) = (0, Vec::new());
+        let failed = many_with(
+            &sys,
+            &list,
+            &mut |w| {
+                asked += 1;
+                assert_eq!(w.len(), 3 + 3 + 1);
+                Ok(())
+            },
+            &mut |key, _| {
+                key.starts_with("power:").then(|| {
+                    set.push(key.to_owned());
+                    Ok(())
+                })
+            },
+        );
+        assert_eq!((failed.len(), asked, set.len()), (0, 1, 1));
+        assert!(differing(&preset("balanced", &now), &now).is_empty(), "it is balanced already");
     }
 }

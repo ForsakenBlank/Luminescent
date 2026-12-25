@@ -6,6 +6,7 @@
 
 use crate::window::{self, WindowPlacer};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The Wayland app id, which Hyprland calls the window class.
 pub const APP_ID: &str = "luminescent";
@@ -151,11 +152,48 @@ pub enum DesktopEvent {
     Woke,
     /// These monitors show a full-screen window now (the bars are gone there).
     Fullscreen(Vec<String>),
+    /// For the automations, while one listens ([`listen_for`]): which trigger, which of its outputs, and the values.
+    News {
+        what: &'static str,
+        port: &'static str,
+        values: serde_json::Map<String, serde_json::Value>,
+    },
+    /// Another window has the keyboard: its app and title. Also only while an automation wants it.
+    Focused {
+        app: String,
+        title: String,
+    },
     /// Another program opened a window.
     ForeignWindow {
         addr: String,
         class: String,
     },
+}
+
+static NEWS: AtomicBool = AtomicBool::new(false);
+
+/// Whether anything wants [`DesktopEvent::News`]: windows come and go all day, and each would wake the app.
+pub fn listen_for(news: bool) {
+    NEWS.store(news, Ordering::Relaxed);
+}
+
+/// Whether this is a Hyprland session.
+pub fn is_hyprland() -> bool {
+    cfg!(unix) && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|v| !v.is_empty())
+}
+
+/// One of the automations' Hyprland actions (`hypr_go`...). Waits for the compositor: not on the UI thread.
+pub fn act(what: &str, fields: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let hypr = lum_hypr::Hypr::from_env().ok_or("Hyprland is not running")?;
+        lum_hypr::act::run(&hypr, what, fields)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (what, fields);
+        Err("this needs Hyprland".to_owned())
+    }
 }
 
 /// The desktop the app runs in: who places the windows and where desktop events come from.
@@ -309,11 +347,91 @@ mod hyprland {
                     "fullscreen" | "workspacev2" | "focusedmonv2" | "moveworkspacev2" | "movewindowv2"
                 ),
                 Event::CloseWindow { .. } => any.load(Ordering::Relaxed),
-                Event::MonitorsChanged => true,
+                Event::MonitorsChanged { .. } => true,
                 _ => false,
             };
             if changed {
                 let _ = ask.send(());
+            }
+        }
+    }
+
+    /// Hyprland's events in the words of the automations. A window that closes only gives its address, so what is open
+    /// is kept here.
+    struct News {
+        hypr: Hypr,
+        sink: Arc<dyn Fn(DesktopEvent) + Send + Sync>,
+        /// App, title and workspace by address; `None` until something listens.
+        windows: Option<std::collections::HashMap<String, [String; 3]>>,
+    }
+
+    impl News {
+        fn new(hypr: Hypr, sink: Arc<dyn Fn(DesktopEvent) + Send + Sync>) -> News {
+            News { hypr, sink, windows: None }
+        }
+
+        fn say(&self, what: &'static str, port: &'static str, values: &[(&str, &str)]) {
+            let values = values.iter().map(|(k, v)| ((*k).to_owned(), serde_json::json!(v))).collect();
+            (self.sink)(DesktopEvent::News { what, port, values });
+        }
+
+        fn event(&mut self, event: &Event) {
+            if !super::NEWS.load(Ordering::Relaxed) {
+                self.windows = None;
+                return;
+            }
+            if self.windows.is_none() {
+                let known = self.hypr.clients().into_iter();
+                let all = known.map(|c| (c.address, [c.class, c.title, c.workspace.name])).collect();
+                self.windows = Some(all);
+            }
+            let windows = self.windows.get_or_insert_default();
+            match event {
+                Event::OpenWindow { addr, workspace, class, title } if class != super::APP_ID => {
+                    let values = [class.clone(), title.clone(), workspace.clone()];
+                    windows.insert(addr.clone(), values);
+                    self.say(
+                        "hypr_window",
+                        "opened",
+                        &[("app", class), ("title", title), ("workspace", workspace)],
+                    );
+                }
+                Event::CloseWindow { addr } => {
+                    let Some([app, title, workspace]) = windows.remove(addr) else { return };
+                    if app != super::APP_ID {
+                        self.say(
+                            "hypr_window",
+                            "closed",
+                            &[("app", &app), ("title", &title), ("workspace", &workspace)],
+                        );
+                    }
+                }
+                Event::MonitorsChanged { name, added } => {
+                    let port = if *added { "plugged" } else { "unplugged" };
+                    self.say("hypr_monitor", port, &[("monitor", name)]);
+                }
+                Event::ActiveWindow { class, title } if class != super::APP_ID => {
+                    (self.sink)(DesktopEvent::Focused { app: class.clone(), title: title.clone() });
+                }
+                Event::Other { name, data } => match name.as_str() {
+                    "windowtitlev2" => {
+                        if let Some((addr, title)) = data.split_once(',')
+                            && let Some(known) = windows.get_mut(&format!("0x{addr}"))
+                        {
+                            title.clone_into(&mut known[1]);
+                        }
+                    }
+                    // the monitor is asked for: the event names only the workspace
+                    "workspacev2" => {
+                        let name = data.split_once(',').map_or(data.as_str(), |(_, n)| n).trim().to_owned();
+                        let on = self.hypr.monitors().into_iter().find(|m| m.active_workspace.name == name);
+                        let monitor = on.map(|m| m.name).unwrap_or_default();
+                        self.say("hypr_workspace", "changed", &[("workspace", &name), ("monitor", &monitor)]);
+                    }
+                    "submap" => self.say("hypr_submap", "changed", &[("submap", data.trim())]),
+                    _ => {}
+                },
+                _ => {}
             }
         }
     }
@@ -380,15 +498,17 @@ mod hyprland {
             let to_app = sink.clone();
             let again = hypr.clone();
             let full = watch_fullscreen(hypr.clone(), sink.clone());
+            let mut news = News::new(hypr.clone(), sink.clone());
             runtime.spawn(events::listen(hypr, move |event| {
                 sync.event(&event);
                 full(&event);
+                news.event(&event);
                 match event {
                     Event::OpenWindow { addr, class, .. } if class != app_id => {
                         to_app(DesktopEvent::ForeignWindow { addr, class })
                     }
                     Event::CloseWindow { .. } => placer.forget_all(),
-                    Event::MonitorsChanged => {
+                    Event::MonitorsChanged { .. } => {
                         install_extras(&again, &covers, &layer_blur);
                         to_app(DesktopEvent::MonitorsChanged);
                     }

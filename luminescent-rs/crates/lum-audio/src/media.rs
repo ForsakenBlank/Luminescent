@@ -357,6 +357,39 @@ impl Backend for NoBackend {
     fn control(&mut self, _id: &str, _what: Control) {}
 }
 
+/// What the player in charge plays now, for something that asks now and then without the panel.
+pub struct NowPlaying {
+    backend: Box<dyn Backend>,
+    players: Players,
+}
+
+impl std::fmt::Debug for NowPlaying {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NowPlaying")
+    }
+}
+
+impl Default for NowPlaying {
+    fn default() -> NowPlaying {
+        NowPlaying { backend: system_backend(), players: Players::default() }
+    }
+}
+
+impl NowPlaying {
+    /// Asks every player: not on the UI thread.
+    pub fn ask(&mut self) -> Option<&Player> {
+        let list = self.backend.query().ok()?;
+        self.players.hear(list, None);
+        self.players.current()
+    }
+
+    pub fn control(&mut self, what: Control) -> Result<(), String> {
+        let id = self.ask().map(|p| p.id.clone()).ok_or("no player is open")?;
+        self.backend.control(&id, what);
+        Ok(())
+    }
+}
+
 /// This computer's players: MPRIS on Linux, the media sessions on Windows.
 pub fn system_backend() -> Box<dyn Backend> {
     #[cfg(target_os = "linux")]

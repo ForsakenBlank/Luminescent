@@ -481,6 +481,14 @@
   disturb** (tray, palette, a hotkey, or by itself in full-screen apps) keeps cards away but errors and, if you like,
   reminders. Cards can have buttons: Update now, What changed, Skip, Open the log, Stop the sound. They can show on the
   screen with the mouse.
+* **Automation** has 21 new nodes. Triggers: a window opens or closes, the workspace changes, a monitor is plugged in, full
+  screen, submaps, another track, a notification of another program, a USB device, the lock screen, sunrise and sunset.
+  Actions: go to a workspace, move or change a window, open something on a workspace, any Hyprland dispatcher, media
+  control, parts and colours of Caelestia, brightness and night light, a screenshot, and where the sound goes. **Window
+  focused** fires at once on Hyprland.
+* **Boost** has profiles: Quiet, Balanced, Gaming and your own, set with one password for all of it and only where something
+  differs. **Settings → Performance** can put the last one back at login. Hyprland effects changed there stay after a config
+  reload.
 
 ## 2.0.5
 

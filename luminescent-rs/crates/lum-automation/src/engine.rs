@@ -27,7 +27,7 @@ use crate::history::{self, Again, Entry, History};
 use crate::spec::{self, NodeSpec};
 use crate::text::{self, MAX_TEXT, clip_chars};
 use crate::work::{
-    self, Job, JobHandle, JobMsg, JobNote, JobWhat, Level, NodeAddr, Readings, Wake, Want, Watch,
+    self, Job, JobHandle, JobMsg, JobNote, JobWhat, Level, NodeAddr, Playing, Readings, Wake, Want, Watch,
 };
 
 /// Where the engine gets the time from.
@@ -255,6 +255,12 @@ pub enum Out {
         amount: f64,
         reply: Reply,
     },
+    /// One of the desktop's actions (`hypr_go`, `cael_scheme`...) with its fields filled in.
+    Desk {
+        what: String,
+        fields: Map<String, Value>,
+        reply: Reply,
+    },
     /// Lock, turn the screens off, sleep, sign out, restart or shut down: `Failed` with why.
     Power {
         action: String,
@@ -277,6 +283,7 @@ impl Out {
             Out::KeepAwake { .. } => &["keepawake.changed"],
             Out::SetClipboard { .. } => &["clipboard.changed"],
             Out::RunAction { .. } => &["*"],
+            Out::Desk { .. } => &["hypr_window", "hypr_workspace", "hypr_fullscreen", "hypr_submap"],
             _ => &[],
         }
     }
@@ -351,6 +358,27 @@ pub trait Host: Send + Sync {
 
     /// The speakers' volume in percent, and whether they are muted.
     fn volume(&self) -> Option<(f64, bool)> {
+        None
+    }
+
+    /// What plays now, `None` when nothing does.
+    fn now_playing(&self) -> Option<Playing> {
+        None
+    }
+
+    fn usb_devices(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+
+    fn screen_locked(&self) -> Option<bool> {
+        None
+    }
+
+    /// A trigger of this type is there now, or gone: the app only listens to the desktop for what is wanted.
+    fn listen(&self, _type_id: &str, _on: bool) {}
+
+    /// What this computer lacks for an action of this type.
+    fn missing(&self, _type_id: &str) -> Option<String> {
         None
     }
 }
@@ -1112,6 +1140,31 @@ impl Engine {
         }
     }
 
+    /// Something happened on the desktop: the triggers of that type hear it, with the values of their outputs.
+    pub fn news(&mut self, type_id: &str, port: &str, values: &Map<String, Value>) {
+        let live = self.live_of_type(type_id);
+        if live.is_empty() {
+            return;
+        }
+        let text = Value::Object(values.clone()).to_string();
+        for (wid, nid) in live {
+            self.with_node(&wid, &nid, |rt, cx| rt.event(port, &text, cx));
+            self.apply_effects();
+        }
+    }
+
+    /// Another window has the keyboard: the Window focused triggers do not wait for the next look.
+    pub fn window_focused(&mut self, app: &str, title: &str) {
+        if self.core.watchers.get(&Watch::Window).is_none_or(BTreeSet::is_empty) {
+            return;
+        }
+        let reading = self.core.reading;
+        let window = Some((app.to_owned(), title.to_owned()));
+        self.deliver_readings(Readings { window, ..Readings::default() });
+        // a round that is under way is not over
+        self.core.reading = reading;
+    }
+
     /// The Hotkey triggers that run and have a key, in the order of the workspaces and their nodes.
     pub fn hotkey_nodes(&self) -> Vec<HotkeyNode> {
         let mut out = Vec::new();
@@ -1349,7 +1402,7 @@ impl Engine {
                     self.with_node(&to.ws, &to.node, |rt, cx| rt.job(to.token, msg, cx));
                 }
             }
-            (_, JobWhat::Readings(readings)) => self.deliver_readings(readings),
+            (_, JobWhat::Readings(readings)) => self.deliver_readings(*readings),
             (None, JobWhat::Msg(_)) => {}
         }
     }
@@ -1380,6 +1433,9 @@ impl Engine {
             programs: has(Watch::Programs),
             idle: has(Watch::Idle),
             metrics,
+            media: has(Watch::Media),
+            usb: has(Watch::Usb),
+            lock: has(Watch::Lock),
             window: has(Watch::Window),
             online: has(Watch::Internet),
             clipboard: has(Watch::Clipboard),
@@ -1394,7 +1450,7 @@ impl Engine {
         };
         work::spawn(&self.core.jobs_running, "automation-watch", move || {
             let readings = want.read(job.host());
-            job.note(JobWhat::Readings(readings));
+            job.note(JobWhat::Readings(Box::new(readings)));
         });
     }
 
@@ -1407,6 +1463,9 @@ impl Engine {
             (Watch::Levels, !readings.levels.is_empty()),
             (Watch::Window, readings.window.is_some()),
             (Watch::Internet, readings.online.is_some()),
+            (Watch::Media, readings.media.is_some()),
+            (Watch::Usb, readings.usb.is_some()),
+            (Watch::Lock, readings.locked.is_some()),
         ];
         for (kind, there) in has {
             if !there {

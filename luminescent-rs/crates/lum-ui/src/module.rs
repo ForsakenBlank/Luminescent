@@ -139,6 +139,12 @@ pub enum Request {
         combo: String,
         release_modifiers: bool,
     },
+    /// One of Hyprland's options was changed somewhere else than in System Settings, which puts its own back after a
+    /// config reload: it has to know the new value.
+    KeepOption {
+        key: String,
+        value: serde_json::Value,
+    },
     /// Store a setting quietly, as the Settings page would (the folder picked on the Clipboard page).
     SetSetting {
         key: String,
@@ -547,6 +553,9 @@ pub trait UiModule: Module {
     fn due_todos(&self) -> Vec<lum_core::notes::TodoSync> {
         Vec::new()
     }
+
+    /// System Settings only: remembers this option of Hyprland's, to put back after a reload.
+    fn keep_option(&mut self, _key: &str, _value: &serde_json::Value) {}
 
     /// Reminders only: its page is about to open to make a new one for this day.
     fn new_reminder_on(&mut self, _day: jiff::civil::Date) -> bool {

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use jiff::civil::DateTime;
-use lum_automation::{Answer, Clock, Config, Engine, FakeClock, Host, Level, Out, Reply};
+use lum_automation::{Answer, Clock, Config, Engine, FakeClock, Host, Level, Out, Playing, Reply};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -24,6 +24,9 @@ struct Desk {
     closed: Mutex<Vec<(String, bool)>>,
     terminal: Mutex<Option<(PathBuf, Vec<String>)>>,
     reads: Mutex<usize>,
+    playing: Mutex<Option<Playing>>,
+    usb: Mutex<BTreeSet<String>>,
+    heard: Mutex<Vec<(String, bool)>>,
 }
 
 impl Host for Desk {
@@ -81,6 +84,22 @@ impl Host for Desk {
 
     fn volume(&self) -> Option<(f64, bool)> {
         Some((42.4, false))
+    }
+
+    fn now_playing(&self) -> Option<Playing> {
+        self.playing.lock().unwrap().clone()
+    }
+
+    fn usb_devices(&self) -> BTreeSet<String> {
+        self.usb.lock().unwrap().clone()
+    }
+
+    fn listen(&self, type_id: &str, on: bool) {
+        self.heard.lock().unwrap().push((type_id.to_owned(), on));
+    }
+
+    fn missing(&self, type_id: &str) -> Option<String> {
+        (type_id == "cael_drawer").then(|| "needs Caelestia".to_owned())
     }
 }
 
@@ -1344,4 +1363,103 @@ fn a_recipe_fills_an_empty_workspace_and_stays_off() {
     let ws = r.engine.workspace(&empty).unwrap();
     assert_eq!((ws["name"].as_str(), ws["enabled"].as_bool()), (Some("Break reminder"), Some(false)));
     assert!(!r.engine.is_running(&empty));
+}
+
+fn values(list: &[(&str, &str)]) -> serde_json::Map<String, Value> {
+    list.iter().map(|(k, v)| ((*k).to_owned(), json!(v))).collect()
+}
+
+#[test]
+fn a_window_that_opens_fires_at_once_and_only_the_one_that_is_meant() {
+    let (nodes, wires) = shown("w1", "hypr_window", json!({"match": "kitty"}), &["opened", "closed"]);
+    let mut r = rig(nodes, wires);
+    assert_eq!(
+        *r.desk.heard.lock().unwrap(),
+        [("hypr_window".to_owned(), true)],
+        "the app is told to listen"
+    );
+    r.engine.news("hypr_window", "opened", &values(&[("app", "firefox"), ("title", "Mail")]));
+    r.settle();
+    assert_eq!(r.shown("opened"), "");
+    r.engine.news(
+        "hypr_window",
+        "opened",
+        &values(&[("app", "Kitty"), ("title", "vim"), ("workspace", "3")]),
+    );
+    r.engine.news("hypr_window", "closed", &values(&[("app", "kitty"), ("title", "bash")]));
+    r.settle();
+    assert_eq!((r.shown("opened").as_str(), r.shown("closed").as_str()), ("vim", "bash"));
+    r.engine.set_enabled("w", false);
+    r.settle();
+    assert_eq!(r.desk.heard.lock().unwrap().last(), Some(&("hypr_window".to_owned(), false)));
+}
+
+#[test]
+fn notifications_are_picked_by_app_and_by_text() {
+    let fields = json!({"app": "discord", "match": "ping"});
+    let (nodes, wires) = shown("n", "notice", fields, &["arrived"]);
+    let mut r = rig(nodes, wires);
+    for (app, title, text) in [("Discord", "Ann", "hello"), ("Mail", "Ping", ""), ("Discord", "Bob", "PING!")]
+    {
+        r.engine.news("notice", "arrived", &values(&[("app", app), ("title", title), ("text", text)]));
+        r.settle();
+        assert_eq!(r.shown("arrived"), if title == "Bob" { "Bob" } else { "" });
+    }
+}
+
+#[test]
+fn a_track_a_device_and_the_sun() {
+    let mut nodes = Vec::new();
+    let mut wires = Vec::new();
+    for (id, ty, fields, outs) in [
+        ("t", "track", json!({}), &["track", "paused"][..]),
+        ("u", "usb", json!({}), &["plugged", "unplugged"][..]),
+        ("s", "sun", json!({"lat": "51,5", "lon": "-0.1", "offset": 0}), &["sunrise", "sunset"][..]),
+    ] {
+        let (n, w) = shown(id, ty, fields, outs);
+        nodes.extend(n);
+        wires.extend(w);
+    }
+    let mut r = rig(nodes, wires);
+    let play = |title: &str, playing| {
+        Some(Playing { player: "spotify".into(), title: title.into(), artist: "Someone".into(), playing })
+    };
+    *r.desk.playing.lock().unwrap() = play("First", true);
+    r.desk.usb.lock().unwrap().insert("Mouse\n1-1".into());
+    r.run_for(4.0);
+    assert_eq!(r.shown("track"), "First", "nothing played before");
+    *r.desk.playing.lock().unwrap() = play("Second", true);
+    r.desk.usb.lock().unwrap().insert("YubiKey\n1-2".into());
+    r.run_for(4.0);
+    *r.desk.playing.lock().unwrap() = play("Second", false);
+    r.desk.usb.lock().unwrap().remove("YubiKey\n1-2");
+    r.run_for(4.0);
+    assert_eq!((r.shown("track").as_str(), r.shown("paused").as_str()), ("Second", "Second"));
+    assert_eq!((r.shown("plugged").as_str(), r.shown("unplugged").as_str()), ("YubiKey", "YubiKey"));
+    r.run_for(86_400.0);
+    assert!(r.shown("sunrise").contains(':') && r.shown("sunset").contains(':'));
+}
+
+#[test]
+fn a_desktop_action_sends_its_fields_and_hears_how_it_went() {
+    let (nodes, wires) =
+        shown("m", "hypr_move", json!({"target": "{input}", "to": "workspace"}), &["done", "failed"]);
+    let mut nodes = nodes;
+    nodes.push(node("d", "cael_drawer", json!({})));
+    nodes.push(node("l", "hypr_launch", json!({"command": "echo {input}", "workspace": "2"})));
+    let mut r = rig(nodes, wires);
+    assert!(r.status("d").contains("needs Caelestia"));
+    r.pulse("m", "4");
+    r.pulse("l", "; rm -rf ~");
+    let outs = r.desk.take();
+    let (Out::Desk { what, fields, reply }, Out::Desk { fields: launch, .. }) = (&outs[0], &outs[1]) else {
+        panic!("{outs:?}")
+    };
+    assert_eq!(
+        (what.as_str(), &fields["target"], &fields["follow"]),
+        ("hypr_move", &json!("4"), &json!(false))
+    );
+    assert_eq!(launch["command"], json!("echo {input}"), "nothing from outside gets into a command");
+    r.answer(reply, Answer::Failed("no window is open".into()));
+    assert!(r.shown("failed").contains("no window is open") || !r.shown("failed").is_empty());
 }

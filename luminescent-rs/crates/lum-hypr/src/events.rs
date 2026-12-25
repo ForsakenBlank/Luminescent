@@ -20,7 +20,10 @@ pub enum Event {
         addr: String,
     },
     /// A monitor was plugged in or pulled out.
-    MonitorsChanged,
+    MonitorsChanged {
+        name: String,
+        added: bool,
+    },
     /// A layer of the desktop (a bar, a launcher) came or went. Its namespace says whose it is.
     LayersChanged {
         namespace: String,
@@ -54,7 +57,10 @@ impl Event {
                 }
             }
             "closewindow" => Event::CloseWindow { addr: format!("0x{}", data.trim()) },
-            "monitoraddedv2" | "monitorremovedv2" => Event::MonitorsChanged,
+            "monitoraddedv2" | "monitorremovedv2" => Event::MonitorsChanged {
+                name: data.split(',').nth(1).unwrap_or_default().trim().to_owned(),
+                added: name == "monitoraddedv2",
+            },
             "openlayer" | "closelayer" => Event::LayersChanged { namespace: data.trim().to_owned() },
             "configreloaded" => Event::ConfigReloaded,
             "activewindow" => {
@@ -117,7 +123,10 @@ mod tests {
             Event::parse("openlayer>>caelestia-drawers"),
             Event::LayersChanged { namespace: "caelestia-drawers".into() }
         );
-        assert_eq!(Event::parse("monitorremovedv2>>1,DP-2,Dell"), Event::MonitorsChanged);
+        assert_eq!(
+            Event::parse("monitorremovedv2>>1,DP-2,Dell"),
+            Event::MonitorsChanged { name: "DP-2".into(), added: false }
+        );
         assert_eq!(Event::parse("configreloaded>>"), Event::ConfigReloaded);
         assert_eq!(
             Event::parse("openwindow>>short"),

@@ -19,4 +19,4 @@ pub use engine::{
 };
 pub use runner::{Automation, Handle};
 pub use text::MAX_TEXT;
-pub use work::{Job, JobHandle, JobMsg, Level, Readings, Watch};
+pub use work::{Job, JobHandle, JobMsg, Level, Playing, Readings, Watch};

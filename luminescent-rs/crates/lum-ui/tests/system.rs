@@ -745,3 +745,51 @@ fn the_mouse_reads_a_graph_and_a_header_moves_its_card() {
     h.step();
     assert!(first(&h).min.x > card.max.x, "it went to the other side");
 }
+
+#[test]
+fn boost_profiles_are_kept_by_name_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = r#"{"boost_profiles": {"Night": {"power:profile": "power-saver"}}, "boost_last": "Night"}"#;
+    let mut state = make(dir.path(), false, Some(data));
+    state.page = Some("performance");
+    let mut h = harness(state, [1200.0, 760.0], false);
+    h.step();
+    feed(&mut h, 2);
+    click_label(&mut h, "⚡  Boost");
+    // only where this computer has any of these settings
+    for _ in 0..50 {
+        if h.query_by_label("Delete the profile Night").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.step();
+    }
+    if h.query_by_label("Delete the profile Night").is_none() {
+        return;
+    }
+    assert!(h.query_by_label("Quiet").is_some() && h.query_by_label("Gaming").is_some());
+    click_label(&mut h, "Delete the profile Night");
+    assert_eq!(h.state().perf_module.data()["boost_profiles"], serde_json::json!({}));
+    assert!(h.state().perf_module.data()["boost_last"].is_null());
+}
+
+#[test]
+fn an_option_changed_in_boost_is_known_to_system_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::custom(dir.path());
+    paths.create_dirs().unwrap();
+    let mut settings = Settings::load(&paths);
+    let services = Services::detached(paths.data.clone());
+    let mut system = lum_ui::system::settings::SystemModule::new(&services);
+    let events = EventBus::new();
+    let mut cx =
+        ModuleCx { settings: &mut settings, events: &events, notifier: &LogNotifier, safe_mode: true };
+    system.start(&mut cx).unwrap();
+    services.take();
+    system.keep_option("hypr:decoration:blur:enabled", &serde_json::json!(false));
+    let saved = services.take().into_iter().find_map(|r| match r {
+        lum_ui::Request::SetSetting { key, value } if key == "syscontrol.saved" => Some(value),
+        _ => None,
+    });
+    assert_eq!(saved, Some(serde_json::json!({"hypr:decoration:blur:enabled": false})));
+}

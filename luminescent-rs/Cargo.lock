@@ -2998,6 +2998,7 @@ dependencies = [
  "jiff",
  "libc",
  "lum-atlas",
+ "lum-audio",
  "lum-automation",
  "lum-calc",
  "lum-core",

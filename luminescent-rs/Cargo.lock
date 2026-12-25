@@ -2924,6 +2924,7 @@ version = "2.0.5"
 dependencies = [
  "egui",
  "egui_kittest",
+ "fastrand",
  "image",
  "jiff",
  "lum-atlas",

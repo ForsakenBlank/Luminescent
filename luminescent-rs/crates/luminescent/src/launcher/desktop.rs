@@ -368,6 +368,22 @@ impl App {
     }
 
     /// The Set wallpaper node.
+    /// The Wallpapers page and its slideshow. What did not work is said; what did is there to see.
+    pub(super) fn put_wallpaper(&self, path: String, monitor: Option<String>) {
+        let Some(walls) = self.theme_desktop.as_ref().map(lum_desktop::ThemeDesktop::wallpapers) else {
+            return;
+        };
+        let (options, services) = (self.wallpaper_options(), self.services.clone());
+        let spawned = std::thread::Builder::new().name("wallpaper".into()).spawn(move || {
+            if let Err(text) = walls.apply_on(&path, monitor.as_deref(), &options) {
+                services.send(lum_ui::Request::Notify { title: "Wallpapers".into(), text, ms: 6000 });
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("could not set the wallpaper: {e}");
+        }
+    }
+
     pub(super) fn automation_wallpaper(&self, path: String, reply: Reply) {
         let Some(walls) = self.theme_desktop.as_ref().map(lum_desktop::ThemeDesktop::wallpapers) else {
             self.answer_node(&reply, Answer::Failed("the desktop is not available".into()));

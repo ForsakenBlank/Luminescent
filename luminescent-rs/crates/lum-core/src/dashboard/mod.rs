@@ -111,4 +111,5 @@ pub const MODULE_ICONS: &[(&str, &str)] = &[
     ("textgrab", "🔤"),
     ("timer", "⏱"),
     ("vault", "🔒"),
+    ("wallpapers", "🖼"),
 ];

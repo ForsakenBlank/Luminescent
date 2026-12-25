@@ -491,6 +491,9 @@
   reload.
 * **My keybinds** can be for one app: **Only in** in the dialog takes the class of an open window. The same keys can do
   something else in every app, and what is for no app in particular is used everywhere else.
+* **Wallpapers** page (**Settings → Overlay → Navigation bar** adds it): pictures, GIFs and videos from your folders with
+  search, favourites and a filter by colour. A click sets one, a right-click also makes a theme from it or gives it to the
+  theme you have. A slideshow, and hotkeys for the next, the previous and any other one.
 
 ## 2.0.5
 

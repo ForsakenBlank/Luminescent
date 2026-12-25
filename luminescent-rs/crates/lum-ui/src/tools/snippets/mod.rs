@@ -7,6 +7,8 @@
 
 mod editor;
 mod thumbs;
+
+pub(crate) use thumbs::upright;
 mod view;
 
 use std::path::{Path, PathBuf};

@@ -417,6 +417,7 @@ impl IconShape {
             "performance" => IconShape::Gauge,
             "screenshots" => IconShape::Camera,
             "notifications" => IconShape::Bell,
+            "wallpapers" => IconShape::Picture,
             _ => IconShape::Settings,
         }
     }

@@ -7604,6 +7604,154 @@
           "restart": false
         }
       ]
+    },
+    {
+      "key": "wallpapers",
+      "title": "Wallpapers",
+      "icon": "🖼",
+      "description": "Look through your wallpapers, set one, change it every so often and make a theme from one.",
+      "shared": false,
+      "fields": [
+        {
+          "key": "enabled",
+          "label": "Enable Wallpapers",
+          "type": "bool",
+          "default": true,
+          "help": "The Wallpapers page (Navigation bar has it to add), its hotkeys and the slideshow.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "folders",
+          "label": "Folders",
+          "type": "text",
+          "default": "~/Pictures/Wallpapers",
+          "help": "Where your wallpapers are. More than one: put a ; between them, or press Add a folder on the page.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "subfolders",
+          "label": "The folders inside them as well",
+          "type": "bool",
+          "default": true,
+          "help": "Up to four deep.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "slideshow",
+          "label": "Slideshow",
+          "type": "bool",
+          "default": false,
+          "help": "Another wallpaper every so often. It goes on after sleep. A theme with a wallpaper of its own still sets that when you switch to it.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "minutes",
+          "label": "Another one every (minutes)",
+          "type": "int",
+          "default": 30,
+          "help": "From 1 minute to a day.",
+          "choices": [],
+          "min": 1,
+          "max": 1440,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "order",
+          "label": "In which order",
+          "type": "choice",
+          "default": "shuffle",
+          "help": "Any other one, or by name one after the other.",
+          "choices": [
+            [
+              "shuffle",
+              "Shuffled"
+            ],
+            [
+              "name",
+              "By name"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "slideshow_favourites",
+          "label": "Favourites only",
+          "type": "bool",
+          "default": false,
+          "help": "The slideshow and the hotkeys go through the ones with a star. Without any star it is all of them.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "next_hotkey",
+          "label": "Next wallpaper",
+          "type": "hotkey",
+          "default": "",
+          "help": "The one after this one, by name.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "previous_hotkey",
+          "label": "Previous wallpaper",
+          "type": "hotkey",
+          "default": "",
+          "help": "Back to the one before.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "random_hotkey",
+          "label": "Random wallpaper",
+          "type": "hotkey",
+          "default": "",
+          "help": "Any other one.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        }
+      ]
     }
   ]
 }

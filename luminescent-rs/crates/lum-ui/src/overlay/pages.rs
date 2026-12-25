@@ -26,6 +26,7 @@ pub const EXTRA_PAGES: &[(&str, &str)] = &[
     ("performance", "Performance"),
     ("screenshots", "Screenshots"),
     ("notifications", "Notifications"),
+    ("wallpapers", "Wallpapers"),
 ];
 
 /// These are always in the switcher, whatever the settings say.
@@ -112,6 +113,7 @@ const MODULE_PAGES: &[&str] = &[
     "syscontrol",
     "performance",
     "screenshots",
+    "wallpapers",
 ];
 
 fn capitalised(key: &str) -> String {

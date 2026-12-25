@@ -139,6 +139,21 @@ pub enum Request {
         combo: String,
         release_modifiers: bool,
     },
+    /// Puts a wallpaper on the desktop, on one monitor only when there is a name.
+    Wallpaper {
+        path: String,
+        monitor: Option<String>,
+    },
+    /// Whether one monitor can have a wallpaper of its own.
+    WallpaperMonitors(Reply<bool>),
+    /// The active theme brings this wallpaper from now on.
+    ThemeWallpaper(String),
+    /// A theme in these colours (`primary`, `bg`, `text`) that brings this wallpaper, switched to.
+    ThemeFromPicture {
+        name: String,
+        roles: serde_json::Map<String, serde_json::Value>,
+        wallpaper: String,
+    },
     /// One of Hyprland's options was changed somewhere else than in System Settings, which puts its own back after a
     /// config reload: it has to know the new value.
     KeepOption {

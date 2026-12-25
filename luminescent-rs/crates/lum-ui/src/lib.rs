@@ -35,6 +35,7 @@ pub mod themes;
 pub mod toast;
 pub mod tools;
 pub mod vault;
+pub mod wallpapers;
 pub mod widgets;
 pub mod window;
 

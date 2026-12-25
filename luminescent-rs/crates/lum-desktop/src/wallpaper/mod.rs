@@ -87,6 +87,11 @@ impl Wallpapers {
 
     /// Puts `path` on the desktop. Gives back what did it ("swww", "Caelestia"...), or why nothing could.
     pub fn apply(&self, path: &str, opts: &Options) -> Result<String, String> {
+        self.apply_on(path, None, opts)
+    }
+
+    /// The same for one monitor only, where what draws the wallpaper can do that.
+    pub fn apply_on(&self, path: &str, on: Option<&str>, opts: &Options) -> Result<String, String> {
         let path = expand(path.trim().trim_matches('"'));
         if path.is_empty() {
             return Ok(String::new());
@@ -94,7 +99,7 @@ impl Wallpapers {
         if !opts.custom_command.trim().is_empty() {
             return self.custom(&path, &opts.custom_command);
         }
-        self.apply_built_in(&path, opts)
+        self.apply_built_in(&path, on, opts)
     }
 
     /// The user's own command. A picture ends any moving wallpaper first, as with the built-in ones.

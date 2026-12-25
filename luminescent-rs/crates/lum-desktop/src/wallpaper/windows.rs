@@ -53,6 +53,10 @@ fn project_file(path: &Path) -> PathBuf {
 }
 
 impl Wallpapers {
+    pub fn can_pick_monitor(&self) -> bool {
+        false
+    }
+
     pub fn find_engine(&self, configured: &str) -> Option<PathBuf> {
         let configured = Path::new(configured.trim());
         if !configured.as_os_str().is_empty() && configured.is_file() {
@@ -66,7 +70,15 @@ impl Wallpapers {
         })
     }
 
-    pub(super) fn apply_built_in(&self, path: &str, opts: &Options) -> Result<String, String> {
+    pub(super) fn apply_built_in(
+        &self,
+        path: &str,
+        on: Option<&str>,
+        opts: &Options,
+    ) -> Result<String, String> {
+        if on.is_some() {
+            return Err("Windows shows it on every monitor.".to_owned());
+        }
         let path = Path::new(path);
         if !path.exists() {
             return Err(format!("{} does not exist", path.display()));

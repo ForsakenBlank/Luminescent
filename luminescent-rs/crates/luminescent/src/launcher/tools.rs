@@ -250,6 +250,34 @@ impl App {
                     }
                     self.hotkeys.send(&combo);
                 }
+                Request::Wallpaper { path, monitor } => self.put_wallpaper(path, monitor),
+                Request::WallpaperMonitors(reply) => {
+                    let walls = self.theme_desktop.as_ref().map(lum_desktop::ThemeDesktop::wallpapers);
+                    std::thread::spawn(move || {
+                        // the page is on screen: its next frame finds the answer
+                        reply.send(walls.is_some_and(|w| w.can_pick_monitor()));
+                    });
+                }
+                Request::ThemeWallpaper(path) => {
+                    let mut theme = self.themes.active().clone();
+                    theme.set("wallpaper", serde_json::json!(path));
+                    let text = format!("{} brings this wallpaper from now on.", theme.name());
+                    self.themes.update_theme(theme);
+                    self.theme_events();
+                    self.notifier.notify("Wallpapers", &text, 3000);
+                }
+                Request::ThemeFromPicture { name, roles, wallpaper } => {
+                    if let Some(id) = self.themes.from_colours(&name, &roles) {
+                        if let Some(mut theme) = self.themes.get(&id).cloned() {
+                            theme.set("wallpaper", serde_json::json!(wallpaper));
+                            self.themes.update_theme(theme);
+                        }
+                        self.apply_theme(&id);
+                        let text =
+                            format!("New theme \u{201c}{name}\u{201d} (Themes page to rename or change it).");
+                        self.notifier.notify("Wallpapers", &text, 3000);
+                    }
+                }
                 Request::KeepOption { key, value } => {
                     self.host.each_running("keeping an option", |m| m.keep_option(&key, &value));
                 }

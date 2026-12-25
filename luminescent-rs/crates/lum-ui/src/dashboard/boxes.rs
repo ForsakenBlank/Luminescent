@@ -1167,7 +1167,7 @@ impl DashboardUi {
                     .tone(Tone::Muted),
                 );
             } else if is_widget {
-                self.widget(&mut child, cx, sub, tab.widget(), body);
+                self.widget(&mut child, cx, sub, &tab, body);
             } else {
                 let frame: PageFrame = sub(&mut child, tab.page(), body.translate(cx.slot.to_desktop));
                 if frame.busy {

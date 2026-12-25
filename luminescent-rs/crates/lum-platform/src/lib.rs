@@ -25,6 +25,7 @@ pub mod ocr;
 pub mod power;
 pub mod process;
 pub mod runner;
+pub mod script;
 pub mod shell_menu;
 pub mod signals;
 pub mod snap;

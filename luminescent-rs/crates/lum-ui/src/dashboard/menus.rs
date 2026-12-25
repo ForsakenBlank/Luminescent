@@ -540,7 +540,12 @@ impl DashboardUi {
         self.ctx_screen = cx.slot.screen.to_owned();
         match tab.kind() {
             "picture" => self.picture_entries(ui, cx, tab, &mut acts),
-            "widget" => look_menu(ui, cx, tab, &mut acts),
+            "widget" => {
+                if tab.widget() == "script" && menu::item(ui, "Set it up…").clicked() {
+                    self.script_dialog = Some(super::script::ScriptDialog::new(tab));
+                }
+                look_menu(ui, cx, tab, &mut acts);
+            }
             "page" => {
                 let name = pages::title(tab.page()).unwrap_or(tab.page());
                 if menu::item(ui, &format!("Open {name} as the full page")).clicked() {

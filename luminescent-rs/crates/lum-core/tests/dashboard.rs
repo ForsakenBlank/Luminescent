@@ -346,6 +346,11 @@ fn a_dashboard_goes_into_a_file_and_comes_back_as_a_new_one() {
     assert_eq!(own.iter().map(|(_, h)| h.as_str()).collect::<Vec<_>>(), ["", "", "ctrl+2"]);
     assert_eq!(group(&store, &own[1].0), [own[0].0.clone(), own[2].0.clone()], "it runs its own items");
     assert_eq!(group(&store, "g"), ["a", "b"], "the first one is as it was");
+    let script =
+        r#"{"lumdash": 1, "tabs": [{"kind": "widget", "widget": "script", "script": {"command": "rm x"}}]}"#;
+    store.import_board(script, &|_| false).expect("a board");
+    let asks = store.active_board().tabs().all(|t| t.0["script"]["ask"] == true);
+    assert!(asks, "somebody else's script does not run by itself");
     for wrong in ["", "[]", "{\"tabs\": []}", "{\"lumdash\": 1}"] {
         assert!(store.import_board(wrong, &|_| false).is_err(), "{wrong:?}");
     }

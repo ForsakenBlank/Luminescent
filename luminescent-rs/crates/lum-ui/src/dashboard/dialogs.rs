@@ -126,6 +126,7 @@ impl DashboardUi {
                 }
             }
         }
+        self.script_dialog(ctx);
         if let Some(mut item) = self.item_dialog.take() {
             item.apps = env.app_picker && app_picker::available();
             let own_id = item.id.clone().unwrap_or_default();
@@ -443,7 +444,10 @@ impl DashboardUi {
                         size.y as i64,
                     ];
                     tops[col] += size.y + 32.0;
-                    store.add_widget(kind, super::widget::name_of(kind), rect, &on, &board);
+                    let id = store.add_widget(kind, super::widget::name_of(kind), rect, &on, &board);
+                    if *kind == "script" {
+                        self.script_dialog = store.tab(&id).map(|t| super::script::ScriptDialog::new(&t));
+                    }
                 }
             }
             Act::Ask(ask) => self.ask_for(ask, store),

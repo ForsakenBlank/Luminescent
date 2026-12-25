@@ -5,6 +5,7 @@ use std::sync::mpsc;
 
 use egui::{Align, Align2, Layout, Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
 use jiff::civil::Date;
+use lum_core::dashboard::TabView;
 
 use super::{Cx, DashboardUi, SubPage};
 use crate::fonts::Weight;
@@ -23,10 +24,11 @@ pub(super) const KINDS: &[(&str, &str, [i64; 2])] = &[
     ("timers", "Running timers", [296, 136]),
     ("note", "Pinned note", [296, 200]),
     ("power", "Lock, sleep and power", [296, 72]),
+    ("script", "Output of a script\u{2026}", [296, 120]),
 ];
 
 pub(super) fn name_of(kind: &str) -> &'static str {
-    KINDS.iter().find(|k| k.0 == kind).map_or("Widget", |k| k.1)
+    KINDS.iter().find(|k| k.0 == kind).map_or("Widget", |k| k.1.trim_end_matches('\u{2026}'))
 }
 
 pub(super) fn size_of(kind: &str) -> Vec2 {
@@ -99,7 +101,15 @@ const POWER: &[(&str, &str, IconShape)] = &[
 const SURE_FOR: f64 = 6.0;
 
 impl DashboardUi {
-    pub(super) fn widget(&mut self, ui: &mut Ui, cx: &Cx<'_>, sub: &mut SubPage<'_>, kind: &str, rect: Rect) {
+    pub(super) fn widget(
+        &mut self,
+        ui: &mut Ui,
+        cx: &Cx<'_>,
+        sub: &mut SubPage<'_>,
+        tab: &TabView<'_>,
+        rect: Rect,
+    ) {
+        let kind = tab.widget();
         let tokens = cx.tokens.clone();
         let data = cx.env.widgets;
         let inner = rect.shrink2(vec2(14.0, 8.0));
@@ -118,6 +128,7 @@ impl DashboardUi {
             "system" => rings(&ui, inner, &data.system, &tokens),
             "volume" => self.volume_row(&mut ui, inner, &tokens),
             "power" => self.power_row(&mut ui, inner),
+            "script" => self.script_box(&mut ui, tab, inner, &tokens),
             _ => {
                 let desktop = rect.translate(cx.slot.to_desktop);
                 let mut child =

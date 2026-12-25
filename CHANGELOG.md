@@ -497,6 +497,8 @@
 * **Looks** at the top of the **Themes** page: save how everything looks under a name (theme, bar, overlay, boxes,
   animations, Hyprland, Caelestia), or start from one of seven. **Back to the look before** always works. A look can be
   shared as a .lumlook file: importing one shows what it changes, and it never has commands or hotkeys in it.
+* Dashboard boxes can show what a script of yours prints (**Add → Widget → Output of a script**): text, one big number, a
+  bar, or JSON with an icon and a colour, which takes the output of Waybar modules too. A click can run a second command.
 
 ## 2.0.5
 

@@ -318,6 +318,77 @@ fn boxes_have_looks_of_their_own() {
     photograph(&mut h, "dashboard_box_looks");
 }
 
+#[cfg(unix)]
+#[test]
+fn script_boxes_show_what_is_printed_and_ask_when_they_came_from_someone_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("clicked");
+    let boxes = [
+        ("a", 40, "text", "printf 'one\\\\ntwo\\\\n'", ""),
+        ("b", 344, "number", "printf '42\\\\nupdates'", ""),
+        ("c", 648, "bar", "echo 64", ""),
+        ("d", 952, "json", "cat $LUM_TEST_JSON", ""),
+    ];
+    let json_file = dir.path().join("json");
+    std::fs::write(
+        &json_file,
+        r##"{"text": "21°", "sub": "Sunny", "icon": "☀", "colour": "#ffcc00", "percent": 60}"##,
+    )
+    .unwrap();
+    let mut tabs: Vec<String> = boxes
+        .iter()
+        .map(|(id, x, shows, command, _)| {
+            let command = command.replace("$LUM_TEST_JSON", &json_file.to_string_lossy());
+            let click = if *id == "b" { format!("touch {}", marker.display()) } else { String::new() };
+            format!(
+                r#"{{"id": "{id}", "kind": "widget", "widget": "script", "title": "Box {id}", "x": {x}, "y": 220, "w": 288,
+                    "h": 100, "items": [], "script": {{"command": "{command}", "shows": "{shows}", "every": 0,
+                    "click": "{click}"}}}}"#
+            )
+        })
+        .collect();
+    let bad = |id: &str, x: i64, more: &str| {
+        format!(
+            r#"{{"id": "{id}", "kind": "widget", "widget": "script", "title": "Box {id}", "x": {x}, "y": 400, "w": 288, "h": 100,
+                "items": [] {more}}}"#
+        )
+    };
+    tabs.push(bad("e", 40, r#", "script": {"command": "no-such-program-anywhere"}"#));
+    tabs.push(bad("f", 344, r#", "script": {"command": "true /tmp/never", "ask": true}"#));
+    tabs.push(bad("g", 648, ""));
+    let json = format!(
+        r#"{{"layout": 3, "boards": [{{"id": "main", "name": "Main", "tabs": [{}]}}]}}"#,
+        tabs.join(",")
+    );
+    let mut h = shot_harness(&dir, Look::Dark, &json);
+    let start = std::time::Instant::now();
+    while h.query_by_label("Running…").is_some() || h.query_by_label("Sunny").is_none() {
+        assert!(start.elapsed().as_secs() < 20, "they never answered");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    for text in ["one\ntwo", "42", "updates", "64%", "21°"] {
+        assert!(h.query_by_label(text).is_some(), "{text:?} is missing");
+    }
+    assert!(h.query_by_label_contains("not found").is_some());
+    photograph(&mut h, "dashboard_script_boxes");
+
+    h.query_all_by_label("Box b").last().unwrap().click();
+    h.run();
+    while !marker.exists() {
+        assert!(start.elapsed().as_secs() < 20, "the click ran nothing");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!std::path::Path::new("/tmp/never").exists(), "it ran without being asked");
+    h.get_by_label("Look at it…").click();
+    h.run();
+    h.query_all_by_label("Command").last().unwrap().focus();
+    h.run();
+    h.get_by_label("Save").click();
+    h.run();
+    assert!(h.query_by_label("Look at it…").is_none(), "it is allowed now");
+}
+
 #[test]
 fn shutting_down_takes_two_clicks() {
     let dir = tempfile::tempdir().unwrap();

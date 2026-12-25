@@ -15,6 +15,7 @@ mod dialogs;
 pub(crate) mod icons;
 mod look;
 mod menus;
+mod script;
 pub mod tidy;
 mod undo;
 mod widget;
@@ -293,6 +294,8 @@ pub struct DashboardUi {
     /// The item to give the focus on this frame.
     focus_row: Option<String>,
     resize: Option<boxes::Resize>,
+    scripts: script::Scripts,
+    script_dialog: Option<script::ScriptDialog>,
     volume: widget::Volume,
     /// Where the volume slider was dragged to, until the sound server is asked for it.
     volume_wanted: Option<f64>,
@@ -321,7 +324,10 @@ impl DashboardUi {
 
     /// A dialog of the page has the keyboard.
     pub fn busy(&self) -> bool {
-        self.ask.is_some() || self.item_dialog.is_some() || self.app_picker.is_some()
+        self.ask.is_some()
+            || self.script_dialog.is_some()
+            || self.item_dialog.is_some()
+            || self.app_picker.is_some()
     }
 
     /// Opens the window for a new item, in the first box of items there is, or asks for a box to put it in.
@@ -349,6 +355,7 @@ impl DashboardUi {
         self.known.clear();
         self.appeared.clear();
         self.frames = 0;
+        self.scripts.opened();
         self.key_menu = None;
         self.forget_drag_place();
         self.icons.forget_facts();

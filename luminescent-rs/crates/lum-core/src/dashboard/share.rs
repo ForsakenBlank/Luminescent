@@ -30,6 +30,10 @@ impl DashboardStore {
             return Err(not_one());
         }
         tabs.retain(Value::is_object);
+        for script in tabs.iter_mut().filter_map(|t| t.get_mut("script")?.as_object_mut()) {
+            // these would run by themselves as soon as they are on screen: whoever it is must say so first
+            script.insert("ask".into(), json!(true));
+        }
         self.fresh_copies(&mut tabs, taken);
         let name = file.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
         let name = name.unwrap_or("Dashboard").to_owned();

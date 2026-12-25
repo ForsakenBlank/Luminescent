@@ -53,7 +53,9 @@ impl<'a> HotkeyField<'a> {
             let record = record_button(ui, self.recording);
             let clear = ui.add(IconButton::close().tooltip("Clear (no hotkey)"));
             if let Some(warning) = self.warning {
-                ui.add(Text::new(format!("⚠ {warning}")).px(12.0).tone(Tone::Danger));
+                // cut to the room there is: a long one made the whole page wider, with the switches off its side
+                ui.add(Text::new(format!("⚠ {warning}")).px(12.0).tone(Tone::Danger).elide())
+                    .on_hover_text(warning);
             }
             HotkeyResponse { field, record, clear }
         })

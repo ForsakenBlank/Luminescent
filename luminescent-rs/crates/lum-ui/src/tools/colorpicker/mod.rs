@@ -365,6 +365,12 @@ struct Shown<'a> {
     previous: Option<Rgb>,
 }
 
+/// The loupe for another tool's frozen screens: the pixels and their colour, as big as it comes.
+pub(crate) fn plain_loupe(ui: &Ui, cx: &ScreenCx<'_>, p: Point) {
+    let writing = Writing { format: Format::Rgb, upper: true, custom: String::new() };
+    paint_loupe(ui, cx, p, &Shown { loupe: Loupe::default(), sample: 1, writing: &writing, previous: None });
+}
+
 /// The loupe card next to the mouse at `p`.
 fn paint_loupe(ui: &Ui, cx: &ScreenCx<'_>, p: Point, shown: &Shown<'_>) {
     let loupe = shown.loupe;

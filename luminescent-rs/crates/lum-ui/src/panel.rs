@@ -231,6 +231,8 @@ pub struct FloatingPanel {
     accent: Option<(Color32, f32)>,
     /// Without its frame until the mouse is over it.
     bare: bool,
+    /// Only ever its contents, and the mouse moves it by any part of them (a pinned screenshot).
+    picture: bool,
     open: bool,
     closing: bool,
     /// Opened while the overlay was up, so it is a layer above it until the overlay goes.
@@ -294,6 +296,7 @@ impl FloatingPanel {
             back: None,
             accent: None,
             bare: false,
+            picture: false,
             open: false,
             closing: false,
             above: false,
@@ -332,6 +335,13 @@ impl FloatingPanel {
 
     pub fn activate_on_show(mut self, activate: bool) -> FloatingPanel {
         self.activate_on_show = activate;
+        self
+    }
+
+    /// Only its contents, moved with the mouse by any part of them.
+    pub fn picture(mut self) -> FloatingPanel {
+        self.picture = true;
+        self.resizable = false;
         self
     }
 
@@ -453,7 +463,12 @@ impl FloatingPanel {
             self.opened_at = Some(std::time::Instant::now());
             let rect = self.geometry.rect();
             let screens = crate::window::screens_in(ctx);
-            let place = panel_places::opening(&self.key, rect, self.drag_needs_edit, &screens);
+            let place = if self.picture {
+                // it stays where it was taken
+                rect
+            } else {
+                panel_places::opening(&self.key, rect, self.drag_needs_edit, &screens)
+            };
             if place != rect {
                 self.geometry = Geometry::from_rect(place);
                 response.geometry_changed = true;
@@ -528,7 +543,7 @@ impl FloatingPanel {
         }
         let rect = self.geometry.rect();
         panel_places::note_shown(ctx, self.id, rect, &self.window_title());
-        if (response.geometry_changed || was_held) && self.hold.is_none() {
+        if (response.geometry_changed || was_held) && self.hold.is_none() && !self.picture {
             panel_places::moved(&self.key, rect, &crate::window::screens_in(ctx));
         }
         response
@@ -791,6 +806,17 @@ impl FloatingPanel {
         (drawn, layer)
     }
 
+    /// Where the mouse is, for a drag that may begin.
+    fn mouse(&self, ui: &Ui, rect: Rect) -> Drawn {
+        let moved = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
+        Drawn {
+            pointer: ui.input(|i| i.pointer.latest_pos()).filter(|_| moved).map(|p| p - rect.min),
+            press: ui.input(|i| i.pointer.press_origin()).map(|p| p - rect.min),
+            motion: ui.input(|i| i.pointer.motion()),
+            ..Drawn::default()
+        }
+    }
+
     fn draw(
         &self,
         ui: &mut Ui,
@@ -819,6 +845,16 @@ impl FloatingPanel {
             body(&mut ui.new_child(space));
             return Drawn::default();
         }
+        if self.picture {
+            let drag = ui.interact(rect, self.id.with("drag"), Sense::click_and_drag());
+            let mut drawn = self.mouse(ui, rect);
+            drawn.drag = drag.dragged().then(|| drag.drag_delta());
+            drawn.drag_started = drag.drag_started();
+            body(&mut ui.new_child(named_space().max_rect(panel).layout(Layout::top_down(Align::Min))));
+            drawn.escape =
+                ui.input(|i| i.key_pressed(Key::Escape)) && ui.ctx().memory(|m| m.focused().is_none());
+            return drawn;
+        }
         let p = &tokens.p;
         let radius = tokens.r();
         let painter = ui.painter().clone();
@@ -844,20 +880,7 @@ impl FloatingPanel {
             tick,
         );
 
-        let moved = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
-        let mut drawn = Drawn {
-            close: false,
-            back: false,
-            escape: false,
-            drag: None,
-            drag_started: false,
-            resize: None,
-            pointer: ui.input(|i| i.pointer.latest_pos()).filter(|_| moved).map(|p| p - rect.min),
-            press: ui.input(|i| i.pointer.press_origin()).map(|p| p - rect.min),
-            motion: ui.input(|i| i.pointer.motion()),
-            reset_size: false,
-            to_screen: None,
-        };
+        let mut drawn = self.mouse(ui, rect);
         // dragging by the header comes first, so the header's buttons (added after) sit on top of it
         if self.can_move() {
             let drag = ui.interact(header_rect, self.id.with("drag"), Sense::click_and_drag());

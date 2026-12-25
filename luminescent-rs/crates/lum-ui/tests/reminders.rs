@@ -430,6 +430,15 @@ fn leaving_one_out_waits_for_the_next() {
     h.run();
     h.run();
     assert!(h.query_by_label_contains("one left out").is_some());
+    // written on a thread
+    let written =
+        || std::fs::read_to_string(dir.path().join("data/reminders_state.json")).unwrap_or_default();
+    for _ in 0..200 {
+        if written().contains("\"skip\"") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let state = state_file(dir.path());
     assert!(state["d"]["skip"].is_string(), "{state}");
     finish(h);

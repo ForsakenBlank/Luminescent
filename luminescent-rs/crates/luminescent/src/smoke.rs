@@ -567,7 +567,7 @@ fn everyday_tools(app: &mut App) -> Result<(), String> {
 /// at 2x), drawn, and closed with Esc.
 fn screen_tools(app: &mut App) -> Result<(), String> {
     use lum_ui::window::{self, Screen};
-    for module in ["colorpicker", "textgrab", "ruler"] {
+    for module in ["colorpicker", "textgrab", "ruler", "screenshot"] {
         if !app.host.is_running(module) {
             return Err(format!("{module} is not running"));
         }
@@ -593,7 +593,7 @@ fn screen_tools(app: &mut App) -> Result<(), String> {
     };
     // where there is no snippets folder yet, the question about it is still up from before and takes the first Esc
     pictures(app, &[key(egui::Key::Escape, egui::Modifiers::NONE)]);
-    for action in ["colorpicker:pick", "ruler:measure", "textgrab:grab"] {
+    for action in ["colorpicker:pick", "ruler:measure", "textgrab:grab", "screenshot:area"] {
         settled(app);
         let before = pictures(app, &[]);
         let answer = app.run_action(action);

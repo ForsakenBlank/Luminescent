@@ -507,6 +507,13 @@ impl UiModule for QrModule {
         }
         self.clears_screen = cx.settings.get_bool("ui.tools_hide_overlay", true);
         self.take_commands(cx.ctx);
+        if let Some(picture) = crate::tools::handed(cx.ctx, "qr") {
+            let inbox = self.inbox.clone();
+            self.on_thread("qr-read", move || {
+                let found = qr::read(picture.width as usize, picture.height as usize, &picture.rgba);
+                inbox.push(Cmd::Scanned(Ok(found)));
+            });
+        }
         if let Some(dialog) = self.dialog.as_mut()
             && dialog.show(cx.ctx) != crate::dialog::Outcome::Open
         {

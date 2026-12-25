@@ -463,6 +463,10 @@
   Shift is held, in the colour of whose it is, clashes in red. Click a key to change it, or a free one for a new keybind.
 * **Buttons, side lists and calculator keys** fade into their hover colour and give a little when pressed. **Settings →
   Animations** has a switch for it, and one that lets numbers count up when Today or Performance opens.
+* **Screenshots**: Ctrl+Alt+A freezes the screens. Drag an area, click a window or press Space for the screen, then draw on
+  it, blur or pixelate parts, number things, and copy, save or pin it, or read its text or QR code. The Screenshots page
+  keeps the last 20. Settings, Screenshot has the hotkeys, the folder, a delay and what happens after choosing.
+* **Settings**: a long warning beside a hotkey no longer pushes the switches of the page out of sight.
 
 ## 2.0.5
 

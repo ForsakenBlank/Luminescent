@@ -10,7 +10,7 @@
 //! tool: click where the text goes, let go of the draw key and type; Enter puts it on the drawing, Esc throws
 //! it away. The mouse wheel changes the brush size; the pointer is a circle of the real size.
 
-mod overlay;
+pub(crate) mod overlay;
 
 use std::time::Duration;
 

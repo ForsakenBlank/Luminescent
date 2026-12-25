@@ -89,6 +89,21 @@ impl Frame {
         Frame { width: area.w as u32, height: area.h as u32, rgba }
     }
 
+    /// Puts `part` into this picture with its corner at (`x`, `y`) in real pixels; what sticks out is left out.
+    pub fn paste(&mut self, part: &Frame, x: i32, y: i32) {
+        let to = IRect::new(x, y, part.width as i32, part.height as i32);
+        let on = to.clipped(&IRect::new(0, 0, self.width as i32, self.height as i32));
+        if on.is_empty() {
+            return;
+        }
+        for row in on.y..on.bottom() {
+            let from = ((row - y) as usize * part.width as usize + (on.x - x) as usize) * 4;
+            let into = (row as usize * self.width as usize + on.x as usize) * 4;
+            let bytes = on.w as usize * 4;
+            self.rgba[into..into + bytes].copy_from_slice(&part.rgba[from..from + bytes]);
+        }
+    }
+
     /// The same picture as an `image` buffer (for scaling and saving).
     pub fn to_image(&self) -> image::RgbaImage {
         image::RgbaImage::from_raw(self.width, self.height, self.rgba.clone())
@@ -149,5 +164,8 @@ mod tests {
         assert_eq!(c.get(0, 0), Some(Rgb::new(15, 5, 0)));
         assert!(f.crop(IRect::new(30, 0, 5, 5)).is_empty());
         assert_eq!(Frame::new(2, 2, vec![0; 3]), None);
+        let mut f = f;
+        f.paste(&Frame::filled(4, 4, Rgb::new(9, 9, 9)), -2, 8);
+        assert_eq!((f.get(1, 9), f.get(2, 9)), (Some(Rgb::new(9, 9, 9)), Some(Rgb::new(2, 9, 0))));
     }
 }

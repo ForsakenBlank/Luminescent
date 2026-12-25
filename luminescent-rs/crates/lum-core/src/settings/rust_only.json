@@ -804,6 +804,39 @@
         "wheel",
         "themes"
       ]
+    },
+    {
+      "section": "screenshot",
+      "title": "Using it",
+      "keys": [
+        "enabled",
+        "after",
+        "delay_s",
+        "window_snap",
+        "window_corners",
+        "include_cursor",
+        "loupe",
+        "dim"
+      ]
+    },
+    {
+      "section": "screenshot",
+      "title": "Hotkeys",
+      "keys": [
+        "area_hotkey",
+        "window_hotkey",
+        "screen_hotkey",
+        "last_hotkey"
+      ]
+    },
+    {
+      "section": "screenshot",
+      "title": "Saving",
+      "keys": [
+        "folder",
+        "name",
+        "keep_history"
+      ]
     }
   ],
   "words": [
@@ -7083,6 +7116,240 @@
           "choices": [],
           "min": 0,
           "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        }
+      ]
+    },
+    {
+      "key": "screenshot",
+      "title": "Screenshot",
+      "icon": "📷",
+      "description": "Take an area, a window or a whole screen, draw on it, hide parts of it, and copy, save or pin it.",
+      "shared": false,
+      "fields": [
+        {
+          "key": "enabled",
+          "label": "Enable screenshots",
+          "type": "bool",
+          "default": true,
+          "help": "The screens freeze, you choose an area on them and a bar with tools and buttons appears beside it.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "area_hotkey",
+          "label": "Screenshot of an area",
+          "type": "hotkey",
+          "default": "ctrl+alt+a",
+          "help": "Drag an area, click a window, or press Space for the screen with the mouse. R takes the same area as the last time, C copies the colour under the mouse. The same key again or Esc closes it.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "window_hotkey",
+          "label": "Screenshot of the window in use",
+          "type": "hotkey",
+          "default": "",
+          "help": "The window that has the keyboard, without choosing it (Hyprland). Elsewhere it is the whole screen.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "screen_hotkey",
+          "label": "Screenshot of the screen",
+          "type": "hotkey",
+          "default": "",
+          "help": "The screen with the mouse.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "last_hotkey",
+          "label": "The same area again",
+          "type": "hotkey",
+          "default": "",
+          "help": "Takes the area of the last screenshot, for something that changes in one place.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "after",
+          "label": "After choosing",
+          "type": "choice",
+          "default": "edit",
+          "help": "Draw on it first shows the tools and buttons beside the area. The other two are done as soon as the area is chosen.",
+          "choices": [
+            [
+              "edit",
+              "Draw on it first"
+            ],
+            [
+              "copy",
+              "Copy it"
+            ],
+            [
+              "copy_and_save",
+              "Copy and save it"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "delay_s",
+          "label": "Wait first",
+          "type": "choice",
+          "default": 0,
+          "help": "Time to open a menu that would close when the keyboard is used. The same key again stops the wait.",
+          "choices": [
+            [
+              0,
+              "No"
+            ],
+            [
+              3,
+              "3 seconds"
+            ],
+            [
+              5,
+              "5 seconds"
+            ],
+            [
+              10,
+              "10 seconds"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "folder",
+          "label": "Save in",
+          "type": "dir",
+          "default": "<HOME>/Pictures/Screenshots",
+          "help": "The folder for Save. It is made when it is not there.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "name",
+          "label": "Name of the files",
+          "type": "text",
+          "default": "Screenshot %Y-%m-%d %H-%M-%S",
+          "help": "%Y year, %m month, %d day, %H hours, %M minutes, %S seconds. A name that is taken gets a number behind it.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "window_snap",
+          "label": "A click takes the window under the mouse",
+          "type": "bool",
+          "default": true,
+          "help": "The window lights up while the mouse is on it (Hyprland). On the empty desktop a click takes the whole screen. Off: only dragging chooses.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "window_corners",
+          "label": "Cut a window's round corners",
+          "type": "bool",
+          "default": true,
+          "help": "The corners of a window are see-through in the picture, so nothing of the wallpaper is left in them.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "include_cursor",
+          "label": "Show the mouse pointer in it",
+          "type": "bool",
+          "default": false,
+          "help": "Linux only.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "loupe",
+          "label": "Show the loupe",
+          "type": "bool",
+          "default": true,
+          "help": "The pixels round the mouse, made bigger, while you choose an area.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "dim",
+          "label": "How dark the rest is",
+          "type": "opacity",
+          "default": 0.45,
+          "help": "What is not in the picture is darker while you choose. 0 % is not at all.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "keep_history",
+          "label": "Keep the last ones",
+          "type": "int",
+          "default": 20,
+          "help": "The Screenshots page shows them, to copy, pin or save them again. They stay in Luminescent's own folder on this computer. 0 keeps none and deletes the ones that are there.",
+          "choices": [],
+          "min": 0,
+          "max": 200,
           "step": 1,
           "file_filter": "",
           "restart": false

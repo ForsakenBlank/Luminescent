@@ -28,7 +28,8 @@ pub const COLOUR_PICKER: &str = "Luminescent colour picker";
 pub const RULER: &str = "Luminescent ruler";
 pub const TEXT_GRAB: &str = "Luminescent text grab";
 pub const SNAPPER: &str = "Luminescent snapper";
-pub const PREFIXES: [&str; 4] = [COLOUR_PICKER, RULER, TEXT_GRAB, SNAPPER];
+pub const SCREENSHOT: &str = "Luminescent screenshot";
+pub const PREFIXES: [&str; 5] = [COLOUR_PICKER, RULER, TEXT_GRAB, SNAPPER, SCREENSHOT];
 
 /// The frozen screens' layer where they are layers of the desktop (D83): above everything, bars and full-screen
 /// games included, because the picture already shows them.
@@ -73,11 +74,21 @@ const GIVE_UP: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 });
 
 /// Every screen in `screens`, waiting for them here (call it on a worker thread).
 pub fn take(capture: Arc<dyn Capture>, screens: Vec<Screen>, give_up: Duration) -> Result<Grabbed, String> {
+    take_with(capture, screens, give_up, false)
+}
+
+fn take_with(
+    capture: Arc<dyn Capture>,
+    screens: Vec<Screen>,
+    give_up: Duration,
+    pointer: bool,
+) -> Result<Grabbed, String> {
     let monitors: Vec<_> = screens.iter().map(Screen::monitor).collect();
     let (tx, rx) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("screen-grab-wait".into())
-        .spawn(move || tx.send(capture.grab(&monitors)));
+    let spawned = std::thread::Builder::new().name("screen-grab-wait".into()).spawn(move || {
+        let grab = if pointer { Capture::grab_with_pointer } else { Capture::grab };
+        tx.send(grab(&*capture, &monitors))
+    });
     spawned.map_err(|e| e.to_string())?;
     let frames = rx.recv_timeout(give_up).map_err(|e| match e {
         std::sync::mpsc::RecvTimeoutError::Timeout => "the screen did not answer".to_owned(),
@@ -150,6 +161,16 @@ pub fn grab(
     clear: Option<&Services>,
     done: impl FnOnce(Result<Grabbed, String>) + Send + 'static,
 ) {
+    grab_with(ctx, clear, false, done);
+}
+
+/// The same, with the mouse pointer in the pictures.
+pub fn grab_with(
+    ctx: &Context,
+    clear: Option<&Services>,
+    pointer: bool,
+    done: impl FnOnce(Result<Grabbed, String>) + Send + 'static,
+) {
     let frozen = ctx.data(|d| d.get_temp::<Owner>(owner_id())).and_then(|o| o.shots.upgrade());
     let (screens, capture) = (window::screens_in(ctx), window::capture(ctx));
     let wait = clear.is_some() && !crate::overlay::is_clear();
@@ -176,7 +197,7 @@ pub fn grab(
         while wait && !crate::overlay::is_clear() && asked.elapsed() < Duration::from_secs(1) {
             std::thread::sleep(Duration::from_millis(5));
         }
-        on_thread(take(capture, screens, GIVE_UP));
+        on_thread(take_with(capture, screens, GIVE_UP, pointer));
     });
     if let Err(e) = spawned {
         answer(Err(format!("could not start grabbing the screen: {e}")));

@@ -103,6 +103,7 @@ pub const MODULE_ICONS: &[(&str, &str)] = &[
     ("qr", "▦"),
     ("reminders", "⏰"),
     ("ruler", "📏"),
+    ("screenshot", "📷"),
     ("snapper", "▣"),
     ("snippets", "📋"),
     ("syscontrol", "🖥"),

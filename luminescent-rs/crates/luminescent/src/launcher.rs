@@ -309,6 +309,7 @@ fn modules(
         Box::new(lum_ui::tools::calculator::CalculatorModule::new(services)),
         Box::new(lum_ui::tools::colorpicker::ColorPickerModule::new(services)),
         Box::new(lum_ui::tools::textgrab::TextGrabModule::new(services)),
+        Box::new(lum_ui::tools::screenshot::ScreenshotModule::new(services)),
         Box::new(lum_ui::promptlog::PromptLogModule::new(services, live)),
         Box::new(lum_ui::keybinds::KeybindsModule::new(services, live)),
         Box::new(lum_ui::caelestia::CaelestiaModule::new(services, places, live)),

@@ -829,3 +829,223 @@ mod snap_picker {
         assert_eq!(*moves.0.lock().unwrap(), [(324, 28, 308, 178), (324, 214, 308, 178)]);
     }
 }
+
+mod screenshot {
+    use super::*;
+    use lum_screen::{Frame, IRect};
+    use lum_ui::tools::screenshot::ScreenshotModule;
+
+    type H = Harness<'static, State<ScreenshotModule>>;
+
+    /// What is set besides: the folder for saved ones in the test's own, and no loupe over the picture.
+    fn opened(dir: &std::path::Path, light: bool, render: bool, set: &[(&str, serde_json::Value)]) -> H {
+        let folder = dir.join("shots").display().to_string();
+        let mut all = vec![("screenshot.folder", folder.into()), ("screenshot.name", "shot".into())];
+        all.extend(set.iter().map(|(k, v)| (*k, v.clone())));
+        let mut h = harness(make(dir, light, ScreenshotModule::new, &all), render);
+        h.run();
+        h.state_mut().module.bind_pressed("area");
+        wait_for(&mut h, ScreenshotModule::is_picking);
+        h
+    }
+
+    fn button(h: &mut H, at: egui::Pos2, pressed: bool) {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run();
+    }
+
+    fn drag(h: &mut H, from: egui::Pos2, to: egui::Pos2) {
+        h.hover_at(from);
+        h.run();
+        button(h, from, true);
+        h.hover_at(to);
+        h.run();
+        button(h, to, false);
+    }
+
+    fn saved(dir: &std::path::Path) -> Vec<Frame> {
+        let Ok(found) = std::fs::read_dir(dir.join("shots")) else { return Vec::new() };
+        let mut paths: Vec<_> = found.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        paths.iter().map(|p| Frame::from_image(image::open(p).unwrap().to_rgba8())).collect()
+    }
+
+    fn save(h: &mut H, dir: &std::path::Path) -> Frame {
+        let before = saved(dir).len();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        h.run();
+        for _ in 0..300 {
+            if saved(dir).len() > before && !h.state().module.kept().is_empty() {
+                break;
+            }
+            h.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!h.state().module.is_picking(), "saving closes it");
+        saved(dir).pop().expect("a saved picture")
+    }
+
+    /// The stand-in screen's own picture of DP-2.
+    fn second() -> Frame {
+        Fake::frame(1, &two_screens()[1].monitor())
+    }
+
+    #[test]
+    fn an_area_is_dragged_pulled_and_saved_at_real_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = opened(dir.path(), false, false, &[]);
+        drag(&mut h, pos2(W + 100.0, 100.0), pos2(W + 300.0, 200.0));
+        assert_eq!(h.state().module.chosen(), Some((1, IRect::new(100, 100, 201, 101))));
+        // by its corner, then all of it, then a pixel with the keys
+        drag(&mut h, pos2(W + 301.0, 201.0), pos2(W + 280.0, 180.0));
+        drag(&mut h, pos2(W + 150.0, 150.0), pos2(W + 160.0, 155.0));
+        h.key_press(egui::Key::ArrowLeft);
+        h.run();
+        let area = IRect::new(109, 105, 180, 80);
+        assert_eq!(h.state().module.chosen(), Some((1, area)));
+        let picture = save(&mut h, dir.path());
+        let k = k() as i32;
+        assert_eq!(picture, second().crop(IRect::new(area.x * k, area.y * k, area.w * k, area.h * k)));
+
+        // the same area again, by its key
+        h.state_mut().module.bind_pressed("last");
+        wait_for(&mut h, ScreenshotModule::is_picking);
+        assert_eq!(h.state().module.chosen(), Some((1, area)));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().module.is_picking());
+    }
+
+    #[test]
+    fn drawing_and_hiding_are_in_the_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = opened(dir.path(), false, true, &[("screenshot.loupe", false.into())]);
+        drag(&mut h, pos2(60.0, 60.0), pos2(500.0, 280.0));
+        h.key_press(egui::Key::Num0);
+        h.run();
+        drag(&mut h, pos2(100.0, 100.0), pos2(220.0, 160.0));
+        h.key_press(egui::Key::Num4);
+        h.run();
+        drag(&mut h, pos2(260.0, 100.0), pos2(420.0, 200.0));
+        h.key_press(egui::Key::Num8);
+        h.run();
+        for at in [pos2(120.0, 230.0), pos2(170.0, 230.0)] {
+            h.hover_at(at);
+            h.run();
+            button(&mut h, at, true);
+            button(&mut h, at, false);
+        }
+        // a hidden part gets its picture from a thread
+        settle(&mut h);
+        h.hover_at(pos2(300.0, 250.0));
+        photograph(&mut h, "screenshot_drawing_dark");
+        let picture = save(&mut h, dir.path());
+        let plain = Fake::frame(0, &two_screens()[0].monitor()).crop(IRect::new(60, 60, 441, 221));
+        assert_eq!(picture.get(5, 5), plain.get(5, 5), "nothing happened here");
+        assert_eq!(picture.get(41, 41), picture.get(44, 44), "one square of the pixelated part");
+        assert_eq!(picture.get(200, 90).map(|c| (c.r, c.g)), Some((255, 0)), "the red frame");
+    }
+
+    #[test]
+    fn choosing_shows_the_size_and_the_loupe() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = opened(dir.path(), true, true, &[]);
+        h.hover_at(pos2(W + 120.0, 90.0));
+        h.run();
+        button(&mut h, pos2(W + 120.0, 90.0), true);
+        h.hover_at(pos2(W + 380.0, 230.0));
+        photograph(&mut h, "screenshot_choosing_light");
+    }
+
+    #[test]
+    fn done_at_once_when_the_settings_say_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = opened(dir.path(), false, false, &[("screenshot.after", "copy_and_save".into())]);
+        h.hover_at(pos2(W + 200.0, 100.0));
+        h.run();
+        h.key_press(egui::Key::Space);
+        h.run();
+        for _ in 0..500 {
+            if !h.state().module.kept().is_empty() {
+                break;
+            }
+            h.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!h.state().module.is_picking());
+        assert_eq!(saved(dir.path()), vec![second()], "the whole screen with the mouse");
+    }
+
+    #[test]
+    fn a_pin_stays_where_it_was_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = opened(dir.path(), false, true, &[]);
+        drag(&mut h, pos2(80.0, 60.0), pos2(400.0, 260.0));
+        h.key_press(egui::Key::P);
+        wait_for(&mut h, |m| !m.pins().is_empty());
+        let at = Rect::from_min_size(pos2(80.0, 60.0), vec2(321.0, 201.0));
+        assert_eq!(h.state().module.pins(), vec![at]);
+        drag(&mut h, pos2(100.0, 100.0), pos2(130.0, 110.0));
+        assert_eq!(h.state().module.pins(), vec![at.translate(vec2(30.0, 10.0))]);
+        let on = pos2(200.0, 150.0);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: on,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+        photograph(&mut h, "screenshot_pin_dark");
+        h.get_by_label("Close").click();
+        h.run();
+        settle(&mut h);
+        assert!(h.state().module.pins().is_empty());
+    }
+}
+
+#[test]
+fn the_screenshots_page_has_the_last_ones() {
+    use lum_ui::tools::screenshot::ScreenshotModule;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::custom(dir.path());
+    paths.create_dirs().unwrap();
+    let folder = paths.data.join("screenshots");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (i, (w, h)) in [(640, 400), (300, 120), (120, 300), (64, 48), (500, 500)].into_iter().enumerate() {
+        let screen = Screen::new("A", Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32)));
+        let frame = Fake::frame(i, &screen.monitor());
+        // noon on different days, whatever the time zone
+        let ms = 1_760_000_000_000_i64 + i as i64 * 86_400_000;
+        frame.to_image().save(folder.join(format!("{ms}.png"))).unwrap();
+    }
+    let state = make(dir.path(), false, ScreenshotModule::new, &[]);
+    let builder = Harness::builder().with_size([900.0, 520.0]).with_pixels_per_point(1.0);
+    let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+    let mut h = builder.build_ui_state(
+        |ui, state: &mut State<ScreenshotModule>| {
+            if !state.ready {
+                lum_ui::fonts::install(ui.ctx());
+                lum_ui::Motion::off().install(ui.ctx());
+                Tokens::dark().install(ui.ctx());
+                state.ready = true;
+            }
+            let ctx = ui.ctx().clone();
+            let mut cx = UiCx::new(&ctx, &state.settings);
+            state.module.show(&mut cx);
+            state.module.page(ui, ui.max_rect(), &mut cx);
+        },
+        state,
+    );
+    wait_for(&mut h, |m| m.kept().len() == 5);
+    settle(&mut h);
+    let at = pos2(120.0, 150.0);
+    h.hover_at(at);
+    photograph(&mut h, "screenshots_page_dark");
+}

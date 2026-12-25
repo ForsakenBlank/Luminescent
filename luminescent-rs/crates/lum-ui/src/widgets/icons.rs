@@ -143,6 +143,9 @@ pub enum IconShape {
     Shuffle,
     Repeat,
     Link,
+    Camera,
+    /// A drop (blur).
+    Drop,
 }
 
 impl IconShape {
@@ -382,6 +385,14 @@ impl IconShape {
                  C 17.4 3.5 15.1 3.5 13.5 5.1 L 12 6.6 M 14 10 C 12.4 8.4 10.2 8.4 8.6 10 L 5.1 13.5 \
                  C 3.5 15.1 3.5 17.4 5.1 18.9 C 6.6 20.5 8.9 20.5 10.5 18.9 L 12 17.4"
             }
+            IconShape::Camera => {
+                "M 8.2 6.5 L 9.6 4.2 H 14.4 L 15.8 6.5 H 18.5 C 20 6.5 21 7.5 21 9 V 17 C 21 18.5 20 19.5 18.5 19.5 \
+                 H 5.5 C 4 19.5 3 18.5 3 17 V 9 C 3 7.5 4 6.5 5.5 6.5 Z O 12 13 3.6"
+            }
+            IconShape::Drop => {
+                "M 12 3 C 15.5 7.2 18.5 10.4 18.5 14.3 C 18.5 18 15.7 20.8 12 20.8 C 8.3 20.8 5.5 18 5.5 14.3 \
+                 C 5.5 10.4 8.5 7.2 12 3 Z M 9 15 C 9.3 16.5 10.4 17.4 11.8 17.6"
+            }
         }
     }
 
@@ -404,6 +415,7 @@ impl IconShape {
             "media" => IconShape::Media,
             "syscontrol" => IconShape::Sliders,
             "performance" => IconShape::Gauge,
+            "screenshots" => IconShape::Camera,
             _ => IconShape::Settings,
         }
     }
@@ -429,6 +441,7 @@ impl IconShape {
             "snapper" => IconShape::Grid,
             "ruler" => IconShape::Ruler,
             "qr" => IconShape::Qr,
+            "screenshot" => IconShape::Camera,
             "atlas_sync" => IconShape::Globe,
             "caelestia" => IconShape::Glass,
             other => IconShape::of_page(other),
@@ -557,7 +570,7 @@ impl IconLook {
 }
 
 /// Every icon.
-pub const ALL: [IconShape; 99] = [
+pub const ALL: [IconShape; 101] = [
     IconShape::Copy,
     IconShape::Keypad,
     IconShape::Clock,
@@ -657,10 +670,13 @@ pub const ALL: [IconShape; 99] = [
     IconShape::Shuffle,
     IconShape::Repeat,
     IconShape::Link,
+    IconShape::Camera,
+    IconShape::Drop,
 ];
 
 /// The symbols that stand in labels, and the icon each is drawn as.
-pub const SYMBOLS: [(IconShape, &str); 83] = [
+pub const SYMBOLS: [(IconShape, &str); 84] = [
+    (IconShape::Camera, "📷"),
     (IconShape::Copy, "⧉⎘"),
     (IconShape::Themes, "🎨"),
     (IconShape::Window, "🗔"),

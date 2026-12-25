@@ -24,6 +24,7 @@ pub const EXTRA_PAGES: &[(&str, &str)] = &[
     ("media", "Media"),
     ("syscontrol", "System Settings"),
     ("performance", "Performance"),
+    ("screenshots", "Screenshots"),
 ];
 
 /// These are always in the switcher, whatever the settings say.
@@ -100,8 +101,17 @@ fn first_sentence(text: &str) -> &str {
 }
 
 /// The pages a module draws (`_build_page` in Python's overlay).
-const MODULE_PAGES: &[&str] =
-    &["notes", "timers", "calculator", "hearing", "sysmon", "media", "syscontrol", "performance"];
+const MODULE_PAGES: &[&str] = &[
+    "notes",
+    "timers",
+    "calculator",
+    "hearing",
+    "sysmon",
+    "media",
+    "syscontrol",
+    "performance",
+    "screenshots",
+];
 
 fn capitalised(key: &str) -> String {
     let mut chars = key.chars();
@@ -113,6 +123,7 @@ pub fn page_module(key: &str) -> &str {
     match key {
         "timers" => "timer",
         "clipboard" => "snippets",
+        "screenshots" => "screenshot",
         other => other,
     }
 }

@@ -318,7 +318,12 @@ pub struct Client {
     pub floating: bool,
     pub pinned: bool,
     pub monitor: i64,
+    // Hyprland writes "focusHistoryID", which camelCase does not make
+    #[serde(rename = "focusHistoryID", alias = "focusHistoryId")]
     pub focus_history_id: i64,
+    pub workspace: ActiveWorkspace,
+    /// In a group, behind the window that is shown.
+    pub hidden: bool,
 }
 
 /// One monitor as `j/monitors` describes it.
@@ -339,6 +344,9 @@ pub struct Monitor {
     pub reserved: Vec<i32>,
     #[serde(rename = "activeWorkspace")]
     pub active_workspace: ActiveWorkspace,
+    /// The special workspace (a scratchpad) open on it, 0 when there is none.
+    #[serde(rename = "specialWorkspace")]
+    pub special_workspace: ActiveWorkspace,
 }
 
 /// The workspace a monitor shows. Named ones have a number below zero.

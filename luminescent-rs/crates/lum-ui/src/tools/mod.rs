@@ -14,6 +14,7 @@ pub mod overview;
 pub mod qr;
 pub mod reminders;
 pub mod ruler;
+pub mod screenshot;
 pub mod snapper;
 pub mod snippets;
 pub mod textgrab;
@@ -32,6 +33,26 @@ pub fn dialog_window(dialog: AskDialog) -> DialogWindow {
 
 pub fn dialog_id(what: &str) -> Id {
     Id::unique(("lum-tool-dialog", what))
+}
+
+fn handed_id(tool: &'static str) -> Id {
+    Id::unique(("lum-tool-picture", tool))
+}
+
+/// Gives `tool` a picture to work on (the screenshot tool, for its text or its codes). The tools do not know each
+/// other, so they meet in the context's memory.
+pub(crate) fn hand_over(ctx: &Context, tool: &'static str, picture: lum_screen::Frame) {
+    ctx.data_mut(|d| d.insert_temp(handed_id(tool), std::sync::Arc::new(picture)));
+    ctx.request_repaint();
+}
+
+pub(crate) fn handed(ctx: &Context, tool: &'static str) -> Option<std::sync::Arc<lum_screen::Frame>> {
+    let id = handed_id(tool);
+    ctx.data_mut(|d| {
+        let got = d.get_temp(id);
+        d.remove::<std::sync::Arc<lum_screen::Frame>>(id);
+        got
+    })
 }
 
 /// Wakes the UI for a repaint at `ms` from now (a debounced save, a fade).

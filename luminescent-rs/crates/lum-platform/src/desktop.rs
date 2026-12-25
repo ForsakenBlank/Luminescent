@@ -71,6 +71,22 @@ pub fn move_cursor(x: i32, y: i32) -> bool {
     imp::move_cursor(x, y)
 }
 
+/// A window on screen: where it is on the desktop (layout pixels) and what it is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Window {
+    pub rect: [i32; 4],
+    pub class: String,
+    pub title: String,
+    /// It has the keyboard, or had it last.
+    pub active: bool,
+}
+
+/// The windows that can be seen, the ones on top first, and how round their corners are. Nothing where the desktop does
+/// not say. It asks the compositor, so not on the UI thread.
+pub fn windows() -> (Vec<Window>, f32) {
+    imp::windows()
+}
+
 /// The window that has the keyboard (Hyprland only): its address, unless it is one of ours. Asks the
 /// compositor, so call it off the UI thread.
 pub fn active_window() -> Option<String> {
@@ -476,6 +492,43 @@ mod imp {
         Hypr::from_env().is_some_and(|h| h.move_cursor(x, y).is_ok())
     }
 
+    pub fn windows() -> (Vec<super::Window>, f32) {
+        let Some(hypr) = Hypr::from_env() else { return Default::default() };
+        let monitors = hypr.monitors();
+        let shown: Vec<i64> = monitors.iter().map(|m| m.active_workspace.id).collect();
+        let special: Vec<i64> =
+            monitors.iter().map(|m| m.special_workspace.id).filter(|id| *id != 0).collect();
+        // one that fills its monitor is over the floating ones
+        let fills = |c: &lum_hypr::socket::Client| {
+            monitors.iter().any(|m| {
+                let (w, h) = m.logical_size();
+                c.at == (m.x, m.y) && c.size == (w as i32, h as i32)
+            })
+        };
+        let mut clients: Vec<_> = hypr
+            .clients()
+            .into_iter()
+            .filter(|c| !c.hidden && c.class != super::APP_ID && c.size.0 > 0)
+            .filter(|c| c.pinned || shown.contains(&c.workspace.id) || special.contains(&c.workspace.id))
+            .collect();
+        clients.sort_by_key(|c| {
+            let on_special = special.contains(&c.workspace.id);
+            (!c.pinned, !on_special, !fills(c), !c.floating, c.focus_history_id)
+        });
+        let first = clients.iter().map(|c| c.focus_history_id).min();
+        let windows = clients
+            .into_iter()
+            .map(|c| super::Window {
+                rect: [c.at.0, c.at.1, c.size.0, c.size.1],
+                active: Some(c.focus_history_id) == first,
+                class: c.class,
+                title: c.title,
+            })
+            .collect();
+        let round = hypr.option("decoration:rounding").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        (windows, round as f32)
+    }
+
     pub fn active_window() -> Option<String> {
         let hypr = Hypr::from_env()?;
         let win = hypr.query("activewindow")?;
@@ -625,6 +678,10 @@ mod imp {
         (unsafe { GetCursorPos(&mut at) } != 0).then_some((at.x, at.y))
     }
 
+    pub fn windows() -> (Vec<super::Window>, f32) {
+        Default::default()
+    }
+
     pub fn active_window() -> Option<String> {
         None
     }
@@ -674,6 +731,10 @@ mod imp {
 
     pub fn cursor() -> Option<(i32, i32)> {
         None
+    }
+
+    pub fn windows() -> (Vec<super::Window>, f32) {
+        Default::default()
     }
 
     pub fn active_window() -> Option<String> {

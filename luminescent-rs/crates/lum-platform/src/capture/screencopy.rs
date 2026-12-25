@@ -61,7 +61,7 @@ struct State {
 
 /// Every monitor named in `names`, in that order. Fails as a whole when the protocol is not there, so the
 /// caller can try another way.
-pub fn grab(names: &[&str]) -> Result<Vec<Result<Frame, Refused>>, String> {
+pub fn grab(names: &[&str], pointer: bool) -> Result<Vec<Result<Frame, Refused>>, String> {
     let deadline = Instant::now() + super::DEADLINE;
     let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
@@ -86,7 +86,7 @@ pub fn grab(names: &[&str]) -> Result<Vec<Result<Frame, Refused>>, String> {
             continue;
         };
         state.shots.push(Shot { transform: state.outputs[i].transform, ..Shot::default() });
-        let frame = manager.capture_output(0, &outputs[i], &qh, state.shots.len() - 1);
+        let frame = manager.capture_output(i32::from(pointer), &outputs[i], &qh, state.shots.len() - 1);
         frames.push(Some((state.shots.len() - 1, frame)));
     }
     // the compositor answers capture_output with the buffer it wants

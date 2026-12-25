@@ -458,6 +458,11 @@ impl UiModule for TextGrabModule {
         self.clears_screen = cx.settings.get_bool("ui.tools_hide_overlay", true);
         hint_bar::read(&ctx, cx.settings);
         self.take_commands(&ctx);
+        if let Some(picture) = crate::tools::handed(&ctx, "textgrab")
+            && !self.still_reading()
+        {
+            self.recognise(std::sync::Arc::unwrap_or_clone(picture));
+        }
         if self.selecting.as_ref().is_some_and(|s| s.screens.superseded(&ctx)) {
             self.selecting = None;
         }

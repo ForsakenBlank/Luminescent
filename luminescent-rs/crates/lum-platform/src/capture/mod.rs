@@ -31,6 +31,11 @@ const NO_ANSWER: &str = "the screen did not answer";
 pub trait Capture: Send + Sync {
     /// Every monitor in `monitors`, in the same order. A monitor that could not be grabbed is an error.
     fn grab(&self, monitors: &[Monitor]) -> Vec<Result<Frame, String>>;
+
+    /// The same with the mouse pointer in the picture, where the system can do that.
+    fn grab_with_pointer(&self, monitors: &[Monitor]) -> Vec<Result<Frame, String>> {
+        self.grab(monitors)
+    }
 }
 
 /// The capture this system has.
@@ -40,16 +45,26 @@ pub fn system() -> Arc<dyn Capture> {
 
 struct System;
 
-impl Capture for System {
-    fn grab(&self, monitors: &[Monitor]) -> Vec<Result<Frame, String>> {
+impl System {
+    fn take(monitors: &[Monitor], pointer: bool) -> Vec<Result<Frame, String>> {
         let started = Instant::now();
-        let shots = imp::grab(monitors);
+        let shots = imp::grab(monitors, pointer);
         tracing::debug!(
             "grabbed {} screen(s) in {:.0} ms",
             shots.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
         shots
+    }
+}
+
+impl Capture for System {
+    fn grab(&self, monitors: &[Monitor]) -> Vec<Result<Frame, String>> {
+        System::take(monitors, false)
+    }
+
+    fn grab_with_pointer(&self, monitors: &[Monitor]) -> Vec<Result<Frame, String>> {
+        System::take(monitors, true)
     }
 }
 
@@ -133,9 +148,10 @@ mod imp {
     use super::screencopy::{self, Refused};
     use super::{Frame, Monitor, each_on_a_thread, ppm};
 
-    pub fn grab(monitors: &[Monitor]) -> Vec<Result<Frame, String>> {
+    pub fn grab(monitors: &[Monitor], pointer: bool) -> Vec<Result<Frame, String>> {
         let names: Vec<&str> = monitors.iter().map(|m| m.name.as_str()).collect();
-        match screencopy::grab(&names) {
+        let grim = |m: &Monitor| grim(m, pointer);
+        match screencopy::grab(&names, pointer) {
             Ok(frames) => fill_in(monitors, frames, grim),
             Err(e) => {
                 tracing::info!("screencopy is not available ({e}); using grim");
@@ -171,8 +187,9 @@ mod imp {
     }
 
     /// One monitor through `grim`, as PPM (no compression to wait for).
-    fn grim(m: &Monitor) -> Result<Frame, String> {
+    fn grim(m: &Monitor, pointer: bool) -> Result<Frame, String> {
         let mut child = std::process::Command::new("grim")
+            .args(pointer.then_some("-c"))
             .args(["-o", &m.name, "-t", "ppm", "-"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -209,7 +226,7 @@ mod imp {
 mod imp {
     use super::{Frame, Monitor, each_on_a_thread, gdi};
 
-    pub fn grab(monitors: &[Monitor]) -> Vec<Result<Frame, String>> {
+    pub fn grab(monitors: &[Monitor], _pointer: bool) -> Vec<Result<Frame, String>> {
         each_on_a_thread(monitors, gdi::grab)
     }
 }
@@ -218,7 +235,7 @@ mod imp {
 mod imp {
     use super::{Frame, Monitor};
 
-    pub fn grab(monitors: &[Monitor]) -> Vec<Result<Frame, String>> {
+    pub fn grab(monitors: &[Monitor], _pointer: bool) -> Vec<Result<Frame, String>> {
         monitors.iter().map(|_| Err("screenshots are not supported here".to_owned())).collect()
     }
 }

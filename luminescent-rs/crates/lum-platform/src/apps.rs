@@ -45,7 +45,8 @@ pub fn no_icons() {
     ICONS.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn icons_on() -> bool {
+/// Whether icons are looked up at all.
+pub fn icons_on() -> bool {
     ICONS.load(std::sync::atomic::Ordering::Relaxed)
 }
 

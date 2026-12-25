@@ -76,6 +76,9 @@ impl Icons {
             };
             self.slots.insert(done, slot);
         }
+        if !apps::icons_on() {
+            return None;
+        }
         if !self.slots.contains_key(target) {
             self.slots.insert(target.to_owned(), Slot::Loading);
             let (tx, ctx, key) = (self.tx.clone(), ctx.clone(), target.to_owned());

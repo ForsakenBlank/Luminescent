@@ -499,6 +499,12 @@
   shared as a .lumlook file: importing one shows what it changes, and it never has commands or hotkeys in it.
 * Dashboard boxes can show what a script of yours prints (**Add → Widget → Output of a script**): text, one big number, a
   bar, or JSON with an icon and a colour, which takes the output of Waybar modules too. A click can run a second command.
+* **Quick ring**: hold a key or a mouse button and up to eight choices appear round the mouse. Move towards one and let go.
+  Anything the command palette has can go on it, your own keybinds and a second ring too. Three looks, its own size, and a
+  window where you drag things onto it. It has no key until you give it one.
+* **System Settings → Animations**: how Hyprland moves windows, workspaces, bars and the border. Five ready-made sets, or for
+  each kind its time, style and a curve to pull into shape, with a small picture that plays it. **As your config has it**
+  gives yours back.
 
 ## 2.0.5
 

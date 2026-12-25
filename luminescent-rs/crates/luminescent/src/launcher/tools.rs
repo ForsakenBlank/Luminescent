@@ -250,6 +250,8 @@ impl App {
                     }
                     self.hotkeys.send(&combo);
                 }
+                Request::Entries(reply) => reply.send(self.ring_entries()),
+                Request::RunEntry(entry) => self.run_ring_entry(&entry),
                 Request::Wallpaper { path, monitor } => self.put_wallpaper(path, monitor),
                 Request::WallpaperMonitors(reply) => {
                     let walls = self.theme_desktop.as_ref().map(lum_desktop::ThemeDesktop::wallpapers);
@@ -339,6 +341,26 @@ impl App {
                     self.settings_saved(&[section]);
                 }
             }
+        }
+    }
+
+    /// What can go on the quick ring: all of the palette but every single option of Settings, and your own keybinds.
+    fn ring_entries(&self) -> Vec<lum_ui::palette::Entry> {
+        let mut out = self.palette_entries();
+        out.retain(|e| !e.id.starts_with("set:") && !e.id.starts_with("act:ring:"));
+        for bind in self.host.running_refs().flat_map(|m| m.custom_binds()) {
+            let hint = hotkeys::pretty(&bind.combo, hotkeys::Os::current());
+            out.push(lum_ui::palette::Entry::new(format!("key:{}", bind.id), &bind.name, hint, "key"));
+        }
+        out
+    }
+
+    fn run_ring_entry(&mut self, entry: &lum_ui::palette::Entry) {
+        match entry.id.strip_prefix("key:") {
+            Some(id) => {
+                self.host.each_running("running a keybind", |m| m.bind_pressed(id));
+            }
+            None => self.run_palette_entry(entry),
         }
     }
 

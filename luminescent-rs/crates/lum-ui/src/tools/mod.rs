@@ -13,6 +13,7 @@ pub mod notes;
 pub mod overview;
 pub mod qr;
 pub mod reminders;
+pub mod ring;
 pub mod ruler;
 pub mod screenshot;
 pub mod snapper;

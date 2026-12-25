@@ -363,6 +363,7 @@ fn modules(
         Box::new(lum_ui::tools::textgrab::TextGrabModule::new(services)),
         Box::new(lum_ui::tools::screenshot::ScreenshotModule::new(services)),
         Box::new(lum_ui::wallpapers::WallpapersModule::new(services)),
+        Box::new(lum_ui::tools::ring::RingModule::new(services)),
         Box::new(lum_ui::promptlog::PromptLogModule::new(services, live)),
         Box::new(lum_ui::keybinds::KeybindsModule::new(services, live)),
         Box::new(lum_ui::caelestia::CaelestiaModule::new(services, places, live)),
@@ -1600,7 +1601,7 @@ impl App {
         }
     }
 
-    fn run_palette_entry(&mut self, entry: &lum_ui::palette::Entry) {
+    pub(crate) fn run_palette_entry(&mut self, entry: &lum_ui::palette::Entry) {
         if !entry.id.starts_with("calc:") && !entry.id.starts_with("remind:") {
             let group = entry.id.split(':').next().unwrap_or_default();
             self.usage.record("tools", &format!("palette:{group}"), "Command palette");

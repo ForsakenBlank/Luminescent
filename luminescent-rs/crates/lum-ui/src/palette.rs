@@ -153,7 +153,7 @@ impl Look {
 }
 
 /// The picture in front of a row: that of the page or the module it belongs to.
-fn icon_of(entry: &Entry) -> IconShape {
+pub(crate) fn icon_of(entry: &Entry) -> IconShape {
     let mut parts = entry.id.split(':');
     let _ = parts.next();
     let of = parts.next().unwrap_or_default();

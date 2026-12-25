@@ -33,6 +33,7 @@ pub const MODULES: &[(&str, &str, &str)] = &[
     ("promptlog", "⌨", "Prompt Log"),
     ("qr", "▦", "QR Code"),
     ("reminders", "⏰", "Reminders"),
+    ("ring", "🎯", "Quick ring"),
     ("screenshot", "📷", "Screenshot"),
     ("wallpapers", "🖼", "Wallpapers"),
     ("snippets", "📋", "Snippets"),

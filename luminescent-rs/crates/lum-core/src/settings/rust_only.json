@@ -6509,6 +6509,23 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "syscontrol",
+      "before": "",
+      "field": {
+        "key": "animations",
+        "label": "",
+        "type": "hidden",
+        "default": {},
+        "help": "",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [
@@ -7762,6 +7779,132 @@
           "type": "hotkey",
           "default": "",
           "help": "Any other one.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        }
+      ]
+    },
+    {
+      "key": "ring",
+      "title": "Quick ring",
+      "icon": "🎯",
+      "description": "Hold a key or a mouse button for up to eight choices round the mouse: move towards one and let go.",
+      "shared": false,
+      "fields": [
+        {
+          "key": "enabled",
+          "label": "Enable the quick ring",
+          "type": "bool",
+          "default": true,
+          "help": "Nothing happens until it has a key.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "hotkey",
+          "label": "Hold for the ring",
+          "type": "hotkey",
+          "default": "",
+          "help": "One key or mouse button without others (F8, Side button). Hold it, move towards a choice and let go. Let go in the middle, or right-click, for nothing.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "open_hotkey",
+          "label": "Open the ring",
+          "type": "hotkey",
+          "default": "",
+          "help": "It stays open until you click a choice. Any combination of keys works here.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "style",
+          "label": "Look",
+          "type": "choice",
+          "default": "pie",
+          "help": "How the choices are drawn. Bubbles and just the icons leave more of the screen to see.",
+          "choices": [
+            [
+              "pie",
+              "A ring in pieces"
+            ],
+            [
+              "bubbles",
+              "Bubbles"
+            ],
+            [
+              "minimal",
+              "Just the icons"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "size",
+          "label": "Size",
+          "type": "int",
+          "default": 110,
+          "help": "How far the choices are from the mouse.",
+          "choices": [],
+          "min": 70,
+          "max": 220,
+          "step": 10,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "labels",
+          "label": "Names on the ring",
+          "type": "bool",
+          "default": true,
+          "help": "Under each icon of a ring in pieces. The name of the choice you are on is always in the middle.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "delay_ms",
+          "label": "Show it after (ms)",
+          "type": "int",
+          "default": 0,
+          "help": "With a delay, a quick flick chooses without the ring being drawn.",
+          "choices": [],
+          "min": 0,
+          "max": 2000,
+          "step": 50,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "items",
+          "label": "",
+          "type": "hidden",
+          "default": [],
+          "help": "",
           "choices": [],
           "min": 0,
           "max": 9999,

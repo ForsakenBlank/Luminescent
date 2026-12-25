@@ -139,6 +139,10 @@ pub enum Request {
         combo: String,
         release_modifiers: bool,
     },
+    /// Everything the command palette has, and your own keybinds, for the quick ring.
+    Entries(Reply<Vec<crate::palette::Entry>>),
+    /// Does what such an entry does.
+    RunEntry(Box<crate::palette::Entry>),
     /// Puts a wallpaper on the desktop, on one monitor only when there is a name.
     Wallpaper {
         path: String,

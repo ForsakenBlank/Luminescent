@@ -392,3 +392,75 @@ fn searching_goes_over_every_page_and_one_option_can_be_reset() {
     assert_eq!(left, [json!({"hypr:input:sensitivity": 0.4})], "only that one is forgotten");
     wait_sent(&fake, "a reload", |c| c.contains("reload"));
 }
+
+#[cfg(unix)]
+#[test]
+fn hyprlands_animations_are_changed_kept_and_given_back() {
+    use egui_kittest::kittest::Queryable;
+    let fake = FakeHyprland::start();
+    fake.answer(|c| {
+        c.contains("animations").then(|| {
+            json!([
+                [{"name": "windows", "overridden": true, "enabled": true, "speed": 4.0, "bezier": "mine", "style": ""},
+                    {"name": "workspaces", "overridden": true, "enabled": true, "speed": 6.0, "bezier": "mine",
+                        "style": "slidefade 15%"},
+                    {"name": "global", "overridden": true, "enabled": true, "speed": 8.0, "bezier": "default",
+                        "style": ""}],
+                [{"name": "mine", "X0": 0.3, "Y0": 0.1, "X1": 0.2, "Y1": 1.0}],
+            ])
+            .to_string()
+        })
+    });
+    let mut state = make(&fake, &[]);
+    let clock = made_up_clock(&mut state.module);
+    state.module.open_page("motion");
+    let mut h = harness_with(state, cfg!(target_os = "linux"));
+    let started = Instant::now();
+    while h.query_by_label("First handle").is_none() {
+        assert!(started.elapsed() < Duration::from_secs(30), "the animations never came");
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    h.get_by_label("Going to another workspace").click();
+    h.run_steps(3);
+    if cfg!(target_os = "linux") {
+        h.snapshot("syssettings_animations_dark");
+    }
+    // pulling a handle: once it rests it goes to Hyprland and into the settings
+    let from = h.get_by_label("First handle").rect().center();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.hover_at(from);
+    h.event(button(from, true));
+    h.step();
+    for y in [-10.0, -40.0] {
+        h.hover_at(from + egui::vec2(0.0, y));
+        h.step();
+    }
+    h.event(button(from + egui::vec2(0.0, -40.0), false));
+    h.step();
+    assert!(fake.sent().iter().all(|c| !c.contains("hl.curve")), "not while it moves");
+    *clock.lock().unwrap() += Duration::from_secs(1);
+    h.step();
+    let sent = wait_sent(&fake, "the curve", |c| c.contains("hl.curve"));
+    assert!(sent.contains("leaf = \"workspaces\"") && sent.contains("style = \"slidefade 15%\""), "{sent}");
+    assert!(!sent.contains("windows"), "the others stay as the config has them: {sent}");
+    let saved = settings_sent(&h.state().services, "syscontrol.animations").pop().expect("kept");
+    let curve = saved["workspaces"]["curve"].as_array().unwrap();
+    assert!(curve[1].as_f64().unwrap() > 0.2 && curve[2] == 0.2, "{saved}");
+
+    // a reload of the config takes them away, and they are put back
+    fake.clear();
+    h.state_mut().module.desktop_event(&lum_platform::desktop::DesktopEvent::Reloaded);
+    wait_sent(&fake, "the curve again", |c| c.contains("hl.curve"));
+
+    fake.clear();
+    h.get_by_label("As your config has it").click();
+    h.run_steps(2);
+    wait_sent(&fake, "a reload", |c| c.trim() == "reload");
+    assert_eq!(settings_sent(&h.state().services, "syscontrol.animations"), [json!({})]);
+}

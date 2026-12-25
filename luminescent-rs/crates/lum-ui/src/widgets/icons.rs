@@ -751,7 +751,7 @@ pub const SYMBOLS: [(IconShape, &str); 84] = [
     (IconShape::Line, "╱"),
     (IconShape::Step, "①"),
     (IconShape::Scissors, "✂"),
-    (IconShape::Waves, "≋"),
+    (IconShape::Waves, "≋≈"),
     (IconShape::Glass, "▢"),
     (IconShape::Bell, "🔔◔"),
     (IconShape::Moon, "☾🌙"),

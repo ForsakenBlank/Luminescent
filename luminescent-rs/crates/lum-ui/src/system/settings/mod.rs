@@ -14,6 +14,8 @@
 //! goes back on after a reload and when Luminescent starts.
 
 pub mod displays;
+#[cfg(unix)]
+mod motion;
 pub mod mouse;
 pub mod pages;
 pub mod workspaces;
@@ -49,6 +51,8 @@ use pages::Devices;
 const FIXED: &[(&str, &str)] =
     &[("displays", "▭  Displays"), ("screen", "☀  Brightness & night"), ("sound", "♪  Sound")];
 const WORKSPACES: (&str, &str) = ("workspaces", "▦  Workspaces");
+#[cfg(unix)]
+const MOTION: (&str, &str) = ("motion", "≈  Animations");
 const ABOUT: (&str, &str) = ("about", "ℹ  This computer");
 
 /// The numbers Identify shows until when: number, connector, the screen's rectangle.
@@ -113,6 +117,9 @@ enum Cmd {
     },
     OpenMouse,
     Mice(sys::mouse::Found),
+    /// How Hyprland animates each thing now.
+    #[cfg(unix)]
+    Motion(lum_hypr::animations::Set),
     /// A mouse was written to: what was asked (`None` after Restore), how it went and what it is now.
     MouseDone {
         model: String,
@@ -148,6 +155,8 @@ struct Saved {
     /// Options changed here that Hyprland forgets: key → value.
     options: serde_json::Map<String, Value>,
     monitors: Vec<Value>,
+    /// `syscontrol.animations`: how each kind of Hyprland's animations was set here.
+    animations: Value,
     night_on: bool,
     night_kelvin: u32,
     workspaces: Value,
@@ -243,6 +252,11 @@ pub struct SystemModule {
     ws_asked: bool,
     ws_due: Option<Instant>,
     mouse: mouse::Card,
+    #[cfg(unix)]
+    motion: motion::Page,
+    /// A change of an animation goes to Hyprland once the mouse has rested on it.
+    #[cfg(unix)]
+    motion_due: Option<Instant>,
     /// The page shown in the window and in the overlay last, and in which pass.
     shown: [(String, u64); 2],
 }
@@ -304,6 +318,10 @@ impl SystemModule {
             ws_asked: false,
             ws_due: None,
             mouse: mouse::Card::default(),
+            #[cfg(unix)]
+            motion: motion::Page::default(),
+            #[cfg(unix)]
+            motion_due: None,
             shown: Default::default(),
         }
     }
@@ -394,6 +412,7 @@ impl SystemModule {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default(),
+            animations: settings.get("syscontrol.animations").cloned().unwrap_or_else(|| json!({})),
             night_on: settings.get_bool("syscontrol.night_on", false),
             night_kelvin: settings.get_i64("syscontrol.night_kelvin").unwrap_or(4000).clamp(1500, 6500)
                 as u32,
@@ -491,6 +510,8 @@ impl SystemModule {
                         self.set_setting("workspaces", self.saved.workspaces.clone());
                     }
                 }
+                #[cfg(unix)]
+                Cmd::Motion(now) => self.motion.now = Some(now),
                 Cmd::Night { kelvin, result, tell } => self.night_done(kelvin, result, tell),
                 Cmd::Notify(title, text) => self.notify(title, text),
             }
@@ -535,6 +556,8 @@ impl SystemModule {
             "sound" => self.sound_asked = false,
             "about" => self.about_asked = false,
             "workspaces" => self.ws_asked = false,
+            #[cfg(unix)]
+            "motion" => self.motion.asked = false,
             _ => self.options_asked = false,
         }
     }
@@ -570,6 +593,11 @@ impl SystemModule {
                 });
             }
             "mouse" if !self.mouse.asked && self.saved.mouse_card && self.desk.system => self.look_for_mice(),
+            #[cfg(unix)]
+            "motion" if !self.motion.asked => {
+                self.motion.asked = true;
+                self.load_motion(Duration::ZERO);
+            }
             "about" if !self.about_asked => {
                 self.about_asked = true;
                 let desk = self.desk.clone();
@@ -580,6 +608,71 @@ impl SystemModule {
                 self.load_workspaces();
             }
             _ => {}
+        }
+    }
+
+    /// What Hyprland has for each animation.
+    #[cfg(unix)]
+    fn load_motion(&self, delay: Duration) {
+        let hypr = self.desk.hypr.clone();
+        self.work("animations", move || {
+            std::thread::sleep(delay);
+            let reply = hypr.and_then(|h| h.query("animations")).unwrap_or(Value::Null);
+            Some(Cmd::Motion(lum_hypr::animations::now(&reply)))
+        });
+    }
+
+    /// Gives Hyprland the animations that were set here.
+    #[cfg(unix)]
+    fn send_motion(&self, delay: Duration) {
+        let set = lum_hypr::animations::read_set(&self.saved.animations);
+        let Some(hypr) = self.desk.hypr.clone().filter(|_| !set.is_empty()) else { return };
+        self.work("animations-set", move || {
+            std::thread::sleep(delay);
+            let e = hypr.lua(&lum_hypr::animations::lua(&set)).err()?;
+            Some(Cmd::Notify("Animations", format!("Hyprland did not take them: {e}")))
+        });
+    }
+
+    #[cfg(unix)]
+    fn handle_motion(&mut self, act: motion::Act, mut set: lum_hypr::animations::Set) {
+        match act {
+            motion::Act::Preset(_, all) => set = all,
+            motion::Act::One(leaf, m) => {
+                set.insert(leaf, m);
+            }
+            motion::Act::Own => {
+                self.saved.animations = json!({});
+                self.motion_due = None;
+                self.set_setting("animations", json!({}));
+                if let Some(hypr) = self.desk.hypr.clone() {
+                    // the config says how they were; the other options go back on after the reload
+                    self.work("reload", move || {
+                        let _ = hypr.request("reload");
+                        None
+                    });
+                }
+                self.load_motion(Duration::from_millis(1200));
+                return;
+            }
+        }
+        self.saved.animations = lum_hypr::animations::write_set(&set);
+        self.motion_due = Some(self.now() + Duration::from_millis(250));
+    }
+
+    /// The last change has settled: Hyprland and the settings get it.
+    #[cfg(unix)]
+    fn settle_motion(&mut self, ctx: &egui::Context) {
+        let Some(due) = self.motion_due else { return };
+        let left = due.saturating_duration_since(self.now());
+        if left.is_zero() {
+            self.motion_due = None;
+            self.send_motion(Duration::ZERO);
+            if self.saved.keep {
+                self.set_setting("animations", self.saved.animations.clone());
+            }
+        } else {
+            ctx.request_repaint_after(left);
         }
     }
 
@@ -629,6 +722,10 @@ impl SystemModule {
 
     /// Puts back what was changed here, after `delay` (Hyprland only forgets; Windows and gsettings keep their own).
     fn restore(&self, delay: Duration) {
+        #[cfg(unix)]
+        if self.saved.keep {
+            self.send_motion(delay);
+        }
         if !self.saved.keep || (self.saved.options.is_empty() && self.saved.monitors.is_empty()) {
             return;
         }
@@ -1116,6 +1213,8 @@ impl SystemModule {
             pages::Act::Set { key, label, value, keep } => self.set_option(key, label, value, keep),
             pages::Act::BackToHyprland => {
                 self.forget_options();
+                self.saved.animations = json!({});
+                self.set_setting("animations", json!({}));
                 #[cfg(unix)]
                 if let Some(hypr) = self.desk.hypr.clone() {
                     self.work("reload", move || {
@@ -1272,6 +1371,8 @@ impl SystemModule {
             FIXED.iter().map(|(k, l)| ((*k).to_owned(), (*l).to_owned())).collect();
         if self.desk.is_hyprland() {
             out.push((WORKSPACES.0.into(), WORKSPACES.1.into()));
+            #[cfg(unix)]
+            out.push((MOTION.0.into(), MOTION.1.into()));
         }
         for (gid, title, icon) in GROUPS {
             if self.options.iter().flatten().any(|t| t.group == *gid) {
@@ -1400,6 +1501,17 @@ impl SystemModule {
                 }
                 let data = pages::SoundData { devices: self.devices.as_deref(), volume };
                 scroll_page(ui, rect, &salt, "Sound", "", |ui| pages::sound(ui, &data, &mut acts));
+            }
+            #[cfg(unix)]
+            "motion" => {
+                let changed = lum_hypr::animations::read_set(&self.saved.animations);
+                let sub = "How Hyprland moves windows and workspaces. Everything you change shows at once.";
+                let motion = &mut self.motion;
+                let acts =
+                    scroll_page(ui, rect, &salt, "Animations", sub, |ui| motion.show(ui, &changed, tokens));
+                for act in acts {
+                    self.handle_motion(act, changed.clone());
+                }
             }
             "about" => {
                 let info = self.about.as_deref();
@@ -1649,6 +1761,8 @@ impl UiModule for SystemModule {
         self.tick_keep(cx.ctx);
         self.keep_schedule(cx.ctx);
         self.settle(cx.ctx);
+        #[cfg(unix)]
+        self.settle_motion(cx.ctx);
         self.show_dialog(cx.ctx);
         self.show_identify(cx.ctx, &cx.tokens.clone());
         if self.panel.is_open() {

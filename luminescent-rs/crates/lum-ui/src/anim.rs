@@ -23,10 +23,14 @@ pub enum Kind {
     Panels,
     Zoom,
     Pulses,
+    /// Buttons, rows and keys under the mouse.
+    Controls,
+    /// Numbers counting up as a page opens.
+    Numbers,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Overlay,
         Kind::Pages,
         Kind::Nav,
@@ -36,7 +40,14 @@ impl Kind {
         Kind::Panels,
         Kind::Zoom,
         Kind::Pulses,
+        Kind::Controls,
+        Kind::Numbers,
     ];
+
+    /// Whether it is on until someone says otherwise.
+    fn usual(self) -> bool {
+        self != Kind::Numbers
+    }
 
     /// The key under `animations.` in settings.json.
     pub fn key(self) -> &'static str {
@@ -50,6 +61,8 @@ impl Kind {
             Kind::Panels => "panels",
             Kind::Zoom => "zoom",
             Kind::Pulses => "pulses",
+            Kind::Controls => "controls",
+            Kind::Numbers => "numbers",
         }
     }
 }
@@ -131,7 +144,7 @@ pub struct Motion {
     pub performance: bool,
     pub speed: Speed,
     pub style: Style,
-    kinds: [bool; 9],
+    kinds: [bool; 11],
 }
 
 impl Default for Motion {
@@ -141,7 +154,7 @@ impl Default for Motion {
             performance: false,
             speed: Speed::Normal,
             style: Style::Smooth,
-            kinds: [true; 9],
+            kinds: Kind::ALL.map(Kind::usual),
         }
     }
 }
@@ -152,10 +165,8 @@ fn motion_id() -> Id {
 
 impl Motion {
     pub fn from_settings(settings: &Settings) -> Motion {
-        let mut kinds = [true; 9];
-        for (on, kind) in kinds.iter_mut().zip(Kind::ALL) {
-            *on = settings.get_bool(&format!("animations.{}", kind.key()), true);
-        }
+        let kinds =
+            Kind::ALL.map(|kind| settings.get_bool(&format!("animations.{}", kind.key()), kind.usual()));
         Motion {
             enabled: settings.get_bool("animations.enabled", true),
             performance: settings.get_bool("ui.performance_mode", false),
@@ -279,6 +290,28 @@ pub fn small(ctx: &Context, id: Id, target: f32) -> f32 {
     run(ctx, id, None, target, motion.enabled && !motion.performance, 120.0, Ease::Out)
 }
 
+/// 0 to 1 as the mouse comes onto a control, and back as it leaves (`animations.controls`).
+pub fn hover(ctx: &Context, id: Id, over: bool) -> f32 {
+    value(ctx, id.with("hover"), f32::from(over), Kind::Controls, 90.0, Ease::Out)
+}
+
+/// A number on its way up from 0 when it was not on screen just before; later changes show at once.
+pub fn count_up(ctx: &Context, id: Id, number: f32) -> f32 {
+    if !Motion::of(ctx).on(Kind::Numbers) {
+        return number;
+    }
+    let pass = ctx.cumulative_pass_nr();
+    let seen = id.with("seen");
+    let before = ctx.data_mut(|d| {
+        let slot = d.get_temp_mut_or_insert_with(seen, || None::<u64>);
+        slot.replace(pass)
+    });
+    if before.is_none_or(|p| p + 2 < pass) {
+        forget(ctx, id);
+    }
+    number * value_from(ctx, id, 0.0, 1.0, Kind::Numbers, 500.0, Ease::Out)
+}
+
 /// Like [`value`], but the first call starts from `start`: a panel fading in as it opens.
 pub fn value_from(
     ctx: &Context,
@@ -344,6 +377,30 @@ mod tests {
         let input = egui::RawInput { time: Some(time), ..Default::default() };
         let out = crate::headless_pass(ctx, input, |ui| f(ui.ctx()));
         out.viewport_output.values().any(|v| v.repaint_delay.is_zero())
+    }
+
+    #[test]
+    fn a_number_counts_up_when_its_page_opens_and_only_when_wanted() {
+        let ctx = Context::default();
+        let id = Id::unique("n");
+        let mut shown = 0.0;
+        pass(&ctx, 1.0, |ctx| shown = count_up(ctx, id, 80.0));
+        assert_eq!(shown, 80.0, "it is off until someone wants it");
+        let mut motion = Motion::default();
+        motion.set(Kind::Numbers, true);
+        motion.install(&ctx);
+        pass(&ctx, 2.0, |ctx| shown = count_up(ctx, id, 80.0));
+        assert_eq!(shown, 0.0);
+        pass(&ctx, 2.2, |ctx| shown = count_up(ctx, id, 80.0));
+        assert!(shown > 0.0 && shown < 80.0, "{shown}");
+        pass(&ctx, 4.0, |ctx| shown = count_up(ctx, id, 81.0));
+        assert_eq!(shown, 81.0);
+        assert!(!pass(&ctx, 5.0, |ctx| shown = count_up(ctx, id, 82.0)), "nothing is left to draw");
+        for t in 6..10 {
+            pass(&ctx, f64::from(t), |_| {});
+        }
+        pass(&ctx, 10.0, |ctx| shown = count_up(ctx, id, 82.0));
+        assert_eq!(shown, 0.0, "the page was opened again");
     }
 
     #[test]

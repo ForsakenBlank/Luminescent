@@ -153,6 +153,14 @@ impl TodayPage {
         let mut row_y = top;
         let mut box_h = 0.0;
         for (value, label) in &boxes {
+            // only the plain counts: a time that runs up reads as a clock
+            let value = &match value.parse::<f32>() {
+                Ok(n) => {
+                    let id = Id::unique(("lum-today-count", label));
+                    format!("{:.0}", crate::anim::count_up(ui.ctx(), id, n))
+                }
+                Err(_) => value.clone(),
+            };
             let value_g = draw::line(ui, value, 20.0, Weight::SemiBold, true, p.text_primary, 220.0);
             let label_g = draw::caps(ui, label, 9.0, p.text_muted);
             let w = value_g.size().x.max(label_g.size().x) + 32.0;

@@ -9,7 +9,7 @@ use lum_calc::{Base, Book, Entry};
 
 use crate::fonts::Weight;
 use crate::text::{Text, caps};
-use crate::theme::{Tokens, Tone};
+use crate::theme::{Tokens, Tone, mix};
 use crate::tools::clip;
 use crate::widgets::{Button, menu};
 
@@ -601,10 +601,16 @@ fn key_button(ui: &mut Ui, name: &str, rect: Rect, key: &str, tokens: &Tokens) -
     } else {
         (p.bg_card, p.text_primary, p.bg_card_hover)
     };
-    let fill = if response.hovered() { hover } else { fill };
+    let pressed = response.is_pointer_button_down_on();
+    let fill = match crate::anim::hover(ui.ctx(), response.id, response.hovered()) {
+        0.0 => fill,
+        1.0 => hover,
+        t => mix(fill, hover, t),
+    };
+    let fill = if pressed { mix(fill, egui::Color32::BLACK, 0.1) } else { fill };
     ui.painter().rect_filled(rect, tokens.p.chip(6.0), fill);
     ui.painter().text(
-        rect.center(),
+        rect.center() + vec2(0.0, f32::from(pressed)),
         egui::Align2::CENTER_CENTER,
         key,
         tokens.font(13.0, Weight::Medium, true),

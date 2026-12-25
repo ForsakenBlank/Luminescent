@@ -459,6 +459,10 @@
 * **The media player**: click or drag the bar to go to a place in the track, turn the wheel over it for the player's own volume,
   click the cover to show the player, and shuffle and repeat for players that have them. **Settings → Media Controls** has
   a large cover, the cover behind everything, and colours taken from it. The overlay's page is the large player.
+* **Keybinds as a map**: List / Map at the top right shows a UK keyboard and a mouse with what each key does while Super, Ctrl, Alt or
+  Shift is held, in the colour of whose it is, clashes in red. Click a key to change it, or a free one for a new keybind.
+* **Buttons, side lists and calculator keys** fade into their hover colour and give a little when pressed. **Settings →
+  Animations** has a switch for it, and one that lets numbers count up when Today or Performance opens.
 
 ## 2.0.5
 

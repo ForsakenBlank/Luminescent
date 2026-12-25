@@ -6149,6 +6149,66 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "keybinds",
+      "before": "custom",
+      "field": {
+        "key": "view",
+        "label": "Show keybinds as",
+        "type": "choice",
+        "default": "list",
+        "help": "The map is a UK keyboard and a mouse: what each key does with Super, Ctrl, Alt or Shift, and which keys are free.",
+        "choices": [
+          [
+            "list",
+            "A list"
+          ],
+          [
+            "map",
+            "A map of the keyboard"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "animations",
+      "before": "pulses",
+      "field": {
+        "key": "controls",
+        "label": "Buttons and rows",
+        "type": "bool",
+        "default": true,
+        "help": "Buttons, side lists and calculator keys fade into their hover colour.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "animations",
+      "before": "pulses",
+      "field": {
+        "key": "numbers",
+        "label": "Numbers count up",
+        "type": "bool",
+        "default": false,
+        "help": "Today's counts and the rings on Performance run up from zero when the page opens.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

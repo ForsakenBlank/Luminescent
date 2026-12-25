@@ -158,7 +158,13 @@ fn row(combo: &str, owner: &str, label: &str, title: &str) -> HotkeyRow {
 }
 
 fn harness(state: State) -> Harness<'static, State> {
-    Harness::builder().with_size([1100.0, 760.0]).with_pixels_per_point(1.0).build_ui_state(
+    built(state, false)
+}
+
+fn built(state: State, render: bool) -> Harness<'static, State> {
+    let builder = Harness::builder().with_size([1100.0, 760.0]).with_pixels_per_point(1.0);
+    let builder = if render && cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+    builder.build_ui_state(
         |ui, state: &mut State| {
             if !state.ready {
                 lum_ui::fonts::install(ui.ctx());
@@ -529,4 +535,29 @@ fn a_third_click_on_a_header_brings_the_config_order_back() {
     }
     assert!(seen[0] != config && seen[1] != config);
     assert_eq!(seen[2], config);
+}
+
+#[test]
+fn the_map_shows_what_super_does_and_a_free_key_starts_a_new_keybind() {
+    let sample = Sample::new();
+    let mut h = built(sample.state(), true);
+    h.state_mut().module.bind_pressed("open");
+    settle(&mut h);
+    h.get_by_label("Map").click();
+    steps(&mut h, 3);
+    assert_eq!(saved(&h, "keybinds.view"), Some(json!("map")));
+    h.get_by_label("Q: Open TERMINAL");
+    if cfg!(target_os = "linux") {
+        let options = egui_kittest::SnapshotOptions::new().threshold(1.5).max_failed_pixels(300);
+        h.snapshot_options("keybinds_map_dark", &options);
+    }
+    // the 1 key bound by its name and by its code is one key, so nothing is free there
+    assert!(h.query_by_label("1 is free").is_none());
+    h.get_by_label("Shift").click();
+    steps(&mut h, 3);
+    h.get_by_label("Q is free").click();
+    steps(&mut h, 4);
+    // the dialog is there, with the keys that were clicked in its box
+    assert!(h.query_by_label("Cancel").is_some());
+    h.get_by_label("Hotkey: windows+shift+q");
 }

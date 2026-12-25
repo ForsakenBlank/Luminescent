@@ -418,13 +418,15 @@ fn one_is_added_put_off_edited_and_deleted_without_opening_settings() {
 #[test]
 fn leaving_one_out_waits_for_the_next() {
     let dir = tempfile::tempdir().unwrap();
+    // half a day away, whatever the time is now
+    let time = ZonedDateTime::now().datetime().checked_add(12.hours()).unwrap().strftime("%H:%M").to_string();
     let daily = json!({
         "id": "d", "title": "Vitamins", "message": "", "enabled": true,
-        "schedule": {"type": "daily", "time": "00:00"}, "actions": {"popup": true, "sound": "none"}
+        "schedule": {"type": "daily", "time": time}, "actions": {"popup": true, "sound": "none"}
     });
     let mut h = page(make(dir.path(), false, vec![daily]), false);
     h.run();
-    h.get_by_label_contains("Leave out 00:00").click();
+    h.get_by_label_contains("Leave out").click();
     h.run();
     h.run();
     assert!(h.query_by_label_contains("one left out").is_some());

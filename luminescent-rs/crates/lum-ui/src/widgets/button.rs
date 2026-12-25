@@ -140,7 +140,6 @@ fn look(
     checked: bool,
     enabled: bool,
     hovered: bool,
-    pressed: bool,
 ) -> (Fill, Color32, Color32) {
     let p = &t.p;
     let clear = Color32::TRANSPARENT;
@@ -176,9 +175,6 @@ fn look(
         Variant::Normal | Variant::Pill if checked => {
             (Fill::Role(Role::PrimaryMuted, 1.0), p.primary, p.text_primary)
         }
-        Variant::Normal | Variant::Pill if pressed => {
-            (Fill::Role(Role::BgCardHover, 1.0), p.text_muted, p.text_primary)
-        }
         Variant::Normal | Variant::Pill if hovered => {
             (Fill::Role(Role::BgCardHover, 1.0), p.border, p.text_primary)
         }
@@ -187,8 +183,14 @@ fn look(
 }
 
 /// The line round a button is as thick as the theme says, unless it says something: that one is on.
-fn paint_body(ui: &Ui, rect: egui::Rect, radius: f32, fill: Fill, border: Color32, tokens: &Tokens) {
-    let painter = ui.painter();
+fn paint_body(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    radius: f32,
+    fill: Fill,
+    border: Color32,
+    tokens: &Tokens,
+) {
     match fill {
         Fill::None => {}
         Fill::Role(role, a) => paint::fill(painter, rect, radius, tokens, role, a),
@@ -202,6 +204,39 @@ fn paint_body(ui: &Ui, rect: egui::Rect, radius: f32, fill: Fill, border: Color3
     }
 }
 
+/// The body of a button on its way between how it is and how it is under the mouse, a little darker while it is
+/// pressed. Gives back the colour of what is written on it and how far that moves down.
+fn paint_state(
+    ui: &Ui,
+    response: &Response,
+    rect: egui::Rect,
+    radius: f32,
+    of: impl Fn(bool) -> (Fill, Color32, Color32),
+    tokens: &Tokens,
+) -> (Color32, f32) {
+    let enabled = ui.is_enabled();
+    let t = crate::anim::hover(ui.ctx(), response.id, response.hovered() && enabled);
+    let (idle, over) = (of(false), of(true));
+    if t < 1.0 {
+        paint_body(ui.painter(), rect, radius, idle.0, idle.1, tokens);
+    }
+    if t > 0.0 {
+        let mut painter = ui.painter().clone();
+        painter.multiply_opacity(t);
+        paint_body(&painter, rect, radius, over.0, over.1, tokens);
+    }
+    let pressed = enabled && response.is_pointer_button_down_on();
+    if pressed {
+        ui.painter().rect_filled(rect, radius, Color32::from_black_alpha(26));
+    }
+    let ink = match t {
+        0.0 => idle.2,
+        1.0 => over.2,
+        t => crate::theme::mix(idle.2, over.2, t),
+    };
+    (ink, if pressed { 1.0 } else { 0.0 })
+}
+
 impl Widget for Button {
     fn ui(self, ui: &mut Ui) -> Response {
         let tokens = Tokens::of(ui.ctx());
@@ -212,24 +247,17 @@ impl Widget for Button {
             ui.allocate_exact_size(self.size_around(galley.size(), tokens.density), Sense::click());
         if ui.is_rect_visible(rect) {
             let enabled = ui.is_enabled();
-            let (fill, border, text) = look(
-                &tokens,
-                self.variant,
-                self.checked,
-                enabled,
-                response.hovered(),
-                response.is_pointer_button_down_on(),
-            );
             let height = rect.height();
             let radius = if pill { tokens.p.pill(height / 2.0) } else { tokens.button_radius(height) };
-            paint_body(ui, rect, radius, fill, border, &tokens);
+            let of = |over| look(&tokens, self.variant, self.checked, enabled, over);
+            let (text, down) = paint_state(ui, &response, rect, radius, of, &tokens);
             let words = galley.size().x;
             let arrow = if self.menu && words > 0.0 { ARROW } else { 0.0 };
-            let at = rect.center() - vec2(words + arrow, galley.size().y) / 2.0;
+            let at = rect.center() - vec2(words + arrow, galley.size().y) / 2.0 + vec2(0.0, down);
             ui.painter().galley(at, galley, text);
             if self.menu {
                 let x = if words > 0.0 { at.x + words + ARROW - 4.0 } else { rect.center().x };
-                chevron(ui.painter(), pos2(x, rect.center().y + 0.5), vec2(8.0, 5.0), false, text);
+                chevron(ui.painter(), pos2(x, rect.center().y + 0.5 + down), vec2(8.0, 5.0), false, text);
             }
             focus::ring(ui, &response, rect, radius, &tokens);
         }
@@ -289,13 +317,13 @@ impl SplitButton {
         let enabled = ui.is_enabled();
         if ui.is_rect_visible(rect) {
             let radius = tokens.button_radius(rect.height());
-            let (fill, border, text) = look(&tokens, self.variant, false, enabled, false, false);
+            let (fill, border, text) = look(&tokens, self.variant, false, enabled, false);
             // a ghost has no outline of its own, and without one nothing holds the halves together
             let border = if border.a() > 0 { border } else { tokens.p.border };
-            paint_body(ui, rect, radius, fill, border, &tokens);
+            paint_body(ui.painter(), rect, radius, fill, border, &tokens);
             for (half, response) in [(left, &run), (right, &open)] {
                 if response.hovered() && enabled {
-                    let (fill, _, _) = look(&tokens, self.variant, false, true, true, false);
+                    let (fill, _, _) = look(&tokens, self.variant, false, true, true);
                     let clipped = ui.painter().with_clip_rect(half.intersect(ui.clip_rect()));
                     match fill {
                         Fill::Role(role, a) => {
@@ -402,15 +430,10 @@ impl Widget for IconButton {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(self.size), Sense::click());
         if ui.is_rect_visible(rect) {
             let variant = if self.ghost { Variant::Ghost } else { Variant::Normal };
-            let (fill, border, text) = look(
-                &tokens,
-                variant,
-                self.checked,
-                ui.is_enabled(),
-                response.hovered(),
-                response.is_pointer_button_down_on(),
-            );
-            paint_body(ui, rect, tokens.p.pill(self.size / 2.0), fill, border, &tokens);
+            let of = |over| look(&tokens, variant, self.checked, ui.is_enabled(), over);
+            let (text, down) = paint_state(ui, &response, rect, tokens.p.pill(self.size / 2.0), of, &tokens);
+            let body = rect;
+            let rect = rect.translate(vec2(0.0, down));
             if let (Some(shape), true) = (self.shape, self.glyph.is_empty()) {
                 shape.paint(ui.painter(), rect, text);
             } else if let Some(shape) = self.shape {
@@ -420,7 +443,7 @@ impl Widget for IconButton {
                 let font = tokens.font(self.font_px, Weight::Regular, false);
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &self.glyph, font, text);
             }
-            focus::ring(ui, &response, rect, self.size / 2.0, &tokens);
+            focus::ring(ui, &response, body, self.size / 2.0, &tokens);
         }
         if response.hovered() && ui.is_enabled() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

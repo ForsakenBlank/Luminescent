@@ -15,6 +15,7 @@
 //! "mykeys", and on Windows they go through the same keyboard hook as every other hotkey.
 
 mod dialog;
+mod map;
 mod run;
 
 use std::path::PathBuf;
@@ -227,6 +228,12 @@ pub struct KeybindsModule {
     /// The arrows moved the selection: bring it into view.
     scroll_to_selected: bool,
     bottom_height: f32,
+    /// The keyboard and mouse in place of the table (`keybinds.view`).
+    as_map: bool,
+    /// The modifiers the picture is of: Super, Ctrl, Alt, Shift.
+    layer: [bool; 4],
+    /// The free key that was clicked, for the dialog.
+    new_combo: String,
 }
 
 impl std::fmt::Debug for KeybindsModule {
@@ -383,6 +390,9 @@ impl KeybindsModule {
             focus_search: false,
             scroll_to_selected: false,
             bottom_height: 120.0,
+            as_map: false,
+            layer: [true, false, false, false],
+            new_combo: String::new(),
         }
     }
 
@@ -754,7 +764,8 @@ impl KeybindsModule {
                 self.open_dialog(dialog, KeysJob::AddHyprland);
             }
             Act::AddMine => {
-                let dialog = KeysDialog::new("New keybind", "").mine(&Map::new(), &self.tools);
+                let combo = std::mem::take(&mut self.new_combo);
+                let dialog = KeysDialog::new("New keybind", &combo).mine(&Map::new(), &self.tools);
                 self.open_dialog(dialog, KeysJob::AddMine);
             }
         }
@@ -1205,7 +1216,7 @@ impl KeybindsModule {
 
         ui.horizontal(|ui| {
             let filter_width = 200.0;
-            let refresh_width = 80.0;
+            let refresh_width = 80.0 + 118.0;
             let search_id = Id::unique("keybinds-search");
             let before = self.search.clone();
             ui.add(
@@ -1230,16 +1241,26 @@ impl KeybindsModule {
             if ui.add(Button::new("Refresh")).clicked() {
                 acts.push(Act::Refresh);
             }
+            let view = crate::widgets::segmented(ui, &["List", "Map"], usize::from(self.as_map));
+            if let Some(view) = view {
+                self.as_map = view == 1;
+                let value = if self.as_map { "map" } else { "list" };
+                self.services.send(Request::SaveSetting { key: "keybinds.view".into(), value: value.into() });
+            }
         });
 
         self.config_banner(ui);
         self.keys(ui, acts);
 
         let list_height = (ui.available_height() - self.bottom_height).max(ROW * 3.0);
-        list::list_frame(ui, |ui| {
-            ui.set_min_height(list_height - 6.0);
-            self.table(ui, tokens, list_height - 6.0, acts);
-        });
+        if self.as_map {
+            self.map(ui, tokens, list_height, acts);
+        } else {
+            list::list_frame(ui, |ui| {
+                ui.set_min_height(list_height - 6.0);
+                self.table(ui, tokens, list_height - 6.0, acts);
+            });
+        }
 
         let top = ui.cursor().min.y;
         ui.add(Text::new(self.count.as_str()).px(11.0).tone(Tone::Muted));
@@ -1470,6 +1491,7 @@ impl Module for KeybindsModule {
 
     /// Only your own keybinds are read again: the panel stays open.
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
+        self.as_map = cx.settings.get_str("keybinds.view") == Some("map");
         self.custom = cx
             .settings
             .get("keybinds.custom")

@@ -798,7 +798,9 @@ fn draw_part(ui: &mut Ui, rect: Rect, part: &Part, colour: Color32, tokens: &Tok
         Part::Cores(values) => graph::core_bars(ui.painter(), rect, values, colour, tokens),
         Part::Ring { value, text, sub, rows } => {
             let ring = Rect::from_min_size(rect.min, vec2(74.0, 74.0));
-            graph::ring(ui.painter(), ring, *value, colour, text, sub, tokens);
+            let id = ui.scope_id().with(("ring", sub, ring.min.x as i32, ring.min.y as i32));
+            let value = value.map(|v| f64::from(crate::anim::count_up(ui.ctx(), id, v as f32)));
+            graph::ring(ui.painter(), ring, value, colour, text, sub, tokens);
             let inner: f32 = rows.iter().map(|r| r.height() + 4.0).sum::<f32>() - 4.0;
             let mut y = rect.top() + ((74.0 - inner) / 2.0).max(0.0);
             for r in rows {

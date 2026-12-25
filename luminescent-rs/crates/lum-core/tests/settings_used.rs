@@ -93,8 +93,13 @@ fn every_kind_of_animation_is_used() {
         if !kinds.contains(&format!("{kind} => ")) {
             continue;
         }
-        // the list of kinds itself does not count
-        let used = code.iter().any(|(path, text)| !path.ends_with("anim.rs") && text.contains(&kind));
+        // the list of kinds itself does not count; two of them have a helper beside it
+        let sign = match field.key.as_str() {
+            "controls" => "anim::hover(",
+            "numbers" => "anim::count_up(",
+            _ => &kind,
+        };
+        let used = code.iter().any(|(path, text)| !path.ends_with("anim.rs") && text.contains(sign));
         assert_ne!(used, KNOWN_UNREAD.contains(&dotted.as_str()), "{dotted}: used is {used}");
     }
 }

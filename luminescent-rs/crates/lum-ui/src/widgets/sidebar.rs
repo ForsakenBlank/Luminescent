@@ -175,8 +175,9 @@ impl SideBar {
         if ui.is_rect_visible(rect) {
             let radius = tokens.rs();
             let ink = |on: Color32, off: Color32| if row.selected { on } else { off };
-            if hovered && !row.selected {
-                paint::fill(ui.painter(), rect, radius, &tokens, Role::BgCardHover, 1.0);
+            let lit = anim::hover(ui.ctx(), response.id, hovered && !row.selected);
+            if lit > 0.0 {
+                paint::fill(ui.painter(), rect, radius, &tokens, Role::BgCardHover, lit);
             }
             super::focus::inner_ring(ui, &response, rect, radius, &tokens);
             let mut left = rect.min.x + 12.0;

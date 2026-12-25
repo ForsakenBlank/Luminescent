@@ -982,3 +982,14 @@ fn the_long_list_with_tick_boxes_is_still_there() {
     let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(400);
     h.snapshot_options("settings_as_a_list_dark", &options);
 }
+
+#[test]
+fn one_option_opened_from_somewhere_else_is_in_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    settle(&mut h);
+    h.state_mut().ui.open_field("general", "tray_messages");
+    settle(&mut h);
+    let row = check(&h, "Show notifications").rect();
+    assert!(row.min.y > 60.0 && row.max.y < 640.0, "{row:?}");
+}

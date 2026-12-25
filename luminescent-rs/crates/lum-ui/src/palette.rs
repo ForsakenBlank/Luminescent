@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use egui::text::{CCursor, CCursorRange};
 use egui::{
-    Align, Area, Context, Id, Key, Layout, Modifiers, Order, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui,
-    UiBuilder, ViewportBuilder, ViewportId, pos2, vec2,
+    Align, Area, Context, Id, Key, Layout, Modifiers, Order, Rect, Sense, Stroke, StrokeKind, TextEdit,
+    TextureHandle, Ui, UiBuilder, ViewportBuilder, ViewportId, pos2, vec2,
 };
 use lum_core::pyjson::{self, Style};
 use lum_core::settings::Settings;
@@ -98,6 +98,8 @@ impl Entry {
                     "note" => "NOTES",
                     "colour" => "COLOUR",
                     "pin" => "CALCULATOR",
+                    "clip" => "CLIP",
+                    "app" => "APP",
                     _ => "",
                 };
                 let group = if group.is_empty() {
@@ -163,6 +165,8 @@ fn icon_of(entry: &Entry) -> IconShape {
         "calc" | "pin" => IconShape::Calculator,
         "reminder" => IconShape::Alarm,
         "item" => IconShape::Dashboard,
+        "clip" => IconShape::Clipboard,
+        "app" => IconShape::Window,
         _ => IconShape::Sparkle,
     }
 }
@@ -288,6 +292,8 @@ pub struct Palette {
     scroll_to_selected: bool,
     recent_path: PathBuf,
     writer: Writer,
+    /// The icons of the programs in it.
+    icons: crate::dashboard::icons::Icons,
     /// `ui.palette_click_outside`
     pub click_outside: bool,
 }
@@ -332,6 +338,7 @@ impl Palette {
             scroll_to_selected: false,
             recent_path,
             writer: Writer::new("palette"),
+            icons: Default::default(),
             click_outside: true,
         }
     }
@@ -739,7 +746,11 @@ impl Palette {
                         }
                     }
                     let letters = self.letters.get(i).map_or(&[][..], Vec::as_slice);
-                    paint_row(ui, &tokens, rect, &self.results[i], letters, i == self.selected);
+                    let entry = &self.results[i];
+                    // only what is on screen is looked up
+                    let own = entry.id.strip_prefix("app:");
+                    let icon = own.and_then(|target| self.icons.get(ui.ctx(), target)).map(TextureHandle::id);
+                    paint_row(ui, &tokens, rect, entry, letters, i == self.selected, icon);
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::ListItem, true, &self.results[i].label)
                     });
@@ -794,7 +805,15 @@ impl Palette {
     }
 }
 
-fn paint_row(ui: &Ui, tokens: &Tokens, rect: Rect, entry: &Entry, letters: &[u32], selected: bool) {
+fn paint_row(
+    ui: &Ui,
+    tokens: &Tokens,
+    rect: Rect,
+    entry: &Entry,
+    letters: &[u32],
+    selected: bool,
+    own_icon: Option<egui::TextureId>,
+) {
     let p = &tokens.p;
     let painter = ui.painter();
     if selected {
@@ -804,7 +823,16 @@ fn paint_row(ui: &Ui, tokens: &Tokens, rect: Rect, entry: &Entry, letters: &[u32
     }
     let y = rect.center().y;
     let icon = Rect::from_center_size(pos2(rect.min.x + 24.0, y), vec2(18.0, 18.0));
-    icon_of(entry).paint_line(painter, icon, if selected { p.primary_text } else { p.text_secondary });
+    match own_icon {
+        Some(texture) => {
+            let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            painter.image(texture, icon.expand(1.0), all, egui::Color32::WHITE);
+        }
+        None => {
+            let ink = if selected { p.primary_text } else { p.text_secondary };
+            icon_of(entry).paint_line(painter, icon, ink);
+        }
+    }
     let elided = |mut job: egui::text::LayoutJob, width: f32| {
         job.wrap.max_width = width;
         job.wrap.max_rows = 1;

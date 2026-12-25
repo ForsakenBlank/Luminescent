@@ -211,6 +211,8 @@ pub struct SettingsUi {
     in_section: bool,
     /// `section.key` of the row to bring into view.
     scroll_to: Option<String>,
+    /// The row that is marked, and since when (known once it is drawn).
+    flash: Option<(String, Option<f64>)>,
     look: fields::PageLook,
     /// The parts of pages that are folded away.
     folded: std::collections::HashSet<String>,
@@ -273,6 +275,7 @@ impl SettingsUi {
             query_seen: String::new(),
             in_section: false,
             scroll_to: None,
+            flash: None,
             look: fields::PageLook::default(),
             folded: std::collections::HashSet::new(),
             jump_to: None,
@@ -387,6 +390,15 @@ impl SettingsUi {
             self.query.clear();
             self.select(i);
         }
+    }
+
+    /// One option of a section, in view and marked for a moment.
+    pub fn open_field(&mut self, section: &str, key: &str) {
+        let Some(i) = self.schema.sections.iter().position(|s| s.key == section) else { return };
+        self.query.clear();
+        let full = format!("{section}.{key}");
+        self.flash = Some((full.clone(), None));
+        self.go_to(i, full);
     }
 
     pub fn current_section(&self) -> &str {

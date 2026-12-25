@@ -225,6 +225,12 @@ fn the_palette_shows_pins_and_a_typed_sum() {
     let live = state.module.palette_live("rent/4 + 1");
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].label, "= 2,851");
+    let answer = |text: &str| state.module.palette_live(text).first().map(|e| e.label.clone());
+    assert_eq!(answer("5 km to m").as_deref(), Some("= 5,000 m"));
+    assert_eq!(answer("20% of 80").as_deref(), Some("= 16"));
+    assert_eq!(answer("2(3+1)").as_deref(), Some("= 8"));
+    assert!(answer("today + 45 days").is_some());
+    assert!(answer("timer 25").is_none());
     assert!(state.module.palette_live("hello").is_empty());
     assert!(state.module.palette_live("7").is_empty());
 }

@@ -413,6 +413,28 @@ pub fn search(meta: &Meta, query: &str, name_limit: usize) -> Listing {
     listing
 }
 
+/// The files under `root`, newest folders last, with the folder each is in: for finding one by its name. It stops at
+/// `most`.
+pub fn every_file(root: &Path, most: usize) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        let Ok(names) = visible_names(&dir) else { continue };
+        let place = relative(&dir, root);
+        for name in names {
+            let path = dir.join(&name);
+            if path.is_dir() {
+                pending.push(path);
+            } else if out.len() < most {
+                out.push((path, if place == "." { String::new() } else { place.clone() }));
+            } else {
+                return out;
+            }
+        }
+    }
+    out
+}
+
 /// `path` relative to `base` with the system's separator, `.` for the folder itself.
 pub fn relative(path: &Path, base: &Path) -> String {
     let (path, base) = (normpath(path), normpath(base));
@@ -1029,5 +1051,20 @@ mod tests {
         assert_eq!(normpath(Path::new("")), PathBuf::from("."));
         assert_eq!(relative(Path::new("/a/b/c"), Path::new("/a")), format!("b{MAIN_SEPARATOR}c"));
         assert_eq!(relative(Path::new("/a"), Path::new("/a/")), ".");
+    }
+
+    #[test]
+    fn every_file_is_listed_with_its_folder() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let inner = dir.path().join("Work/Mail");
+        fs::create_dir_all(&inner).expect("made");
+        for path in [dir.path().join("a.txt"), inner.join("b.txt"), dir.path().join(".hidden")] {
+            fs::write(path, "x").expect("written");
+        }
+        let mut found = every_file(dir.path(), 100);
+        found.sort();
+        let places: Vec<&str> = found.iter().map(|(_, f)| f.as_str()).collect();
+        assert_eq!(places, ["Work/Mail", ""]);
+        assert_eq!(every_file(dir.path(), 1).len(), 1);
     }
 }

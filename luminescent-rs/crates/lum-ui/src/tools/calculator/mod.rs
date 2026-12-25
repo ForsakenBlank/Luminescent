@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Rect, Ui, pos2, vec2};
 use jiff::ZonedDateTime;
-use lum_calc::{Base, Book, Options, Rates, evaluate, fmt};
+use lum_calc::{Base, Book, Options, Rates};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_core::settings::Settings;
@@ -74,6 +74,7 @@ fn options(settings: &Settings) -> Options {
         thousands: settings.get_bool("calculator.thousands", true),
         degrees: settings.get_str("calculator.angle").unwrap_or("deg") == "deg",
         currency: settings.get_bool("calculator.currency", true),
+        implicit: settings.get_bool("calculator.implicit_multiply", true),
         history_limit: settings.get_i64("calculator.history_limit").unwrap_or(200).max(0) as usize,
     }
 }
@@ -489,17 +490,19 @@ impl UiModule for CalculatorModule {
             .collect()
     }
 
-    /// A sum typed into the palette shows its answer, as long as it has a digit and an operator in it.
+    /// A sum, a conversion or a date sum typed into the palette shows its answer, as the calculator would.
     fn palette_live(&self, text: &str) -> Vec<Entry> {
         let t = text.trim();
-        let operator = t.chars().skip(1).any(|c| "+-*/^%()".contains(c));
-        if t.is_empty() || !t.chars().any(|c| c.is_ascii_digit()) || !operator {
+        // a name or a number by itself is something that is looked for
+        let operator = t.chars().skip(1).any(|c| "+-*/^%()×÷−".contains(c));
+        let several = t.contains(char::is_whitespace);
+        if !t.chars().any(|c| c.is_ascii_digit()) || !(operator || several) {
             return Vec::new();
         }
         let Some(book) = &self.book else { return Vec::new() };
-        let Ok(value) = evaluate(t, &book.scope()) else { return Vec::new() };
-        let shown = fmt(&value, 10, true, Base::Dec);
-        vec![Entry::new(format!("calc:sum:{t}"), format!("= {shown}"), format!("{t} · Enter copies"), "calc")]
+        let Ok(answer) = book.compute(t, self.rates.map(), Self::env_today().0) else { return Vec::new() };
+        let label = format!("= {}", answer.result);
+        vec![Entry::new(format!("calc:sum:{t}"), label, format!("{t} · Enter copies"), "calc")]
     }
 
     fn run_palette(&mut self, id: &str, services: &Services) -> bool {
@@ -511,15 +514,16 @@ impl UiModule for CalculatorModule {
                 crate::tools::clip::copy(result);
             }
         } else if let Some(sum) = rest.strip_prefix("sum:")
-            && let Ok(value) = evaluate(sum, &book.scope())
+            && let (today, now) = Self::env_today()
+            && let Ok(answer) = book.compute(sum, self.rates.map(), today)
         {
-            let shown = fmt(&value, 10, true, Base::Dec);
-            crate::tools::clip::copy(shown.replace(',', ""));
-            let (_, now) = Self::env_today();
-            book.add_history(sum, Some(&value), "", now);
+            // a number goes without the signs between its thousands, a date as it stands
+            let plain = answer.value.as_ref().map(|v| book.plain_number(v));
+            crate::tools::clip::copy(plain.unwrap_or_else(|| answer.result.clone()));
+            book.add_history(&answer.expr, answer.value.as_ref(), &answer.result, now);
             services.send(Request::Notify {
                 title: "Calculator".into(),
-                text: format!("{sum} = {shown}  (copied)"),
+                text: format!("{sum} = {}  (copied)", answer.result),
                 ms: 2500,
             });
         }

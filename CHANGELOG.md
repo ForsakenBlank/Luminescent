@@ -473,6 +473,10 @@
 * **Caelestia & Glass** opens on a **Settings** page with every option the installed shell has: search, switches, choices, the
   bar's entries dragged into order, and Reset to take one out of shell.json again. The files are still there under Shell
   files.
+* **Command palette**: finds installed programs, single settings (Enter shows the row, **Turn on/off** switches it), saved
+  snippets by name, conversions and date sums ("5 km to mi", "today + 45 days"), and shows the hotkeys of actions. New rows:
+  Check my setup, Open the data folder, Export a backup.
+* **Calculator**: "20% of 80", "2(3+1)" and "2pi" work.
 
 ## 2.0.5
 

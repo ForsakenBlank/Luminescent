@@ -387,6 +387,7 @@ impl SettingsUi {
         let whole = Rect::from_x_y_ranges(room, start..=ui.cursor().min.y);
         let first_line = if stacked { 8.0 } else { self.label_drop(ui, field) + 8.0 };
         self.marks(ui, section, field, whole, start + pad + first_line);
+        self.flash_row(ui, &full_key(section, field), whole);
         if self.scroll_to.as_deref() == Some(full_key(section, field).as_str()) {
             self.scroll_to = None;
             ui.scroll_to_rect(whole, Some(Align::Center));
@@ -397,6 +398,23 @@ impl SettingsUi {
             ui.painter().hline(x, y, tokens.p.line());
             ui.add_space(1.0);
         }
+    }
+
+    /// The row that was asked for from somewhere else has a frame that fades.
+    fn flash_row(&mut self, ui: &Ui, full: &str, row: Rect) {
+        const LONG: f64 = 1.8;
+        let Some((_, since)) = self.flash.as_mut().filter(|(key, _)| key == full) else { return };
+        let now = ui.input(|i| i.time);
+        let gone = now - *since.get_or_insert(now);
+        if gone >= LONG {
+            self.flash = None;
+            return;
+        }
+        let tokens = Tokens::of(ui.ctx());
+        let ink = tokens.p.primary.gamma_multiply(1.0 - (gone / LONG) as f32);
+        let stroke = egui::Stroke::new(2.0, ink);
+        ui.painter().rect_stroke(row.expand2(vec2(6.0, 0.0)), 8.0, stroke, egui::StrokeKind::Inside);
+        ui.ctx().request_repaint();
     }
 
     /// Left of the row: a dot when it was changed and not saved yet, and under the mouse a button that puts the

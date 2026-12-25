@@ -158,7 +158,10 @@
         "palette_width",
         "palette_rows",
         "palette_place",
-        "palette_click_outside"
+        "palette_click_outside",
+        "palette_apps",
+        "palette_settings",
+        "palette_hotkeys"
       ]
     },
     {
@@ -302,7 +305,8 @@
         "base_path",
         "type_to_search",
         "number_keys",
-        "placeholders"
+        "placeholders",
+        "in_palette"
       ]
     },
     {
@@ -6269,6 +6273,91 @@
         "type": "bool",
         "default": true,
         "help": "Some schemes have texts that hardly stand out. This moves their tone until they do (4.5 to 1). Off: exactly the scheme's colours.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "palette_click_outside",
+      "field": {
+        "key": "palette_apps",
+        "label": "Find installed apps in the command palette",
+        "type": "bool",
+        "default": true,
+        "help": "Type a few letters of a program's name and press Enter to start it. The list is read again after each time, so a new program is there the next time you open it. Linux only.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "palette_click_outside",
+      "field": {
+        "key": "palette_settings",
+        "label": "Find single settings in the command palette",
+        "type": "bool",
+        "default": true,
+        "help": "Every option of these pages by its name: Enter opens its page with it in view. What is only on or off can be switched there as well.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "ui",
+      "before": "palette_click_outside",
+      "field": {
+        "key": "palette_hotkeys",
+        "label": "Show hotkeys in the command palette",
+        "type": "bool",
+        "default": true,
+        "help": "The key of an action at the end of its row, so you get to know them.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snippets",
+      "before": "enabled",
+      "field": {
+        "key": "in_palette",
+        "label": "Find snippets in the command palette",
+        "type": "bool",
+        "default": true,
+        "help": "By the name of the file, whatever folder it is in. Enter does what a click on its card does: copy it, and paste it when that is on.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "calculator",
+      "before": "decimals",
+      "field": {
+        "key": "implicit_multiply",
+        "label": "2(3+1) and 2pi multiply",
+        "type": "bool",
+        "default": true,
+        "help": "The sign between a number and a bracket, a constant or a function may be left out. 1/2pi is a half times pi. Off: that is not a sum.",
         "choices": [],
         "min": 0,
         "max": 9999,

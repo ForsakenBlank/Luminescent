@@ -365,6 +365,16 @@ fn palette_and_cheat_sheet(app: &mut App) -> Result<(), String> {
         return Err("Enter did not apply the theme it found".into());
     }
     app.apply_theme(&start);
+    let entries = app.palette_entries();
+    let has = |id: &str| entries.iter().find(|e| e.id == id);
+    let field = has("set:ui:overlay_dim").ok_or("the palette does not list single settings")?;
+    if !field.label.contains("Dim") || has("flip:general:tray_messages").is_none() {
+        return Err(format!("the palette's settings are odd: {field:?}"));
+    }
+    match has("lum:Show the hotkey cheat sheet") {
+        Some(e) if e.hint.contains('+') => {}
+        other => return Err(format!("the palette shows no hotkey: {other:?}")),
+    }
     app.cheat_sheet("", true);
     pass(app, &[]);
     pass(app, &[]);

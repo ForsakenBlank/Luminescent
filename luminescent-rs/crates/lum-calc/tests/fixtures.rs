@@ -75,7 +75,11 @@ fn every_sum_gives_what_python_gave() {
     assert!(sums.len() > 200);
     for case in sums {
         let text = case["sum"].as_str().unwrap();
-        let scope = Scope { variables: variables.clone(), degrees: case["degrees"].as_bool().unwrap() };
+        let scope = Scope {
+            variables: variables.clone(),
+            degrees: case["degrees"].as_bool().unwrap(),
+            implicit: false,
+        };
         assert_eq!(prepare(text), case["prepared"].as_str().unwrap(), "preparing {text:?}");
         check(evaluate(text, &scope), case, text);
     }
@@ -169,7 +173,11 @@ fn conversions_give_python_answers_with_and_without_rates() {
     let cases = read_json("convert_cases.json");
     let rates = sample_rates();
     let none = HashMap::new();
-    let scope = Scope { variables: HashMap::from([("rent".to_owned(), Num::from(1000))]), degrees: true };
+    let scope = Scope {
+        variables: HashMap::from([("rent".to_owned(), Num::from(1000))]),
+        degrees: true,
+        implicit: false,
+    };
     let amount = |e: &str| evaluate(e, &scope);
     for case in cases["conversions"].as_array().unwrap() {
         let text = case["text"].as_str().unwrap();

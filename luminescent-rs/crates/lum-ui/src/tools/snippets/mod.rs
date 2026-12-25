@@ -23,6 +23,7 @@ use lum_theme::Rgb;
 
 use crate::dialog::{AskDialog, DialogWindow, Outcome};
 use crate::overlay::PageFrame;
+use crate::palette::Entry;
 use crate::panel::{FloatingPanel, Geometry, centred_on};
 use crate::picker::{ColourDialog, Picked, PickerKind};
 use crate::tools::edit::cursor_screen_rect;
@@ -34,6 +35,8 @@ use thumbs::{Made, Thumbs};
 use view::{Browser, Event, Look, NoFolder};
 
 /// Python waits this long before pasting, so focus is back in the window you were using and the pop-up is gone.
+/// So many files the palette knows; a folder with more than that is a disk and not a clipboard.
+const MOST_NAMES: usize = 5000;
 const PASTE_AFTER: Duration = Duration::from_millis(220);
 const ENTER_AFTER: Duration = Duration::from_millis(340);
 const REOPEN_AFTER: Duration = Duration::from_millis(450);
@@ -109,6 +112,9 @@ pub struct SnippetsModule {
     auto_paste: bool,
     copying: Copying,
     paste_keys: String,
+    /// `snippets.in_palette`, and the snippets the palette can find: their files and the folders they are in.
+    in_palette: bool,
+    names: std::sync::Arc<std::sync::Mutex<Vec<(PathBuf, String)>>>,
     /// Window classes that paste with Ctrl+Shift+V, in lowercase.
     terminals: Vec<String>,
 }
@@ -157,6 +163,8 @@ impl SnippetsModule {
             auto_paste: true,
             copying: Copying::default(),
             paste_keys: "auto".to_owned(),
+            in_palette: true,
+            names: Default::default(),
             terminals: Vec::new(),
         }
     }
@@ -167,6 +175,7 @@ impl SnippetsModule {
             placeholders: settings.get_bool("snippets.placeholders", false),
             pictures: settings.get_str("snippets.paste_images").unwrap_or("picture") == "picture",
         };
+        self.in_palette = settings.get_bool("snippets.in_palette", true);
         self.paste_keys = settings.get_str("snippets.paste_keys").unwrap_or("auto").to_owned();
         let terminals = settings.get_str("snippets.terminal_classes").unwrap_or_default().to_lowercase();
         self.terminals =
@@ -219,6 +228,20 @@ impl SnippetsModule {
         if let Err(e) = std::thread::Builder::new().name(name.to_owned()).spawn(work) {
             tracing::warn!("could not start the {name} thread: {e}");
         }
+    }
+
+    /// Looks which snippets there are, on a thread, for the next time the palette opens.
+    fn refresh_names(&self) {
+        if !self.in_palette || self.base.as_os_str().is_empty() {
+            return;
+        }
+        let (base, names) = (self.base.clone(), self.names.clone());
+        self.on_thread("snippets-names", move || {
+            let found = snippets::every_file(&base, MOST_NAMES);
+            if let Ok(mut names) = names.lock() {
+                *names = found;
+            }
+        });
     }
 
     /// Starts the listing a place asked for. An answer for an older one is dropped when it arrives.
@@ -868,6 +891,7 @@ impl Module for SnippetsModule {
         self.writer = Some(Writer::new("snippets-save"));
         self.sync(cx.settings);
         self.running = true;
+        self.refresh_names();
         Ok(())
     }
 
@@ -886,6 +910,7 @@ impl Module for SnippetsModule {
         self.thumbs.clear();
         self.sync(cx.settings);
         self.reload_all();
+        self.refresh_names();
         Ok(())
     }
 
@@ -911,6 +936,28 @@ impl UiModule for SnippetsModule {
 
     fn page_key(&self) -> Option<&'static str> {
         Some("clipboard")
+    }
+
+    fn palette_entries(&self) -> Vec<Entry> {
+        if !self.in_palette {
+            return Vec::new();
+        }
+        // what is new is there the next time
+        self.refresh_names();
+        let Ok(names) = self.names.lock() else { return Vec::new() };
+        let row = |(path, folder): &(PathBuf, String)| {
+            let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let hint = if folder.is_empty() { "clip".to_owned() } else { format!("clip · {folder}") };
+            Entry::new(format!("snip:{}", path.display()), name, hint, "clip")
+        };
+        names.iter().map(row).collect()
+    }
+
+    /// The same as a click on its card: copied, and pasted into the window you were in.
+    fn run_palette(&mut self, id: &str, _services: &Services) -> bool {
+        let Some(path) = id.strip_prefix("snip:") else { return false };
+        self.use_clip(Place::Page, PathBuf::from(path), false);
+        true
     }
 
     fn reset_page(&mut self) {

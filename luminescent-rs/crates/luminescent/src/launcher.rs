@@ -522,6 +522,8 @@ pub struct App {
     /// The Settings page was on screen on the last frame.
     on_settings: bool,
     pub palette: lum_ui::palette::Palette,
+    /// The installed programs, for the palette: their names and `.desktop` files.
+    apps: std::sync::Arc<std::sync::Mutex<Vec<(String, std::path::PathBuf)>>>,
     pub cheatsheet: lum_ui::cheatsheet::CheatSheet,
     /// The module waiting for its keys to be let go (`Request::WatchRelease`); none means the cheat sheet.
     release_watcher: Option<&'static str>,
@@ -684,6 +686,7 @@ impl App {
             keys_paused_by_game: false,
             on_settings: false,
             palette: lum_ui::palette::Palette::new(paths.data_file("palette.json")),
+            apps: Default::default(),
             cheatsheet: lum_ui::cheatsheet::CheatSheet::default(),
             release_watcher: None,
             toasts: lum_ui::toast::Toasts::default(),
@@ -865,6 +868,7 @@ impl App {
         self.settings.write_on_a_thread();
         self.usage.write_on_a_thread();
         self.desktop_started();
+        self.refresh_apps();
         let mailbox = self.mailbox.clone();
         self.keep_awake =
             Some(KeepAwake::start(Arc::new(move |on, err| mailbox.send(AppMsg::KeepAwake(on, err)))));
@@ -1363,18 +1367,22 @@ impl App {
     pub fn palette_entries(&self) -> Vec<lum_ui::palette::Entry> {
         use lum_ui::palette::Entry;
         let mut out = Vec::new();
+        let keys = self.action_keys();
         for (key, name, _) in &self.overlay_config.nav {
-            out.push(Entry::new(format!("page:{key}"), format!("Open {name}"), APP_NAME, "page"));
+            let hint = with_keys(APP_NAME, &self.keys_of(&lum_ui::overlay::pages::hotkey_setting(key)));
+            out.push(Entry::new(format!("page:{key}"), format!("Open {name}"), hint, "page"));
         }
         for registered in self.actions.all() {
             if !self.host.is_running(&registered.owner) {
                 continue;
             }
             let title = self.host.title(&registered.owner).unwrap_or(&registered.owner);
+            let id = registered.full_id();
+            let key = keys.get(&id).map(String::as_str).unwrap_or_default();
             out.push(Entry::new(
-                format!("act:{}", registered.full_id()),
+                format!("act:{id}"),
                 &registered.action.label,
-                title,
+                with_keys(title, key),
                 "action",
             ));
         }
@@ -1395,9 +1403,131 @@ impl App {
             ));
         }
         for label in LUMINESCENT_ENTRIES {
-            out.push(Entry::new(format!("lum:{label}"), *label, APP_NAME, "luminescent"));
+            let key = LUMINESCENT_KEYS.iter().find(|(l, _)| l == label).map(|(_, key)| self.keys_of(key));
+            let hint = with_keys(APP_NAME, &key.unwrap_or_default());
+            out.push(Entry::new(format!("lum:{label}"), *label, hint, "luminescent"));
+        }
+        out.extend(self.settings_palette_entries());
+        out.extend(self.app_palette_entries());
+        out
+    }
+
+    /// A hotkey of the settings as it is shown in the palette, empty when there is none or they are not to be shown.
+    fn keys_of(&self, setting: &str) -> String {
+        let combo = self.settings.get_str(setting).unwrap_or_default();
+        if combo.is_empty() || !self.settings.get_bool("ui.palette_hotkeys", true) {
+            return String::new();
+        }
+        hotkeys::pretty(combo, hotkeys::Os::current())
+    }
+
+    /// The hotkeys of the modules' actions, by the action's full id. A module's hotkeys and actions mostly have the
+    /// same names.
+    fn action_keys(&self) -> std::collections::HashMap<String, String> {
+        let mut out = std::collections::HashMap::new();
+        for m in self.host.running_refs() {
+            for bind in m.binds() {
+                let keys = self.keys_of(&format!("{}.{}", m.key(), bind.setting));
+                if keys.is_empty() {
+                    continue;
+                }
+                let action = match (m.key(), bind.id) {
+                    ("timer", "new") => "new_timer".to_owned(),
+                    ("snapper", id) if !matches!(id, "tile" | "picker" | "other_screen") => {
+                        format!("snap_{id}")
+                    }
+                    (_, id) => id.to_owned(),
+                };
+                out.insert(format!("{}:{action}", m.key()), keys);
+            }
         }
         out
+    }
+
+    /// Every option of Settings by its name, and the switches also as something to do.
+    fn settings_palette_entries(&self) -> Vec<lum_ui::palette::Entry> {
+        use lum_core::settings::FieldType;
+        use lum_ui::palette::Entry;
+        if !self.settings.get_bool("ui.palette_settings", true) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for s in &self.settings.schema().sections {
+            for f in s.fields.iter().filter(|f| lum_ui::settings::model::is_shown(f) && !f.label.is_empty()) {
+                let id = format!("{}:{}", s.key, f.key);
+                let label = format!("Settings \u{203a} {} \u{203a} {}", s.title, f.label);
+                out.push(Entry::new(format!("set:{id}"), label, "settings", "settings"));
+                if f.kind != FieldType::Bool {
+                    continue;
+                }
+                let on = self.settings.get_bool(&format!("{}.{}", s.key, f.key), f.default == json!(true));
+                let to = if on { "off" } else { "on" };
+                let label = if f.key == "enabled" {
+                    format!("Switch {} {to}", s.title)
+                } else {
+                    format!("Turn {to}: {}", f.label)
+                };
+                out.push(Entry::new(format!("flip:{id}"), label, s.title.clone(), "settings"));
+            }
+        }
+        out
+    }
+
+    /// Switches one option over, as ticking it and Save & Apply would.
+    fn flip_setting(&mut self, id: &str) {
+        let Some((section, key)) = id.split_once(':') else { return };
+        let schema = self.settings.schema();
+        let field = schema
+            .sections
+            .iter()
+            .find(|s| s.key == section)
+            .and_then(|s| s.fields.iter().find(|f| f.key == key));
+        let Some(field) = field else { return };
+        let full = format!("{section}.{key}");
+        let on = !self.settings.get_bool(&full, field.default == json!(true));
+        self.services.send(lum_ui::Request::SaveSetting { key: full, value: json!(on) });
+        let text = format!("{}: {}", field.label, if on { "on" } else { "off" });
+        self.notifier.notify("Settings", &text, 2500);
+    }
+
+    /// The installed programs, as they were when the palette was last closed.
+    fn app_palette_entries(&self) -> Vec<lum_ui::palette::Entry> {
+        if !self.settings.get_bool("ui.palette_apps", true) {
+            return Vec::new();
+        }
+        let Ok(apps) = self.apps.lock() else { return Vec::new() };
+        let row = |(name, file): &(String, std::path::PathBuf)| {
+            lum_ui::palette::Entry::new(format!("app:{}", file.display()), name, "app", "app")
+        };
+        apps.iter().map(row).collect()
+    }
+
+    /// Reads which programs are installed, on a thread.
+    pub(crate) fn refresh_apps(&self) {
+        #[cfg(target_os = "linux")]
+        if self.settings.get_bool("ui.palette_apps", true) {
+            let apps = self.apps.clone();
+            let spawned = std::thread::Builder::new().name("lum-apps".into()).spawn(move || {
+                let found = lum_platform::apps::apps();
+                if let Ok(mut apps) = apps.lock() {
+                    *apps = found;
+                }
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("could not look for the installed programs: {e}");
+            }
+        }
+    }
+
+    fn start_app(&mut self, file: &str) {
+        let options = lum_platform::runner::Options::default();
+        let log = self.paths.data_file("command_log.txt");
+        match lum_platform::runner::launch(file, "", "", &options, &log) {
+            // it goes on by itself; only what is left of it has to be cleared away
+            Ok(Some(child)) => lum_platform::runner::reap(child),
+            Ok(None) => {}
+            Err(e) => self.notifier.notify(APP_NAME, &e, 4000),
+        }
     }
 
     fn run_palette_entry(&mut self, entry: &lum_ui::palette::Entry) {
@@ -1417,8 +1547,16 @@ impl App {
             "theme" => self.apply_theme(rest),
             "item" => self.run_dashboard_item(rest, None),
             "settings" => self.open_settings(rest),
+            "set" => {
+                if let Some((section, key)) = rest.split_once(':') {
+                    self.settings_ui.open_field(section, key);
+                    self.open_overlay("settings");
+                }
+            }
+            "flip" => self.flip_setting(rest),
+            "app" => self.start_app(rest),
             "lum" => self.run_luminescent(rest),
-            "calc" | "remind" | "note" => self.run_module_row(&entry.id),
+            "calc" | "remind" | "note" | "snip" => self.run_module_row(&entry.id),
             "auto" => self.run_automation_row(rest),
             other => tracing::warn!("the palette has no way to run {other} entries yet"),
         }
@@ -1441,6 +1579,23 @@ impl App {
                 self.start_tour();
             }
             "Open the log file" => self.open_log(),
+            "Open the data folder" => {
+                let folder = self.paths.data.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = lum_platform::runner::open_path(&folder.to_string_lossy()) {
+                        tracing::warn!("could not open {}: {e}", folder.display());
+                    }
+                });
+            }
+            "Check my setup" => {
+                self.settings_ui.open_field("general", "setup_check");
+                self.open_overlay("settings");
+                self.check_setup();
+            }
+            "Export a backup\u{2026}" => {
+                self.settings_ui.open_field("general", "backup");
+                self.open_overlay("settings");
+            }
             "Restart Luminescent" => self.restart_app(false),
             "Restart in safe mode (no modules, automations paused)" => self.restart_app(true),
             "Quit Luminescent…" => self.confirm_quit(),
@@ -2112,6 +2267,10 @@ impl App {
             let live = |text: &str| host.running_refs().flat_map(|m| m.palette_live(text)).collect();
             if let Some(entry) = self.palette.show(ctx, &live) {
                 self.run_palette_entry(&entry);
+            }
+            if !self.palette.is_open() {
+                // for the next time: something may have been installed since
+                self.refresh_apps();
             }
         }
         if self.themes_ui.has_windows() {
@@ -2949,6 +3108,21 @@ fn configure_reads(settings: &Settings) {
 }
 
 /// The palette's own entries (`lum:` ids), with the Python labels.
+/// The setting with the hotkey of some of them.
+const LUMINESCENT_KEYS: &[(&str, &str)] = &[
+    ("Next theme", "ui.theme_cycle_hotkey"),
+    ("Previous theme", "ui.theme_prev_hotkey"),
+    ("Pause or resume every hotkey", "general.pause_hotkeys_hotkey"),
+    ("Keep awake on / off", "general.keep_awake_hotkey"),
+    ("Show the hotkey cheat sheet", "ui.cheatsheet_hotkey"),
+    ("Quit Luminescent\u{2026}", "general.force_quit_hotkey"),
+];
+
+/// "Timer", with its key behind it when it has one.
+fn with_keys(title: &str, keys: &str) -> String {
+    if keys.is_empty() { title.to_owned() } else { format!("{title} \u{b7} {keys}") }
+}
+
 const LUMINESCENT_ENTRIES: &[&str] = &[
     "Next theme",
     "Previous theme",
@@ -2961,6 +3135,9 @@ const LUMINESCENT_ENTRIES: &[&str] = &[
     "Show the hotkey cheat sheet",
     "Show the welcome tour",
     "Open the log file",
+    "Open the data folder",
+    "Check my setup",
+    "Export a backup\u{2026}",
     "Restart Luminescent",
     "Restart in safe mode (no modules, automations paused)",
     "Quit Luminescent…",

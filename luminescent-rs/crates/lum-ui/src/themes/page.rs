@@ -40,6 +40,8 @@ pub enum FileJob {
     FromPicture,
     /// A picture or wallpaper for one of the editor's path boxes.
     Browse(String),
+    ImportLook,
+    ExportLook(String),
 }
 
 /// A file dialog the page wants the app to open.
@@ -160,8 +162,8 @@ impl ThemesPage {
         ThemesPage::default()
     }
 
-    /// Draws the page into `ui`.
-    pub fn ui(&mut self, ui: &mut Ui, cx: &mut PageCx<'_>) -> PageOut {
+    /// Draws the page into `ui`, with what `top` draws above the themes.
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut PageCx<'_>, top: impl FnOnce(&mut Ui, &str)) -> PageOut {
         let tokens = Tokens::of(ui.ctx());
         let mut out = PageOut::default();
         let mut acts: Vec<Act> = Vec::new();
@@ -174,6 +176,10 @@ impl ThemesPage {
                 egui::Frame::NONE
                     .inner_margin(egui::Margin { left: 24, right: 24, top: 4, bottom: 24 })
                     .show(ui, |ui| {
+                        if self.search.trim().is_empty() {
+                            let name = cx.store.active().name().to_owned();
+                            top(ui, &name);
+                        }
                         self.groups(ui, cx, &tokens, &mut acts);
                     });
             },
@@ -936,7 +942,7 @@ impl ThemesPage {
                     cx.store.themes().iter().filter(|t| t.folder() == folder).cloned().collect();
                 self.work(move || FileDone::ExportedAll(export_all(&themes, &path).map(|n| (n, path))));
             }
-            FileJob::Browse(_) | FileJob::FromPicture => {}
+            FileJob::Browse(_) | FileJob::FromPicture | FileJob::ImportLook | FileJob::ExportLook(_) => {}
         }
     }
 
@@ -994,7 +1000,7 @@ struct HeaderOut {
     dropped: Option<String>,
 }
 
-fn file_name_of(name: &str) -> String {
+pub(super) fn file_name_of(name: &str) -> String {
     let safe: String = name.chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
     if safe.trim().is_empty() { "theme".to_owned() } else { safe.trim().to_owned() }
 }

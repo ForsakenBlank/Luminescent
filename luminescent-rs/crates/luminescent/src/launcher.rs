@@ -37,6 +37,7 @@ mod automation;
 mod dashboard;
 mod desktop;
 mod health;
+mod looks;
 mod settings;
 mod tools;
 pub(crate) mod updates;
@@ -81,6 +82,8 @@ pub enum AppMsg {
     ThemeFile(lum_ui::themes::page::FileJob, Option<std::path::PathBuf>),
     /// A file dialog the Settings page asked for was answered.
     SettingsFile(lum_ui::settings::FileJob, Option<std::path::PathBuf>),
+    /// The desktop was read for a look that is saved, or changed for one that is put on.
+    Look(lum_ui::themes::looks::LookAsk, looks::Found),
     /// A backup was written, looked at or restored.
     Backup(settings::BackupDone),
     /// An automation node asks for something only the app can do.
@@ -2237,6 +2240,7 @@ impl App {
                 }
             }
             AppMsg::Tray(event) => self.tray_event(event),
+            AppMsg::Look(ask, found) => self.look_found(ask, found),
             AppMsg::ThemeFile(job, path) => {
                 let out = self.with_themes_ui(|ui, store, env| ui.file_chosen(&job, path, store, env));
                 self.themes_out(out);
@@ -3015,6 +3019,9 @@ impl App {
         for ask in out.asks {
             self.editor_ask(ask);
         }
+        for ask in out.looks {
+            self.look_asked(ask);
+        }
         if let Some(live) = out.live {
             self.live_theme = live;
             self.restyle();
@@ -3343,6 +3350,7 @@ struct EnvData {
     live: bool,
     contrast: bool,
     reorder: bool,
+    looks: bool,
     desktop: lum_ui::themes::DesktopSettings,
 }
 
@@ -3357,6 +3365,7 @@ impl EnvData {
             live: settings.get_bool("appearance.editor_live", false),
             contrast: settings.get_bool("appearance.contrast_warnings", true),
             reorder: settings.get_bool("appearance.drag_reorder", true),
+            looks: settings.get_bool("appearance.looks", true),
             desktop: desktop::editor_settings(settings),
         }
     }
@@ -3394,6 +3403,7 @@ impl EnvData {
             live: self.live,
             contrast: self.contrast,
             reorder: self.reorder,
+            looks: self.looks,
             desktop: self.desktop.clone(),
             now,
         };

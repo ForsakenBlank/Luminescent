@@ -714,6 +714,7 @@
       "section": "appearance",
       "title": "Themes and their editor",
       "keys": [
+        "looks",
         "editor_live",
         "contrast_warnings",
         "editor_markers",
@@ -6484,6 +6485,23 @@
         "type": "bool",
         "default": false,
         "help": "Performance, Boost has profiles (Quiet, Balanced, Gaming and your own). The one used last is set again a few seconds after you log in, and only what differs. Processor, memory and graphics card settings ask for your password then.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "keep_shades",
+      "field": {
+        "key": "looks",
+        "label": "Looks on the Themes page",
+        "type": "bool",
+        "default": true,
+        "help": "A row at the top of the Themes page: save how everything looks under a name (theme, bar, overlay, boxes, animations, Hyprland, Caelestia), switch between looks and share them. How it was before is always one click away.",
         "choices": [],
         "min": 0,
         "max": 9999,

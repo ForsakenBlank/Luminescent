@@ -44,6 +44,8 @@ pub const MORE_FILES: &[&str] = &[
     "data/panel-places.json",
     "data/picker.json",
     "data/fonts.json",
+    "data/looks.json",
+    "data/wallpapers.json",
 ];
 
 /// The pictures themes brought with them (`.lumtheme` files). Themes point at these.

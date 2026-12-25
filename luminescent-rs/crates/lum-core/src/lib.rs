@@ -9,6 +9,7 @@ pub mod events;
 pub mod guard;
 pub mod history;
 pub mod logging;
+pub mod looks;
 pub mod migrate;
 pub mod module;
 pub mod notes;

@@ -872,39 +872,42 @@ fn drop_gradients<'a>(t: &mut Theme, roles: impl Iterator<Item = &'a str>) {
 
 /// Writes a theme to a `.lumtheme` file (JSON) with its pictures inside. They can be 20 MB each: not for the UI thread.
 pub fn export_theme(t: &Theme, path: &Path) -> Result<(), ThemeError> {
-    {
-        let mut out: Map<String, Value> =
-            t.0.iter()
-                .filter(|(k, _)| !matches!(k.as_str(), "id" | "builtin" | "folder" | "profile"))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-        let mut files = Map::new();
-        for key in ["background_image", "icon"] {
-            out.entry(key).or_insert_with(|| json!(""));
-        }
-        for key in PICTURES_INSIDE {
-            let Some(typed) = picture_mut(&mut out, key) else { continue };
-            // a path on this PC means nothing on another one
-            let typed = std::mem::replace(typed, json!(""));
-            let typed = typed.as_str().unwrap_or("");
-            let picture = match typed.strip_prefix("~/") {
-                Some(rest) => lum_core::paths::user_home().join(rest),
-                None => PathBuf::from(typed),
-            };
-            if !typed.is_empty()
-                && let Ok(meta) = fs::metadata(&picture)
-                && meta.is_file()
-                && meta.len() < MAX_PICTURE
-                && let Ok(bytes) = fs::read(&picture)
-            {
-                let name = picture.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                files.insert(key.into(), json!({"name": name, "data": BASE64.encode(bytes)}));
-            }
-        }
-        out.insert("wallpaper".into(), json!(""));
-        let doc = json!({"luminescent_theme": 1, "theme": out, "files": files});
-        lum_core::store::save_json(path, &doc, Style::indented(1)).map_err(|e| ThemeError::Io(e.to_string()))
+    lum_core::store::save_json(path, &theme_file(t), Style::indented(1))
+        .map_err(|e| ThemeError::Io(e.to_string()))
+}
+
+/// What is in a `.lumtheme` file.
+pub fn theme_file(t: &Theme) -> Value {
+    let mut out: Map<String, Value> =
+        t.0.iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "id" | "builtin" | "folder" | "profile"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+    let mut files = Map::new();
+    for key in ["background_image", "icon"] {
+        out.entry(key).or_insert_with(|| json!(""));
     }
+    for key in PICTURES_INSIDE {
+        let Some(typed) = picture_mut(&mut out, key) else { continue };
+        // a path on this PC means nothing on another one
+        let typed = std::mem::replace(typed, json!(""));
+        let typed = typed.as_str().unwrap_or("");
+        let picture = match typed.strip_prefix("~/") {
+            Some(rest) => lum_core::paths::user_home().join(rest),
+            None => PathBuf::from(typed),
+        };
+        if !typed.is_empty()
+            && let Ok(meta) = fs::metadata(&picture)
+            && meta.is_file()
+            && meta.len() < MAX_PICTURE
+            && let Ok(bytes) = fs::read(&picture)
+        {
+            let name = picture.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            files.insert(key.into(), json!({"name": name, "data": BASE64.encode(bytes)}));
+        }
+    }
+    out.insert("wallpaper".into(), json!(""));
+    json!({"luminescent_theme": 1, "theme": out, "files": files})
 }
 
 /// See [`ThemeStore::importer`].
@@ -917,10 +920,12 @@ pub struct Importer {
 impl Importer {
     /// The theme in a `.lumtheme` file, its pictures unpacked.
     pub fn read(self, path: &Path) -> Result<Theme, ThemeError> {
-        let d = fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .ok_or(ThemeError::NotATheme)?;
+        self.read_text(&fs::read_to_string(path).map_err(|_| ThemeError::NotATheme)?)
+    }
+
+    /// The same from what is in one.
+    pub fn read_text(self, text: &str) -> Result<Theme, ThemeError> {
+        let d = serde_json::from_str::<Value>(text).map_err(|_| ThemeError::NotATheme)?;
         let src = d.get("theme").and_then(Value::as_object).filter(|_| d.get("luminescent_theme").is_some());
         let src = src.ok_or(ThemeError::NotATheme)?;
         let name = match src.get("name").and_then(Value::as_str) {
@@ -974,7 +979,7 @@ impl Importer {
                         }
                     }
                     Ok(dst) => t.set(key, json!(dst.to_string_lossy())),
-                    Err(e) => tracing::warn!("could not unpack {key} from {}: {e}", path.display()),
+                    Err(e) => tracing::warn!("could not unpack a theme's {key}: {e}"),
                 }
             }
         }

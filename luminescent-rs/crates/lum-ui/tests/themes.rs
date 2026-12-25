@@ -38,6 +38,59 @@ fn page_gradient() {
     photograph(&mut harness(Look::Gradient, &dir), "themes_page_gradient");
 }
 
+#[test]
+fn looks_are_saved_used_in_part_and_shared() {
+    use egui_kittest::kittest::Queryable;
+    use lum_core::looks::{Look as Whole, Part};
+    use lum_ui::themes::looks::LookAsk;
+    use lum_ui::themes::page::FileJob;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(Look::Dark, &dir);
+    h.state_mut().show_looks = true;
+    photograph(&mut h, "themes_looks_dark");
+    h.get_by_label("Look: Neon").click();
+    h.run();
+    let asked = std::mem::take(&mut h.state_mut().asked);
+    let [LookAsk::Apply(neon, parts)] = asked.as_slice() else { panic!("{asked:?}") };
+    assert_eq!((neon.name.as_str(), parts.len()), ("Neon", 4));
+
+    // out into a file and in again, with the ticks for what it changes
+    let mut mine = Whole { id: "m".into(), name: "Mine".into(), ..(**neon).clone() };
+    mine.hyprland.insert("general:gaps_in".into(), serde_json::json!(4));
+    h.state_mut().ui.strip().looks().put(mine.clone());
+    let file = dir.path().join("Mine");
+    let exchange = |h: &mut Harness<'_, Demo>, job: FileJob, path: std::path::PathBuf| {
+        let Demo { ui, store, .. } = h.state_mut();
+        ui.strip().file_chosen(&job, path, store);
+        while h.state_mut().ui.strip().is_working() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.step();
+        }
+        h.run();
+    };
+    exchange(&mut h, FileJob::ExportLook("m".into()), file.clone());
+    exchange(&mut h, FileJob::ImportLook, file.with_extension("lumlook"));
+    let looks = h.state_mut().ui.strip().looks().all().to_vec();
+    assert_eq!(looks.len(), 2);
+    assert_ne!(looks[1].id, "m");
+    assert_eq!((&looks[1].settings, &looks[1].hyprland), (&mine.settings, &mine.hyprland));
+    assert_eq!(looks[1].theme["colours"], mine.theme["colours"]);
+    photograph(&mut h, "themes_look_import_dark");
+    h.get_by_label(Part::Hyprland.label()).click();
+    h.get_by_label("Use it").click();
+    h.run();
+    let asked = std::mem::take(&mut h.state_mut().asked);
+    let [LookAsk::Apply(_, parts)] = asked.as_slice() else { panic!("{asked:?}") };
+    assert_eq!(parts.as_slice(), [Part::Theme, Part::Bar, Part::Overlay, Part::Dashboard]);
+
+    h.get_by_label_contains("Save the current look").click();
+    h.run();
+    h.get_by_label("OK").click();
+    h.run();
+    assert!(matches!(h.state().asked.as_slice(), [LookAsk::Save { id, .. }] if id.is_empty()));
+}
+
 mod cards {
     use egui_kittest::kittest::Queryable;
     use lum_theme::ThemeStore;

@@ -27,6 +27,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("notification cards, the warning, prewarm and quit", messages),
     ("themes switch and restyle", themes),
     ("themes window, editor and colour dialog", themes_window),
+    ("looks go on and off again", looks),
     ("dashboard: boxes, items, palette, tray and running", dashboard),
     ("settings page: every section, save and apply", settings_page),
     ("everyday tools: panels, pages, palette", everyday_tools),
@@ -474,6 +475,39 @@ fn themes(app: &mut App) -> Result<(), String> {
         return Err(format!("an unknown theme answered {answer:?}"));
     }
     panel_glass(app)
+}
+
+/// Every ready-made look is put on, and the look before it brings back exactly what there was.
+fn looks(app: &mut App) -> Result<(), String> {
+    use lum_ui::themes::looks::LookAsk;
+    let now = |app: &App| {
+        let mut look = lum_core::looks::Look::default();
+        look.take_settings(&app.settings);
+        look.theme.insert("id".into(), app.themes.active_id().into());
+        look
+    };
+    let start = now(app);
+    let themes = app.themes.themes().len();
+    let ready = app.themes_ui.strip().ready().to_vec();
+    for look in ready.iter().chain(&ready) {
+        let parts = look.parts();
+        app.look_found(LookAsk::Apply(Box::new(look.clone()), parts), Default::default());
+        let missing = look.settings.iter().find(|(k, v)| app.settings.get(k) != Some(*v));
+        if missing.is_some() || !app.themes.active().name().starts_with(&look.name) {
+            return Err(format!("{} did not go on: {missing:?}", look.name));
+        }
+        let before = app.themes_ui.strip().looks().before().cloned().ok_or("nothing was kept")?;
+        let parts = before.parts();
+        app.look_found(LookAsk::Apply(Box::new(before), parts), Default::default());
+        if now(app) != start {
+            return Err(format!("{} left something behind", look.name));
+        }
+    }
+    if app.themes.themes().len() != themes + ready.len() {
+        return Err("a look used twice made its theme twice".into());
+    }
+    app.take_restyle();
+    Ok(())
 }
 
 /// Luminescent's own glass follows the setting, and performance mode turns it off.

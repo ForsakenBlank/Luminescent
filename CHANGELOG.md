@@ -494,6 +494,9 @@
 * **Wallpapers** page (**Settings → Overlay → Navigation bar** adds it): pictures, GIFs and videos from your folders with
   search, favourites and a filter by colour. A click sets one, a right-click also makes a theme from it or gives it to the
   theme you have. A slideshow, and hotkeys for the next, the previous and any other one.
+* **Looks** at the top of the **Themes** page: save how everything looks under a name (theme, bar, overlay, boxes,
+  animations, Hyprland, Caelestia), or start from one of seven. **Back to the look before** always works. A look can be
+  shared as a .lumlook file: importing one shows what it changes, and it never has commands or hotkeys in it.
 
 ## 2.0.5
 

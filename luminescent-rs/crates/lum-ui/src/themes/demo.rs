@@ -24,6 +24,9 @@ pub enum Look {
 }
 
 pub struct Demo {
+    /// The looks are at the top of the page, and what was asked with them.
+    pub show_looks: bool,
+    pub asked: Vec<crate::themes::looks::LookAsk>,
     pub ui: ThemesUi,
     pub store: ThemeStore,
     settings: Settings,
@@ -85,7 +88,18 @@ impl Demo {
         }
         let settings = Settings::load(&paths);
         let ui = ThemesUi::new(paths.data_file("picker.json"), paths.data_file("colours.json"));
-        Demo { ui, store, settings, fonts: false, edit_next: false, restyles: 0, live: false, shown_in: None }
+        Demo {
+            show_looks: false,
+            asked: Vec::new(),
+            ui,
+            store,
+            settings,
+            fonts: false,
+            edit_next: false,
+            restyles: 0,
+            live: false,
+            shown_in: None,
+        }
     }
 
     /// Opens the theme editor on the active theme.
@@ -136,12 +150,12 @@ impl Demo {
     /// Just the page, as the overlay's panel holds it.
     pub fn page(&mut self, ui: &mut Ui, on_desktop: Rect) {
         let Demo { ui: themes, store, .. } = self;
-        with_env(|env| drop(themes.page_ui(ui, on_desktop, store, env)));
+        with_env(self.show_looks, |env| self.asked.extend(themes.page_ui(ui, on_desktop, store, env).looks));
     }
 
     pub fn windows(&mut self, ctx: &egui::Context) {
         let Demo { ui: themes, store, live, shown_in, .. } = self;
-        with_env(|env| {
+        with_env(false, |env| {
             let env = Env {
                 live: *live,
                 profiles: env.profiles.clone(),
@@ -156,7 +170,7 @@ impl Demo {
     }
 }
 
-fn with_env(f: impl FnOnce(&Env<'_>)) {
+fn with_env(looks: bool, f: impl FnOnce(&Env<'_>)) {
     let profile_name = |id: &str| id.to_owned();
     let key_owner = |_: &str| None;
     let env = Env {
@@ -171,6 +185,7 @@ fn with_env(f: impl FnOnce(&Env<'_>)) {
         live: false,
         contrast: true,
         reorder: true,
+        looks,
         desktop: crate::themes::DesktopSettings { caelestia_running: true, ..Default::default() },
         now: Some(&demo_now()),
     };

@@ -13,6 +13,7 @@ use crate::themes::page::{FileAsk, FileJob, PageCx, PageOut, ThemesPage};
 
 pub mod demo;
 pub mod editor;
+pub mod looks;
 pub mod page;
 pub mod pictures;
 pub mod previews;
@@ -64,6 +65,8 @@ pub struct Env<'a> {
     pub contrast: bool,
     /// `appearance.drag_reorder`: a theme card can be dropped between two others.
     pub reorder: bool,
+    /// `appearance.looks`: the looks are at the top of the page.
+    pub looks: bool,
     /// The settings the desktop pages show as what there is now, and their defaults for every theme.
     pub desktop: DesktopSettings,
     /// What the desktop has now, once the desktop thread has read it.
@@ -144,17 +147,25 @@ pub struct Out {
     pub asks: Vec<EditorAsk>,
     /// Show Luminescent in this theme for now, or (`Some(None)`) in the active one again.
     pub live: Option<Option<lum_theme::Theme>>,
+    pub looks: Vec<looks::LookAsk>,
 }
 
 impl Out {
     /// Adds what a later frame asked for; every field is named so none is dropped.
     pub fn merge(&mut self, later: Out) {
-        let Out { files, notify, suspend_keys, asks, live } = later;
+        let Out { files, notify, suspend_keys, asks, live, looks } = later;
+        self.looks.extend(looks);
         self.live = live.or(self.live.take());
         self.files.extend(files);
         self.notify.extend(notify);
         self.suspend_keys = suspend_keys.or(self.suspend_keys);
         self.asks.extend(asks);
+    }
+
+    fn take_looks(&mut self, strip: looks::Out) {
+        self.files.extend(strip.files);
+        self.notify.extend(strip.notify);
+        self.looks.extend(strip.asks);
     }
 
     fn take(&mut self, page: PageOut) -> Option<String> {
@@ -167,6 +178,7 @@ impl Out {
 #[derive(Debug)]
 pub struct ThemesUi {
     page: ThemesPage,
+    strip: looks::Strip,
     picker: ColourDialog,
     editor: Option<ThemeEditor>,
     /// Where the page was drawn last, in desktop coordinates: the editor and dialogs open in front of it.
@@ -184,6 +196,7 @@ impl ThemesUi {
     pub fn new(picker_file: PathBuf, eyedropper_file: PathBuf) -> ThemesUi {
         ThemesUi {
             page: ThemesPage::new(),
+            strip: looks::Strip::new(&picker_file.with_file_name("looks.json")),
             picker: ColourDialog::new(picker_file, eyedropper_file),
             editor: None,
             near: egui::Rect::from_min_size(egui::pos2(160.0, 90.0), egui::vec2(1040.0, 720.0)),
@@ -198,6 +211,7 @@ impl ThemesUi {
         self.editor.is_some()
             || self.picker.is_open()
             || self.page.is_working()
+            || self.strip.is_working()
             || self.live.is_some()
             || self.from_picture.is_some()
     }
@@ -205,12 +219,17 @@ impl ThemesUi {
     /// Something of the page's own uses the keyboard right now (a dialog, the colour dialog, the editor), so Esc
     /// and typing are not the overlay's.
     pub fn busy(&self) -> bool {
-        self.page.has_dialog() || self.editor.is_some() || self.picker.is_open()
+        self.page.has_dialog() || self.strip.has_dialog() || self.editor.is_some() || self.picker.is_open()
     }
 
     /// Throws the page's state away (it failed while drawing); the next frame builds it afresh.
     pub fn reset_page(&mut self) {
         self.page = ThemesPage::new();
+    }
+
+    /// The looks that are kept.
+    pub fn strip(&mut self) -> &mut looks::Strip {
+        &mut self.strip
     }
 
     pub fn picker(&mut self) -> &mut ColourDialog {
@@ -256,7 +275,17 @@ impl ThemesUi {
             profile_name: env.profile_name,
             reorder: env.reorder,
         };
-        if let Some(id) = out.take(self.page.ui(ui, &mut cx)) {
+        let strip = &mut self.strip;
+        let page = self.page.ui(ui, &mut cx, |ui, active| {
+            if env.looks {
+                strip.ui(ui, active);
+                ui.add_space(2.0);
+            }
+        });
+        self.strip.files_done();
+        self.strip.dialogs(ui.ctx());
+        out.take_looks(self.strip.take_out());
+        if let Some(id) = out.take(page) {
             self.edit(ui.ctx(), store, &id);
         }
         out
@@ -314,6 +343,10 @@ impl ThemesUi {
             self.page.files_done(&mut cx, &mut page_out);
             out.take(page_out);
         }
+        if self.strip.is_working() {
+            self.strip.files_done();
+            out.take_looks(self.strip.take_out());
+        }
         for event in self.picker.show(ctx) {
             self.picked(&event, store, env, near);
         }
@@ -346,6 +379,10 @@ impl ThemesUi {
         let near = self.near;
         if *job == FileJob::FromPicture {
             self.from_picture = path;
+            return out;
+        }
+        if let (FileJob::ImportLook | FileJob::ExportLook(_), Some(path)) = (job, &path) {
+            self.strip.file_chosen(job, path.clone(), store);
             return out;
         }
         if let (FileJob::Browse(field), Some(editor)) = (job, &mut self.editor) {

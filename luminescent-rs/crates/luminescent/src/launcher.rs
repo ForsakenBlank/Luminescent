@@ -121,6 +121,14 @@ struct AppNotifier {
     cards_style: bool,
     /// Settings → Caelestia & Glass → notices as Caelestia's toasts.
     caelestia_toasts: bool,
+    /// Do not disturb, or a full-screen app is up and that counts as one.
+    quiet: bool,
+    /// Reminders and what else has to be told show all the same.
+    quiet_allows: bool,
+    /// Settings → General → Keep the last notifications.
+    keeps: bool,
+    /// Title, text and whether nothing showed it: on their way to the Notifications page.
+    said: Mutex<Vec<(String, String, bool)>>,
     cards: Mutex<Vec<CardAsk>>,
     waker: Waker,
 }
@@ -135,19 +143,57 @@ struct CardAsk {
     progress: Option<(&'static str, Option<f32>)>,
     /// The card with that key goes away instead.
     finish: bool,
+    /// Its buttons, each with what it asks for ([`App::card_action`]).
+    actions: Vec<(String, String)>,
 }
 
 /// In the data folder while the app restarts with keep awake on.
 const KEPT_AWAKE: &str = "keep-awake";
 
 impl AppNotifier {
-    fn card(&self, title: &str, message: &str, ms: u32) {
+    /// Kept for the Notifications page. Says whether it should stay quiet: errors and warnings never do.
+    fn keep(&self, title: &str, message: &str, always: bool) -> bool {
+        let level = lum_ui::toast::level_of(title);
+        let quiet = self.quiet && level == lum_ui::toast::Level::Info && !(always && self.quiet_allows);
+        if self.running
+            && self.keeps
+            && let Ok(mut said) = self.said.lock()
+        {
+            said.push((title.to_owned(), message.to_owned(), quiet || !(self.shown || always)));
+            drop(said);
+            self.waker.wake();
+        }
+        quiet
+    }
+
+    /// A notice with buttons. Where the desktop shows them it is only the text; `always` as in `toast`.
+    fn offer(&self, always: bool, title: &str, message: &str, ms: u32, actions: &[(&str, &str)]) {
+        if !self.cards_style || self.caelestia_toasts {
+            return if always { self.toast(title, message, ms) } else { self.notify(title, message, ms) };
+        }
+        tracing::info!("offer: {title} - {message}");
+        let quiet = self.keep(title, message, always);
+        if self.running && !quiet && (self.shown || always) {
+            let actions = actions.iter().map(|(w, a)| ((*w).to_owned(), (*a).to_owned())).collect();
+            self.card(title, message, ms, actions);
+            if always {
+                // as every `toast`: the desktop keeps it as well
+                lum_platform::notify::show(title, message, ms, None);
+            }
+        }
+    }
+
+    fn card(&self, title: &str, message: &str, ms: u32, mut actions: Vec<(String, String)>) {
+        if actions.is_empty() && lum_ui::toast::level_of(title) == lum_ui::toast::Level::Error {
+            actions.push(("Open the log".to_owned(), "app:log".to_owned()));
+        }
         self.put(CardAsk {
             title: title.to_owned(),
             message: message.to_owned(),
             ms,
             progress: None,
             finish: false,
+            actions,
         });
     }
 
@@ -176,6 +222,7 @@ impl AppNotifier {
                 ms,
                 progress,
                 finish: false,
+                actions: Vec::new(),
             });
         } else {
             lum_platform::notify::replace(key, title, message, ms);
@@ -189,7 +236,7 @@ impl AppNotifier {
         }
         if self.cards_style {
             let (title, message, progress) = (String::new(), String::new(), Some((key, None)));
-            self.put(CardAsk { title, message, ms: 0, progress, finish: true });
+            self.put(CardAsk { title, message, ms: 0, progress, finish: true, actions: Vec::new() });
         } else {
             lum_platform::notify::close(key);
         }
@@ -203,7 +250,8 @@ impl AppNotifier {
 impl Notifier for AppNotifier {
     fn notify(&self, title: &str, message: &str, ms: u32) {
         tracing::info!("notify: {title} - {message}");
-        if !self.running || !self.shown {
+        let quiet = self.keep(title, message, false);
+        if !self.running || !self.shown || quiet {
             return;
         }
         if self.caelestia_toasts {
@@ -216,7 +264,7 @@ impl Notifier for AppNotifier {
                 }
             });
         } else if self.cards_style {
-            self.card(title, message, ms);
+            self.card(title, message, ms, Vec::new());
         } else {
             lum_platform::notify::show(title, message, ms, None);
         }
@@ -226,11 +274,12 @@ impl Notifier for AppNotifier {
     /// history, and a card as well when that is the notification style.
     fn toast(&self, title: &str, message: &str, ms: u32) {
         tracing::info!("toast: {title} - {message}");
-        if !self.running {
+        let quiet = self.keep(title, message, true);
+        if !self.running || quiet {
             return;
         }
         if self.cards_style {
-            self.card(title, message, ms);
+            self.card(title, message, ms, Vec::new());
         }
         lum_platform::notify::show(title, message, ms, None);
     }
@@ -528,6 +577,11 @@ pub struct App {
     /// The module waiting for its keys to be let go (`Request::WatchRelease`); none means the cheat sheet.
     release_watcher: Option<&'static str>,
     pub toasts: lum_ui::toast::Toasts,
+    /// The monitor the cards that are up are on, `None`: the first one.
+    toast_screen: Option<String>,
+    pub(crate) notices: lum_core::notices::Notices,
+    /// The Notifications page was on the last pass.
+    notices_open: bool,
     toast_look: lum_ui::toast::Look,
     pub alerts: lum_ui::alert::Alerts,
     quit_dialog: Option<lum_ui::dialog::DialogWindow>,
@@ -690,6 +744,9 @@ impl App {
             cheatsheet: lum_ui::cheatsheet::CheatSheet::default(),
             release_watcher: None,
             toasts: lum_ui::toast::Toasts::default(),
+            toast_screen: None,
+            notices: lum_core::notices::Notices::load(&paths.data_file("notifications.json")),
+            notices_open: false,
             toast_look: lum_ui::toast::Look::from_settings(&settings),
             alerts: lum_ui::alert::Alerts::default(),
             quit_dialog: None,
@@ -897,6 +954,7 @@ impl App {
             self.settings.get_str("general.notify_style").unwrap_or("luminescent") == "luminescent";
         self.themes.set_keep_shades(self.settings.get_bool("appearance.keep_shades", true));
         self.follow_caelestia();
+        self.refresh_quiet();
         self.layer_surfaces = self.settings.get_bool("ui.layer_surfaces", true);
         lum_ui::window::set_panels_as_windows(self.settings.get_bool("ui.panels_as_windows", true));
         lum_ui::window::set_clear_of_side_bars(self.settings.get_bool("ui.clear_of_side_bars", true));
@@ -960,6 +1018,7 @@ impl App {
             ("general.keep_awake_hotkey", "keep awake"),
             ("general.pause_hotkeys_hotkey", hotkeys::PAUSE_ID),
             ("ui.panel_screen_hotkey", "move panel to the other screen"),
+            ("general.dnd_hotkey", "do not disturb"),
         ]
         .into_iter()
         .map(|(key, label)| (key.to_owned(), label.to_owned()))
@@ -1249,6 +1308,13 @@ impl App {
                 id: "keepawake".into(),
                 text: format!("☕  Keep awake{}", hint("general.keep_awake_hotkey")),
                 checked,
+            });
+        }
+        if has("keepawake") || self.is_quiet_set() {
+            menu.push(MenuItem::Check {
+                id: "quiet".into(),
+                text: format!("🌙  Do not disturb{}", hint("general.dnd_hotkey")),
+                checked: self.is_quiet_set(),
             });
         }
         if has("reset") {
@@ -1572,6 +1638,7 @@ impl App {
             "Check for updates" => self.check_updates(true),
             "Update Luminescent now" => self.install_update(),
             "Keep awake on / off" => self.toggle_keep_awake(),
+            "Do not disturb on / off" => self.set_quiet(!self.is_quiet_set()),
             // from the palette there is no key to hold
             "Show the hotkey cheat sheet" => self.cheat_sheet("", true),
             "Show the welcome tour" => {
@@ -1796,6 +1863,7 @@ impl App {
                 "reset" => self.reset_keys(),
                 "update-check" => self.check_updates(true),
                 "pause-keys" => self.pause_hotkeys(!self.hotkeys.is_paused()),
+                "quiet" => self.set_quiet(!self.is_quiet_set()),
                 "log" => self.open_log(),
                 "settings" => self.open_settings(""),
                 "restart" => self.restart_app(false),
@@ -1967,6 +2035,7 @@ impl App {
                         hotkeys::PAUSE_ID => self.pause_hotkeys(!self.hotkeys.is_paused()),
                         "command palette" => self.open_palette(""),
                         "cheat sheet" => self.cheat_sheet(&combo, false),
+                        "do not disturb" => self.set_quiet(!self.is_quiet_set()),
                         "next theme" => self.next_theme(1),
                         "previous theme" => self.next_theme(-1),
                         "move panel to the other screen" => {
@@ -2146,6 +2215,7 @@ impl App {
                 if let DesktopEvent::Fullscreen(screens) = &event {
                     self.fullscreen.clone_from(screens);
                     self.follow_fullscreen();
+                    self.refresh_quiet();
                     self.waker.wake();
                 }
                 if let DesktopEvent::ForeignWindow { addr, .. } = &event {
@@ -2301,21 +2371,93 @@ impl App {
     }
 
     /// Cards, warnings and the quit question, wherever they come from.
+    /// What a card's button asks for: something of the app's own, or an action of a module.
+    fn card_action(&mut self, action: &str) {
+        match action {
+            "app:log" => self.open_log(),
+            "app:restart" => self.restart_app(false),
+            "app:update" => self.install_update(),
+            "app:changes" => self.open_update_page(),
+            "app:skip" => self.skip_update(),
+            other => {
+                let answer = self.run_action(other);
+                if let Some(e) = answer.strip_prefix("error: ") {
+                    self.notifier.notify(APP_NAME, e, 4000);
+                }
+            }
+        }
+    }
+
+    /// The monitor the next cards go on (`general.toast_screen`), `None` for the first one. It is asked when a stack
+    /// begins: cards that are up do not jump about with the mouse.
+    fn screen_for_cards(&self) -> Option<String> {
+        match self.settings.get_str("general.toast_screen").unwrap_or("primary").trim() {
+            "" | "primary" => None,
+            "mouse" | "cursor" => {
+                let screens = lum_ui::window::screens();
+                lum_ui::window::cursor_screen(&screens).map(|i| screens[i].name.clone())
+            }
+            name => Some(name.to_owned()),
+        }
+    }
+
+    /// Whether cards stay away now, from the settings and what is on the screens.
+    pub(crate) fn refresh_quiet(&mut self) {
+        let on = |key: &str, default| self.settings.get_bool(key, default);
+        let full = on("general.dnd_in_fullscreen", false) && !self.fullscreen.is_empty();
+        self.notifier.quiet = on("general.dnd", false) || full;
+        self.notifier.quiet_allows = on("general.dnd_allow_reminders", true);
+        self.notifier.keeps = on("general.notify_history", true);
+    }
+
+    pub(crate) fn set_quiet(&mut self, on: bool) {
+        self.settings.set("general.dnd", json!(on));
+        if let Err(e) = self.settings.save_quiet() {
+            tracing::warn!("could not save Do not disturb: {e}");
+        }
+        self.refresh_quiet();
+        self.refresh_tray();
+        if self.notifier.running && self.notifier.cards_style {
+            // the answer to a key, so it shows in either case
+            let text = if on { "Do not disturb is on" } else { "Do not disturb is off" };
+            let more = if on { "What comes is kept on the Notifications page." } else { "" };
+            self.notifier.card(text, more, 2000, Vec::new());
+        }
+        self.waker.wake();
+    }
+
+    pub(crate) fn is_quiet_set(&self) -> bool {
+        self.settings.get_bool("general.dnd", false)
+    }
+
+    /// What was said since the last pass goes on the Notifications page.
+    fn keep_notices(&mut self) {
+        let said = self.notifier.said.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+        for (title, text, quiet) in said {
+            self.notices.add(&title, &text, quiet, jiff::Timestamp::now().as_millisecond());
+        }
+    }
+
     fn show_messages(&mut self, ctx: &egui::Context) {
+        self.keep_notices();
         for card in self.notifier.take_cards() {
-            let CardAsk { title, message, ms, progress, finish } = card;
+            let CardAsk { title, message, ms, progress, finish, actions } = card;
+            if self.toasts.is_empty() && !finish {
+                self.toast_screen = self.screen_for_cards();
+            }
             match progress {
                 Some((key, _)) if finish => self.toasts.finish(key),
                 Some((key, done)) => {
                     self.toasts.upsert(key, &title, &message, done, ms, &self.toast_look);
                 }
-                None => self.toasts.push(&title, &message, ms, &self.toast_look),
+                None => self.toasts.push_with(&title, &message, ms, &actions, &self.toast_look),
             }
         }
         if !self.toasts.is_empty() {
             let screens = lum_ui::window::screens();
+            let on = self.toast_screen.as_ref().and_then(|name| screens.iter().find(|s| s.name == *name));
             let primary =
-                screens.first().map_or_else(|| lum_ui::window::fallback_screen(ctx).rect, |s| s.work);
+                on.or(screens.first()).map_or_else(|| lum_ui::window::fallback_screen(ctx).rect, |s| s.work);
             let keep = if self.settings.get_bool("general.toast_avoid_overlay", true) {
                 self.overlay.keep_clear()
             } else {
@@ -2323,12 +2465,10 @@ impl App {
             };
             let out = self.toasts.show(ctx, &self.toast_look, primary, keep);
             if let Some(text) = out.copy {
-                // the clipboard can wait on whoever owns it, so not on this thread
-                std::thread::spawn(move || {
-                    if let Err(e) = lum_platform::clipboard::set_text(&text) {
-                        tracing::warn!("could not copy the notification: {e}");
-                    }
-                });
+                copy_notice(text);
+            }
+            if let Some(action) = out.action {
+                self.card_action(&action);
             }
         }
         self.restore_toast_look();
@@ -2413,6 +2553,14 @@ impl App {
         }
         if self.hotkeys.is_paused() {
             out.push(("⏸".to_owned(), "Hotkeys are paused".to_owned()));
+        }
+        if self.is_quiet_set() {
+            out.push(("🌙".to_owned(), "Do not disturb".to_owned()));
+        }
+        match self.notices.unread() {
+            0 => {}
+            1 => out.push(("🔔".to_owned(), "1 new notification".to_owned())),
+            n => out.push(("🔔".to_owned(), format!("{n} new notifications"))),
         }
         if !timers_apart {
             out.extend(self.status_lines().into_iter().take(4).map(|line| ("⏱".to_owned(), line)));
@@ -2538,8 +2686,10 @@ impl App {
         };
         let mut turn_on: Option<String> = None;
         let mut settings_of: Option<String> = None;
+        let (mut quiet_to, mut notices_seen) = (None, false);
         let out = {
             let App {
+                notices,
                 overlay,
                 overlay_config,
                 themes_ui,
@@ -2630,6 +2780,17 @@ impl App {
                                     hints: automation_hints,
                                 };
                                 automation_ui.page(ui, rect, &env)
+                            }
+                            "notifications" => {
+                                let quiet = settings.get_bool("general.dnd", false);
+                                let kept = settings.get_bool("general.notify_history", true);
+                                let out = lum_ui::notices::page(ui, rect, notices, quiet, kept, now.date());
+                                notices_seen = true;
+                                quiet_to = quiet_to.or(out.quiet);
+                                if let Some(text) = out.copy {
+                                    copy_notice(text);
+                                }
+                                PageFrame::default()
                             }
                             other if lum_ui::tools::overview::Overview::handles(other) => {
                                 let reminders = host.is_running("reminders").then(|| {
@@ -2734,6 +2895,15 @@ impl App {
         };
         if let Some(key) = turn_on {
             self.set_module_on(&key, true);
+        }
+        if let Some(on) = quiet_to {
+            self.set_quiet(on);
+        }
+        if notices_seen {
+            // the marks of the new ones stay for as long as the page is open
+            self.notices_open = true;
+        } else if std::mem::take(&mut self.notices_open) {
+            self.notices.read_all();
         }
         if let Some(section) = settings_of {
             self.open_settings(&section);
@@ -3108,12 +3278,22 @@ fn configure_reads(settings: &Settings) {
 }
 
 /// The palette's own entries (`lum:` ids), with the Python labels.
+/// The clipboard can wait on whoever owns it, so not on this thread.
+fn copy_notice(text: String) {
+    std::thread::spawn(move || {
+        if let Err(e) = lum_platform::clipboard::set_text(&text) {
+            tracing::warn!("could not copy the notification: {e}");
+        }
+    });
+}
+
 /// The setting with the hotkey of some of them.
 const LUMINESCENT_KEYS: &[(&str, &str)] = &[
     ("Next theme", "ui.theme_cycle_hotkey"),
     ("Previous theme", "ui.theme_prev_hotkey"),
     ("Pause or resume every hotkey", "general.pause_hotkeys_hotkey"),
     ("Keep awake on / off", "general.keep_awake_hotkey"),
+    ("Do not disturb on / off", "general.dnd_hotkey"),
     ("Show the hotkey cheat sheet", "ui.cheatsheet_hotkey"),
     ("Quit Luminescent\u{2026}", "general.force_quit_hotkey"),
 ];
@@ -3132,6 +3312,7 @@ const LUMINESCENT_ENTRIES: &[&str] = &[
     "Check for updates",
     "Update Luminescent now",
     "Keep awake on / off",
+    "Do not disturb on / off",
     "Show the hotkey cheat sheet",
     "Show the welcome tour",
     "Open the log file",

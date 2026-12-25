@@ -22,6 +22,7 @@
       "keys": [
         "notify_style",
         "toast_position",
+        "toast_screen",
         "toast_style",
         "toast_width",
         "toast_time",
@@ -30,7 +31,12 @@
         "toast_text",
         "toast_icon",
         "toast_avoid_overlay",
-        "toast_test"
+        "toast_test",
+        "notify_history",
+        "dnd",
+        "dnd_in_fullscreen",
+        "dnd_allow_reminders",
+        "dnd_hotkey"
       ]
     },
     {
@@ -6358,6 +6364,108 @@
         "type": "bool",
         "default": true,
         "help": "The sign between a number and a bracket, a constant or a function may be left out. 1/2pi is a half times pi. Off: that is not a sum.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "tray_messages",
+      "field": {
+        "key": "dnd",
+        "label": "Do not disturb",
+        "type": "bool",
+        "default": false,
+        "help": "No cards: what comes is kept on the Notifications page. Errors and warnings always show. Also in the tray menu and the command palette.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "tray_messages",
+      "field": {
+        "key": "dnd_in_fullscreen",
+        "label": "Do not disturb while an app is full screen",
+        "type": "bool",
+        "default": false,
+        "help": "A game or a film (Hyprland). It is over when nothing is full screen any more.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "tray_messages",
+      "field": {
+        "key": "dnd_allow_reminders",
+        "label": "Reminders and timers show all the same",
+        "type": "bool",
+        "default": true,
+        "help": "On Do not disturb. Off: they are only kept on the Notifications page.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "tray_messages",
+      "field": {
+        "key": "dnd_hotkey",
+        "label": "Do not disturb hotkey",
+        "type": "hotkey",
+        "default": "",
+        "help": "Switches it on and off.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "tray_messages",
+      "field": {
+        "key": "notify_history",
+        "label": "Keep the last notifications",
+        "type": "bool",
+        "default": true,
+        "help": "The last 100 on the Notifications page (Navigation bar has it to add), in a file on this computer. The text of what you copied is never in it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "general",
+      "before": "tray_messages",
+      "field": {
+        "key": "toast_screen",
+        "label": "Screen for notifications",
+        "type": "text",
+        "default": "primary",
+        "help": "primary: always the first monitor. mouse: the one the mouse is on when the first card comes. Or the name of a monitor, such as HDMI-A-2.",
         "choices": [],
         "min": 0,
         "max": 9999,

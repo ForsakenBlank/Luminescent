@@ -347,7 +347,10 @@ fn a_finished_timer_says_so_and_goes_on_with_a_minute_more() {
     h.step();
     h.step();
     let said = h.state().services.take();
-    assert!(said.iter().any(|r| matches!(r, Request::Toast { title, .. } if title == "Timer 0")), "{said:?}");
+    assert!(
+        said.iter().any(|r| matches!(r, Request::ToastWith { title, .. } if title == "Timer 0")),
+        "{said:?}"
+    );
     for button in ["Restart", "Dismiss"] {
         h.get_by_role_and_label(egui::Role::Button, button);
     }

@@ -25,6 +25,7 @@ pub const EXTRA_PAGES: &[(&str, &str)] = &[
     ("syscontrol", "System Settings"),
     ("performance", "Performance"),
     ("screenshots", "Screenshots"),
+    ("notifications", "Notifications"),
 ];
 
 /// These are always in the switcher, whatever the settings say.

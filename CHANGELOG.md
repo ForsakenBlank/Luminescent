@@ -477,6 +477,10 @@
   snippets by name, conversions and date sums ("5 km to mi", "today + 45 days"), and shows the hotkeys of actions. New rows:
   Check my setup, Open the data folder, Export a backup.
 * **Calculator**: "20% of 80", "2(3+1)" and "2pi" work.
+* **Notifications** page: the last 100, by day, to copy or delete, with a chip on the overlay for the new ones. **Do not
+  disturb** (tray, palette, a hotkey, or by itself in full-screen apps) keeps cards away but errors and, if you like,
+  reminders. Cards can have buttons: Update now, What changed, Skip, Open the log, Stop the sound. They can show on the
+  screen with the mouse.
 
 ## 2.0.5
 

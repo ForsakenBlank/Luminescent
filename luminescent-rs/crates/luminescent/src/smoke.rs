@@ -410,6 +410,21 @@ fn messages(app: &mut App) -> Result<(), String> {
     if app.toasts.len() != 1 || pass(app, &[]) == 0 {
         return Err("the card was not drawn".into());
     }
+    app.set_quiet(true);
+    let up = app.toasts.len();
+    let before = app.notices.list().len();
+    app.handle_ctl("notify Smoke test | A quiet one");
+    app.handle_ctl("notify Smoke test failed | A loud one");
+    pass(app, &[]);
+    let kept = app.notices.list();
+    if kept.len() != before + 2 || !kept[1].quiet || kept[0].quiet {
+        return Err(format!("Do not disturb kept {kept:?}"));
+    }
+    // the answer to switching it on, and the error
+    if app.toasts.len() != up + 2 {
+        return Err(format!("{} cards on Do not disturb", app.toasts.len()));
+    }
+    app.set_quiet(false);
     // keys count only a moment after it came up
     app.alerts.keys_after = 0.0;
     pass(app, &[key(Key::Enter, Modifiers::NONE)]);

@@ -416,6 +416,7 @@ impl IconShape {
             "syscontrol" => IconShape::Sliders,
             "performance" => IconShape::Gauge,
             "screenshots" => IconShape::Camera,
+            "notifications" => IconShape::Bell,
             _ => IconShape::Settings,
         }
     }

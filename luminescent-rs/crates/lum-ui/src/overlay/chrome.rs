@@ -36,6 +36,7 @@ pub const KINDS: &[(&str, &str)] = &[
     ("system", "CPU and memory"),
     ("next", "Next reminder or event"),
     ("battery", "Battery"),
+    ("notices", "New notifications"),
     ("greeting", "Greeting (Good morning…)"),
     ("text", "Your own text"),
 ];
@@ -43,7 +44,8 @@ pub const KINDS: &[(&str, &str)] = &[
 const SIZES: &[(f64, &str)] = &[(0.75, "Small"), (1.0, "Normal"), (1.5, "Large"), (2.0, "Huge")];
 const CLOCKISH: &[&str] = &["clock", "time", "date"];
 /// One or more chips that can be empty.
-const LINES: &[&str] = &["status", "timers", "reminder", "upcoming", "media", "system", "next", "battery"];
+const LINES: &[&str] =
+    &["status", "timers", "reminder", "upcoming", "media", "system", "next", "battery", "notices"];
 /// The room around an element for its edit outline.
 const PAD: f32 = 6.0;
 
@@ -113,6 +115,7 @@ impl ChromeData {
             "upcoming" => self.upcoming.clone(),
             "media" => self.media.clone(),
             "system" => self.system.clone(),
+            "notices" => self.status.iter().filter(|(icon, _)| icon == "🔔").cloned().collect(),
             "next" => self.upcoming.iter().take(1).cloned().collect(),
             "battery" if !self.battery.is_empty() => vec![("🔋".to_owned(), self.battery.clone())],
             _ => Vec::new(),

@@ -397,8 +397,8 @@ fn recording_a_hotkey_warns_when_another_one_has_it() {
     h.state_mut().settings.set("general.force_quit_hotkey", serde_json::json!("ctrl+u"));
     h.state_mut().settings.save_quiet().unwrap();
     open(&mut h, "general");
-    // the settings hotkey is the second hotkey on the page: its Record button
-    record(&mut h, 1);
+    // the settings hotkey is the third hotkey on the page: its Record button
+    record(&mut h, 2);
     assert_eq!(
         h.state().outs.iter().rev().find_map(|o| o.suspend_keys),
         Some(true),
@@ -425,7 +425,7 @@ fn a_key_a_dashboard_item_uses_is_a_clash_too() {
     state.others = vec![("ctrl+shift+k".to_owned(), "Dashboard → Apps → Firefox".to_owned())];
     let mut h = harness_with(state, [1000.0, 700.0], false);
     open(&mut h, "general");
-    record(&mut h, 1);
+    record(&mut h, 2);
     press_combo(&mut h, Modifiers::CTRL | Modifiers::SHIFT, Key::K);
     h.run();
     assert!(h.query_by_label_contains("Also used by Dashboard → Apps → Firefox").is_some());
@@ -519,7 +519,7 @@ fn a_module_that_is_off_offers_turn_it_on_and_one_that_runs_has_its_buttons() {
 #[test]
 fn the_notification_test_and_quit_buttons_ask_the_app() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(&dir, [1000.0, 4400.0]);
+    let mut h = harness(&dir, [1000.0, 5200.0]);
     open(&mut h, "general");
     h.get_by_label("Show a notification").click();
     h.run();
@@ -537,7 +537,7 @@ fn the_notification_test_and_quit_buttons_ask_the_app() {
 #[test]
 fn the_backup_buttons_ask_for_files() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(&dir, [1000.0, 4400.0]);
+    let mut h = harness(&dir, [1000.0, 5200.0]);
     open(&mut h, "general");
     h.get_by_label("Export backup…").click();
     h.run();
@@ -906,7 +906,7 @@ fn a_recording_ends_when_its_field_is_left() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
     open(&mut h, "general");
-    record(&mut h, 1);
+    record(&mut h, 2);
     assert!(!h.state_mut().ui.recording_left(), "its field is there");
     h.run();
     h.get_by_label("Animations").click();

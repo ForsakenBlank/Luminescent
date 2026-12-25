@@ -24,7 +24,7 @@ use crate::fonts::Weight;
 use crate::paint;
 use crate::text::Text;
 use crate::theme::{Gradient, GradientKind, Role, Tokens, alpha};
-use crate::widgets::IconButton;
+use crate::widgets::{Button, IconButton};
 use crate::window::{Keyboard, Layer, LayerSpec, Screen};
 
 /// A card's layer where it is a layer of the desktop (D83): with the bars, under full-screen apps, as a window of
@@ -41,6 +41,8 @@ pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
 const GAP: f32 = 10.0;
 const MARGIN: f32 = 16.0;
 const COLLAPSED_LINES: usize = 6;
+/// The room of a card's buttons under its text.
+const BUTTONS: f32 = 38.0;
 
 pub const STYLES: &[(&str, &str)] = &[
     ("glow", "A soft glow of the accent"),
@@ -216,6 +218,8 @@ struct Card {
     expanded: bool,
     closing: bool,
     copied: bool,
+    /// Buttons under the text: their words, and what each asks of the app.
+    actions: Vec<(String, String)>,
     /// Its height on the last frame, for stacking.
     height: f32,
 }
@@ -225,6 +229,8 @@ struct Card {
 pub struct ToastOut {
     /// Put this on the clipboard (a right-click on a card).
     pub copy: Option<String>,
+    /// A card's button was clicked: what it asks for.
+    pub action: Option<String>,
 }
 
 #[derive(Default)]
@@ -280,8 +286,24 @@ impl Toasts {
             expanded: false,
             closing: false,
             copied: false,
+            actions: Vec::new(),
             height: 46.0,
         });
+    }
+
+    /// A card with up to three buttons, which stays up long enough to reach one.
+    pub fn push_with(
+        &mut self,
+        title: &str,
+        message: &str,
+        ms: u32,
+        actions: &[(String, String)],
+        look: &Look,
+    ) {
+        self.push(title, message, if actions.is_empty() { ms } else { ms.max(8000) }, look);
+        if let Some(card) = self.cards.last_mut() {
+            card.actions = actions.iter().take(3).cloned().collect();
+        }
     }
 
     /// Writes over the card with this `key`, or adds it. `progress` (0 to 1) draws a bar along its foot.
@@ -432,6 +454,10 @@ impl Toasts {
             if drawn.expand {
                 card.expanded = true;
             }
+            if let Some(action) = drawn.action.and_then(|i| card.actions.get(i)) {
+                out.action = Some(action.1.clone());
+                card.closing = true;
+            }
             if drawn.copy {
                 card.copied = true;
                 out.copy = Some(format!("{}\n{}", card.title, card.message).trim().to_owned());
@@ -499,6 +525,8 @@ struct Drawn {
     close: bool,
     expand: bool,
     copy: bool,
+    /// The button that was clicked.
+    action: Option<usize>,
 }
 
 fn lay_out(ui: &Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f32) -> Laid {
@@ -556,6 +584,9 @@ fn lay_out(ui: &Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f32) ->
     if let Some(m) = &more {
         h += 3.0 + m.size().y;
     }
+    if !card.actions.is_empty() {
+        h += BUTTONS;
+    }
     h += if card.progress.is_some() { 20.0 } else { 13.0 };
     Laid { title, message, more, size: vec2(look.width, h.min(screen_h * 0.9).max(46.0)) }
 }
@@ -610,6 +641,22 @@ fn draw_card(ui: &mut Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f
         expand = !card.copied;
     }
     let mut drawn = Drawn { height: laid.size.y, hovered, ..Drawn::default() };
+    if !card.actions.is_empty() {
+        let row = Rect::from_min_size(pos2(x - 2.0, y + 8.0), vec2(rect.max.x - x - 10.0, BUTTONS - 8.0));
+        let mut row = ui.new_child(
+            UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        row.spacing_mut().item_spacing.x = 6.0;
+        for (i, (words, _)) in card.actions.iter().enumerate() {
+            let button = if i == 0 { Button::new(words) } else { Button::ghost(words) };
+            if row.add(button).clicked() {
+                drawn.action = Some(i);
+            }
+        }
+        if drawn.action.is_some() {
+            return drawn;
+        }
+    }
     // ✕ only while the mouse is on the card; the text keeps its width either way
     if hovered {
         let close = Rect::from_min_size(pos2(rect.max.x - 12.0 - 20.0, top), vec2(20.0, 20.0));

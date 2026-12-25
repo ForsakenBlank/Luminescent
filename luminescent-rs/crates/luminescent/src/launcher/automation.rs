@@ -436,8 +436,9 @@ impl App {
             Out::Notify { title, text, ms } => self.notifier.notify(&title, &text, ms),
             Out::Card { title, text, ms } => {
                 tracing::info!("card: {title} - {text}");
-                if self.notifier.running {
-                    self.notifier.card(&title, &text, ms);
+                // a card, whatever the notification style is
+                if !self.notifier.keep(&title, &text, false) && self.notifier.running {
+                    self.notifier.card(&title, &text, ms, Vec::new());
                 }
             }
             Out::Toast { title, text, ms } => self.notifier.toast(&title, &text, ms),

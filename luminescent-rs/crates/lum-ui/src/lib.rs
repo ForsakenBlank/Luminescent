@@ -18,6 +18,7 @@ pub mod icon_font;
 pub mod keybinds;
 pub mod metadata;
 pub mod module;
+pub mod notices;
 pub mod overlay;
 pub mod paint;
 pub mod palette;

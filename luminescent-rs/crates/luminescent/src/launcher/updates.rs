@@ -151,14 +151,15 @@ impl App {
                     self.refresh_tray();
                     return;
                 }
-                self.answer_to(
+                self.notifier.offer(
                     force,
                     &format!("{APP_NAME} {} is out", release.tag),
                     &format!(
                         "You have {VERSION}. Settings → General → Updates (or tray → Update now) installs it and \
                          restarts. Your notes and settings are kept."
                     ),
-                    8000,
+                    15_000,
+                    &[("Update now", "app:update"), ("What changed", "app:changes"), ("Skip", "app:skip")],
                 );
                 self.updates.latest = Some(release);
                 self.refresh_tray();
@@ -173,6 +174,15 @@ impl App {
                     self.answer_to(true, APP_NAME, &format!("Could not reach GitHub: {e}"), 5000);
                 }
             }
+        }
+    }
+
+    /// "Skip" on the card: this version is not offered again, the tray still has it.
+    pub(super) fn skip_update(&mut self) {
+        let Some(tag) = self.updates.latest.as_ref().map(|r| r.tag.clone()) else { return };
+        self.settings.set("general.skip_version", serde_json::json!(tag));
+        if let Err(e) = self.settings.save_quiet() {
+            tracing::warn!("could not store the skipped version: {e}");
         }
     }
 

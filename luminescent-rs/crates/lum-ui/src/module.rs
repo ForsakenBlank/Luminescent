@@ -71,6 +71,13 @@ pub enum Request {
         text: String,
         ms: u32,
     },
+    /// The same with up to three buttons, each its words and an action to run (`timer:silence`).
+    ToastWith {
+        title: String,
+        text: String,
+        ms: u32,
+        actions: Vec<(String, String)>,
+    },
     Emit {
         name: String,
         text: String,

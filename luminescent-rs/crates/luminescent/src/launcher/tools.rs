@@ -213,6 +213,15 @@ impl App {
                 Request::OpenSettings(section) => self.open_settings(&section),
                 Request::Notify { title, text, ms } => self.notifier.notify(&title, &text, ms),
                 Request::Toast { title, text, ms } => self.notifier.toast(&title, &text, ms),
+                Request::ToastWith { title, text, ms, actions } => {
+                    let actions: Vec<(&str, &str)> =
+                        actions.iter().map(|(w, a)| (w.as_str(), a.as_str())).collect();
+                    if actions.is_empty() {
+                        self.notifier.toast(&title, &text, ms);
+                    } else {
+                        self.notifier.offer(true, &title, &text, ms, &actions);
+                    }
+                }
                 Request::Emit { name, text } => self.emit(&name, &text),
                 Request::Usage { kind, key, label } => self.usage.record(&kind, &key, &label),
                 Request::Activity { kind, label, secs } => self.usage.activity(&kind, &label, secs, None),

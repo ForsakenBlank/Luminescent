@@ -12,6 +12,7 @@ pub mod logging;
 pub mod migrate;
 pub mod module;
 pub mod notes;
+pub mod notices;
 pub mod overview;
 pub mod paths;
 pub mod pyjson;

@@ -51,6 +51,8 @@ enum Cmd {
     PauseOrResume,
     /// The timer closed last comes back.
     Reopen,
+    /// Whatever rings stops, the timers stay as they are.
+    Silence,
 }
 
 /// The sound of a timer that ran out, until someone reacts.
@@ -310,6 +312,7 @@ impl TimerModule {
                     }
                 }
                 Cmd::Reopen => self.reopen(settings),
+                Cmd::Silence => self.alarm = None,
             }
         }
     }
@@ -490,7 +493,10 @@ impl TimerModule {
         }
         if settings.get_bool("timer.finish_notify", true) {
             let text = if again { "Time is up. It has started again." } else { "Time is up." };
-            self.services.send(Request::Toast { title: called, text: text.into(), ms: 8000 });
+            let ringing = self.alarm.is_some();
+            let actions = ringing.then(|| ("Stop the sound".to_owned(), "timer:silence".to_owned()));
+            let actions = actions.into_iter().collect();
+            self.services.send(Request::ToastWith { title: called, text: text.into(), ms: 8000, actions });
         }
         self.save();
         self.status_changed();
@@ -573,6 +579,7 @@ impl Module for TimerModule {
             self.inbox.action("add_time", "Add 5 minutes to the last timer", || Cmd::AddTime(5)),
             self.inbox.action("pause_all", "Pause all timers", || Cmd::PauseAll),
             self.inbox.action("resume_all", "Resume all timers", || Cmd::ResumeAll),
+            self.inbox.action("silence", "Stop the sound of a finished timer", || Cmd::Silence),
             self.inbox.action("reopen", "Bring back the timer closed last", || Cmd::Reopen),
         ]
     }

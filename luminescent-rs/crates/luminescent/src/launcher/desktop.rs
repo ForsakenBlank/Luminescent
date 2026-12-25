@@ -476,6 +476,12 @@ impl App {
                 reply.send(ThemeNotes {
                     active_name: active.name().to_owned(),
                     glass: active.0.get("glass").and_then(Value::as_object).cloned().unwrap_or_default(),
+                    shell: lum_desktop::caelestia::look::clean(
+                        active.0.get("caelestia").and_then(|c| c.get("shell")),
+                    )
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect(),
                     themes: self
                         .themes
                         .themes()

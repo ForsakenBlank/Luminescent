@@ -105,6 +105,8 @@ fn steps(h: &mut Harness<'_, State>, n: usize) {
 fn the_files_are_listed_and_the_theme_notes_are_asked_for() {
     let rig = Rig::new();
     let mut h = rig.harness();
+    steps(&mut h, 3);
+    h.get_by_label("Shell files").click();
     wait_for(&mut h, "Thickness");
     assert!(h.query_all_by_label_contains("shell.json").next().is_some());
     assert!(h.state().requests.iter().any(|r| matches!(r, Request::Caelestia(CaelestiaAsk::Themes(_)))));
@@ -178,6 +180,8 @@ fn edits_survive_another_tab_and_a_file_changed_elsewhere_is_asked_about() {
     let rig = Rig::new();
     let shell = rig.places.config.join("caelestia/shell.json");
     let mut h = rig.harness();
+    steps(&mut h, 3);
+    h.get_by_label("Shell files").click();
     wait_for(&mut h, "Thickness");
     h.get_by_label("Edit as text").click();
     steps(&mut h, 2);
@@ -204,6 +208,8 @@ fn edits_survive_another_tab_and_a_file_changed_elsewhere_is_asked_about() {
 fn text_that_is_not_json_stays_in_the_text_view() {
     let rig = Rig::new();
     let mut h = rig.harness();
+    steps(&mut h, 3);
+    h.get_by_label("Shell files").click();
     wait_for(&mut h, "Thickness");
     h.get_by_label("Edit as text").click();
     steps(&mut h, 2);
@@ -276,4 +282,58 @@ fn a_live_preview_follows_and_is_undone() {
     // only the first keeps a copy of the scheme, and the last brings the old colour back
     let wanted = vec![(false, one("#AA0000")), (true, one("#BB0000")), (true, one("#112233"))];
     assert_eq!(colours_asked(&h), wanted);
+}
+
+const ALWAYS: &str = "Always there (off: only while it is needed)";
+
+/// shell.json once `ready` is so: it is written on a thread, a moment after the change.
+fn shell_when(h: &mut Harness<'_, State>, rig: &Rig, ready: impl Fn(&Value) -> bool) -> Value {
+    let file = rig.places.config.join("caelestia/shell.json");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        h.step();
+        let now: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        if ready(&now) {
+            return now;
+        }
+        assert!(std::time::Instant::now() < end, "{now}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn an_option_is_set_and_reset_and_the_bar_is_put_in_order() {
+    let rig = Rig::new();
+    let mut h = rig.harness();
+    wait_for(&mut h, "Drag to change");
+    h.get_by_role_and_label(egui::Role::CheckBox, ALWAYS).click();
+    let now = shell_when(&mut h, &rig, |v| v["bar"]["persistent"] == json!(false));
+    assert_eq!(now["border"]["thickness"], json!(10), "the rest stays");
+    wait_for(&mut h, "Reset Always");
+    h.get_by_label_contains("Reset Always").click();
+    shell_when(&mut h, &rig, |v| v.get("bar").is_none());
+
+    h.get_by_role_and_label(egui::Role::Switch, "Clock").click();
+    let now = shell_when(&mut h, &rig, |v| v["bar"]["entries"].is_array());
+    let clock = now["bar"]["entries"].as_array().unwrap().iter().find(|e| e["id"] == json!("clock")).unwrap();
+    assert_eq!(clock["enabled"], json!(false));
+    let copies = fs::read_dir(rig.places.caelestia_backups()).unwrap().count();
+    assert_eq!(copies, 1, "one copy for all of it");
+}
+
+#[test]
+fn an_option_is_found_by_its_name_dark() {
+    let rig = Rig::new();
+    let mut h = rig.harness();
+    wait_for(&mut h, "Drag to change");
+    if cfg!(target_os = "linux") {
+        // the bar, with its order
+        h.snapshot("caelestia_options_dark");
+    }
+    h.get_by_label("Find an option").focus();
+    h.step();
+    h.get_by_label("Find an option").type_text("rounding");
+    steps(&mut h, 3);
+    assert!(h.query_all_by_label_contains("Screen border rounding").next().is_some());
+    assert!(h.query_by_label_contains("Drag to change").is_none());
 }

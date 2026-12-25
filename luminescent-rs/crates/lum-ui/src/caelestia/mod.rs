@@ -5,6 +5,7 @@
 mod colours;
 mod files;
 mod glass;
+mod options;
 
 use std::sync::mpsc::Receiver;
 
@@ -27,6 +28,7 @@ pub const TITLE: &str = "Caelestia & Glass";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Options,
     Files,
     Glass,
     Colours,
@@ -45,6 +47,7 @@ enum Cmd {
     /// What the Shell files tab's threads read or wrote.
     Files(files::Done),
     Scheme(colours::Read),
+    Options(options::Done),
     /// Something in Caelestia's folders was written.
     Disk,
 }
@@ -58,6 +61,7 @@ pub struct CaelestiaModule {
     running: bool,
     panel: FloatingPanel,
     tab: Tab,
+    options: options::Page,
     files: files::Files,
     glass: glass::Glass,
     colours: colours::Colours,
@@ -124,7 +128,8 @@ impl CaelestiaModule {
             panel: FloatingPanel::new(KEY, TITLE, Geometry { x: 0.0, y: 0.0, w: 980.0, h: 660.0 })
                 .min_size(vec2(720.0, 460.0))
                 .drag_needs_edit_mode(false),
-            tab: Tab::Files,
+            tab: Tab::Options,
+            options: options::Page::default(),
             files: files::Files::default(),
             glass: glass::Glass::default(),
             colours: colours::Colours::default(),
@@ -149,7 +154,8 @@ impl CaelestiaModule {
             (self.panel.geometry.x, self.panel.geometry.y) = (at.x, at.y);
         }
         self.panel.open();
-        self.show_tab(Tab::Files);
+        self.options.opened();
+        self.show_tab(Tab::Options);
         self.ask_notes();
         let inbox = self.inbox.clone();
         let dirs = [caelestia::config_dir(&self.places), caelestia::state_dir(&self.places)];
@@ -159,6 +165,10 @@ impl CaelestiaModule {
     fn show_tab(&mut self, tab: Tab) {
         self.tab = tab;
         match tab {
+            Tab::Options => {
+                self.options.reload(&self.places, &self.inbox);
+                self.ask_notes();
+            }
             Tab::Files => self.files.reload(&self.places, &self.inbox),
             Tab::Glass => {
                 self.glass.reload_needed();
@@ -211,8 +221,10 @@ impl CaelestiaModule {
             Cmd::Picked(class) => self.glass.picked(class, &self.services),
             Cmd::Classes(list) => self.glass.classes = list,
             Cmd::Files(done) => self.files.done(done, &self.services, &self.inbox),
+            Cmd::Options(done) => self.options.done(done, &self.services),
             Cmd::Scheme(read) => self.colours.arrived(read),
             Cmd::Disk if self.panel.is_open() => match self.tab {
+                Tab::Options => self.options.reload(&self.places, &self.inbox),
                 Tab::Files => self.files.disk_changed(&self.places, &self.inbox),
                 Tab::Colours => self.colours.disk_changed(&self.places, &self.inbox),
                 Tab::Glass => {}
@@ -237,6 +249,7 @@ impl CaelestiaModule {
             };
             match event.target.split_once(':') {
                 Some(("scheme", key)) => self.colours.set(key, &hex, ctx.input(|i| i.time)),
+                Some(("option", key)) => self.options.picked(key, &hex),
                 Some(("file", path)) => self.files.picked(path, &hex),
                 _ => {}
             }
@@ -246,8 +259,12 @@ impl CaelestiaModule {
     fn draw(&mut self, ui: &mut Ui, cx_settings: &lum_core::settings::Settings, tokens: &Tokens) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            for (tab, name) in [(Tab::Files, "Shell files"), (Tab::Glass, "Glass"), (Tab::Colours, "Colours")]
-            {
+            for (tab, name) in [
+                (Tab::Options, "Settings"),
+                (Tab::Glass, "Glass"),
+                (Tab::Colours, "Colours"),
+                (Tab::Files, "Shell files"),
+            ] {
                 if ui.add(Button::ghost(name).checked(self.tab == tab)).clicked() && self.tab != tab {
                     self.show_tab(tab);
                 }
@@ -255,6 +272,7 @@ impl CaelestiaModule {
         });
         ui.add_space(8.0);
         match self.tab {
+            Tab::Options => self.options.show(ui, &self.notes.shell, tokens),
             Tab::Files => self.files.show(ui, &self.places, &self.inbox, tokens),
             Tab::Glass => {
                 let live = self.live;
@@ -341,6 +359,7 @@ impl UiModule for CaelestiaModule {
         }
         if !self.running || !self.panel.is_open() {
             self.watch = None;
+            self.options.write(cx.ctx, &self.places, &self.inbox, true);
             self.picker.close();
             self.colours.put_back(&self.services);
             return;
@@ -353,6 +372,7 @@ impl UiModule for CaelestiaModule {
         }
         self.panel = panel;
         self.pick_colours(cx.ctx);
+        self.options.write(cx.ctx, &self.places, &self.inbox, false);
         self.colours.preview(cx.ctx, cx.settings, &self.services);
     }
 }

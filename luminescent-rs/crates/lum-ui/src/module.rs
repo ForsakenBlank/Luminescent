@@ -213,6 +213,8 @@ pub struct ThemeNotes {
     pub active_name: String,
     /// The active theme's own `glass` key.
     pub glass: serde_json::Map<String, serde_json::Value>,
+    /// The keys of shell.json the active theme sets.
+    pub shell: Vec<String>,
     pub themes: Vec<(String, String)>,
 }
 

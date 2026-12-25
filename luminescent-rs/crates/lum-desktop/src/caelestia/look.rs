@@ -350,6 +350,11 @@ fn drop_key(d: &mut Map<String, Value>, key: &str) {
     }
 }
 
+/// Puts one dotted key into it, or takes it out (`null`).
+pub fn put(d: &mut Map<String, Value>, key: &str, value: &Value) {
+    if value.is_null() { drop_key(d, key) } else { set(d, key, value.clone()) }
+}
+
 /// Only keys Luminescent knows, with values of the right type.
 pub fn clean(values: Option<&Value>) -> Map<String, Value> {
     let mut out = Map::new();
@@ -521,15 +526,36 @@ impl Look {
         if changes.is_empty() {
             return Ok(());
         }
-        let path = shell_json(&self.places);
         let mut d = self.shell_to_change()?;
         for (k, v) in changes {
-            if v.is_null() { drop_key(&mut d, k) } else { set(&mut d, k, v.clone()) }
+            put(&mut d, k, v);
         }
+        self.write_back(d, true)
+    }
+
+    fn write_back(&self, d: Map<String, Value>, copy_first: bool) -> Result<(), String> {
+        let path = shell_json(&self.places);
         let text = pyjson::to_string(&Value::Object(d), Style::indented(4)) + "\n";
-        backup(&self.places, &path)
-            .and_then(|_| replace_file(&path, &text))
+        let copied = if copy_first { backup(&self.places, &path).map(|_| ()) } else { Ok(()) };
+        copied
+            .and_then(|()| replace_file(&path, &text))
             .map_err(|e| format!("Could not write shell.json: {e}"))
+    }
+
+    /// The same for a page where one change follows another: only the `first` one keeps a copy, and a shell.json that
+    /// is not there is made.
+    pub fn change_shell(&self, changes: &Map<String, Value>, first: bool) -> Result<(), String> {
+        let path = shell_json(&self.places);
+        let there = path.exists();
+        let mut d = if there { self.shell_to_change()? } else { Map::new() };
+        for (k, v) in changes {
+            put(&mut d, k, v);
+        }
+        if !there {
+            fs::create_dir_all(config_dir(&self.places))
+                .map_err(|e| format!("Could not make Caelestia's folder: {e}"))?;
+        }
+        self.write_back(d, first && there)
     }
 
     fn state_file(&self) -> PathBuf {

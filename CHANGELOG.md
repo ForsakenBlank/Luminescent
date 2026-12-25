@@ -470,6 +470,9 @@
 * **Follow Caelestia**, a new built-in theme: Luminescent takes the colours of the shell and takes them again whenever the
   wallpaper, or light and dark, changes them. Hard to read texts are put right; **Settings → Caelestia & Glass** has a
   switch for that and one for its font.
+* **Caelestia & Glass** opens on a **Settings** page with every option the installed shell has: search, switches, choices, the
+  bar's entries dragged into order, and Reset to take one out of shell.json again. The files are still there under Shell
+  files.
 
 ## 2.0.5
 

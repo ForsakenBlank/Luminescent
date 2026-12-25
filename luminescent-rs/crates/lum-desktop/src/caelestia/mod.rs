@@ -4,6 +4,7 @@
 
 pub mod glass;
 pub mod look;
+pub mod options;
 pub mod patches;
 pub mod scheme;
 pub mod shell;

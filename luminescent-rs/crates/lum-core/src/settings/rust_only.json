@@ -6242,6 +6242,40 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "caelestia",
+      "before": "keep_scheme_colours",
+      "field": {
+        "key": "follow_keeps_font",
+        "label": "The Follow Caelestia theme keeps its own font",
+        "type": "bool",
+        "default": true,
+        "help": "Themes has one called Follow Caelestia: it takes the shell's colours, and takes them again whenever the wallpaper or light and dark changes them. On: only the colours are Caelestia's. Off: its font as well, when shell.json names one.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "caelestia",
+      "before": "keep_scheme_colours",
+      "field": {
+        "key": "follow_contrast_fix",
+        "label": "Follow Caelestia with texts that are easy to read",
+        "type": "bool",
+        "default": true,
+        "help": "Some schemes have texts that hardly stand out. This moves their tone until they do (4.5 to 1). Off: exactly the scheme's colours.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [

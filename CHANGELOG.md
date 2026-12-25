@@ -467,6 +467,9 @@
   it, blur or pixelate parts, number things, and copy, save or pin it, or read its text or QR code. The Screenshots page
   keeps the last 20. Settings, Screenshot has the hotkeys, the folder, a delay and what happens after choosing.
 * **Settings**: a long warning beside a hotkey no longer pushes the switches of the page out of sight.
+* **Follow Caelestia**, a new built-in theme: Luminescent takes the colours of the shell and takes them again whenever the
+  wallpaper, or light and dark, changes them. Hard to read texts are put right; **Settings → Caelestia & Glass** has a
+  switch for that and one for its font.
 
 ## 2.0.5
 

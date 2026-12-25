@@ -8,7 +8,7 @@ use lum_core::pyjson::{self, Style};
 use lum_fixtures::{copy_dir, path as fixture_path, read_json, read_json_file};
 use lum_theme::history::{Recent, note_change};
 use lum_theme::store::{BUILTIN_GROUP, MINE_GROUP};
-use lum_theme::{Rgb, Theme, ThemeEvent, ThemeStore};
+use lum_theme::{Rgb, Role, Theme, ThemeEvent, ThemeStore};
 use serde_json::{Map, Value, json};
 
 fn counting_ids() -> Box<dyn FnMut() -> String + Send> {
@@ -419,4 +419,35 @@ fn resetting_the_colours_leaves_the_rest_of_the_theme() {
     assert_ne!(t.colours()["primary"], "#FF0000");
     store.reset_builtin("dark", true);
     assert_eq!(store.get("dark").unwrap().hotkey(), "");
+}
+
+#[test]
+fn the_theme_that_follows_caelestia_comes_with_it_and_is_applied_again_when_it_changes() {
+    use lum_theme::follow::{self, Follow, Scheme};
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path(), &none());
+    let how = Follow { keeps_font: true, fixes_contrast: true };
+    let scheme = |accent: &str| Scheme {
+        colours: vec![("primary".into(), accent.into()), ("surface".into(), "#101418".into())],
+        font: None,
+    };
+    store.follow_caelestia(None, how);
+    assert!(store.get(follow::ID).is_none(), "no Caelestia, no theme for it");
+    store.follow_caelestia(Some(&scheme("#A0CEFF")), how);
+    assert_eq!(store.themes()[2].id(), follow::ID, "after Dark and Light");
+    store.take_events();
+    store.follow_caelestia(Some(&scheme("#FFB4AB")), how);
+    assert_eq!(store.take_events(), [ThemeEvent::Changed], "it is not on");
+    store.apply(follow::ID);
+    store.take_events();
+    store.follow_caelestia(Some(&scheme("#FFB4AB")), how);
+    assert!(store.take_events().is_empty(), "the same colours again");
+    store.follow_caelestia(Some(&scheme("#A0CEFF")), how);
+    assert!(store.take_events().contains(&ThemeEvent::Applied(follow::ID.into())));
+    assert_eq!(store.active().palette().get(Role::Primary).hex(), "#A0CEFF");
+    store.follow_caelestia(None, how);
+    assert_eq!(store.active_id(), follow::ID, "it stays while it is on");
+    store.apply("dark");
+    store.follow_caelestia(None, how);
+    assert!(store.get(follow::ID).is_none());
 }

@@ -280,12 +280,27 @@ impl App {
         }
     }
 
+    /// The theme that follows Caelestia takes its colours as the settings say.
+    pub(super) fn follow_caelestia(&mut self) {
+        let Some(scheme) = &self.scheme else { return };
+        let how = lum_theme::follow::Follow {
+            keeps_font: self.settings.get_bool("caelestia.follow_keeps_font", true),
+            fixes_contrast: self.settings.get_bool("caelestia.follow_contrast_fix", true),
+        };
+        self.themes.follow_caelestia(scheme.as_ref(), how);
+        self.theme_events();
+    }
+
     pub(super) fn desktop_output(&mut self, output: Output) {
         match output {
             Output::Notify { title, text, ms } => self.notifier.notify(&title, &text, ms),
             Output::AskOwnTerminal { name, what } => self.ask_own_terminal(&name, &what),
             // the Colours page notices the new file on its next pass; this makes sure there is one
             Output::SchemeChanged => self.waker.wake(),
+            Output::Scheme(scheme) => {
+                self.scheme = Some(scheme);
+                self.follow_caelestia();
+            }
             Output::ShellChanged => {
                 // Caelestia takes a moment to read the file and move
                 let waker = self.waker.clone();

@@ -109,6 +109,8 @@ pub enum Output {
     },
     /// Caelestia's scheme.json changed: its Colours page shows the new ones.
     SchemeChanged,
+    /// What Caelestia draws with, at the start and whenever it changes; `None` when it is not there.
+    Scheme(Option<lum_theme::follow::Scheme>),
     /// Caelestia's settings were changed for a theme: its bar and border may be somewhere else now.
     ShellChanged,
     /// What the desktop has now, asked for by [`ThemeDesktop::read_now`] for the theme editor.
@@ -372,6 +374,11 @@ impl Worker {
         self.theme_cursor(&job);
         self.last = Some(job.clone());
         self.sync_caelestia(true);
+        self.tell_scheme();
+        // also with the module off: a theme can follow Caelestia's colours without it
+        if self.scheme_watch.is_none() {
+            self.watch_scheme();
+        }
         self.keep();
     }
 

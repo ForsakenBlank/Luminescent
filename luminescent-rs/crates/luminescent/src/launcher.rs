@@ -478,6 +478,8 @@ pub struct App {
     pub desktop: Desktop,
     pub hotkeys: HotkeyManager,
     pub themes: ThemeStore,
+    /// What Caelestia draws with, once the desktop thread has said it (`Some(None)`: it is not there).
+    scheme: Option<Option<lum_theme::follow::Scheme>>,
     pub themes_ui: lum_ui::themes::ThemesUi,
     pub settings_ui: lum_ui::settings::SettingsUi,
     /// Which dashboard item uses which hotkey, as of the last time they were registered.
@@ -647,6 +649,7 @@ impl App {
             desktop: Desktop::none(),
             hotkeys: HotkeyManager::dry(),
             themes: ThemeStore::load(&paths, settings.raw_saved()),
+            scheme: None,
             settings_ui: lum_ui::settings::SettingsUi::new(
                 paths.data_file("picker.json"),
                 paths.data_file("colours.json"),
@@ -889,6 +892,7 @@ impl App {
         self.notifier.cards_style =
             self.settings.get_str("general.notify_style").unwrap_or("luminescent") == "luminescent";
         self.themes.set_keep_shades(self.settings.get_bool("appearance.keep_shades", true));
+        self.follow_caelestia();
         self.layer_surfaces = self.settings.get_bool("ui.layer_surfaces", true);
         lum_ui::window::set_panels_as_windows(self.settings.get_bool("ui.panels_as_windows", true));
         lum_ui::window::set_clear_of_side_bars(self.settings.get_bool("ui.clear_of_side_bars", true));

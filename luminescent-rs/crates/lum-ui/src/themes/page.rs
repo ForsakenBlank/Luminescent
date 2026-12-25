@@ -651,7 +651,9 @@ impl ThemesPage {
                     }
                 }
             });
-            if t.builtin_flag() && menu::item(ui, "Reset to the original colours").clicked() {
+            if matches!(id.as_str(), "dark" | "light")
+                && menu::item(ui, "Reset to the original colours").clicked()
+            {
                 acts.push(Act::Reset(id.clone()));
             }
             menu::separator(ui);

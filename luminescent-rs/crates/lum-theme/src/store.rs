@@ -20,6 +20,7 @@ use lum_core::store::{Writer, load_json};
 use serde_json::{Map, Value, json};
 
 use crate::colour::Rgb;
+use crate::follow::{self, Follow, Scheme};
 use crate::history::{RECENT_KEPT, RECENT_SAVED, Recent};
 use crate::palette::{self, Palette, Role, Section, colours_from_roles, derive_primary_text, preset_colours};
 use crate::shades;
@@ -762,6 +763,31 @@ impl ThemeStore {
         let id = t.id().to_owned();
         self.add(t);
         Some(id)
+    }
+
+    /// Caelestia has these colours now (`None`: it is not there): the theme that follows it takes them, and is switched
+    /// to again when it is on. Nothing happens when they are the ones it has.
+    pub fn follow_caelestia(&mut self, scheme: Option<&Scheme>, how: Follow) {
+        let old = self.get(follow::ID).cloned();
+        let Some(scheme) = scheme else {
+            // while it is on it stays as it was last
+            if old.is_some() && self.active_id() != follow::ID {
+                self.themes.retain(|t| t.id() != follow::ID);
+                self.changed();
+            }
+            return;
+        };
+        let from = old.clone().unwrap_or_else(|| Theme::builtin(follow::ID, follow::NAME));
+        let Some(new) = scheme.onto(&from, how, self.keep_shades) else { return };
+        match old {
+            Some(old) if old == new => {}
+            Some(_) => self.update_theme(new),
+            None => {
+                let after_ours = self.themes.iter().take_while(|t| t.builtin_flag()).count();
+                self.themes.insert(after_ours, new);
+                self.changed();
+            }
+        }
     }
 
     /// Gives a theme a new accent colour; its accent shades follow.

@@ -45,7 +45,6 @@ impl Worker {
             self.caelestia_start(at_start);
         } else if !running && self.caelestia_on {
             self.caelestia_on = false;
-            self.scheme_watch = None;
             self.apply_glass_off();
             if self.config.caelestia.restore_on_off {
                 self.give_back();
@@ -133,7 +132,18 @@ impl Worker {
         self.config.caelestia.extras
     }
 
-    fn watch_scheme(&mut self) {
+    /// The theme that follows Caelestia gets what the shell draws with now.
+    pub(super) fn tell_scheme(&self) {
+        if cfg!(windows) {
+            return;
+        }
+        let colours = scheme::colours(&self.places);
+        let scheme =
+            (!colours.is_empty()).then(|| lum_theme::follow::Scheme { colours, font: self.look.font() });
+        (self.out)(Output::Scheme(scheme));
+    }
+
+    pub(super) fn watch_scheme(&mut self) {
         if cfg!(windows) {
             return;
         }
@@ -328,6 +338,7 @@ impl Worker {
     pub(super) fn scheme_changed(&mut self) {
         std::thread::sleep(Duration::from_millis(if self.places.signal_programs { 600 } else { 20 }));
         self.scheme_pending.store(false, Ordering::SeqCst);
+        self.tell_scheme();
         if !self.caelestia_on {
             return;
         }

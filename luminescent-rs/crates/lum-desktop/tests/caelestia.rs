@@ -379,3 +379,26 @@ fn hyprland_gets_its_own_borders_back_at_quit_and_after_a_crash() {
         fake.sent()
     );
 }
+
+#[test]
+fn what_caelestia_draws_with_is_told_at_the_start_and_when_it_changes_also_with_the_module_off() {
+    let r = rig();
+    write(&scheme::path(&r.places), r##"{"mode": "dark", "colours": {"primary": "111111"}}"##);
+    write(
+        &r.places.config.join("caelestia/shell.json"),
+        r#"{"appearance": {"font": {"body": {"family": "Rubik"}}}}"#,
+    );
+    let (mut d, rx) = desktop(&r);
+    let told = || loop {
+        if let Output::Scheme(s) = rx.recv_timeout(Duration::from_secs(5)).expect("the scheme") {
+            return s.expect("Caelestia is there");
+        }
+    };
+    d.theme_started(obj(json!({"id": "caelestia", "name": "Follow Caelestia"})), Config::default());
+    let at_start = told();
+    assert_eq!(at_start.colours, [("primary".to_owned(), "#111111".to_owned())]);
+    assert_eq!(at_start.font.as_deref(), Some("Rubik"));
+    std::thread::sleep(Duration::from_millis(300));
+    write(&scheme::path(&r.places), r##"{"mode": "light", "colours": {"primary": "222222"}}"##);
+    assert_eq!(told().colours[0].1, "#222222");
+}

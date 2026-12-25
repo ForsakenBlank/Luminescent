@@ -486,6 +486,15 @@ impl Look {
         }
     }
 
+    /// The font of Caelestia's texts, when shell.json names one.
+    pub fn font(&self) -> Option<String> {
+        let shell = Value::Object(self.read_shell());
+        // its older versions kept it somewhere else
+        let places = ["/appearance/font/body/family", "/appearance/font/family/sans"];
+        let name = places.iter().find_map(|at| shell.pointer(at)?.as_str().map(str::trim))?;
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
     /// shell.json to change it. One that can not be read is an error: taken for an empty one, it was written over with
     /// nothing but our own keys.
     fn shell_to_change(&self) -> Result<Map<String, Value>, String> {

@@ -1,6 +1,7 @@
 //! Palette tokens, gradients, colour maths and the theme store (phase 4).
 
 pub mod colour;
+pub mod follow;
 pub mod gradient;
 pub mod history;
 pub mod palette;

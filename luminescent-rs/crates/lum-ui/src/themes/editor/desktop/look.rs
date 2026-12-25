@@ -36,7 +36,7 @@ impl ThemeEditor {
         head(
             ui,
             "Caelestia look",
-            "How the Caelestia shell looks with this theme, besides its colours. Tick a setting to have the theme set it; whatever is left unticked stays as it is, or goes back to what it was before another theme changed it.",
+            "How the Caelestia shell looks with this theme, besides its colours. Change a setting, or pin it, to have the theme set it; whatever is faint stays as it is, or goes back to what it was before another theme changed it.",
         );
         let Some(now) = env.now else {
             ui.add(hint("Reading Caelestia's settings…").px(12.0));
@@ -60,7 +60,7 @@ impl ThemeEditor {
                     }
                 }
             });
-            note(ui, "Ticks a few of the settings below. The others stay as they are.");
+            note(ui, "Sets a few of the settings below. The others stay as they are.");
         });
         let shell = self.part(&["caelestia", "shell"]);
         for group in OPTIONS {
@@ -218,7 +218,7 @@ impl ThemeEditor {
         card(
             ui,
             "LUMINESCENT'S OWN WINDOWS",
-            "Glass blurs what is behind a window and lets it show through. Unticked settings use the default for every theme.",
+            "Glass blurs what is behind a window and lets it show through. Faint settings use the default for every theme.",
             |ui| {
                 if let Some(v) = set_row(
                     ui,

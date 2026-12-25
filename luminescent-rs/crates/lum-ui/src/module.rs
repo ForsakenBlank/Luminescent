@@ -25,11 +25,20 @@ pub struct UiCx<'a> {
     pub settings: &'a Settings,
     pub tokens: Arc<Tokens>,
     pub motion: Arc<Motion>,
+    pub choices: Choices<'a>,
+}
+
+/// What a reminder can switch to, run or open: ids and names. Only filled in where the page of Reminders is drawn.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Choices<'a> {
+    pub themes: &'a [(String, String)],
+    pub items: &'a [(String, String)],
+    pub notes: &'a [(String, String)],
 }
 
 impl<'a> UiCx<'a> {
     pub fn new(ctx: &'a egui::Context, settings: &'a Settings) -> UiCx<'a> {
-        UiCx { ctx, settings, tokens: Tokens::of(ctx), motion: Motion::of(ctx) }
+        UiCx { ctx, settings, tokens: Tokens::of(ctx), motion: Motion::of(ctx), choices: Choices::default() }
     }
 }
 
@@ -49,6 +58,8 @@ pub enum Request {
     /// The overlay and the palette go at once: a tool is about to take a picture of the screen.
     ClearScreen,
     OpenSettings(String),
+    /// A page of the overlay.
+    OpenPage(String),
     Notify {
         title: String,
         text: String,
@@ -526,6 +537,11 @@ pub trait UiModule: Module {
     /// Every due date that is still ahead, for when Reminders is switched on after they were set.
     fn due_todos(&self) -> Vec<lum_core::notes::TodoSync> {
         Vec::new()
+    }
+
+    /// Reminders only: its page is about to open to make a new one for this day.
+    fn new_reminder_on(&mut self, _day: jiff::civil::Date) -> bool {
+        false
     }
 
     /// Reminders only: goes off as a test (the Settings editor's "Test this reminder now"). `false` when this

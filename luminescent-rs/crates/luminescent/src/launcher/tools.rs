@@ -218,6 +218,7 @@ impl App {
                 Request::Activity { kind, label, secs } => self.usage.activity(&kind, &label, secs, None),
                 Request::StatusChanged => self.refresh_tray(),
                 Request::TodoReminder(sync) => self.todo_reminder(&sync),
+                Request::OpenPage(page) => self.open_overlay(&page),
                 Request::ReminderEdit(edit) => self.edit_reminders(&edit),
                 Request::ApplyTheme(id) => self.apply_theme(&id),
                 Request::RunItem(id) => self.run_dashboard_item(&id, None),

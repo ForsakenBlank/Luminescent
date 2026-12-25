@@ -231,7 +231,7 @@ impl ThemeEditor {
         card(
             ui,
             "GIF SPEED ON THE DESKTOP",
-            "How fast a GIF wallpaper and the Caelestia extras' pictures play with this theme. Unticked: the GIF speed in Settings (Appearance).",
+            "How fast a GIF wallpaper and the Caelestia extras' pictures play with this theme. Left alone: the GIF speed in Settings (Appearance).",
             |ui| {
                 if !env.desktop.gif_speed_desktop {
                     note(

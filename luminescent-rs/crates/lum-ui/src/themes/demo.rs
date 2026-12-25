@@ -167,6 +167,7 @@ fn with_env(f: impl FnOnce(&Env<'_>)) {
         hyprland: true,
         caelestia: true,
         markers: true,
+        previews_all: true,
         live: false,
         contrast: true,
         reorder: true,

@@ -1200,6 +1200,23 @@ fn gradient_bar(
 
 /// A framed swatch (colour or gradient) with its hex code; click it to pick. With `unset_text` it can also be
 /// empty (`None`), showing that text, like "Theme".
+/// A swatch of a colour that is not set here: what it follows shows through, with a word that says so.
+pub fn swatch_following(ui: &mut Ui, follows: &Picked, words: &str, width: f32, name: &str) -> Response {
+    let response = ui.scope(|ui| {
+        ui.multiply_opacity(0.45);
+        swatch(ui, Some(follows), "", width, name)
+    });
+    let (rect, tokens) = (response.inner.rect, Tokens::of(ui.ctx()));
+    // over the number of the colour, which is not one of this part's own
+    let chip = if matches!(follows, Picked::Gradient(_)) { 48.0 } else { 30.0 };
+    let over = Rect::from_min_max(rect.min + vec2(chip, 1.0), rect.max - vec2(1.0, 1.0));
+    ui.painter().rect_filled(over, tokens.rs(), tokens.p.bg_frame);
+    let font = tokens.font(11.5, crate::fonts::Weight::Regular, false);
+    let at = pos2(rect.min.x + chip + 4.0, rect.center().y);
+    ui.painter().text(at, egui::Align2::LEFT_CENTER, words, font, tokens.p.text_muted);
+    response.inner
+}
+
 pub fn swatch(ui: &mut Ui, value: Option<&Picked>, unset_text: &str, width: f32, name: &str) -> Response {
     let tokens = Tokens::of(ui.ctx());
     let (area, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());

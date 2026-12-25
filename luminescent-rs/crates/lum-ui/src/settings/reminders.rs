@@ -11,6 +11,7 @@ use lum_platform::dialogs::Request;
 use serde_json::{Value, json};
 
 use super::{Env, FileAsk, FileJob, SettingsUi};
+use crate::Choices;
 use crate::text::{Text, caps};
 use crate::theme::{Tokens, Tone};
 use crate::widgets::{
@@ -50,11 +51,11 @@ pub struct RemindersEditor {
     pub save: bool,
 }
 
-fn id_of(rem: &Value) -> String {
+pub(crate) fn id_of(rem: &Value) -> String {
     rem.get("id").and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
-fn text<'a>(map: &'a Value, key: &str, default: &'a str) -> &'a str {
+pub(crate) fn text<'a>(map: &'a Value, key: &str, default: &'a str) -> &'a str {
     map.get(key).and_then(Value::as_str).unwrap_or(default)
 }
 
@@ -62,7 +63,7 @@ fn whole(map: &Value, key: &str, default: i64) -> i64 {
     map.get(key).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))).unwrap_or(default)
 }
 
-fn flag(map: &Value, key: &str, default: bool) -> bool {
+pub(crate) fn flag(map: &Value, key: &str, default: bool) -> bool {
     map.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
 
@@ -172,6 +173,8 @@ impl SettingsUi {
         let wide = ui.available_width() >= 620.0;
         let mut preview = None;
         let mut browse = None;
+        let (themes, choices, notes) = ((env.themes)(), (env.items)(), (env.notes)());
+        let choices = Choices { themes: &themes, items: &choices, notes: &notes };
         if wide {
             // two columns laid out by hand: the list is a fixed 250 wide and the form takes the rest
             let room = ui.available_rect_before_wrap();
@@ -182,14 +185,14 @@ impl SettingsUi {
             self.reminder_list(&mut list_ui, &mut items);
             let mut form_ui = ui.new_child(UiBuilder::new().max_rect(right));
             let current = self.reminders.current.clone();
-            form(&mut form_ui, &mut items, current.as_deref(), env, &mut preview, &mut browse);
+            form(&mut form_ui, &mut items, current.as_deref(), &choices, env.now, &mut preview, &mut browse);
             let bottom = list_ui.min_rect().max.y.max(form_ui.min_rect().max.y);
             ui.allocate_rect(Rect::from_min_max(room.min, pos2(room.max.x, bottom)), Sense::hover());
         } else {
             self.reminder_list(ui, &mut items);
             ui.add_space(8.0);
             let current = self.reminders.current.clone();
-            form(ui, &mut items, current.as_deref(), env, &mut preview, &mut browse);
+            form(ui, &mut items, current.as_deref(), &choices, env.now, &mut preview, &mut browse);
         }
         if items != before {
             self.set_value(&section.key, &field.key, Value::Array(items));
@@ -279,11 +282,13 @@ fn set(rem: &mut Value, section: &str, key: &str, value: Value) {
     rem[section][key] = value;
 }
 
-fn form(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn form(
     ui: &mut Ui,
     items: &mut [Value],
     current: Option<&str>,
-    env: &Env<'_>,
+    from: &Choices<'_>,
+    now: jiff::civil::DateTime,
     preview: &mut Option<Value>,
     browse: &mut Option<String>,
 ) {
@@ -475,7 +480,7 @@ fn form(
         }
     });
 
-    let (words, never) = next_in_words(rem, env.now);
+    let (words, never) = next_in_words(rem, now);
     if !words.is_empty() {
         let tone = if never { Tone::Danger } else { Tone::Help };
         ui.add(Text::new(words).px(12.0).tone(tone).wrap());
@@ -490,7 +495,7 @@ fn form(
             set(rem, "actions", "popup", json!(popup));
         }
         form_row(ui, "Pop-up position", |ui| {
-            let mut labels = vec!["Default (from settings below)"];
+            let mut labels = vec!["Default (from the settings)"];
             labels.extend(POSITIONS.iter().map(|(_, l)| *l));
             let key = text(&actions, "position", "default");
             let mut at = POSITIONS.iter().position(|(k, _)| *k == key).map_or(0, |i| i + 1);
@@ -504,7 +509,7 @@ fn form(
         }
         let sound = text(&actions, "sound", "default").to_owned();
         form_row(ui, "Sound", |ui| {
-            let mut labels = vec!["Default (from settings below)"];
+            let mut labels = vec!["Default (from the settings)"];
             labels.extend(SOUNDS.iter().map(|(_, l)| *l));
             let mut at = SOUNDS.iter().position(|(k, _)| *k == sound).map_or(0, |i| i + 1);
             if ui.add(Combo::new(id.with("sound"), &mut at, &labels).width(260.0)).changed() {
@@ -546,7 +551,7 @@ fn form(
             }
         });
         form_row(ui, "Theme", |ui| {
-            let themes = (env.themes)();
+            let themes = from.themes;
             let chosen = text(&actions, "theme", "").to_owned();
             let mut labels = vec!["(don't change the theme)".to_owned()];
             labels.extend(themes.iter().map(|(_, name)| format!("Switch to: {name}")));
@@ -565,8 +570,8 @@ fn form(
             }
         });
         for (key, label, none, choices) in [
-            ("item", "Dashboard item", "(run nothing)", (env.items)()),
-            ("note", "Note", "(open no note)", (env.notes)()),
+            ("item", "Dashboard item", "(run nothing)", from.items),
+            ("note", "Note", "(open no note)", from.notes),
         ] {
             form_row(ui, label, |ui| {
                 let chosen = text(&actions, key, "").to_owned();
@@ -589,7 +594,7 @@ fn form(
         form_row(ui, "Start a timer", |ui| {
             let mut typed = text(&actions, "timer", "").to_owned();
             let reads = typed.trim().is_empty()
-                || lum_calc::timer::parse_entry(&typed, env.now).is_some_and(|(ms, _)| ms > 0.0);
+                || lum_calc::timer::parse_entry(&typed, now).is_some_and(|(ms, _)| ms > 0.0);
             let edit = TextInput::new(&mut typed).id(id.with("timer")).hint("25m focus").invalid(!reads);
             if ui.add(edit.width(260.0).name("Timer to start")).changed() {
                 set(rem, "actions", "timer", json!(typed));

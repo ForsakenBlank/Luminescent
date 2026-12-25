@@ -46,6 +46,8 @@ pub struct Out {
     pub open_settings: Option<String>,
     /// The Today page, on the day it was given.
     pub open_today: bool,
+    /// Make a reminder for this day.
+    pub new_reminder: Option<jiff::civil::Date>,
     /// Something chosen on a page that is kept in Settings.
     pub save: Option<(&'static str, String)>,
 }

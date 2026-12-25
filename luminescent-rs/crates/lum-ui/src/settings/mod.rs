@@ -11,7 +11,7 @@ mod custom;
 pub(crate) mod fields;
 pub mod model;
 pub(crate) mod nav;
-mod reminders;
+pub(crate) mod reminders;
 mod setup;
 mod updates;
 

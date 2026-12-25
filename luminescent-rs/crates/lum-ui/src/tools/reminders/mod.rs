@@ -2,6 +2,7 @@
 //! edited in Settings → Reminders); what fired last and what is snoozed lives in `reminders_state.json`. The
 //! schedule maths and the state are in `lum_calc::reminder`; this module wakes at the moment the next one is due.
 
+mod page;
 mod popup;
 
 use std::time::{Duration, Instant};
@@ -29,6 +30,10 @@ enum Cmd {
     OpenSettings,
     /// Fire this reminder as a test: no event, no notification, the pop-up and the sound only.
     Preview(Value),
+    /// The page of its own, with a new one to fill in.
+    New,
+    /// A sound file was chosen for the reminder with this id, on the page.
+    Sound(String, std::path::PathBuf),
 }
 
 pub struct RemindersModule {
@@ -46,6 +51,7 @@ pub struct RemindersModule {
     next: Option<(DateTime, String)>,
     /// The card about missed ones, to show again when it was put off.
     missed_again: Option<(Instant, Value)>,
+    page: page::Page,
 }
 
 /// The id of the card that lists what was missed, which is no reminder of its own.
@@ -88,6 +94,7 @@ impl RemindersModule {
             seen_items: Value::Null,
             next: None,
             missed_again: None,
+            page: page::Page::default(),
         }
     }
 
@@ -302,6 +309,11 @@ impl RemindersModule {
             match cmd {
                 Cmd::OpenSettings => self.services.send(Request::OpenSettings("reminders".into())),
                 Cmd::Preview(rem) => self.fire(rem, settings, true),
+                Cmd::New => {
+                    self.page.start_new(None);
+                    self.services.send(Request::OpenPage("reminders".into()));
+                }
+                Cmd::Sound(id, path) => self.page.choose_sound(&id, &path),
             }
         }
     }
@@ -384,7 +396,10 @@ impl Module for RemindersModule {
     }
 
     fn actions(&self) -> Vec<Action> {
-        vec![self.inbox.action("settings", "Reminders…", || Cmd::OpenSettings)]
+        vec![
+            self.inbox.action("new", "New reminder…", || Cmd::New),
+            self.inbox.action("settings", "Reminders…", || Cmd::OpenSettings),
+        ]
     }
 }
 
@@ -440,6 +455,23 @@ impl UiModule for RemindersModule {
         }
         let wait = self.check_at.saturating_duration_since(Instant::now());
         cx.ctx.request_repaint_after(wait + Duration::from_millis(20));
+    }
+
+    fn page_key(&self) -> Option<&'static str> {
+        Some("reminders")
+    }
+
+    fn page(&mut self, ui: &mut egui::Ui, rect: egui::Rect, cx: &mut UiCx<'_>) -> crate::overlay::PageFrame {
+        self.draw_page(ui, rect, cx)
+    }
+
+    fn reset_page(&mut self) {
+        self.page = page::Page::default();
+    }
+
+    fn new_reminder_on(&mut self, day: jiff::civil::Date) -> bool {
+        self.page.start_new(Some(day));
+        true
     }
 
     fn palette_live(&self, text: &str) -> Vec<Entry> {

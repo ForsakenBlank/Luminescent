@@ -436,6 +436,7 @@ impl State {
             let edited = entry.get("sched").and_then(Value::as_str).is_some_and(|old| old != sig);
             if !entry.contains_key("last") || edited {
                 entry.insert("last".into(), json!(iso(now)));
+                entry.remove("skip");
             }
             entry.insert("sched".into(), json!(sig));
         }
@@ -469,6 +470,35 @@ impl State {
         } else {
             entry.remove("snooze_once");
         }
+    }
+
+    /// Leaves out the time it is due next, `due`: it waits for the one after.
+    pub fn skip(&mut self, rem: &Value, due: DateTime) {
+        let entry = self.entry(id_of(rem));
+        for key in SNOOZE_KEYS {
+            entry.remove(key);
+        }
+        entry.insert("skip".into(), json!(iso(due)));
+    }
+
+    pub fn skipped(&self, id: &str) -> Option<DateTime> {
+        read_iso(self.entry_ref(id)?.get("skip"))
+    }
+
+    /// When `rem` goes off next, with its snooze and what is skipped.
+    pub fn due_of(&self, rem: &Value, now: DateTime) -> Option<DateTime> {
+        let id = id_of(rem);
+        if !self.waits(rem) {
+            return None;
+        }
+        if let Some(skip) = self.skipped(id).filter(|skip| *skip > now) {
+            return next_due(rem, skip);
+        }
+        // "every hour" counts from when it last went off: from now, the time shown slid along for ever
+        let counts = text(&schedule_of(rem), "type", "daily") == "interval";
+        let last = self.last(id).filter(|last| counts && *last <= now);
+        let from_last = || last.and_then(|last| next_due(rem, last)).filter(|due| *due > now);
+        self.snoozed_until(id).or_else(from_last).or_else(|| next_due(rem, now))
     }
 
     /// Whether `rem` can go off: it is on, or it is a "once" reminder that waits for its snooze.
@@ -539,6 +569,14 @@ impl State {
                 changed |= self.tick_snoozed(rem, now, snooze_minutes, &mut fired);
                 continue;
             }
+            if let Some(skip) = self.skipped(&id) {
+                if skip > now {
+                    continue;
+                }
+                self.entry(&id).remove("skip");
+                self.entry(&id).insert("last".into(), json!(iso(skip)));
+                changed = true;
+            }
             let mut last = self.last(&id).unwrap_or(now);
             if last > now.checked_add(5.minutes()).unwrap_or(now) {
                 // the clock was ahead when this was saved: count from now instead
@@ -597,11 +635,7 @@ impl State {
     pub fn next_reminder(&self, items: &[Value], now: DateTime) -> Option<(DateTime, String)> {
         let mut best: Option<(DateTime, String)> = None;
         for rem in items_with_ids(items).filter(|r| self.waits(r)) {
-            // "every hour" counts from when it last went off: from now, the time shown slid along for ever
-            let counts = text(&schedule_of(rem), "type", "daily") == "interval";
-            let last = self.last(id_of(rem)).filter(|last| counts && *last <= now);
-            let from_last = || last.and_then(|last| next_due(rem, last)).filter(|due| *due > now);
-            let due = self.snoozed_until(id_of(rem)).or_else(from_last).or_else(|| next_due(rem, now));
+            let due = self.due_of(rem, now);
             let title =
                 rem.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Reminder");
             if let Some(due) = due
@@ -622,7 +656,8 @@ impl State {
                 Some(until) => Some(until),
                 None => {
                     let earliest = now.checked_sub(catch_up_minutes.max(2).minutes()).unwrap_or(now);
-                    next_due(rem, self.last(id).unwrap_or(now).max(earliest))
+                    let after = self.last(id).unwrap_or(now).max(earliest);
+                    next_due(rem, self.skipped(id).map_or(after, |skip| skip.max(after)))
                 }
             };
             if let Some(due) = due
@@ -707,6 +742,21 @@ mod tests {
 
     fn at(text: &str) -> DateTime {
         text.parse().expect("a date and time")
+    }
+
+    #[test]
+    fn one_time_is_left_out_and_the_next_comes() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let mut state = State::load(&dir.path().join("state.json"));
+        let list = [json!({"id": "a", "title": "Pills", "schedule": {"type": "daily", "time": "09:00"}})];
+        state.prime(&list, at("2026-11-23T08:00:00"));
+        assert_eq!(state.due_of(&list[0], at("2026-11-23T08:00:00")), Some(at("2026-11-23T09:00:00")));
+        state.skip(&list[0], at("2026-11-23T09:00:00"));
+        assert_eq!(state.due_of(&list[0], at("2026-11-23T08:00:00")), Some(at("2026-11-24T09:00:00")));
+        for now in ["2026-11-23T08:59:00", "2026-11-23T09:00:00", "2026-11-23T09:01:00"] {
+            assert!(state.tick(&list, at(now), 120, 10).0.is_empty(), "{now}");
+        }
+        assert_eq!(state.tick(&list, at("2026-11-24T09:00:00"), 120, 10).0.len(), 1);
     }
 
     #[test]

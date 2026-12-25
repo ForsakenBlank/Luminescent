@@ -54,6 +54,8 @@ pub struct Env<'a> {
     pub caelestia: bool,
     /// `appearance.editor_markers`
     pub markers: bool,
+    /// `appearance.editor_preview_all`: the rest of the app below the picture of what is edited.
+    pub previews_all: bool,
     /// `appearance.editor_live`: Luminescent takes the edited theme's look while it is edited.
     pub live: bool,
     /// `appearance.contrast_warnings`

@@ -336,13 +336,16 @@
         "quick_add_hotkey",
         "edit_hotkey",
         "open_pinned",
-        "quick_add_note"
+        "quick_add_note",
+        "sort"
       ]
     },
     {
       "section": "notes",
       "title": "Writing",
       "keys": [
+        "toolbar",
+        "auto_list",
         "markdown",
         "click_tasks",
         "done_to_bottom",
@@ -703,6 +706,7 @@
         "editor_live",
         "contrast_warnings",
         "editor_markers",
+        "editor_preview_all",
         "keep_shades",
         "drag_reorder",
         "module_looks_on_pages"
@@ -5994,6 +5998,87 @@
             "In the middle"
           ]
         ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "notes",
+      "before": "markdown",
+      "field": {
+        "key": "toolbar",
+        "label": "Buttons above the text",
+        "type": "bool",
+        "default": true,
+        "help": "Heading, bold, italic, list, tasks, link and find. Ctrl+B, Ctrl+I and Ctrl+F work without them.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "notes",
+      "before": "markdown",
+      "field": {
+        "key": "auto_list",
+        "label": "Enter goes on with a list",
+        "type": "bool",
+        "default": true,
+        "help": "The next line starts with the next point or number. Enter on an empty point ends the list.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "notes",
+      "before": "markdown",
+      "field": {
+        "key": "sort",
+        "label": "Order of the notes",
+        "type": "choice",
+        "default": "manual",
+        "help": "Pinned notes always come first. By hand: drag them.",
+        "choices": [
+          [
+            "manual",
+            "By hand"
+          ],
+          [
+            "edited",
+            "Changed last first"
+          ],
+          [
+            "name",
+            "By name"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "editor_markers",
+      "field": {
+        "key": "editor_preview_all",
+        "label": "Show every preview",
+        "type": "bool",
+        "default": true,
+        "help": "Under the picture of what you edit, the theme editor also shows the overlay, a notification and a warning.",
+        "choices": [],
         "min": 0,
         "max": 9999,
         "step": 1,

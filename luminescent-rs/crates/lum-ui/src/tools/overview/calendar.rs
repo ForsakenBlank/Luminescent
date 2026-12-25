@@ -271,7 +271,7 @@ impl CalendarPage {
         let numbers = if env.week_numbers { WEEK_W } else { 0.0 };
         let cell_w = cell_width(body.width() - 8.0 - numbers);
         let grid_w = (cell_w + 4.0) * 7.0 - 4.0;
-        let mut picked = None;
+        let (mut picked, mut remind) = (None, false);
         let mut child = ui.new_child(UiBuilder::new().max_rect(body));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
         let Some(cache) = self.cache.as_ref() else { return PageFrame::default() };
@@ -290,7 +290,7 @@ impl CalendarPage {
                         vec2(body.width() - 8.0, agenda_height(cache, day, today) + 8.0),
                         Sense::hover(),
                     );
-                    paint_agenda(ui, agenda, cache, day, today, &tokens);
+                    remind |= paint_agenda(ui, agenda, cache, day, today, env.reminders.is_some(), &tokens);
                 },
             );
         } else {
@@ -306,9 +306,12 @@ impl CalendarPage {
                         vec2(right.width() - 8.0, agenda_height(cache, day, today)),
                         Sense::hover(),
                     );
-                    paint_agenda(ui, r, cache, day, today, &tokens);
+                    remind |= paint_agenda(ui, r, cache, day, today, env.reminders.is_some(), &tokens);
                 },
             );
+        }
+        if remind {
+            out.new_reminder = Some(day);
         }
         if let Some(day) = picked {
             self.pick(day);
@@ -550,16 +553,31 @@ fn agenda_height(cache: &Cache, _day: Date, _today: Date) -> f32 {
     28.0 + cache.agenda.len().max(1) as f32 * AGENDA_ROW
 }
 
-fn paint_agenda(ui: &mut Ui, rect: Rect, cache: &Cache, day: Date, today: Date, tokens: &Tokens) {
+/// `add`: Reminders is on, so one can be made for the day. Gives back whether that was asked for.
+fn paint_agenda(
+    ui: &mut Ui,
+    rect: Rect,
+    cache: &Cache,
+    day: Date,
+    today: Date,
+    add: bool,
+    tokens: &Tokens,
+) -> bool {
     let p = &tokens.p;
     let title =
         draw::line(ui, &day_title(day, today), 13.0, Weight::SemiBold, false, p.text_primary, rect.width());
     ui.painter().galley(rect.min, title, p.text_primary);
+    let mut asked = false;
+    if add && day >= today {
+        let at = Rect::from_min_size(pos2(rect.max.x - 104.0, rect.min.y - 5.0), vec2(104.0, 26.0));
+        let button = Button::ghost("+ Reminder");
+        asked = ui.put(at, button).on_hover_text("A new reminder on this day").clicked();
+    }
     if cache.agenda.is_empty() {
         let below = Rect::from_min_max(rect.min + vec2(0.0, 24.0), rect.max);
         EmptyState::new(IconShape::Calendar, "Nothing on this day")
             .show(&mut ui.new_child(UiBuilder::new().max_rect(below)));
-        return;
+        return asked;
     }
     for (i, item) in cache.agenda.iter().enumerate() {
         let r = Rect::from_min_size(
@@ -603,4 +621,5 @@ fn paint_agenda(ui: &mut Ui, rect: Rect, cache: &Cache, day: Date, today: Date, 
         let galley = ui.painter().layout_job(job);
         ui.painter().galley(pos2(left, r.center().y - galley.size().y / 2.0), galley, p.text_primary);
     }
+    asked
 }

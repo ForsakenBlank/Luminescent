@@ -2533,6 +2533,11 @@ impl App {
                                             own.clone().install(ctx);
                                         }
                                         let mut cx = lum_ui::UiCx::new(ctx, settings);
+                                        cx.choices = lum_ui::Choices {
+                                            themes: &theme_names,
+                                            items: &item_names,
+                                            notes: &note_names,
+                                        };
                                         let frame = module.page(ui, rect, &mut cx);
                                         if own.is_some() {
                                             (*base).clone().install(ctx);
@@ -2585,6 +2590,12 @@ impl App {
             if let Err(e) = self.settings.save_quiet() {
                 tracing::warn!("could not store {key}: {e}");
             }
+        }
+        if let Some(day) = overview_out.new_reminder {
+            self.host.each_running("making a reminder", |m| {
+                m.new_reminder_on(day);
+            });
+            self.open_overlay("reminders");
         }
         if overview_out.open_today {
             self.open_overlay("today");
@@ -2962,6 +2973,7 @@ struct EnvData {
     toast_style: String,
     hyprland: bool,
     markers: bool,
+    previews_all: bool,
     live: bool,
     contrast: bool,
     reorder: bool,
@@ -2975,6 +2987,7 @@ impl EnvData {
             toast_style: settings.get_str("general.toast_style").unwrap_or("glow").to_owned(),
             hyprland: lum_platform::desktop::places_windows_by_rule(),
             markers: settings.get_bool("appearance.editor_markers", true),
+            previews_all: settings.get_bool("appearance.editor_preview_all", true),
             live: settings.get_bool("appearance.editor_live", false),
             contrast: settings.get_bool("appearance.contrast_warnings", true),
             reorder: settings.get_bool("appearance.drag_reorder", true),
@@ -3011,6 +3024,7 @@ impl EnvData {
             // Caelestia is a Linux shell; Windows has no pages for it
             caelestia: !cfg!(windows),
             markers: self.markers,
+            previews_all: self.previews_all,
             live: self.live,
             contrast: self.contrast,
             reorder: self.reorder,

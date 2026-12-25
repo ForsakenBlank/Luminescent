@@ -11,7 +11,7 @@ use egui::{
 use jiff::civil::{Date, DateTime};
 use lum_core::notes::{self, COLOURS, Note, Notes};
 
-use super::markdown;
+use super::{markdown, writing};
 use crate::fonts::Weight;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone, mix};
@@ -30,6 +30,12 @@ pub struct Env {
     pub click_tasks: bool,
     /// `notes.done_to_bottom`
     pub done_to_bottom: bool,
+    /// `notes.toolbar`
+    pub toolbar: bool,
+    /// `notes.auto_list`: Enter goes on with a list.
+    pub auto_list: bool,
+    /// `notes.sort`
+    pub sort: String,
 }
 
 /// Things a view can not do by itself.
@@ -73,9 +79,26 @@ pub struct State {
     pub input: String,
     /// The preview of the page or a sticky; the panel keeps its own in the file.
     pub preview: bool,
+    /// The page shows a text note formatted beside what is typed.
+    pub beside: bool,
+    find: Option<Find>,
     editing: Option<Editing>,
     /// Tasks just removed, to put back: the note, each with its place, and until when.
     gone: Option<Gone>,
+}
+
+/// What is looked for in a note, and which of the places is shown.
+#[derive(Debug)]
+struct Find {
+    words: String,
+    at: usize,
+    fresh: bool,
+}
+
+impl Default for Find {
+    fn default() -> Find {
+        Find { words: String::new(), at: 0, fresh: true }
+    }
 }
 
 #[derive(Debug)]
@@ -95,6 +118,8 @@ impl State {
             query: String::new(),
             input: String::new(),
             preview: false,
+            beside: false,
+            find: None,
             editing: None,
             gone: None,
         }
@@ -110,6 +135,7 @@ impl State {
     /// Where an inline edit or the box left off is forgotten when another note is shown.
     pub fn reset_note(&mut self) {
         self.input.clear();
+        self.find = None;
         self.editing = None;
     }
 
@@ -271,6 +297,7 @@ fn search_row(ui: &mut Ui, state: &mut State, plus: bool, events: &mut Vec<Event
 
 /// The list of notes: a search box, the "Undo" line after a delete, and a card for each note. `selected` marks
 /// the one the page has open. `undo` is the deleted note's name and how long Undo has left.
+#[allow(clippy::too_many_arguments)]
 pub fn list(
     ui: &mut Ui,
     notes: &Notes,
@@ -278,6 +305,7 @@ pub fn list(
     style: ListStyle,
     selected: Option<&str>,
     undo: Option<&str>,
+    sort: &str,
     events: &mut Vec<Event>,
 ) {
     let tokens = Tokens::of(ui.ctx());
@@ -314,7 +342,7 @@ pub fn list(
                 });
             });
     }
-    let order = notes.order();
+    let order = notes.sorted(sort);
     let shown: Vec<usize> = order.iter().copied().filter(|&i| notes.notes[i].matches(&state.query)).collect();
     if shown.is_empty() {
         let mut room = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
@@ -333,7 +361,7 @@ pub fn list(
         }
         return;
     }
-    let reorder = !page && state.query.trim().is_empty();
+    let reorder = !matches!(sort, "edited" | "name") && state.query.trim().is_empty();
     let mut rows: Vec<(Rect, Response)> = Vec::new();
     egui::ScrollArea::vertical().id_salt(state.salt.with("list")).auto_shrink([false, false]).show(
         ui,
@@ -362,10 +390,24 @@ pub fn list(
     }
 }
 
+/// The tags of a note and when it was changed, for its card on the page.
+fn about(note: &Note) -> String {
+    let edited = note.edited().and_then(|at| at.parse::<DateTime>().ok());
+    let edited = edited.map(|at| at.strftime("%-d %b %H:%M").to_string());
+    note.tags.iter().map(|t| format!("#{t}")).chain(edited).collect::<Vec<_>>().join("  ")
+}
+
 fn card(ui: &mut Ui, note: &Note, style: ListStyle, selected: bool, tokens: &Tokens) -> (Rect, Response) {
     let page = style == ListStyle::Page;
     let p = &tokens.p;
-    let height = if page { 46.0 } else { 48.0 };
+    let second = page.then(|| about(note)).filter(|text| !text.is_empty());
+    let height = if second.is_some() {
+        54.0
+    } else if page {
+        46.0
+    } else {
+        48.0
+    };
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
     let name = format!("Note {}", note.name);
@@ -388,7 +430,7 @@ fn card(ui: &mut Ui, note: &Note, style: ListStyle, selected: bool, tokens: &Tok
     let (left_pad, right_pad) = if page { (12.0, 12.0) } else { (14.0, 12.0) };
     let mut left = rect.min.x + left_pad;
     let mut right = rect.max.x - right_pad;
-    let y = rect.center().y;
+    let y = rect.center().y - if second.is_some() { 8.0 } else { 0.0 };
     if note.pinned || colour.is_some() {
         let h = if colour.is_some() { if page { 16.0 } else { 18.0 } } else { 12.0 };
         let tick = Rect::from_center_size(pos2(left + 1.5, y), vec2(3.0, h));
@@ -444,6 +486,12 @@ fn card(ui: &mut Ui, note: &Note, style: ListStyle, selected: bool, tokens: &Tok
     let job = name_job(&label, tokens, 13.0, Weight::Medium, p.text_primary, right - left - 6.0);
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(pos2(left, y - galley.size().y / 2.0), galley, p.text_primary);
+    if let Some(text) = second {
+        let width = rect.max.x - right_pad - left;
+        let galley =
+            ui.painter().layout_job(name_job(&text, tokens, 11.0, Weight::Regular, p.text_muted, width));
+        ui.painter().galley(pos2(left, y + 9.0), galley, p.text_muted);
+    }
     (rect, response)
 }
 
@@ -457,6 +505,8 @@ pub struct Look {
     pub title: bool,
     /// Show a text note formatted instead of for writing.
     pub preview: bool,
+    /// Show it formatted beside the text.
+    pub beside: bool,
 }
 
 /// The text or the tasks of one note.
@@ -476,9 +526,156 @@ pub fn body(
         todo_body(&mut child, note, state, look, env, events);
     } else if look.preview && env.markdown {
         preview_body(&mut child, note, state, look, env, events);
+    } else if look.beside && env.markdown {
+        let half = (rect.width() / 2.0).round();
+        let (left, right) = (rect.with_max_x(rect.min.x + half), rect.with_min_x(rect.min.x + half));
+        for (part, writes) in [(left, true), (right, false)] {
+            let mut side = ui
+                .new_child(UiBuilder::new().max_rect(part).layout(egui::Layout::top_down(egui::Align::Min)));
+            side.set_clip_rect(part.intersect(ui.clip_rect()));
+            if writes {
+                text_body(&mut side, note, state, look, env, events);
+            } else {
+                preview_body(&mut side, note, state, look, env, events);
+            }
+        }
+        ui.painter().vline(right.min.x, right.y_range().shrink(12.0), Tokens::of(ui.ctx()).p.line());
     } else {
         text_body(&mut child, note, state, look, env, events);
     }
+}
+
+/// The slim row above the text: marks round words and before lines, and finding.
+fn toolbar(ui: &mut Ui, note: &mut Note, state: &mut State, edit: Id, env: &Env, look: Look) -> bool {
+    let ctx = ui.ctx().clone();
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.add_space(look.pad.x - 6.0);
+        if env.markdown {
+            type Change = fn(&mut String, std::ops::Range<usize>) -> std::ops::Range<usize>;
+            let bold: Change = |text, at| writing::around(text, at, "**");
+            let slant: Change = |text, at| writing::around(text, at, "*");
+            let heading: Change = |text, at| writing::before_lines(text, at, "# ");
+            let list: Change = |text, at| writing::before_lines(text, at, "- ");
+            let task: Change = |text, at| writing::before_lines(text, at, "- [ ] ");
+            for (label, tip, change) in [
+                ("H", "Heading", heading),
+                ("B", "Bold (Ctrl+B)", bold),
+                ("I", "Italic (Ctrl+I)", slant),
+                ("", "List", list),
+                ("", "Tasks", task),
+                ("", "Link", writing::link as Change),
+            ] {
+                let button = match tip {
+                    "List" => IconButton::shape(IconShape::List),
+                    "Tasks" => IconButton::shape(IconShape::Ticked),
+                    "Link" => IconButton::shape(IconShape::Globe),
+                    _ => IconButton::new(label).font_px(13.0),
+                };
+                let button = button.size(26.0).ghost().tooltip(tip);
+                if ui.add(button).clicked() {
+                    let end = note.content.chars().count();
+                    let at = selected(&ctx, edit, &note.content).unwrap_or(end..end);
+                    let at = change(&mut note.content, at);
+                    select(&ctx, edit, at);
+                    changed = true;
+                }
+            }
+        }
+        let find = IconButton::shape(IconShape::Search).size(26.0).ghost().checked(state.find.is_some());
+        if ui.add(find.tooltip("Find in this note (Ctrl+F)")).clicked() {
+            state.find = if state.find.is_some() { None } else { Some(Find::default()) };
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(look.pad.x);
+            let n = writing::words(&note.content);
+            let words = format!("{n} word{}", if n == 1 { "" } else { "s" });
+            ui.add(Text::new(words).px(11.0).tone(Tone::Muted));
+        });
+    });
+    changed
+}
+
+/// What is selected in the text, in characters: the cursor's place twice when that is nothing.
+fn selected(ctx: &egui::Context, edit: Id, text: &str) -> Option<std::ops::Range<usize>> {
+    let range = egui::text_edit::TextEditState::load(ctx, edit)?.cursor.char_range()?;
+    let range = range.as_sorted_char_range();
+    let n = text.chars().count();
+    Some(range.start.0.min(n)..range.end.0.min(n))
+}
+
+/// Selects a part of the text and gives it the keyboard.
+fn select(ctx: &egui::Context, edit: Id, at: std::ops::Range<usize>) {
+    use egui::text::{CCursor, CCursorRange};
+    let mut state = egui::text_edit::TextEditState::load(ctx, edit).unwrap_or_default();
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(at.start), CCursor::new(at.end))));
+    state.store(ctx, edit);
+    ctx.memory_mut(|m| m.request_focus(edit));
+}
+
+/// The box Ctrl+F opens. Gives back the match to go to.
+fn find_row(ui: &mut Ui, state: &mut State, found: usize, look: Look) -> Option<usize> {
+    let id = state.salt.with("find");
+    let find = state.find.as_mut()?;
+    let (mut step, mut close) = (0i64, false);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.add_space(look.pad.x - 6.0);
+        let width = (ui.available_width() - 170.0).clamp(80.0, 260.0);
+        let edit = TextInput::new(&mut find.words).id(id).search().hint("Find").name("Find in this note");
+        let response = ui.add(edit.width(width));
+        if std::mem::take(&mut find.fresh) {
+            response.request_focus();
+        }
+        if response.changed() {
+            find.at = 0;
+            step = i64::from(found > 0) * 2;
+        }
+        let (enter, shift, escape) = ui.input(|i| {
+            (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::Escape))
+        });
+        if response.lost_focus() && enter {
+            step = if shift { -1 } else { 1 };
+            response.request_focus();
+        }
+        close = response.lost_focus() && escape;
+        let count = if find.words.is_empty() {
+            String::new()
+        } else if found == 0 {
+            "nothing".to_owned()
+        } else {
+            format!("{} of {found}", find.at.min(found - 1) + 1)
+        };
+        ui.add(Text::new(count).px(11.5).tone(Tone::Muted));
+        if found > 1 {
+            if ui
+                .add(IconButton::shape(IconShape::ChevronUp).size(24.0).ghost().tooltip("The one before"))
+                .clicked()
+            {
+                step = -1;
+            }
+            if ui
+                .add(IconButton::shape(IconShape::ChevronDown).size(24.0).ghost().tooltip("The next one"))
+                .clicked()
+            {
+                step = 1;
+            }
+        }
+        close |= ui.add(IconButton::close().size(24.0)).clicked();
+    });
+    if close {
+        state.find = None;
+        return None;
+    }
+    if step == 0 || found == 0 {
+        return None;
+    }
+    // 2 is a new search: its first match is where it is already
+    if step != 2 {
+        find.at = (find.at as i64 + step).rem_euclid(found as i64) as usize;
+    }
+    Some(find.at.min(found - 1))
 }
 
 fn text_body(
@@ -495,7 +692,40 @@ fn text_body(
     } else {
         "Start typing…"
     };
+    let id = state.salt.with(("edit", &note.id));
+    let writing_now = ui.memory(|m| m.has_focus(id));
+    let mut changed = false;
+    if writing_now && !look.compact {
+        let ctrl = egui::Modifiers::CTRL;
+        let (bold, slant, find) = ui.input_mut(|i| {
+            (
+                env.markdown && i.consume_key(ctrl, egui::Key::B),
+                env.markdown && i.consume_key(ctrl, egui::Key::I),
+                i.consume_key(ctrl, egui::Key::F),
+            )
+        });
+        if (bold || slant)
+            && let Some(at) = selected(ui.ctx(), id, &note.content)
+        {
+            let mark = if bold { "**" } else { "*" };
+            let at = writing::around(&mut note.content, at, mark);
+            select(ui.ctx(), id, at);
+            changed = true;
+        }
+        if find {
+            state.find = Some(Find::default());
+        }
+    }
+    if env.toolbar && !look.compact {
+        changed |= toolbar(ui, note, state, id, env, look);
+    }
+    let found = state.find.as_ref().map_or_else(Vec::new, |f| writing::find(&note.content, &f.words));
+    let go_to = find_row(ui, state, found.len(), look);
     let full = ui.available_size();
+    let enter = writing_now
+        && env.auto_list
+        && env.markdown
+        && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Enter));
     egui::ScrollArea::vertical()
         .id_salt(state.salt.with(("text", &note.id)))
         .auto_shrink([false, false])
@@ -504,20 +734,50 @@ fn text_body(
             ui.add_space(look.pad.y);
             ui.horizontal(|ui| {
                 ui.add_space(look.pad.x);
-                let edit = TextEdit::multiline(&mut note.content)
-                    .id(state.salt.with(("edit", &note.id)))
+                let under = ui.painter().add(egui::Shape::Noop);
+                let out = TextEdit::multiline(&mut note.content)
+                    .id(id)
                     .frame(egui::Frame::NONE)
                     .font(tokens.font(env.font_px, Weight::Regular, false))
                     .text_color(tokens.p.text_primary)
                     .hint_text(egui::RichText::new(hint).color(tokens.p.text_muted))
                     .desired_width(size.x)
                     .min_size(size)
-                    .lock_focus(true);
-                if ui.add(edit).changed() {
-                    events.push(Event::Changed(note.id.clone()));
+                    .lock_focus(true)
+                    .show(ui);
+                changed |= out.response.response.changed();
+                let place = |at: usize| {
+                    out.galley
+                        .pos_from_cursor(egui::text::CCursor::new(at))
+                        .translate(out.galley_pos.to_vec2())
+                };
+                let marks: Vec<egui::Shape> = found
+                    .iter()
+                    .enumerate()
+                    .map(|(i, at)| (i, place(at.start), place(at.end)))
+                    .filter(|(_, from, to)| from.min.y == to.min.y)
+                    .map(|(i, from, to)| {
+                        let now = state.find.as_ref().is_some_and(|f| f.at == i);
+                        let colour = tokens.p.primary.gamma_multiply(if now { 0.55 } else { 0.25 });
+                        egui::Shape::rect_filled(Rect::from_min_max(from.min, to.max), 2.0, colour)
+                    })
+                    .collect();
+                ui.painter().set(under, egui::Shape::Vec(marks));
+                if let Some(at) = go_to.and_then(|i| found.get(i)) {
+                    ui.scroll_to_rect(place(at.start).expand(24.0), None);
+                }
+                if enter
+                    && out.response.response.changed()
+                    && let Some(range) = out.cursor_range
+                    && let Some(at) = writing::go_on(&mut note.content, range.primary.index.into())
+                {
+                    select(ui.ctx(), id, at..at);
                 }
             });
         });
+    if changed {
+        events.push(Event::Changed(note.id.clone()));
+    }
 }
 
 fn preview_body(

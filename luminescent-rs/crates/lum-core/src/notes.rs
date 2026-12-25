@@ -179,6 +179,12 @@ impl Note {
         Value::Object(map)
     }
 
+    /// When it was changed last, for a note that was changed since the app keeps that. The Python app does not know
+    /// the key and leaves it alone.
+    pub fn edited(&self) -> Option<&str> {
+        self.raw.get("edited").and_then(Value::as_str)
+    }
+
     pub fn is_todo(&self) -> bool {
         self.kind == Kind::Todo
     }
@@ -427,6 +433,28 @@ impl Notes {
 
     pub fn first_pinned(&self) -> Option<usize> {
         self.notes.iter().position(|n| n.pinned)
+    }
+
+    /// The order the list shows with a way of sorting (`notes.sort`): "manual" is the order of the file, "edited" the
+    /// last changed first, "name" by the alphabet. Pinned notes stay first.
+    pub fn sorted(&self, by: &str) -> Vec<usize> {
+        let mut order = self.order();
+        match by {
+            "edited" => order.sort_by_key(|&i| {
+                let note = &self.notes[i];
+                (!note.pinned, std::cmp::Reverse(note.edited().unwrap_or_default().to_owned()))
+            }),
+            "name" => order.sort_by_key(|&i| (!self.notes[i].pinned, self.notes[i].name.to_lowercase())),
+            _ => {}
+        }
+        order
+    }
+
+    /// Notes down when a note was changed last (`2026-11-23T14:30:00`).
+    pub fn touch(&mut self, id: &str, now: DateTime) {
+        if let Some(note) = self.note_mut(id) {
+            note.raw.insert("edited".into(), json!(now.strftime("%Y-%m-%dT%H:%M:%S").to_string()));
+        }
     }
 
     /// The order the list shows: pinned notes first, each group in the order of the file.

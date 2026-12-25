@@ -4,6 +4,7 @@
 
 pub(crate) mod markdown;
 mod view;
+mod writing;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -24,7 +25,7 @@ use crate::panel::{FloatingPanel, Geometry, centred_on};
 use crate::theme::Tokens;
 use crate::tools::edit::{self, keep_on_screen};
 use crate::tools::{dialog_id, dialog_window};
-use crate::widgets::{Anchor, DimOverlay, IconButton};
+use crate::widgets::{Anchor, DimOverlay, IconButton, IconShape};
 use crate::window::Screen;
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 use view::{Env, Event, ListStyle, Look, MenuKind, Meta, State};
@@ -115,6 +116,9 @@ fn env(settings: &Settings) -> Env {
         markdown: settings.get_bool("notes.markdown", true),
         click_tasks: settings.get_bool("notes.click_tasks", true),
         done_to_bottom: settings.get_bool("notes.done_to_bottom", false),
+        toolbar: settings.get_bool("notes.toolbar", true),
+        auto_list: settings.get_bool("notes.auto_list", true),
+        sort: settings.get_str("notes.sort").unwrap_or("manual").to_owned(),
     }
 }
 
@@ -217,6 +221,7 @@ impl NotesModule {
     fn changed(&mut self, id: &str) {
         let Some(notes) = self.notes.as_mut() else { return };
         notes.mark_dirty();
+        notes.touch(id, ZonedDateTime::now().datetime());
         let Some(note) = notes.note(id) else { return };
         if note.is_todo() {
             let before = self.known.remove(id).unwrap_or_default();
@@ -673,12 +678,19 @@ impl NotesModule {
                             ListStyle::Panel,
                             None,
                             undo.as_deref(),
+                            &env.sort,
                             &mut out,
                         );
                     }
                     Some(id) => {
                         if let Some(note) = notes.note_mut(id) {
-                            let look = Look { pad: vec2(14.0, 12.0), compact: false, title: true, preview };
+                            let look = Look {
+                                pad: vec2(14.0, 12.0),
+                                compact: false,
+                                title: true,
+                                preview,
+                                beside: false,
+                            };
                             view::body(ui, content, note, state, look, env, &mut out);
                         }
                     }
@@ -773,7 +785,13 @@ impl NotesModule {
                 },
                 |ui| {
                     if let Some(note) = notes.note_mut(&id) {
-                        let look = Look { pad: vec2(12.0, 10.0), compact: true, title: false, preview };
+                        let look = Look {
+                            pad: vec2(12.0, 10.0),
+                            compact: true,
+                            title: false,
+                            preview,
+                            beside: false,
+                        };
                         view::body(ui, ui.max_rect(), note, state, look, env, &mut out.borrow_mut());
                     }
                 },
@@ -862,6 +880,7 @@ impl NotesModule {
                 ListStyle::Page,
                 self.page.current.as_deref(),
                 undo.as_deref(),
+                &env.sort,
                 &mut events,
             );
         }
@@ -908,15 +927,27 @@ impl NotesModule {
             if text_note && env.markdown && view::eye_button(ui, self.page.note.preview, 28.0) {
                 events.push(Event::Preview(!self.page.note.preview));
             }
+            if text_note && env.markdown && !self.page.note.preview && rect.width() >= BESIDE_LEAST {
+                let state = &mut self.page.note;
+                let tip = "Show it formatted beside the text";
+                let button = IconButton::shape(IconShape::Pages).size(28.0).ghost().checked(state.beside);
+                if ui.add(button.tooltip(tip)).clicked() {
+                    state.beside = !state.beside;
+                }
+            }
         });
         let body = Rect::from_min_max(pos2(rect.min.x, bar.max.y), rect.max);
         let preview = self.page.note.preview;
+        let beside = self.page.note.beside && body.width() >= BESIDE_LEAST;
         if let Some(note) = notes.note_mut(id) {
-            let look = Look { pad: vec2(18.0, 8.0), compact: false, title: false, preview };
+            let look = Look { pad: vec2(18.0, 8.0), compact: false, title: false, preview, beside };
             view::body(ui, body, note, &mut self.page.note, look, env, events);
         }
     }
 }
+
+/// The narrowest note that has room for the text and its formatted copy side by side.
+const BESIDE_LEAST: f32 = 560.0;
 
 fn wide(rect: Rect) -> bool {
     rect.width() >= 640.0

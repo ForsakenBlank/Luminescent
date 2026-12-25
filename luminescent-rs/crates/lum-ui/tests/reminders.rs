@@ -338,3 +338,97 @@ fn a_reminder_can_open_a_note_run_an_item_and_start_a_timer() {
     assert!(h.query_by_label("Done").is_some(), "the pop-up stays");
     finish(h);
 }
+
+/// The page, with the changes it asks for made to the settings as the app makes them.
+fn page(state: State, render: bool) -> Harness<'static, State> {
+    let builder = Harness::builder().with_size([900.0, 700.0]).with_pixels_per_point(1.0);
+    let builder = if render && cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+    builder.build_ui_state(
+        |ui, state: &mut State| {
+            if !state.ready {
+                lum_ui::fonts::install(ui.ctx());
+                lum_ui::Motion::off().install(ui.ctx());
+                Tokens::dark().install(ui.ctx());
+                state.ready = true;
+            }
+            let ctx = ui.ctx().clone();
+            ui.painter().rect_filled(ui.max_rect(), 0.0, Tokens::of(&ctx).p.bg_base);
+            {
+                let mut cx = UiCx::new(&ctx, &state.settings);
+                state.module.page(ui, ui.max_rect(), &mut cx);
+            }
+            for request in state.services.take() {
+                if let Request::ReminderEdit(edit) = request {
+                    let mut items =
+                        state.settings.get("reminders.items").unwrap().as_array().unwrap().clone();
+                    lum_calc::reminder::apply_edit(&mut items, &edit, ZonedDateTime::now().date());
+                    state.settings.set("reminders.items", Value::Array(items));
+                }
+            }
+        },
+        state,
+    )
+}
+
+fn list(h: &Harness<'_, State>) -> Vec<Value> {
+    h.state().settings.get("reminders.items").unwrap().as_array().unwrap().clone()
+}
+
+#[test]
+fn one_is_added_put_off_edited_and_deleted_without_opening_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = page(make(dir.path(), false, vec![]), false);
+    h.run();
+    h.get_by_label_contains("No reminders yet");
+    let input =
+        |h: &Harness<'_, State>| h.get_by_role_and_label(egui::Role::TextInput, "New reminder").rect();
+    let _ = input(&h);
+    h.get_by_role_and_label(egui::Role::TextInput, "New reminder").focus();
+    h.run();
+    h.get_by_role_and_label(egui::Role::TextInput, "New reminder").type_text("in 90m take the bread out");
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.run();
+    assert_eq!(list(&h)[0]["title"], "Take the bread out");
+    h.get_by_label("10 minutes later: Take the bread out").click();
+    h.run();
+    assert!(h.query_by_label_contains("put off").is_some());
+    h.get_by_label("Edit Take the bread out").click();
+    h.run();
+    h.get_by_label("Reminder title").focus();
+    h.run();
+    h.get_by_label("Reminder title").type_text("!");
+    h.run();
+    h.get_by_label("Save").click();
+    h.run();
+    h.run();
+    assert!(list(&h)[0]["title"].as_str().unwrap().contains('!'), "{:?}", list(&h));
+    let title = list(&h)[0]["title"].as_str().unwrap().to_owned();
+    h.get_by_label(&format!("Delete {title}")).click();
+    h.run();
+    h.run();
+    assert!(list(&h).is_empty());
+    h.get_by_label("Undo").click();
+    h.run();
+    h.run();
+    assert_eq!(list(&h).len(), 1);
+}
+
+#[test]
+fn leaving_one_out_waits_for_the_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let daily = json!({
+        "id": "d", "title": "Vitamins", "message": "", "enabled": true,
+        "schedule": {"type": "daily", "time": "00:00"}, "actions": {"popup": true, "sound": "none"}
+    });
+    let mut h = page(make(dir.path(), false, vec![daily]), false);
+    h.run();
+    h.get_by_label_contains("Leave out 00:00").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains("one left out").is_some());
+    let state = state_file(dir.path());
+    assert!(state["d"]["skip"].is_string(), "{state}");
+    finish(h);
+}

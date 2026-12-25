@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::tools::{TOOLS, Tool};
 use super::{EditorOut, Page, ThemeEditor};
-use crate::picker::{ChipFill, Picked, chip, swatch};
+use crate::picker::{ChipFill, Picked, chip, swatch, swatch_following};
 use crate::text::{caps, hint, label};
 use crate::theme::{Tokens, Tone, alpha, colour};
 use crate::themes::Env;
@@ -343,6 +343,9 @@ impl ThemeEditor {
         let (can_undo, can_redo) = (self.history.can_undo(), self.history.can_redo());
         let entries: Vec<(usize, lum_theme::history::Recent)> =
             self.recents.iter().cloned().enumerate().filter(|(_, r)| r.scope == scope).take(8).collect();
+        if entries.is_empty() {
+            return;
+        }
         card(ui, "RECENTLY CHANGED", "", |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -363,13 +366,6 @@ impl ThemeEditor {
                     });
                 });
             });
-            if entries.is_empty() {
-                ui.add(
-                    hint("Nothing yet. Every change shows up here with a button to undo just that one.")
-                        .px(11.0)
-                        .wrap(),
-                );
-            }
             for (i, r) in &entries {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -493,7 +489,11 @@ impl ThemeEditor {
                     ui.add(hint(help).px(10.5).wrap());
                 }
             });
-            if swatch(ui, value.as_ref(), if unset { "Theme" } else { "" }, 170.0, &title).clicked() {
+            let chip = match &value {
+                None if unset => swatch_following(ui, &self.global(role), "follows theme", 170.0, &title),
+                value => swatch(ui, value.as_ref(), "", 170.0, &title),
+            };
+            if chip.clicked() {
                 open = Some(value.clone().unwrap_or_else(|| self.global(role)));
             }
             let make = IconButton::new("◐").size(26.0).font_px(12.0).ghost().tooltip(
@@ -636,11 +636,7 @@ impl ThemeEditor {
             .iter()
             .find(|e| e.0 == key)
             .map_or_else(|| format!("Every window of {title}."), |e| e.3.to_owned());
-        head(
-            ui,
-            &title,
-            &format!("{about} Anything left on THEME follows the theme, so it changes with it."),
-        );
+        head(ui, &title, &format!("{about} A faint colour follows the theme, so it changes with it."));
         let scope = Scope::Section(key.to_owned());
         card(
             ui,
@@ -652,7 +648,17 @@ impl ThemeEditor {
                 let mut clear = false;
                 let mut generate = false;
                 ui.horizontal(|ui| {
-                    open = swatch(ui, accent.as_ref(), "Theme", 170.0, &format!("{title}: accent")).clicked();
+                    open = match &accent {
+                        None => swatch_following(
+                            ui,
+                            &self.global(Role::Primary),
+                            "follows theme",
+                            170.0,
+                            &format!("{title}: accent"),
+                        ),
+                        accent => swatch(ui, accent.as_ref(), "", 170.0, &format!("{title}: accent")),
+                    }
+                    .clicked();
                     clear = ui
                         .add(
                             IconButton::close()

@@ -443,3 +443,72 @@ fn a_quick_line_goes_into_the_chosen_note() {
     let text = saved(dir.path())["notes"][0]["content"].as_str().unwrap().to_owned();
     assert!(text.ends_with("\nbuy milk\nand eggs"), "{text}");
 }
+
+#[test]
+fn a_list_goes_on_a_word_is_found_and_a_button_marks_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, true, SAVED), [920.0, 560.0], cfg!(target_os = "linux"));
+    h.run();
+    let editor = |h: &mut Harness<'_, State>| {
+        h.get_by_role(egui::Role::MultilineTextInput).focus();
+        h.run();
+    };
+    editor(&mut h);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::F);
+    h.run();
+    h.get_by_role_and_label(egui::Role::TextInput, "Find in this note").type_text("re");
+    h.run();
+    assert!(h.query_by_label_contains("1 of ").is_some());
+    photograph(&mut h, "notes_writing_dark");
+    h.get_by_label("Close").click();
+    h.run();
+    editor(&mut h);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::End);
+    h.run();
+    h.event(egui::Event::Text("\n- milk".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.event(egui::Event::Text("bread".into()));
+    h.run();
+    h.get_by_label("Tasks").click();
+    h.run();
+    finish(h);
+    let written = saved(dir.path())["notes"][0]["content"].as_str().unwrap().to_owned();
+    assert!(written.ends_with("- milk\n- [ ] bread"), "{written:?}");
+}
+
+#[test]
+fn notes_are_sorted_as_the_setting_says_and_dragged_by_hand_on_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, true, SAVED), [920.0, 560.0], false);
+    h.run();
+    let top = |h: &Harness<'_, State>, name: &str| h.get_by_label(name).rect().min.y;
+    assert!(top(&h, "Note Shopping") < top(&h, "Note Holiday"));
+    h.state_mut().settings.set("notes.sort", json!("name"));
+    h.run();
+    assert!(top(&h, "Note Holiday") < top(&h, "Note Shopping"));
+    h.state_mut().settings.set("notes.sort", json!("manual"));
+    h.run();
+    let (from, to) = (h.get_by_label("Note Holiday").rect().center(), h.get_by_label("Note Shopping").rect());
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.hover_at(from);
+    h.event(button(from, true));
+    h.run();
+    let to = to.center_top();
+    for i in 1..=4 {
+        h.hover_at(from + (to - from) * (i as f32 / 4.0));
+        h.run();
+    }
+    h.event(button(to, false));
+    h.run();
+    h.run();
+    assert!(top(&h, "Note Holiday") < top(&h, "Note Shopping"));
+    finish(h);
+    assert_eq!(saved(dir.path())["notes"][1]["name"], "Holiday");
+}

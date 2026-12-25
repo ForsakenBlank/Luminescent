@@ -448,6 +448,14 @@
 * **Performance → Overview**: hold the mouse on a graph for its value and how long ago that was, drag a card by its header, and
   drag its right edge while arranging. Cards of a row are as tall as each other. Layouts for gaming, compact and everything, and your
   own can be kept. An idle network or disk no longer looks busy, and shows what the top of its graph stands for.
+* **A Reminders page** (Settings → Navigation bar → Pages, or a box on the dashboard): type "in 20m take the bread out", see what is coming
+  up by day, put one off, leave one out, switch it off, edit it or delete it with Undo. The Calendar has "+ Reminder" for the day
+  you look at.
+* **Writing notes**: buttons for headings, bold, italic, lists, tasks and links (Ctrl+B, Ctrl+I), Enter goes on with a list, Ctrl+F
+  finds in the note, a word count, and the formatted note beside the text on a wide page. The list on the page shows tags and when
+  a note was changed, can be dragged into order, and **Settings → Notes** sorts it.
+* **The theme editor's desktop pages** have one control for each setting: a faint one is as it is, using or pinning it makes the theme
+  set it, and ↺ lets go again. Colours a part takes from the theme are shown faintly. The preview fills its column.
 
 ## 2.0.5
 

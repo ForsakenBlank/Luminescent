@@ -14,6 +14,7 @@ pub const NAV_SECTIONS: &[(&str, &str)] = &[
 pub const EXTRA_PAGES: &[(&str, &str)] = &[
     ("notes", "Notes"),
     ("timers", "Timers"),
+    ("reminders", "Reminders"),
     ("calculator", "Calculator"),
     ("today", "Today"),
     ("stats", "Usage"),

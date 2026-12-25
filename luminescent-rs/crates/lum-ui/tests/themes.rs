@@ -356,6 +356,31 @@ mod editor {
         assert_eq!(back.palette().style, style);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_setting_is_pinned_and_let_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = editing(Look::Dark, &dir);
+        harness.run();
+        harness.state_mut().ui.editor().unwrap().show_page("glass");
+        harness.run();
+        let before = harness.state().store.get("dark").unwrap().0.clone();
+        let pin = "Have the theme set “Glass on Luminescent's windows” to what it is now";
+        harness.get_by_label(pin).click();
+        harness.run();
+        harness.get_by_label("Let the theme leave “Glass on Luminescent's windows” alone").click();
+        harness.run();
+        assert!(harness.query_by_label(pin).is_some());
+        // using the control is enough to have the theme set it
+        harness.get_by_role_and_label(egui::Role::Switch, "Glass on Luminescent's windows").click();
+        harness.run();
+        harness.get_by_label("Save").click();
+        harness.run();
+        let after = harness.state().store.get("dark").unwrap().0.clone();
+        assert_eq!(after["glass"], serde_json::json!({"luminescent": true}));
+        assert!(!before.contains_key("glass"));
+    }
+
     #[test]
     fn a_theme_brings_its_own_bar() {
         let dir = tempfile::tempdir().unwrap();

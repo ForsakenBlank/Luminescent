@@ -378,6 +378,7 @@ impl IconShape {
             "clipboard" => IconShape::Clipboard,
             "notes" => IconShape::Notes,
             "timers" => IconShape::Timers,
+            "reminders" => IconShape::Alarm,
             "calculator" => IconShape::Calculator,
             "today" => IconShape::Today,
             "stats" => IconShape::Usage,

@@ -342,8 +342,9 @@ fn just_the_digits_until_the_mouse_is_there() {
 #[test]
 fn a_finished_timer_says_so_and_goes_on_with_a_minute_more() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(make(dir.path(), false, false, &running(1, 119_900.0)), false);
-    std::thread::sleep(Duration::from_millis(150));
+    let mut h = harness(make(dir.path(), false, false, &running(1, 118_500.0)), false);
+    // more than a moment: one that runs out before it is loaded counts as missed, and says something else
+    std::thread::sleep(Duration::from_millis(1600));
     h.step();
     h.step();
     let said = h.state().services.take();
@@ -367,11 +368,12 @@ fn a_finished_timer_says_so_and_goes_on_with_a_minute_more() {
 #[test]
 fn a_repeating_timer_starts_again_and_dismiss_can_be_taken_back() {
     let dir = tempfile::tempdir().unwrap();
-    let mut list: Vec<serde_json::Value> = serde_json::from_str(&running(1, 119_900.0)).unwrap();
+    let mut list: Vec<serde_json::Value> = serde_json::from_str(&running(1, 118_500.0)).unwrap();
     list[0]["repeat"] = serde_json::json!(true);
     let saved_as = serde_json::to_string(&list).unwrap();
     let mut h = harness(make(dir.path(), false, false, &saved_as), false);
-    std::thread::sleep(Duration::from_millis(150));
+    // more than a moment: one that runs out before it is loaded counts as missed, and says something else
+    std::thread::sleep(Duration::from_millis(1600));
     h.step();
     h.step();
     assert!(h.state().services.take().iter().any(|r| matches!(r, Request::Emit { .. })));

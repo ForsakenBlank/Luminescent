@@ -45,7 +45,8 @@ fn code() -> Vec<(String, String)> {
         .iter()
         .filter(|p| !p.ends_with("settings/schema.rs"))
         .map(|p| {
-            let text = fs::read_to_string(p).unwrap();
+            // Windows checks them out with its own line ends
+            let text = fs::read_to_string(p).unwrap().replace("\r\n", "\n");
             let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default().to_owned();
             (p.to_string_lossy().replace('\\', "/"), code)
         })

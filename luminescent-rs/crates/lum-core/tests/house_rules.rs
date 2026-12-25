@@ -55,7 +55,8 @@ fn code() -> Vec<(String, String)> {
     files.sort();
     let read = |path: PathBuf| {
         let name = path.strip_prefix(&crates).unwrap().to_string_lossy().replace('\\', "/");
-        let text = fs::read_to_string(&path).unwrap();
+        // Windows checks them out with its own line ends
+        let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
         let text = text.split("\n#[cfg(test)]\nmod ").next().unwrap_or_default().to_owned();
         (name, text)
     };

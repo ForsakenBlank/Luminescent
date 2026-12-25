@@ -62,6 +62,7 @@ impl Rig {
         Harness::builder().with_size([1100.0, 760.0]).with_pixels_per_point(1.0).build_ui_state(
             |ui, state: &mut State| {
                 if !state.ready {
+                    lum_platform::apps::no_icons();
                     lum_ui::fonts::install(ui.ctx());
                     lum_ui::Motion::off().install(ui.ctx());
                     Tokens::dark().install(ui.ctx());

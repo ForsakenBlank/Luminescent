@@ -35,6 +35,7 @@ use tokio::runtime::Runtime;
 mod atlas;
 mod automation;
 mod dashboard;
+mod daylight;
 mod desktop;
 mod health;
 mod looks;
@@ -82,6 +83,9 @@ pub enum AppMsg {
     ThemeFile(lum_ui::themes::page::FileJob, Option<std::path::PathBuf>),
     /// A file dialog the Settings page asked for was answered.
     SettingsFile(lum_ui::settings::FileJob, Option<std::path::PathBuf>),
+    /// The windows that are open, for the palette that has just been opened.
+    #[cfg(target_os = "linux")]
+    PaletteWindows(Vec<lum_ui::palette::Entry>),
     /// The desktop was read for a look that is saved, or changed for one that is put on.
     Look(lum_ui::themes::looks::LookAsk, looks::Found),
     /// A backup was written, looked at or restored.
@@ -593,6 +597,9 @@ pub struct App {
     /// The question "Colour your kitty windows" while it is on screen.
     own_terminal_dialog: Option<lum_ui::dialog::DialogWindow>,
     prewarm_due: bool,
+    /// When the day and night themes are looked at next, and whether they are used at all.
+    daylight_at: Option<Instant>,
+    daylight_on: bool,
     /// Start again once this copy has shut down (`Some(true)`: in safe mode).
     pub restart: Option<bool>,
     /// The program to start again, when it is not this one (an update put a new version in its place).
@@ -757,6 +764,8 @@ impl App {
             quit_dialog: None,
             own_terminal_dialog: None,
             prewarm_due: false,
+            daylight_at: None,
+            daylight_on: false,
             restart: None,
             restart_into: None,
             auto_backup: Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -946,6 +955,7 @@ impl App {
 
     /// What follows the settings (on start and after a profile switch): the overlay, the cards, notifications.
     fn settings_changed(&mut self) {
+        self.daylight_again();
         self.overlay_config = OverlayConfig::from_settings(&self.settings, self.safe_mode);
         self.toast_look = self.toast_style();
         self.alerts.keys_after = self.settings.get_f64("general.alert_keys_delay").unwrap_or(800.0) / 1000.0;
@@ -1008,6 +1018,8 @@ impl App {
         self.register_dashboard_hotkeys();
         self.register_module_hotkeys();
         self.register_automation_hotkeys();
+        // each of them by itself is a debug line: forty with every Save & Apply pushed the rest out of the log
+        tracing::info!("registered {} hotkeys", self.hotkeys.listing().len());
     }
 
     /// The launcher's own hotkeys, with the Python labels.
@@ -1429,6 +1441,7 @@ impl App {
             let screen = lum_ui::window::cursor_screen(&screens).or((!screens.is_empty()).then_some(0));
             let entries = self.palette_entries();
             self.palette.open(entries, text, screen.map(|i| screens[i].rect));
+            self.find_windows();
         }
         self.waker.wake();
     }
@@ -1561,6 +1574,43 @@ impl App {
         self.notifier.notify("Settings", &text, 2500);
     }
 
+    /// The open windows for the palette. Hyprland is asked on a thread, and they come into the list when it has answered.
+    fn find_windows(&self) {
+        #[cfg(target_os = "linux")]
+        if self.settings.get_bool("ui.palette_windows", true) && self.notifier.running {
+            let mailbox = self.mailbox.clone();
+            let spawned = std::thread::Builder::new().name("lum-windows".into()).spawn(move || {
+                let Some(hypr) = lum_hypr::Hypr::from_env() else { return };
+                mailbox.send(AppMsg::PaletteWindows(window_entries(hypr.clients())));
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("could not look for the open windows: {e}");
+            }
+        }
+    }
+
+    /// Goes to a window, brings it here or closes it. It may be gone by now, which is said.
+    fn do_to_window(&self, address: &str, what: &str) {
+        #[cfg(target_os = "linux")]
+        {
+            use lum_hypr::act::{Do, to_window};
+            let (address, services) = (address.to_owned(), self.services.clone());
+            let what = match what {
+                "winhere" => Do::Bring,
+                "close" => Do::Close,
+                _ => Do::Focus,
+            };
+            std::thread::spawn(move || {
+                let Some(hypr) = lum_hypr::Hypr::from_env() else { return };
+                if let Err(text) = to_window(&hypr, Some(&address), what) {
+                    services.send(lum_ui::Request::Notify { title: APP_NAME.into(), text, ms: 3000 });
+                }
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (address, what);
+    }
+
     /// The installed programs, as they were when the palette was last closed.
     fn app_palette_entries(&self) -> Vec<lum_ui::palette::Entry> {
         if !self.settings.get_bool("ui.palette_apps", true) {
@@ -1626,6 +1676,7 @@ impl App {
             }
             "flip" => self.flip_setting(rest),
             "app" => self.start_app(rest),
+            "win" | "winhere" => self.do_to_window(rest, kind),
             "lum" => self.run_luminescent(rest),
             "calc" | "remind" | "note" | "snip" => self.run_module_row(&entry.id),
             "auto" => self.run_automation_row(rest),
@@ -2208,6 +2259,9 @@ impl App {
             }
             AppMsg::Desktop(event) => {
                 tracing::debug!("desktop: {event:?}");
+                if matches!(event, DesktopEvent::Woke) {
+                    self.daylight_again();
+                }
                 if matches!(event, DesktopEvent::MonitorsChanged | DesktopEvent::Reloaded) {
                     // the overlay or the cheat sheet may be open: they follow the screens
                     let waker = self.waker.clone();
@@ -2241,6 +2295,8 @@ impl App {
                 }
             }
             AppMsg::Tray(event) => self.tray_event(event),
+            #[cfg(target_os = "linux")]
+            AppMsg::PaletteWindows(entries) => self.palette.add(entries),
             AppMsg::Look(ask, found) => self.look_found(ask, found),
             AppMsg::ThemeFile(job, path) => {
                 let out = self.with_themes_ui(|ui, store, env| ui.file_chosen(&job, path, store, env));
@@ -2303,6 +2359,7 @@ impl App {
     /// panics while drawing counts a fault, and one that keeps failing is switched off for the session.
     pub fn show_modules(&mut self, ctx: &egui::Context) {
         lum_ui::overlay::set_shown(self.overlay.is_visible() || self.palette.is_open());
+        self.follow_daylight(ctx);
         if !self.fonts_ready {
             self.fonts_ready = true;
             lum_ui::widgets::font_picker::install_prefs(ctx, self.paths.data_file("fonts.json"));
@@ -2345,6 +2402,9 @@ impl App {
             let live = |text: &str| host.running_refs().flat_map(|m| m.palette_live(text)).collect();
             if let Some(entry) = self.palette.show(ctx, &live) {
                 self.run_palette_entry(&entry);
+            }
+            for window in self.palette.take_closed() {
+                self.do_to_window(window.id.trim_start_matches("win:"), "close");
             }
             if !self.palette.is_open() {
                 // for the next time: something may have been installed since
@@ -3334,6 +3394,28 @@ const LUMINESCENT_ENTRIES: &[&str] = &[
     "Restart in safe mode (no modules, automations paused)",
     "Quit Luminescent…",
 ];
+
+/// A row of the palette for each window, the ones used last first.
+#[cfg(target_os = "linux")]
+fn window_entries(mut clients: Vec<lum_hypr::socket::Client>) -> Vec<lum_ui::palette::Entry> {
+    clients
+        .retain(|c| !c.address.is_empty() && c.class != lum_platform::desktop::APP_ID && !c.title.is_empty());
+    clients.sort_by_key(|c| c.focus_history_id);
+    // the one you are in is where you are already
+    if clients.first().is_some_and(|c| c.focus_history_id == 0) {
+        clients.rotate_left(1);
+    }
+    let place = |c: &lum_hypr::socket::Client| match c.workspace.name.strip_prefix("special") {
+        Some("") => "scratchpad".to_owned(),
+        Some(name) => name.trim_start_matches(':').to_owned(),
+        None => format!("workspace {}", c.workspace.name),
+    };
+    let row = |c: &lum_hypr::socket::Client| {
+        let hint = format!("{} \u{b7} {}", c.class, place(c));
+        lum_ui::palette::Entry::new(format!("win:{}", c.address), &c.title, hint, "window")
+    };
+    clients.iter().map(row).collect()
+}
 
 fn on_off(on: bool) -> String {
     if on { "on" } else { "off" }.to_owned()

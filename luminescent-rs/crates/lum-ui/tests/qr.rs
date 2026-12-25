@@ -65,7 +65,8 @@ fn settle(h: &mut Harness<'_, State>) {
 fn opened(state: State, render: bool) -> Harness<'static, State> {
     let mut h = harness(state, render);
     h.run();
-    h.state_mut().module.bind_pressed("clipboard");
+    // not with its key: on Windows the clipboard is a real one, which every test here would share
+    h.state_mut().module.open_with("");
     settle(&mut h);
     h
 }

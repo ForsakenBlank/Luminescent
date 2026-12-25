@@ -1,6 +1,7 @@
 //! Screenshots: an area, a window or a whole screen. The screens freeze, the area is chosen on them and drawn on where
 //! it is, and then it is copied, saved, pinned or read. Everything that takes time runs on threads.
 
+mod film;
 mod job;
 mod page;
 mod pick;
@@ -73,6 +74,10 @@ enum Cmd {
     Kept(Vec<PathBuf>),
     Say(String),
     ClosePins,
+    /// Starts a film of this, or stops the one that is being made.
+    Film(Way),
+    StopFilm,
+    Filmed(Result<lum_platform::record::Done, String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +128,11 @@ pub struct ScreenshotModule {
     picking: Option<Picking>,
     /// The area of the last time: its monitor, and where on it.
     last: Option<(String, Chosen)>,
+    /// The area that is being chosen is for a film.
+    to_film: bool,
+    films: film::Options,
+    film: Option<film::Recording>,
+    filmed: u64,
     pins: Vec<Pin>,
     pinned: u64,
     kept: Vec<PathBuf>,
@@ -164,6 +174,10 @@ impl ScreenshotModule {
             waiting: None,
             picking: None,
             last: None,
+            to_film: false,
+            films: film::Options::default(),
+            film: None,
+            filmed: 0,
             pins: Vec::new(),
             pinned: 0,
             kept: Vec::new(),
@@ -224,6 +238,80 @@ impl ScreenshotModule {
         });
     }
 
+    /// The same key stops it again. An area is chosen on the frozen screens, as for a picture.
+    fn film(&mut self, ctx: &Context, way: Way) {
+        if let Some(film) = &self.film {
+            film.stop();
+            return;
+        }
+        if !cfg!(target_os = "linux") {
+            self.say("Films of the screen can only be made on Linux.", 4000);
+            return;
+        }
+        if !self.can_film() {
+            let text = lum_platform::record::MISSING.into();
+            self.services.send(Request::Toast { title: TITLE.into(), text, ms: 9000 });
+            return;
+        }
+        if self.picking.take().is_some() || self.grabbing {
+            return;
+        }
+        self.to_film = true;
+        self.grab(ctx, way);
+    }
+
+    /// Films what is chosen, once the frozen screens are gone.
+    fn start_film(&mut self, work: &mut Work) {
+        self.to_film = false;
+        self.remember(work);
+        let (Some(chosen), Some(at)) = (work.chosen, work.on_desktop()) else { return };
+        let shots = work.shots();
+        let Some(shot) = shots.get(chosen.screen) else { return };
+        if !self.can_film() {
+            let text = lum_platform::record::MISSING.into();
+            self.services.send(Request::Toast { title: TITLE.into(), text, ms: 9000 });
+            return;
+        }
+        let film = self.films.film(&shot.screen, Some(at));
+        let screens: Vec<_> = shots.iter().map(|s| s.screen.clone()).collect();
+        let inbox = self.inbox.clone();
+        self.filmed += 1;
+        let over = move |done| inbox.push(Cmd::Filmed(done));
+        match film::Recording::start(film, &self.films, &screens, self.filmed, over) {
+            Ok(film) => self.film = Some(film),
+            Err(e) => self.say(format!("Could not start recording: {e}"), 5000),
+        }
+        self.services.send(Request::StatusChanged);
+    }
+
+    fn film_over(&mut self, done: Result<lum_platform::record::Done, String>) {
+        self.film = None;
+        self.services.send(Request::StatusChanged);
+        match done {
+            Ok(done) => {
+                let saved = format!("Saved as {}", lum_core::paths::display(&done.path));
+                let text = done.note.map_or(saved.clone(), |note| format!("{saved}\n{note}"));
+                self.services.send(Request::Notify { title: "Recording".into(), text, ms: 5000 });
+            }
+            Err(text) => {
+                self.services.send(Request::Toast { title: "Recording failed".into(), text, ms: 9000 });
+            }
+        }
+    }
+
+    fn can_film(&self) -> bool {
+        self.films.stand_in.is_some() || lum_platform::record::available()
+    }
+
+    /// Something that takes wf-recorder's words, for tests.
+    pub fn film_with(&mut self, exe: PathBuf) {
+        self.films.stand_in = Some(exe);
+    }
+
+    pub fn is_filming(&self) -> bool {
+        self.film.is_some()
+    }
+
     fn grab(&mut self, ctx: &Context, way: Way) {
         self.grabbing = true;
         let (inbox, asked) = (self.inbox.clone(), Instant::now());
@@ -251,6 +339,7 @@ impl ScreenshotModule {
             reads: on("textgrab.enabled"),
             codes: on("qr.enabled"),
             colours: on("colorpicker.enabled"),
+            films: cfg!(target_os = "linux"),
         };
         let mut work = Work::new(got.shots.clone(), windows.0, windows.1, pen, set);
         let mouse = got.cursor.map(|(x, y)| pos2(x as f32, y as f32));
@@ -269,6 +358,10 @@ impl ScreenshotModule {
             },
         };
         work.choose(chosen);
+        if self.to_film && chosen.is_some() {
+            self.start_film(&mut work);
+            return;
+        }
         if chosen.is_some() && self.settings.after != "edit" {
             self.finish_with(&mut work, None);
             return;
@@ -359,7 +452,17 @@ impl ScreenshotModule {
         let ctx = cx.ctx;
         for cmd in self.inbox.take() {
             match cmd {
-                Cmd::Take(way) => self.take(ctx, way),
+                Cmd::Take(way) => {
+                    self.to_film = false;
+                    self.take(ctx, way);
+                }
+                Cmd::Film(way) => self.film(ctx, way),
+                Cmd::StopFilm => {
+                    if let Some(film) = &self.film {
+                        film.stop();
+                    }
+                }
+                Cmd::Filmed(done) => self.film_over(done),
                 Cmd::Grabbed(got, way, asked) => {
                     self.grabbing = false;
                     match got {
@@ -414,7 +517,7 @@ impl ScreenshotModule {
 
     fn asked(&mut self, what: Do) {
         match what {
-            Do::Chosen if self.settings.after == "edit" => return,
+            Do::Chosen if self.settings.after == "edit" && !self.to_film => return,
             Do::Again => {
                 let last = self.last.clone();
                 if let (Some(p), Some((name, chosen))) = (&mut self.picking, last)
@@ -434,7 +537,9 @@ impl ScreenshotModule {
         // everything else ends it
         let Some(Picking { mut work, .. }) = self.picking.take() else { return };
         match what {
+            Do::Chosen if self.to_film => self.start_film(&mut work),
             Do::Chosen => self.finish_with(&mut work, None),
+            Do::Film => self.start_film(&mut work),
             Do::Copy => self.finish_with(&mut work, Some(Then::Copy)),
             Do::Save => self.finish_with(&mut work, Some(Then::Save)),
             Do::SaveAs => self.save_as(&mut work),
@@ -509,6 +614,7 @@ impl Module for ScreenshotModule {
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
         self.settings = Options::read(cx.settings);
+        self.films = film::Options::read(cx.settings);
         self.running = true;
         let (folder, keep, inbox) = (self.history(), self.settings.keep, self.inbox.clone());
         on_thread("screenshots", move || {
@@ -532,6 +638,9 @@ impl Module for ScreenshotModule {
     fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
         self.picking = None;
         self.waiting = None;
+        if let Some(film) = self.film.take() {
+            film.finish();
+        }
         self.pins.clear();
         self.running = false;
     }
@@ -542,6 +651,10 @@ impl Module for ScreenshotModule {
             self.inbox.action("window", "Screenshot of the window in use", || Cmd::Take(Way::Window)),
             self.inbox.action("screen", "Screenshot of the screen", || Cmd::Take(Way::Screen)),
             self.inbox.action("last", "Screenshot of the same area again", || Cmd::Take(Way::Last)),
+            self.inbox.action("record", "Record an area of the screen, or stop", || Cmd::Film(Way::Area)),
+            self.inbox
+                .action("record_window", "Record the window in use, or stop", || Cmd::Film(Way::Window)),
+            self.inbox.action("record_screen", "Record the screen, or stop", || Cmd::Film(Way::Screen)),
             self.inbox.action("close_pins", "Close the pinned screenshots", || Cmd::ClosePins),
         ]
     }
@@ -554,6 +667,12 @@ impl UiModule for ScreenshotModule {
             Bind { setting: "window_hotkey", id: "window", label: "screenshot of the window in use" },
             Bind { setting: "screen_hotkey", id: "screen", label: "screenshot of the screen" },
             Bind { setting: "last_hotkey", id: "last", label: "screenshot of the same area again" },
+            Bind { setting: "record_hotkey", id: "record", label: "record an area, or stop" },
+            Bind {
+                setting: "record_screen_hotkey",
+                id: "record_screen",
+                label: "record the screen, or stop",
+            },
         ]
     }
 
@@ -563,6 +682,9 @@ impl UiModule for ScreenshotModule {
             "window" => Way::Window,
             "screen" => Way::Screen,
             "last" => Way::Last,
+            "record" => return self.inbox.push(Cmd::Film(Way::Area)),
+            "record_screen" => return self.inbox.push(Cmd::Film(Way::Screen)),
+            "stop_film" => return self.inbox.push(Cmd::StopFilm),
             _ => return,
         };
         self.inbox.push(Cmd::Take(way));
@@ -590,6 +712,13 @@ impl UiModule for ScreenshotModule {
         }
         self.draw_screens(&ctx);
         self.draw_pins(&ctx);
+        if self.film.as_ref().is_some_and(|f| f.show(&ctx)) {
+            self.inbox.push(Cmd::StopFilm);
+        }
+    }
+
+    fn tray_actions(&self) -> Vec<(String, String)> {
+        if self.film.is_none() { Vec::new() } else { vec![("record".into(), "Stop recording".into())] }
     }
 
     fn page_key(&self) -> Option<&'static str> {

@@ -100,6 +100,7 @@ impl Entry {
                     "pin" => "CALCULATOR",
                     "clip" => "CLIP",
                     "app" => "APP",
+                    "window" => "WINDOW",
                     _ => "",
                 };
                 let group = if group.is_empty() {
@@ -114,7 +115,7 @@ impl Entry {
 
     /// Runs leave a trace in the recent list (a sum or a quick reminder does not).
     fn remembered(&self) -> bool {
-        !(self.id.starts_with("calc:") || self.id.starts_with("remind:"))
+        !(self.id.starts_with("calc:") || self.id.starts_with("remind:") || self.kind == "window")
     }
 }
 
@@ -166,7 +167,7 @@ pub(crate) fn icon_of(entry: &Entry) -> IconShape {
         "reminder" => IconShape::Alarm,
         "item" => IconShape::Dashboard,
         "clip" => IconShape::Clipboard,
-        "app" => IconShape::Window,
+        "app" | "window" => IconShape::Window,
         _ => IconShape::Sparkle,
     }
 }
@@ -231,10 +232,10 @@ impl Search {
                 .map(|e| e.entry.clone())
                 .collect();
             let total = self.entries.len();
-            // the pages have a heading of their own, so they come together
-            let pages = self.entries.iter().filter(|e| e.entry.kind == "page");
-            let others = self.entries.iter().filter(|e| e.entry.kind != "page");
-            for e in pages.chain(others) {
+            // the windows and the pages have headings of their own, so each come together
+            let of = |kind: &'static str| self.entries.iter().filter(move |e| e.entry.kind == kind);
+            let others = self.entries.iter().filter(|e| !matches!(e.entry.kind.as_str(), "page" | "window"));
+            for e in of("window").chain(of("page")).chain(others) {
                 if out.len() >= MAX_SHOWN {
                     break;
                 }
@@ -290,6 +291,9 @@ pub struct Palette {
     list_mouse: Option<egui::Pos2>,
     had_focus: bool,
     scroll_to_selected: bool,
+    /// The entry to stay on when the list is made again.
+    hold: Option<String>,
+    closed: Vec<Entry>,
     recent_path: PathBuf,
     writer: Writer,
     /// The icons of the programs in it.
@@ -336,6 +340,8 @@ impl Palette {
             list_mouse: None,
             had_focus: false,
             scroll_to_selected: false,
+            hold: None,
+            closed: Vec::new(),
             recent_path,
             writer: Writer::new("palette"),
             icons: Default::default(),
@@ -368,6 +374,30 @@ impl Palette {
         self.serial += 1;
     }
 
+    /// Entries that took a moment to find (the open windows). What is selected stays selected.
+    pub fn add(&mut self, entries: Vec<Entry>) {
+        if !self.open || entries.is_empty() {
+            return;
+        }
+        // the first row is only where it starts: that one is not held on to
+        self.hold = self.results.get(self.selected).filter(|_| self.selected > 0).map(|e| e.id.clone());
+        self.search.entries.extend(Search::new(entries).entries);
+        self.shown_for = None;
+    }
+
+    /// Takes a window out of the list that was asked to close.
+    fn drop_entry(&mut self, id: &str) {
+        let at = self.selected;
+        self.search.entries.retain(|e| e.entry.id != id);
+        self.hold = self.results.get(at + 1).map(|e| e.id.clone());
+        self.shown_for = None;
+    }
+
+    /// The windows that Delete was pressed on, by their entries.
+    pub fn take_closed(&mut self) -> Vec<Entry> {
+        std::mem::take(&mut self.closed)
+    }
+
     pub fn close(&mut self) {
         self.open = false;
         self.search = Search::default();
@@ -395,6 +425,8 @@ impl Palette {
             for (i, entry) in results.iter().enumerate() {
                 let title = if self.recent.contains(&entry.id) {
                     "Recent"
+                } else if entry.kind == "window" {
+                    "Open windows"
                 } else if entry.kind == "page" {
                     "Pages"
                 } else {
@@ -408,7 +440,8 @@ impl Palette {
         }
         self.results = results;
         self.total = total + extra_count;
-        self.selected = 0;
+        let held = self.hold.take().and_then(|id| self.results.iter().position(|e| e.id == id));
+        self.selected = held.unwrap_or(0);
         self.scroll_to_selected = true;
         self.shown_for = Some(self.text.clone());
     }
@@ -632,6 +665,22 @@ impl Palette {
         if enter && let Some(e) = self.results.get(self.selected) {
             return (Some(e.clone()), false);
         }
+        if let Some(e) = self.results.get(self.selected).filter(|e| e.kind == "window").cloned() {
+            let at_end = self.cursor_at_end(ui.ctx());
+            let (bring, shut) = ui.input_mut(|i| {
+                let bring = i.consume_key(Modifiers::COMMAND, Key::Enter);
+                // with the cursor in the middle of a word Delete is the search box's
+                (bring, at_end && i.consume_key(Modifiers::NONE, Key::Delete))
+            });
+            if bring {
+                let id = e.id.replacen("win:", "winhere:", 1);
+                return (Some(Entry { id, ..e }), false);
+            }
+            if shut {
+                self.drop_entry(&e.id);
+                self.closed.push(e);
+            }
+        }
 
         // the head: the mark, the search box and the count, with a short accent tick under its left end
         let head = Rect::from_min_size(bx.min + vec2(1.0, 1.0), vec2(bx.width() - 2.0, HEAD_H));
@@ -748,7 +797,13 @@ impl Palette {
                     let letters = self.letters.get(i).map_or(&[][..], Vec::as_slice);
                     let entry = &self.results[i];
                     // only what is on screen is looked up
-                    let own = entry.id.strip_prefix("app:");
+                    let class;
+                    let own = if entry.kind == "window" {
+                        class = format!("class:{}", entry.hint.split(" · ").next().unwrap_or_default());
+                        Some(class.as_str())
+                    } else {
+                        entry.id.strip_prefix("app:")
+                    };
                     let icon = own.and_then(|target| self.icons.get(ui.ctx(), target)).map(TextureHandle::id);
                     paint_row(ui, &tokens, rect, entry, letters, i == self.selected, icon);
                     response.widget_info(|| {
@@ -776,7 +831,13 @@ impl Palette {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         keys.spacing_mut().item_spacing.x = 18.0;
-        for text in ["↑↓ MOVE", "ENTER RUN", "TAB FILL"] {
+        let window = self.results.get(self.selected).is_some_and(|e| e.kind == "window");
+        let texts: &[&str] = if window {
+            &["ENTER GO TO IT", "CTRL+ENTER BRING IT HERE", "DEL CLOSE IT"]
+        } else {
+            &["↑↓ MOVE", "ENTER RUN", "TAB FILL"]
+        };
+        for text in texts.iter().copied() {
             keys.add(Text::new(text).px(10.0).mono().spacing(0.04).tone(Tone::Muted));
         }
         keys.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -793,6 +854,13 @@ impl Palette {
     /// How tall all the results are; with none, the room for saying so.
     fn content_h(&self) -> f32 {
         if self.results.is_empty() { ROW_H * 2.0 } else { self.row_y(self.results.len() - 1) + ROW_H + 6.0 }
+    }
+
+    fn cursor_at_end(&self, ctx: &Context) -> bool {
+        let state = egui::text_edit::TextEditState::load(ctx, base_id().with("input"));
+        let at = state.and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index, r.secondary.index));
+        let end = CCursor::new(self.text.chars().count()).index;
+        at.is_none_or(|at| at == (end, end))
     }
 
     /// Puts the text cursor at the end of what is in the box (it was typed on the overlay, or Tab filled it).

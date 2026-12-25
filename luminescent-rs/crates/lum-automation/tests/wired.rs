@@ -1319,6 +1319,8 @@ fn the_history_keeps_what_ran_and_sends_it_again() {
     assert_eq!(r.engine.history().entries().len(), 0);
 }
 
+// `test` is a command of sh
+#[cfg(unix)]
 #[test]
 fn a_command_that_waited_is_in_the_history_with_its_own_input() {
     let (nodes, wires) = shown("cmd", "command", json!({"commands": "test {input} = b"}), &["done"]);

@@ -1064,7 +1064,7 @@ mod tests {
         let mut found = every_file(dir.path(), 100);
         found.sort();
         let places: Vec<&str> = found.iter().map(|(_, f)| f.as_str()).collect();
-        assert_eq!(places, ["Work/Mail", ""]);
+        assert_eq!(places, [format!("Work{MAIN_SEPARATOR}Mail").as_str(), ""]);
         assert_eq!(every_file(dir.path(), 1).len(), 1);
     }
 }

@@ -961,6 +961,7 @@ mod two_screens {
         Harness::builder().with_size([1600.0, 800.0]).build_ui_state(
             |ui, state: &mut Two| {
                 if !state.ready {
+                    lum_platform::apps::no_icons();
                     lum_ui::fonts::install(ui.ctx());
                     lum_ui::Tokens::dark().install(ui.ctx());
                     lum_ui::Motion::off().install(ui.ctx());

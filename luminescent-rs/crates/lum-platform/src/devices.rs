@@ -91,6 +91,8 @@ pub fn switch_output(want: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    // the ports are folders with a colon in their names, which only Linux has
+    #[cfg(unix)]
     #[test]
     fn devices_have_their_names_and_hubs_of_the_computer_are_left_out() {
         let dir = tempfile::tempdir().expect("a temp folder");

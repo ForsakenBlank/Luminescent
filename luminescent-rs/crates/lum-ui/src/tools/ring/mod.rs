@@ -239,8 +239,14 @@ impl RingModule {
             self.editor.open(&self.services);
             return;
         }
-        let screens = window::screens();
-        let mouse = desktop::cursor().map(|(x, y)| egui::pos2(x as f32, y as f32));
+        // all in one window (tests): that window is the desktop, and its mouse is the mouse
+        let inside = ctx.embed_viewports();
+        let screens = if inside { Vec::new() } else { window::screens() };
+        let mouse = if inside {
+            ctx.pointer_latest_pos()
+        } else {
+            desktop::cursor().map(|(x, y)| egui::pos2(x as f32, y as f32))
+        };
         let screen = mouse
             .and_then(|at| screens.iter().find(|s| s.rect.contains(at)).cloned())
             .or_else(|| screens.first().cloned())

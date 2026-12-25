@@ -561,8 +561,8 @@ impl MainOverlay {
 
     /// A monitor came or went while it is open: the ones left keep their overlay, and the switcher stays on its
     /// screen or goes to the first one. Two covers on one screen dimmed it twice and took each other's clicks.
-    fn follow_screens(&mut self) {
-        if self.screens.is_empty() {
+    fn follow_screens(&mut self, ctx: &Context) {
+        if self.screens.is_empty() || window::screens_are_given(ctx) {
             return;
         }
         let Some(now) = window::other_screens(&self.screens) else { return };
@@ -676,7 +676,7 @@ impl MainOverlay {
         let mut out = Out::default();
         let layers = window::layers_on(ctx);
         if self.state != State::Closed && !ctx.embed_viewports() {
-            self.follow_screens();
+            self.follow_screens(ctx);
         }
         // Luminescent often starts before the bar, and a bar can be shown or hidden while this is open
         for screen in &mut self.screens {

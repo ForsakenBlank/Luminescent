@@ -58,6 +58,7 @@ fn harness(style: &str, items: Value) -> (tempfile::TempDir, Harness<'static, St
     let mut h = builder.build_ui_state(
         |ui, s: &mut State| {
             if !s.ready {
+                lum_platform::apps::no_icons();
                 lum_ui::fonts::install(ui.ctx());
                 lum_ui::Motion::off().install(ui.ctx());
                 Tokens::dark().install(ui.ctx());

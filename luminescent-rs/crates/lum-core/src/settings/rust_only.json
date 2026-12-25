@@ -166,6 +166,7 @@
         "palette_place",
         "palette_click_outside",
         "palette_apps",
+        "palette_windows",
         "palette_settings",
         "palette_hotkeys"
       ]
@@ -610,7 +611,10 @@
       "keys": [
         "tile_hotkey",
         "other_screen_hotkey",
-        "picker_hotkey"
+        "picker_hotkey",
+        "pin_hotkey",
+        "tuck_away_hotkey",
+        "scratchpad_hotkey"
       ]
     },
     {
@@ -708,6 +712,18 @@
         "sidebar_width",
         "sidebar_collapsed",
         "sidebar_marker"
+      ]
+    },
+    {
+      "section": "appearance",
+      "title": "Day and night",
+      "keys": [
+        "theme_schedule",
+        "day_theme",
+        "night_theme",
+        "day_from",
+        "night_from",
+        "sun_place"
       ]
     },
     {
@@ -848,6 +864,20 @@
         "folder",
         "name",
         "keep_history"
+      ]
+    },
+    {
+      "section": "screenshot",
+      "title": "Recording",
+      "keys": [
+        "record_hotkey",
+        "record_screen_hotkey",
+        "record_as",
+        "record_sound",
+        "record_fps",
+        "record_cursor",
+        "record_chip",
+        "record_folder"
       ]
     }
   ],
@@ -6526,6 +6556,189 @@
         "file_filter": "",
         "restart": false
       }
+    },
+    {
+      "section": "ui",
+      "before": "",
+      "field": {
+        "key": "palette_windows",
+        "label": "Open windows in the palette",
+        "type": "bool",
+        "default": true,
+        "help": "Every window by its title and program (Hyprland). Enter goes to it, Ctrl+Enter brings it to where you are and Delete closes it.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snapper",
+      "before": "",
+      "field": {
+        "key": "pin_hotkey",
+        "label": "Keep the window on top",
+        "type": "hotkey",
+        "default": "",
+        "help": "Above the others and on every workspace; press it again to let it go. A tiled window floats from then on (Hyprland).",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snapper",
+      "before": "",
+      "field": {
+        "key": "tuck_away_hotkey",
+        "label": "Window to the scratchpad",
+        "type": "hotkey",
+        "default": "",
+        "help": "Puts the window in use out of sight until the scratchpad is shown; press it on a window there to take it out (Hyprland).",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "snapper",
+      "before": "",
+      "field": {
+        "key": "scratchpad_hotkey",
+        "label": "Show the scratchpad",
+        "type": "hotkey",
+        "default": "",
+        "help": "Over the workspace you are on, and away again (Hyprland).",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "theme_schedule",
+        "label": "A theme for the day and one for the night",
+        "type": "choice",
+        "default": "off",
+        "help": "Switches by itself at the times below, or when the sun rises and sets. A theme you pick yourself stays until the next switch.",
+        "choices": [
+          [
+            "off",
+            "Off"
+          ],
+          [
+            "times",
+            "At two times"
+          ],
+          [
+            "sun",
+            "Sunrise and sunset"
+          ]
+        ],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "day_theme",
+        "label": "By day",
+        "type": "text",
+        "default": "light",
+        "help": "The theme that comes on in the morning.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "night_theme",
+        "label": "By night",
+        "type": "text",
+        "default": "dark",
+        "help": "The theme that comes on in the evening.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "day_from",
+        "label": "The day starts at",
+        "type": "text",
+        "default": "07:30",
+        "help": "With At two times. As 07:30.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "night_from",
+        "label": "The night starts at",
+        "type": "text",
+        "default": "20:00",
+        "help": "With At two times. As 20:00.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
+    },
+    {
+      "section": "appearance",
+      "before": "",
+      "field": {
+        "key": "sun_place",
+        "label": "Where you are",
+        "type": "text",
+        "default": "",
+        "help": "With Sunrise and sunset. Roughly is enough: latitude and longitude as 52.4, 4.9 (south and west have a minus). It stays on this computer and nothing is looked up.",
+        "choices": [],
+        "min": 0,
+        "max": 9999,
+        "step": 1,
+        "file_filter": "",
+        "restart": false
+      }
     }
   ],
   "sections": [
@@ -7634,6 +7847,132 @@
           "choices": [],
           "min": 0,
           "max": 200,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "record_hotkey",
+          "label": "Record an area",
+          "type": "hotkey",
+          "default": "",
+          "help": "Choose the area as for a picture and it starts. The same key stops it. Needs gpu-screen-recorder or wf-recorder (Linux).",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "record_screen_hotkey",
+          "label": "Record the screen",
+          "type": "hotkey",
+          "default": "",
+          "help": "The screen the mouse is on. The same key stops it.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "record_as",
+          "label": "Save it as",
+          "type": "choice",
+          "default": "video",
+          "help": "A GIF has no sound, is at most a minute long and needs ffmpeg.",
+          "choices": [
+            [
+              "video",
+              "Video (MP4)"
+            ],
+            [
+              "gif",
+              "GIF"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "record_sound",
+          "label": "Sound",
+          "type": "choice",
+          "default": "off",
+          "help": "What goes into a video besides the picture.",
+          "choices": [
+            [
+              "off",
+              "None"
+            ],
+            [
+              "desktop",
+              "What you hear"
+            ],
+            [
+              "microphone",
+              "The microphone"
+            ]
+          ],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "record_fps",
+          "label": "Pictures a second",
+          "type": "int",
+          "default": 60,
+          "help": "30 makes smaller files.",
+          "choices": [],
+          "min": 5,
+          "max": 240,
+          "step": 5,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "record_cursor",
+          "label": "With the mouse pointer",
+          "type": "bool",
+          "default": true,
+          "help": "The pointer is in the film.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "record_chip",
+          "label": "A chip with the time and Stop",
+          "type": "bool",
+          "default": true,
+          "help": "Beside the area, or on the other screen. With one screen that is filmed whole it is in the film.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
+          "step": 1,
+          "file_filter": "",
+          "restart": false
+        },
+        {
+          "key": "record_folder",
+          "label": "Folder",
+          "type": "dir",
+          "default": "<HOME>/Videos/Recordings",
+          "help": "Where films go. It is made when it is not there.",
+          "choices": [],
+          "min": 0,
+          "max": 9999,
           "step": 1,
           "file_filter": "",
           "restart": false

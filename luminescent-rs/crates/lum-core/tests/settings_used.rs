@@ -47,7 +47,7 @@ fn code() -> Vec<(String, String)> {
         .map(|p| {
             let text = fs::read_to_string(p).unwrap();
             let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default().to_owned();
-            (p.to_string_lossy().into_owned(), code)
+            (p.to_string_lossy().replace('\\', "/"), code)
         })
         .collect()
 }

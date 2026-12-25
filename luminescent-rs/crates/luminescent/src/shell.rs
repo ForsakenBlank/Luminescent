@@ -179,6 +179,8 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
             app.mode = "no windows (the renderer failed)".to_owned();
             app.run_headless();
         }
+        // logging out ends the connection from the other side: nothing failed
+        Err(e) if session_ended() => tracing::info!("the desktop session has ended ({e})"),
         Err(e) => {
             tracing::error!("the window system failed: {e}");
             app.exit_code = app.exit_code.max(1);
@@ -250,4 +252,19 @@ impl eframe::App for Shell {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
     }
+}
+
+/// Nobody listens on the Wayland socket this session was using any more.
+#[cfg(target_os = "linux")]
+fn session_ended() -> bool {
+    let Some(name) = std::env::var_os("WAYLAND_DISPLAY").filter(|n| !n.is_empty()) else { return false };
+    // a name is in the runtime folder, a whole path stays what it is
+    let socket =
+        std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_default().join(name);
+    std::os::unix::net::UnixStream::connect(socket).is_err()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn session_ended() -> bool {
+    false
 }

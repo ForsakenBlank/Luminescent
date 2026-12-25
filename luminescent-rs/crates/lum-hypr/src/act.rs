@@ -109,6 +109,78 @@ pub fn run(hypr: &Hypr, what: &str, fields: &Map<String, Value>) -> Result<(), S
     }
 }
 
+/// What the command palette and Window Snapper do with one window, by its address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Do {
+    /// Goes to it, whatever workspace it is on.
+    Focus,
+    /// To the workspace that is in front of you.
+    Bring,
+    Close,
+    /// Above every other window and on every workspace, or not any more.
+    Pin,
+    /// Into the scratchpad, or out of it again.
+    Scratchpad,
+}
+
+/// The workspace that is only there when it is called.
+const SCRATCHPAD: &str = "scratchpad";
+
+fn is_special(client: &Client) -> bool {
+    client.workspace.name.starts_with("special")
+}
+
+fn window_code(what: Do, client: &Client, here: &str) -> String {
+    let w = lstr(&format!("address:{}", client.address));
+    let of = |call: &str, more: &str| dispatch(&format!("hl.dsp.{call}({{ {more}window = {w} }})"));
+    let to = |workspace: &str, follow: bool| {
+        of("window.move", &format!("workspace = {}, follow = {follow}, ", lstr(workspace)))
+    };
+    match what {
+        Do::Focus => of("focus", ""),
+        Do::Bring => format!("{} {}", to(here, false), of("focus", "")),
+        Do::Close => of("window.close", ""),
+        Do::Pin if client.pinned => of("window.pin", "action = \"disable\", "),
+        // only a floating window can be pinned
+        Do::Pin if client.floating => of("window.pin", "action = \"enable\", "),
+        Do::Pin => {
+            let float = of("window.float", "action = \"enable\", ");
+            format!("{float} {}", of("window.pin", "action = \"enable\", "))
+        }
+        Do::Scratchpad if is_special(client) => format!("{} {}", to(here, false), of("focus", "")),
+        Do::Scratchpad => {
+            // a pinned window is on every workspace, so it would stay
+            let first =
+                if client.pinned { of("window.pin", "action = \"disable\", ") + " " } else { String::new() };
+            first + &to(&format!("special:{SCRATCHPAD}"), false)
+        }
+    }
+}
+
+/// Does it to the window with this address, or to the one in use. Gives back what the window is called.
+pub fn to_window(hypr: &Hypr, address: Option<&str>, what: Do) -> Result<Client, String> {
+    let clients = hypr.clients();
+    let client = match address {
+        Some(address) => clients.iter().find(|c| c.address == address).ok_or("That window is gone.")?,
+        None => {
+            let active = hypr.query("activewindow").unwrap_or(Value::Null);
+            let address = active["address"].as_str().unwrap_or_default();
+            clients.iter().find(|c| c.address == address).ok_or("There is no window in front.")?
+        }
+    };
+    let monitors = hypr.monitors();
+    let here = monitors.iter().find(|m| m.focused).map(|m| m.active_workspace.clone()).unwrap_or_default();
+    // a named workspace has a number below zero that nothing can be sent to
+    let here = if here.id > 0 { here.id.to_string() } else { format!("name:{}", here.name) };
+    hypr.lua(&window_code(what, client, &here))?;
+    Ok(client.clone())
+}
+
+/// Shows the scratchpad over the workspace in front of you, or puts it away.
+pub fn show_scratchpad(hypr: &Hypr) -> Result<(), String> {
+    hypr.lua(&dispatch(&format!("hl.dsp.workspace.toggle_special({})", lstr(SCRATCHPAD))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,5 +245,30 @@ mod tests {
             lua("hypr_dispatch", json!({"call": "movefocus l"})).as_deref(),
             Ok("classic movefocus l")
         );
+    }
+
+    #[test]
+    fn one_window_is_brought_pinned_and_tucked_away() {
+        let client = |floating: bool, pinned: bool, on: &str| Client {
+            address: "0xa".into(),
+            floating,
+            pinned,
+            workspace: crate::socket::ActiveWorkspace { id: 2, name: on.into() },
+            ..Client::default()
+        };
+        let tiled = client(false, false, "2");
+        let bring = window_code(Do::Bring, &tiled, "3");
+        assert!(bring.starts_with(
+            r#"hl.dispatch(hl.dsp.window.move({ workspace = "3", follow = false, window = "address:0xa" }))"#
+        ));
+        assert!(bring.ends_with(r#"hl.dispatch(hl.dsp.focus({ window = "address:0xa" }))"#), "{bring}");
+        let pin = window_code(Do::Pin, &tiled, "3");
+        assert!(pin.contains("window.float") && pin.contains(r#"window.pin({ action = "enable""#), "{pin}");
+        let pin = window_code(Do::Pin, &client(true, true, "2"), "3");
+        assert!(pin.contains(r#"action = "disable""#) && !pin.contains("float"), "{pin}");
+        let away = window_code(Do::Scratchpad, &tiled, "3");
+        assert!(away.contains(r#"workspace = "special:scratchpad""#), "{away}");
+        let back = window_code(Do::Scratchpad, &client(true, false, "special:scratchpad"), "name:web");
+        assert!(back.contains(r#"workspace = "name:web""#), "{back}");
     }
 }

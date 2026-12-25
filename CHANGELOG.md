@@ -2,6 +2,67 @@
 
 ## 2.0.6
 
+* **Screenshots**: Ctrl+Alt+A freezes the screens. Drag an area, click a window or press Space for the screen, then draw on
+  it, blur or pixelate parts, number things, and copy, save or pin it, or read its text or QR code. The Screenshots page
+  keeps the last 20. Settings, Screenshot has the hotkeys, the folder, a delay and what happens after choosing.
+* **Screenshot** can record: **Record it** beside the area, or a hotkey for an area or the whole screen, as a video or a GIF,
+  with the sound of the computer or the microphone. A small chip has the time and **Stop**; the hotkey and the tray stop it
+  too. It uses gpu-screen-recorder or wf-recorder, and says how to get one (Linux).
+* **Looks** at the top of the **Themes** page: save how everything looks under a name (theme, bar, overlay, boxes,
+  animations, Hyprland, Caelestia), or start from one of seven. **Back to the look before** always works. A look can be
+  shared as a .lumlook file: importing one shows what it changes, and it never has commands or hotkeys in it.
+* **Follow Caelestia**, a new built-in theme: Luminescent takes the colours of the shell and takes them again whenever the
+  wallpaper, or light and dark, changes them. Hard to read texts are put right; **Settings → Caelestia & Glass** has a
+  switch for that and one for its font.
+* **Caelestia & Glass** opens on a **Settings** page with every option the installed shell has: search, switches, choices, the
+  bar's entries dragged into order, and Reset to take one out of shell.json again. The files are still there under Shell
+  files.
+* **Quick ring**: hold a key or a mouse button and up to eight choices appear round the mouse. Move towards one and let go.
+  Anything the command palette has can go on it, your own keybinds and a second ring too. Three looks, its own size, and a
+  window where you drag things onto it. It has no key until you give it one.
+* **Command palette**: finds installed programs, single settings (Enter shows the row, **Turn on/off** switches it), saved
+  snippets by name, conversions and date sums ("5 km to mi", "today + 45 days"), and shows the hotkeys of actions. New rows:
+  Check my setup, Open the data folder, Export a backup.
+* The **command palette** lists the open windows (Hyprland): Enter goes to one, Ctrl+Enter brings it to where you are and
+  Delete closes it. New hotkeys in **Window Snapper** keep a window on top, send it to a scratchpad and show that.
+* **Wallpapers** page (**Settings → Overlay → Navigation bar** adds it): pictures, GIFs and videos from your folders with
+  search, favourites and a filter by colour. A click sets one, a right-click also makes a theme from it or gives it to the
+  theme you have. A slideshow, and hotkeys for the next, the previous and any other one.
+* **Widgets for the dashboard** (+ Add → Widget): a big clock, the month, what is coming up, what is playing, rings for the processor,
+  graphics card and memory, the volume, running timers, your pinned note, and lock, sleep, restart and shut down.
+* Dashboard boxes can show what a script of yours prints (**Add → Widget → Output of a script**): text, one big number, a
+  bar, or JSON with an icon and a colour, which takes the output of Waybar modules too. A click can run a second command.
+* A navigation bar of your own (Settings → Navigation bar): twelve ready-made styles (Classic is the bar as it was),
+  and options for its edge, place, shape, rounding, icons, marker, text, colours, border, shadow, glow and more, with a
+  live preview. Save your own styles, and copy and paste them as a line of text. A clock, battery, what is playing,
+  search and other things can sit at its ends, and it can hide until the mouse reaches the edge.
+* **Themes can change shapes and motion, not only colours.** The theme editor's new **Style** page sets corners, line
+  thickness, shadow, glow, the pattern behind the overlay, animations, a font for code and the notification cards, with
+  five styles to start from. Themes you have look as before.
+* **System Settings → Animations**: how Hyprland moves windows, workspaces, bars and the border. Five ready-made sets, or for
+  each kind its time, style and a curve to pull into shape, with a small picture that plays it. **As your config has it**
+  gives yours back.
+* A **theme for the day and one for the night** (**Settings → Appearance**): at two times, or when the sun rises and sets
+  where you are. A theme you pick yourself stays until the next switch.
+* **Notifications** page: the last 100, by day, to copy or delete, with a chip on the overlay for the new ones. **Do not
+  disturb** (tray, palette, a hotkey, or by itself in full-screen apps) keeps cards away but errors and, if you like,
+  reminders. Cards can have buttons: Update now, What changed, Skip, Open the log, Stop the sound. They can show on the
+  screen with the mouse.
+* **My keybinds** can be for one app: **Only in** in the dialog takes the class of an open window. The same keys can do
+  something else in every app, and what is for no app in particular is used everywhere else.
+* **Automation** has 21 new nodes. Triggers: a window opens or closes, the workspace changes, a monitor is plugged in, full
+  screen, submaps, another track, a notification of another program, a USB device, the lock screen, sunrise and sunset.
+  Actions: go to a workspace, move or change a window, open something on a workspace, any Hyprland dispatcher, media
+  control, parts and colours of Caelestia, brightness and night light, a screenshot, and where the sound goes. **Window
+  focused** fires at once on Hyprland.
+* **Keybinds as a map**: List / Map at the top right shows a UK keyboard and a mouse with what each key does while Super, Ctrl, Alt or
+  Shift is held, in the colour of whose it is, clashes in red. Click a key to change it, or a free one for a new keybind.
+* **A Reminders page** (Settings → Navigation bar → Pages, or a box on the dashboard): type "in 20m take the bread out", see what is coming
+  up by day, put one off, leave one out, switch it off, edit it or delete it with Undo. The Calendar has "+ Reminder" for the day
+  you look at.
+* **Boost** has profiles: Quiet, Balanced, Gaming and your own, set with one password for all of it and only where something
+  differs. **Settings → Performance** can put the last one back at login. Hyprland effects changed there stay after a config
+  reload.
 * **The page switcher is at the very top** when the overlay covers Caelestia's border and bar, and it, the page and
   the ✕ are centred on the whole screen. They still kept 10 px free for the border underneath. The dashboard's
   boxes stay where they are.
@@ -82,10 +143,6 @@
   that game is opened.
 * The clock, the logo and the hints on the overlay have a soft shadow behind them, so they can be read on any
   wallpaper. Settings → Overlay & Interface can make it a pill or take it away.
-* A navigation bar of your own (Settings → Navigation bar): twelve ready-made styles (Classic is the bar as it was),
-  and options for its edge, place, shape, rounding, icons, marker, text, colours, border, shadow, glow and more, with a
-  live preview. Save your own styles, and copy and paste them as a line of text. A clock, battery, what is playing,
-  search and other things can sit at its ends, and it can hide until the mouse reaches the edge.
 * The bar can be used in more ways: right-click it for styles and places, drag a page to another place, drag the bar to
   another edge in the ✎ edit mode, turn the wheel over it, press Ctrl+Tab, or middle-click a page to open it as a panel.
   Holding Ctrl shows the numbers for Ctrl+1 to 9. It never runs off the screen: with many pages it goes over to
@@ -414,9 +471,6 @@
   lines are.
 * **Shapes are yours to choose.** **Settings → Appearance** has the space between things (compact, normal, roomy), the
   shape of buttons, the lines round things and a shadow under pages. Large text no longer gets cut off in boxes.
-* **Themes can change shapes and motion, not only colours.** The theme editor's new **Style** page sets corners, line
-  thickness, shadow, glow, the pattern behind the overlay, animations, a font for code and the notification cards, with
-  five styles to start from. Themes you have look as before.
 * Changes in **Settings → Animations** no longer wait for a restart.
 * **One kind of side list** in Settings, Performance, System Settings and the theme editor, with an icon for every page. The
   arrow keys move through it, the mark slides to the page you choose, and on narrow pages only the icons stay. Its
@@ -431,8 +485,6 @@
   the long list and the tick boxes back.
 * **Looks show while you choose them** in Settings: text size, the dim, shapes, icons and animations change at once. Undo changes
   puts them back.
-* **Widgets for the dashboard** (+ Add → Widget): a big clock, the month, what is coming up, what is playing, rings for the processor,
-  graphics card and memory, the volume, running timers, your pinned note, and lock, sleep, restart and shut down.
 * **Boxes can look different** (right-click a header → Look): a list, icons or tiles, a header in its colour or none,
   a colour, an icon and a see-through background. **Settings → Dashboard & Scripts** has the look, row size and header for all of
   them, and can leave out badges, hotkeys and counts.
@@ -448,9 +500,6 @@
 * **Performance → Overview**: hold the mouse on a graph for its value and how long ago that was, drag a card by its header, and
   drag its right edge while arranging. Cards of a row are as tall as each other. Layouts for gaming, compact and everything, and your
   own can be kept. An idle network or disk no longer looks busy, and shows what the top of its graph stands for.
-* **A Reminders page** (Settings → Navigation bar → Pages, or a box on the dashboard): type "in 20m take the bread out", see what is coming
-  up by day, put one off, leave one out, switch it off, edit it or delete it with Undo. The Calendar has "+ Reminder" for the day
-  you look at.
 * **Writing notes**: buttons for headings, bold, italic, lists, tasks and links (Ctrl+B, Ctrl+I), Enter goes on with a list, Ctrl+F
   finds in the note, a word count, and the formatted note beside the text on a wide page. The list on the page shows tags and when
   a note was changed, can be dragged into order, and **Settings → Notes** sorts it.
@@ -459,52 +508,10 @@
 * **The media player**: click or drag the bar to go to a place in the track, turn the wheel over it for the player's own volume,
   click the cover to show the player, and shuffle and repeat for players that have them. **Settings → Media Controls** has
   a large cover, the cover behind everything, and colours taken from it. The overlay's page is the large player.
-* **Keybinds as a map**: List / Map at the top right shows a UK keyboard and a mouse with what each key does while Super, Ctrl, Alt or
-  Shift is held, in the colour of whose it is, clashes in red. Click a key to change it, or a free one for a new keybind.
 * **Buttons, side lists and calculator keys** fade into their hover colour and give a little when pressed. **Settings →
   Animations** has a switch for it, and one that lets numbers count up when Today or Performance opens.
-* **Screenshots**: Ctrl+Alt+A freezes the screens. Drag an area, click a window or press Space for the screen, then draw on
-  it, blur or pixelate parts, number things, and copy, save or pin it, or read its text or QR code. The Screenshots page
-  keeps the last 20. Settings, Screenshot has the hotkeys, the folder, a delay and what happens after choosing.
 * **Settings**: a long warning beside a hotkey no longer pushes the switches of the page out of sight.
-* **Follow Caelestia**, a new built-in theme: Luminescent takes the colours of the shell and takes them again whenever the
-  wallpaper, or light and dark, changes them. Hard to read texts are put right; **Settings → Caelestia & Glass** has a
-  switch for that and one for its font.
-* **Caelestia & Glass** opens on a **Settings** page with every option the installed shell has: search, switches, choices, the
-  bar's entries dragged into order, and Reset to take one out of shell.json again. The files are still there under Shell
-  files.
-* **Command palette**: finds installed programs, single settings (Enter shows the row, **Turn on/off** switches it), saved
-  snippets by name, conversions and date sums ("5 km to mi", "today + 45 days"), and shows the hotkeys of actions. New rows:
-  Check my setup, Open the data folder, Export a backup.
 * **Calculator**: "20% of 80", "2(3+1)" and "2pi" work.
-* **Notifications** page: the last 100, by day, to copy or delete, with a chip on the overlay for the new ones. **Do not
-  disturb** (tray, palette, a hotkey, or by itself in full-screen apps) keeps cards away but errors and, if you like,
-  reminders. Cards can have buttons: Update now, What changed, Skip, Open the log, Stop the sound. They can show on the
-  screen with the mouse.
-* **Automation** has 21 new nodes. Triggers: a window opens or closes, the workspace changes, a monitor is plugged in, full
-  screen, submaps, another track, a notification of another program, a USB device, the lock screen, sunrise and sunset.
-  Actions: go to a workspace, move or change a window, open something on a workspace, any Hyprland dispatcher, media
-  control, parts and colours of Caelestia, brightness and night light, a screenshot, and where the sound goes. **Window
-  focused** fires at once on Hyprland.
-* **Boost** has profiles: Quiet, Balanced, Gaming and your own, set with one password for all of it and only where something
-  differs. **Settings → Performance** can put the last one back at login. Hyprland effects changed there stay after a config
-  reload.
-* **My keybinds** can be for one app: **Only in** in the dialog takes the class of an open window. The same keys can do
-  something else in every app, and what is for no app in particular is used everywhere else.
-* **Wallpapers** page (**Settings → Overlay → Navigation bar** adds it): pictures, GIFs and videos from your folders with
-  search, favourites and a filter by colour. A click sets one, a right-click also makes a theme from it or gives it to the
-  theme you have. A slideshow, and hotkeys for the next, the previous and any other one.
-* **Looks** at the top of the **Themes** page: save how everything looks under a name (theme, bar, overlay, boxes,
-  animations, Hyprland, Caelestia), or start from one of seven. **Back to the look before** always works. A look can be
-  shared as a .lumlook file: importing one shows what it changes, and it never has commands or hotkeys in it.
-* Dashboard boxes can show what a script of yours prints (**Add → Widget → Output of a script**): text, one big number, a
-  bar, or JSON with an icon and a colour, which takes the output of Waybar modules too. A click can run a second command.
-* **Quick ring**: hold a key or a mouse button and up to eight choices appear round the mouse. Move towards one and let go.
-  Anything the command palette has can go on it, your own keybinds and a second ring too. Three looks, its own size, and a
-  window where you drag things onto it. It has no key until you give it one.
-* **System Settings → Animations**: how Hyprland moves windows, workspaces, bars and the border. Five ready-made sets, or for
-  each kind its time, style and a curve to pull into shape, with a small picture that plays it. **As your config has it**
-  gives yours back.
 
 ## 2.0.5
 

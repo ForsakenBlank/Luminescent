@@ -921,6 +921,52 @@ mod screenshot {
         assert!(!h.state().module.is_picking());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_area_is_recorded_until_stop() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let set = [("screenshot.record_folder", dir.path().join("films").display().to_string().into())];
+        let mut h = harness(make(dir.path(), false, ScreenshotModule::new, &set), true);
+        h.run();
+        // the same words as wf-recorder's, and a film that is only whole once it was asked to stop
+        let exe = dir.path().join("recorder");
+        let script = r##"#!/bin/bash
+echo $@ > ${0}.args
+for to; do :; done
+film() { printf '\0\0\0\010ftyp\0\0\0\010moov' > "$to"; }
+trap 'film; exit 0' INT
+> ${0}.ready
+while :; do sleep 0.02; done"##;
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        h.state_mut().module.film_with(exe.clone());
+        h.state_mut().module.bind_pressed("record");
+        wait_for(&mut h, ScreenshotModule::is_picking);
+        drag(&mut h, pos2(W + 100.0, 100.0), pos2(W + 300.0, 200.0));
+        assert!(h.state().module.is_filming() && !h.state().module.is_picking());
+        assert_eq!(h.state().module.tray_actions()[0].1, "Stop recording");
+        let args = dir.path().join("recorder.args");
+        for _ in 0..500 {
+            if args.exists() && !std::fs::read_to_string(&args).unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let args = std::fs::read_to_string(&args).unwrap();
+        assert!(args.starts_with(&format!("-y -r 60 -g {},100 200x100 -f ", W + 100.0)), "{args}");
+        photograph(&mut h, "screenshot_recording_dark");
+        while !dir.path().join("recorder.ready").exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.get_by_label("Stop").click();
+        wait_for(&mut h, |m| !m.is_filming());
+        let films: Vec<_> = std::fs::read_dir(dir.path().join("films")).unwrap().flatten().collect();
+        assert_eq!(films.len(), 1);
+        assert!(films[0].file_name().to_string_lossy().ends_with(".mp4"));
+        assert!(notes(h.state()).iter().any(|n| n.starts_with("Saved as")));
+    }
+
     #[test]
     fn drawing_and_hiding_are_in_the_picture() {
         let dir = tempfile::tempdir().unwrap();

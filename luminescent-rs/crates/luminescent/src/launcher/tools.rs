@@ -347,7 +347,7 @@ impl App {
     /// What can go on the quick ring: all of the palette but every single option of Settings, and your own keybinds.
     fn ring_entries(&self) -> Vec<lum_ui::palette::Entry> {
         let mut out = self.palette_entries();
-        out.retain(|e| !e.id.starts_with("set:") && !e.id.starts_with("act:ring:"));
+        out.retain(|e| !e.id.starts_with("set:") && e.kind != "window" && !e.id.starts_with("act:ring:"));
         for bind in self.host.running_refs().flat_map(|m| m.custom_binds()) {
             let hint = hotkeys::pretty(&bind.combo, hotkeys::Os::current());
             out.push(lum_ui::palette::Entry::new(format!("key:{}", bind.id), &bind.name, hint, "key"));

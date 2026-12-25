@@ -32,6 +32,7 @@ struct State {
 }
 
 fn setup(ctx: &egui::Context, light: bool) {
+    lum_platform::apps::no_icons();
     lum_ui::fonts::install(ctx);
     lum_ui::Motion::off().install(ctx);
     if light { Tokens::light() } else { Tokens::dark() }.install(ctx);
@@ -142,6 +143,45 @@ fn the_recent_come_back_first() {
     let mut harness = palette(&dir, false, "");
     harness.run();
     assert_eq!(harness.state().palette.results()[0].id, "theme:light");
+}
+
+#[test]
+fn open_windows_come_in_go_away_and_come_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = palette(&dir, false, "");
+    harness.run();
+    harness.key_press(Key::ArrowDown);
+    harness.run();
+    let on = harness.state().palette.results()[1].id.clone();
+    let window = |id: &str, title: &str, hint: &str| Entry::new(format!("win:{id}"), title, hint, "window");
+    harness.state_mut().palette.add(vec![
+        window("0xa", "The Rust Book - Mozilla Firefox", "firefox · workspace 2"),
+        window("0xb", "cargo test", "kitty · workspace 1"),
+        window("0xc", "Song - Spotify", "Spotify · scratchpad"),
+    ]);
+    harness.run();
+    let results = harness.state().palette.results().to_vec();
+    assert_eq!(results[0].id, "win:0xa", "the windows are above the pages");
+    assert_eq!(results[4].id, on);
+    harness.key_press(Key::ArrowUp);
+    harness.key_press(Key::ArrowUp);
+    harness.run();
+    photograph(&mut harness, "palette_windows_dark");
+    // Delete closes the one that is selected (Spotify) and the list goes on
+    harness.key_press(Key::Delete);
+    harness.run();
+    let closed = harness.state_mut().palette.take_closed();
+    assert_eq!(closed.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["win:0xc"]);
+    assert!(harness.state().palette.is_open());
+    assert!(harness.state().palette.results().iter().all(|e| e.id != "win:0xc"));
+
+    harness.event(egui::Event::Text("kitty".into()));
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    harness.run();
+    assert_eq!(harness.state().ran[0].id, "winhere:0xb");
+    harness.state().palette.flush();
+    assert!(!dir.path().join("palette.json").exists(), "a window is not remembered");
 }
 
 struct Sheet {

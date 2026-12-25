@@ -145,6 +145,13 @@ impl QrModule {
         self.inbox.push(Cmd::FromClipboard);
     }
 
+    /// The panel with this text in it, whatever is on the clipboard.
+    pub fn open_with(&mut self, text: &str) {
+        self.open_panel();
+        text.clone_into(&mut self.text);
+        self.render();
+    }
+
     fn close_panel(&mut self) {
         self.panel.close();
         self.wifi = Wifi::default();

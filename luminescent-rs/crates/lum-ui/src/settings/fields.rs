@@ -561,6 +561,18 @@ impl SettingsUi {
         let current = self.value(&section.key, &field.key).cloned().unwrap_or_else(|| field.default.clone());
         match field.kind {
             FieldType::Hotkey => self.hotkey_control(ui, section, field, &full),
+            FieldType::Text if matches!(full.as_str(), "appearance.day_theme" | "appearance.night_theme") => {
+                let themes = (env.themes)();
+                let names: Vec<&str> = themes.iter().map(|(_, name)| name.as_str()).collect();
+                let id = current.as_str().unwrap_or_default();
+                let mut index = themes.iter().position(|(i, _)| i == id).unwrap_or(0);
+                let combo = Combo::new(super::base_id().with(("theme", &full)), &mut index, &names);
+                if ui.add(combo.width(260.0)).changed()
+                    && let Some((id, _)) = themes.get(index)
+                {
+                    self.set_value(&section.key, &field.key, Value::String(id.clone()));
+                }
+            }
             FieldType::Text => {
                 let mut text = current.as_str().unwrap_or_default().to_owned();
                 let width = ui.available_width().min(520.0);

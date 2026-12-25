@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use jiff::ZonedDateTime;
 use tracing::{Event, Level, Subscriber};
-use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::filter::{FilterExt, LevelFilter, filter_fn};
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter};
 use tracing_subscriber::layer::SubscriberExt;
@@ -36,13 +36,13 @@ pub fn init(file: Option<&Path>) -> io::Result<()> {
         tracing_subscriber::fmt::layer()
             .event_format(PythonStyle)
             .with_writer(RotatingFile::switched(path, MAX_BYTES, BACKUPS, &TO_FILE))
-            .with_filter(LevelFilter::INFO)
+            .with_filter(LevelFilter::INFO.and(filter_fn(not_said_twice)))
     });
     let stdout_layer = to_stdout.then(|| {
         tracing_subscriber::fmt::layer()
             .event_format(PythonStyle)
             .with_writer(io::stdout)
-            .with_filter(LevelFilter::INFO)
+            .with_filter(LevelFilter::INFO.and(filter_fn(not_said_twice)))
     });
     let subscriber = Registry::default().with(file_layer).with(stdout_layer);
     // a second init (tests, a restart in the same process) keeps the first one
@@ -77,6 +77,12 @@ where
     }
 }
 
+/// The window library logs the end of its connection as an error and then gives it back to the app, which knows whether
+/// that is a crash or somebody logging out, and says so itself.
+fn not_said_twice(meta: &tracing::Metadata<'_>) -> bool {
+    meta.target() != "winit::platform_impl::linux::wayland::event_loop"
+}
+
 fn level_name(level: Level) -> &'static str {
     match level {
         Level::ERROR => "ERROR",
@@ -87,9 +93,11 @@ fn level_name(level: Level) -> &'static str {
 }
 
 /// The Python loggers are named after their part ("launcher", "settings", "storage"); the last piece of the
-/// Rust module path gives the same names.
+/// Rust module path gives the same names. Pieces that say nothing by themselves ("imp") leave it to the one before.
 pub fn logger_name(target: &str) -> &str {
-    target.rsplit("::").next().unwrap_or(target)
+    const SAYS_NOTHING: [&str; 7] = ["imp", "host", "engine", "linux", "win", "windows", "unix"];
+    let name = target.rsplit("::").find(|piece| !SAYS_NOTHING.contains(piece)).unwrap_or(target);
+    name.strip_prefix("lum_").unwrap_or(name)
 }
 
 /// A log file that rolls over before a line would take it past `max_bytes`.
@@ -227,6 +235,9 @@ mod tests {
         assert_eq!(logger_name("luminescent::launcher"), "launcher");
         assert_eq!(logger_name("lum_core::settings"), "settings");
         assert_eq!(logger_name("unhandled"), "unhandled");
+        assert_eq!(logger_name("lum_platform::tray::imp"), "tray");
+        assert_eq!(logger_name("lum_layer::host"), "layer");
+        assert_eq!(logger_name("lum_automation::engine"), "automation");
         assert_eq!(level_name(Level::WARN), "WARNING");
     }
 

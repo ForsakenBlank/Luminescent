@@ -683,6 +683,11 @@ pub fn install_screens(ctx: &Context, screens: Vec<Screen>) {
     ctx.data_mut(|d| d.insert_temp(screens_id(), Arc::new(screens)));
 }
 
+/// Whether a test said which screens there are.
+pub(crate) fn screens_are_given(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<Arc<Vec<Screen>>>(screens_id())).is_some()
+}
+
 /// The screens the tools that cover whole screens use: the system's, or the ones a test installed. Never empty.
 pub fn screens_in(ctx: &Context) -> Vec<Screen> {
     if let Some(test) = ctx.data(|d| d.get_temp::<Arc<Vec<Screen>>>(screens_id())) {

@@ -167,6 +167,7 @@ fn built(state: State, render: bool) -> Harness<'static, State> {
     builder.build_ui_state(
         |ui, state: &mut State| {
             if !state.ready {
+                lum_platform::apps::no_icons();
                 lum_ui::fonts::install(ui.ctx());
                 lum_ui::Motion::off().install(ui.ctx());
                 Tokens::dark().install(ui.ctx());

@@ -126,6 +126,7 @@ fn it_covers_the_screens_the_settings_say() {
                 Rect::from_min_size(pos2(x, 0.0), vec2(1600.0, 1000.0)),
             )
         });
+        lum_ui::window::install_screens(&w.ctx, screens.to_vec());
         let mut overlay = MainOverlay::default();
         overlay.open("dashboard", screens.to_vec(), 0);
         let config = Config { monitors, ..Config::default() };

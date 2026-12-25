@@ -38,10 +38,21 @@ pub fn reveal_soon(path: String, failed: impl FnOnce(String) + Send + 'static) {
     }
 }
 
+static ICONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// No program has an icon from now on, so that a picture in a test does not depend on what is installed.
+pub fn no_icons() {
+    ICONS.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn icons_on() -> bool {
+    ICONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The real icon for a dashboard item's target, or None to use the kind's symbol.
 pub fn icon_for(target: &str, kind: Kind, size: u16) -> Option<IconSource> {
     let t = target.trim().trim_matches('"');
-    if t.is_empty() {
+    if t.is_empty() || !icons_on() {
         return None;
     }
     imp::icon_for(t, kind, size)
@@ -57,7 +68,7 @@ pub fn process_icon(
     pid: u32,
     size: u16,
 ) -> Option<IconSource> {
-    imp::process_icon(name, proc_name, exe, cmd0, pid, size)
+    if icons_on() { imp::process_icon(name, proc_name, exe, cmd0, pid, size) } else { None }
 }
 
 #[cfg(target_os = "linux")]

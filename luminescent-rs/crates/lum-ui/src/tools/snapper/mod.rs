@@ -32,6 +32,11 @@ enum Cmd {
     Tile,
     /// To the next screen as it is.
     OtherScreen,
+    /// Above the others and on every workspace, or not any more.
+    Pin,
+    /// Into the scratchpad, or out of it.
+    TuckAway,
+    ShowScratchpad,
     /// Shows the picker: first for which window, then the screens it is drawn on.
     Pick,
     PickFor(platform::Window, Gaps),
@@ -172,7 +177,41 @@ impl SnapperModule {
         self.picker = None;
     }
 
+    /// Keeps the window in use on top, or has something to do with the scratchpad: Hyprland's own, so no other backend.
+    fn tuck(&self, cmd: Cmd) {
+        let services = self.services.clone();
+        let work = move || {
+            let say = |text: String| {
+                services.send(Request::Notify { title: TITLE.into(), text, ms: 3000 });
+            };
+            #[cfg(target_os = "linux")]
+            if let Some(hypr) = lum_hypr::Hypr::from_env() {
+                use lum_hypr::act::{Do, show_scratchpad, to_window};
+                let done = match cmd {
+                    Cmd::ShowScratchpad => show_scratchpad(&hypr),
+                    Cmd::TuckAway => to_window(&hypr, None, Do::Scratchpad).map(|_| ()),
+                    _ => to_window(&hypr, None, Do::Pin).map(|was| {
+                        let what = if was.pinned { "is not on top any more" } else { "stays on top" };
+                        say(format!("\u{201c}{}\u{201d} {what}.", was.title));
+                    }),
+                };
+                if let Err(e) = done {
+                    say(e);
+                }
+                return;
+            }
+            let _ = cmd;
+            say("This needs Hyprland.".to_owned());
+        };
+        if let Err(e) = std::thread::Builder::new().name("snapper".into()).spawn(work) {
+            tracing::warn!("could not ask Hyprland: {e}");
+        }
+    }
+
     fn run(&self, cmd: Cmd) {
+        if matches!(cmd, Cmd::Pin | Cmd::TuckAway | Cmd::ShowScratchpad) {
+            return self.tuck(cmd);
+        }
         let (memory, mover, services, gap) =
             (self.memory.clone(), self.mover.clone(), self.services.clone(), self.gap);
         let (hypr_gaps, cross, inbox) = (self.hypr_gaps, self.cross, self.inbox.clone());
@@ -233,6 +272,7 @@ impl SnapperModule {
                 }
                 // the UI thread's
                 Cmd::PickFor(..) | Cmd::PickOn(..) | Cmd::Place(..) => return,
+                Cmd::Pin | Cmd::TuckAway | Cmd::ShowScratchpad => return,
                 Cmd::Tile => {
                     memory.cycler.forget(&window.id);
                     // a window that was never snapped is left alone
@@ -296,6 +336,14 @@ impl Module for SnapperModule {
             );
         }
         out.push(self.inbox.action("other_screen", "Move window to the other screen", || Cmd::OtherScreen));
+        if cfg!(unix) {
+            out.push(self.inbox.action("pin", "Keep this window on top, or not any more", || Cmd::Pin));
+            out.push(
+                self.inbox
+                    .action("tuck_away", "Send this window to the scratchpad, or back", || Cmd::TuckAway),
+            );
+            out.push(self.inbox.action("scratchpad", "Show or hide the scratchpad", || Cmd::ShowScratchpad));
+        }
         out.push(self.inbox.action("picker", "Snap window: choose a place…", || Cmd::Pick));
         out.push(self.inbox.action("tile", UNDO_LABEL, || Cmd::Tile));
         out
@@ -317,6 +365,9 @@ impl UiModule for SnapperModule {
             Bind { setting: "tile_hotkey", id: "tile", label: "undo the snap" },
             Bind { setting: "other_screen_hotkey", id: "other_screen", label: "move to the other screen" },
             Bind { setting: "picker_hotkey", id: "picker", label: "choose a place for the window" },
+            Bind { setting: "pin_hotkey", id: "pin", label: "keep the window on top" },
+            Bind { setting: "tuck_away_hotkey", id: "tuck_away", label: "window to the scratchpad" },
+            Bind { setting: "scratchpad_hotkey", id: "scratchpad", label: "show the scratchpad" },
         ]
     }
 
@@ -329,6 +380,9 @@ impl UiModule for SnapperModule {
             match id {
                 "other_screen" => Some(Cmd::OtherScreen),
                 "picker" => Some(Cmd::Pick),
+                "pin" => Some(Cmd::Pin),
+                "tuck_away" => Some(Cmd::TuckAway),
+                "scratchpad" => Some(Cmd::ShowScratchpad),
                 _ => SPOT_KEYS.iter().find(|s| **s == id).and_then(|spot| snap_to(spot)),
             }
         };
@@ -497,7 +551,7 @@ mod tests {
         let fake = Arc::new(Fake { unsupported: true, ..Fake::default() });
         let mut m = module(fake.clone());
         let labels: Vec<String> = m.actions().iter().map(|a| a.label.clone()).collect();
-        assert_eq!(labels.len(), 18);
+        assert_eq!(labels.len(), if cfg!(unix) { 21 } else { 18 });
         assert_eq!(labels[0], "Snap window: Left half");
         assert_eq!(labels[14], "Snap window: Centre, large");
         press(&mut m, "right");

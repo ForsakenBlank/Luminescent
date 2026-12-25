@@ -5,6 +5,7 @@ pub mod actions;
 pub mod backup;
 pub mod clock;
 pub mod dashboard;
+pub mod daylight;
 pub mod events;
 pub mod guard;
 pub mod history;

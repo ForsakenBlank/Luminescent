@@ -349,7 +349,7 @@ impl HotkeyManager {
         if !self.dry && (!self.paused || id == PAUSE_ID) {
             self.backend.add(&combo, opts, !(opts.non_consuming || opts.always));
         }
-        tracing::info!(
+        tracing::debug!(
             "{owner}: {} -> {}",
             pretty(&combo, self.os),
             if label.is_empty() { id } else { label }
@@ -387,7 +387,7 @@ impl HotkeyManager {
         if !self.dry && !self.paused {
             self.backend.add_hold(&key);
         }
-        tracing::info!("{owner}: hold {}", pretty(&key, self.os));
+        tracing::debug!("{owner}: hold {}", pretty(&key, self.os));
         Ok(())
     }
 

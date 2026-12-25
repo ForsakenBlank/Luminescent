@@ -197,6 +197,7 @@ fn harness(state: State, size: [f32; 2], render: bool) -> Harness<'static, State
     builder.build_ui_state(
         |ui, state: &mut State| {
             if !state.ready {
+                lum_platform::apps::no_icons();
                 lum_ui::fonts::install(ui.ctx());
                 lum_ui::Motion::off().install(ui.ctx());
                 if state.light { Tokens::light() } else { Tokens::dark() }.install(ui.ctx());
@@ -418,6 +419,7 @@ fn every_page_of_the_side_draws() {
 #[test]
 fn every_character_the_pages_draw_is_in_the_fonts() {
     let ctx = egui::Context::default();
+    lum_platform::apps::no_icons();
     lum_ui::fonts::install(&ctx);
     Tokens::dark().install(&ctx);
     lum_ui::headless_pass(&ctx, egui::RawInput::default(), |_| {});

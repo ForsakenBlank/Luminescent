@@ -978,9 +978,11 @@ fn the_long_list_with_tick_boxes_is_still_there() {
     open(&mut h, "general");
     h.get_by_role_and_label(egui::Role::CheckBox, "Show notifications");
     assert!(h.query_by_label("Go to Tray").is_none());
-    // the folder at the top right has another name every time
-    let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(400);
-    h.snapshot_options("settings_as_a_list_dark", &options);
+    if cfg!(target_os = "linux") {
+        // the folder at the top right has another name every time
+        let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(400);
+        h.snapshot_options("settings_as_a_list_dark", &options);
+    }
 }
 
 #[test]

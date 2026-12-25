@@ -37,6 +37,8 @@ pub enum Do {
     Save,
     SaveAs,
     Pin,
+    /// Record a film of it.
+    Film,
     /// Read the text in it.
     Read,
     /// Read the QR codes in it.
@@ -115,6 +117,8 @@ pub struct Set {
     pub reads: bool,
     pub codes: bool,
     pub colours: bool,
+    /// There can be films of the screen here.
+    pub films: bool,
 }
 
 /// The chosen area, on one of the screens, in layout pixels.
@@ -768,6 +772,9 @@ impl Work {
         if self.set.colours {
             out.push((IconShape::Crosshair, "Pick a colour", Do::Colour));
         }
+        if self.set.films {
+            out.push((IconShape::Film, "Record it", Do::Film));
+        }
         out
     }
 
@@ -931,6 +938,7 @@ mod tests {
             reads: true,
             codes: true,
             colours: true,
+            films: true,
         };
         Work::new(shots, windows, 10.0, Pen::default(), set)
     }

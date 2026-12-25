@@ -19,12 +19,16 @@ one keyboard hook.
 Since 2.0 Luminescent is a native program written in Rust (it was Python and Qt up to 1.9.21). It has the same
 settings, files, hotkeys and look, starts in a few milliseconds and needs a fraction of 1.9's memory and disk space.
 
+| | |
+|---|---|
+| ![The Dashboard with boxes in four looks and a clock](luminescent-rs/crates/lum-ui/tests/snapshots/dashboard_box_looks.png) | ![Performance: graphs of the processor, graphics card and memory](luminescent-rs/crates/lum-ui/tests/snapshots/perf_overview_dark.png) |
+| ![Themes, with the looks above them](luminescent-rs/crates/lum-ui/tests/snapshots/themes_looks_dark.png) | ![An automation: nodes wired together](luminescent-rs/crates/lum-ui/tests/snapshots/automation_example_dark.png) |
+
 ## Download
 
 The [Releases page](https://github.com/ForsakenBlank/Luminescent/releases/latest) has ready-made builds:
 
-* **Windows**: `Luminescent-windows.zip`. Unzip it anywhere and run `Luminescent.exe`. 2.0.0 is Linux only: the
-  Windows download follows in a later 2.0.x, so on Windows stay on 1.9.21 until then.
+* **Windows**: `Luminescent-windows.zip`. Unzip it anywhere and run `Luminescent.exe`.
 * **Linux**: `Luminescent-linux.tar.gz`. Unpack it and run `Luminescent/Luminescent` (Hyprland needed for hotkeys;
   the build needs glibc 2.35 or newer, which every distro from 2022 on has).
 
@@ -85,6 +89,21 @@ Hyprland:
 So on another desktop you use it from the **tray icon** (click = overlay, right-click = everything else) instead
 of hotkeys. The ready-made Linux download needs glibc 2.35 or newer. Only
 CachyOS + Hyprland is tested, so other setups may have rough edges.
+
+## New in 2.0.6
+
+The whole list is in [CHANGELOG.md](CHANGELOG.md). The things to try first:
+
+* **Screenshots** (`Ctrl+Alt+A`): an area, a window or a screen, drawn on where it is, then copied, saved, pinned, read as
+  text or **recorded** as a video or GIF (with gpu-screen-recorder or wf-recorder on Linux).
+* **Looks** (Themes page): everything that makes up how Luminescent, Hyprland and Caelestia look under one name, to switch,
+  share as a `.lumlook` file and go back from.
+* **Follow Caelestia**, a theme that takes the shell's colours whenever they change, and Caelestia's own options as a page.
+* **A quick ring** round the mouse while a key or side button is held (Settings → Quick ring gives it a key).
+* **Wallpapers**, **Reminders** and **Notifications** as pages; Settings → Navigation bar puts them on the bar.
+* **The command palette** also finds installed programs, open windows and single settings.
+* **Widgets** for the dashboard, one of which shows what a script of yours prints.
+* **System Settings → Animations** (Hyprland), and a day and a night theme by the clock or the sun.
 
 ## The overlay
 
@@ -230,6 +249,7 @@ every panel, page and menu) and whether it opens on the page you were on last.
 | Command palette | `Ctrl+Alt+Space` | Search every action, script, note, theme and settings page. Type a sum to calculate |
 | Hotkey cheat sheet | `Ctrl+Alt+/` | Every hotkey, while held |
 | Settings | `Ctrl+Alt+S` | Overlay straight on Settings |
+| Screenshot | `Ctrl+Alt+A` | Drag an area, click a window or press Space for the screen. Draw, then Enter copies |
 | Snippets | `Ctrl+B` | Paste grid. Ctrl+click = paste + Enter |
 | Notes | `Alt+N` / `Alt+E` | Show/hide / edit mode. Search box, right-click → Pin |
 | Doodle | hold `Alt` | Draw (left) / erase (right). Wheel = brush size, Shift-drag = straight line, tool strip at the top for line, rectangle, circle, arrow |
@@ -245,10 +265,11 @@ every panel, page and menu) and whether it opens on the page you were on last.
 | Hearing Guard | `Ctrl+Alt+H` | dB meter, volume limiter, daily dose |
 | Window snapper | `Super+Alt+←/→/↑/↓` | Half, then third, then two thirds (press again). Corners in Settings |
 | Screen ruler | `Ctrl+Alt+R` | Drag to measure. Shift keeps it level, click copies W×H |
+| Quick ring, recording, wallpapers, keep a window on top, scratchpad | (set in Settings) | Also in the command palette |
 | Media, QR code, System monitor | (set in Settings) | Also in the command palette and the tray |
 | Automation | (set in Settings) | Pause / resume every automation |
 | Keep awake | (set in Settings → General) | The PC does not sleep while it is on. Also in the tray and the palette |
-| Quit | `Ctrl+U` | Quit everything (asks first) |
+| Quit | (set in Settings → General) | Quit everything (asks first). It was `Ctrl+U` up to 2.0.5 and stays so where it was set |
 
 Alt-only shortcuts belong to Doodle (Alt is its draw key); Ctrl+Alt combos never flash the drawing on.
 
@@ -410,7 +431,7 @@ Automation page zooms smoothly. **Settings → Animations** has a master switch,
 one switch per animation. Performance mode turns them all off.
 
 Settings → Animations → **Style** picks how things move: **Caelestia** (a little overshoot, panels rise into
-place), **Smooth** or **Snappy**. **Hover effects** light up the edge of cards and dashboard boxes under the mouse.
+place), **Smooth** or **Snappy**. How Hyprland moves your windows is in System Settings → Animations. **Hover effects** light up the edge of cards and dashboard boxes under the mouse.
 
 ## When something breaks
 
@@ -439,7 +460,8 @@ tools/package.sh                 → dist/Luminescent-linux.tar.gz (Luminescent/
 ```
 
 The release workflow (`.github/workflows/release.yml`) builds both downloads, runs `--smoke` on the packed program
-and publishes the part of CHANGELOG.md for the version in `luminescent-rs/Cargo.toml`. The archives keep 1.9's names
+and publishes the part of CHANGELOG.md for the version in `luminescent-rs/Cargo.toml`. It stops when that version is
+out already, has nothing in the changelog, or the checks of `rust.yml` did not pass for the commit. The archives keep 1.9's names
 and layout, so 1.9.x's own updater installs 2.0.
 
 ## Layout

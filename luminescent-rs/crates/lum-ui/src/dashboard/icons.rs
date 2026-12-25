@@ -97,7 +97,11 @@ impl Icons {
 }
 
 fn find(target: &str) -> Option<ColorImage> {
-    let source = apps::icon_for(target, runner::kind_of(target), SIZE * 2)?;
+    let source = match target.strip_prefix("class:") {
+        // a window, by the class it says it has
+        Some(class) => apps::process_icon(class, class, "", "", 0, SIZE * 2)?,
+        None => apps::icon_for(target, runner::kind_of(target), SIZE * 2)?,
+    };
     match source {
         IconSource::File(path) => {
             // the image crate has no SVG; those rows keep their badge

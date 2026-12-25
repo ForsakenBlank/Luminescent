@@ -2639,7 +2639,7 @@ dependencies = [
 
 [[package]]
 name = "lum-atlas"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "lum-audio"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "crossbeam-channel",
  "image",
@@ -2685,7 +2685,7 @@ dependencies = [
 
 [[package]]
 name = "lum-automation"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "crossbeam-channel",
  "fancy-regex",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "lum-calc"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "fancy-regex",
  "jiff",
@@ -2724,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "lum-core"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "crossbeam-channel",
  "fastrand",
@@ -2744,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "lum-desktop"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "image",
  "jiff",
@@ -2767,21 +2767,21 @@ dependencies = [
 
 [[package]]
 name = "lum-fixtures"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "lum-helper"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "lum-hypr"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "lum-layer"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "eframe",
  "egui",
@@ -2817,7 +2817,7 @@ dependencies = [
 
 [[package]]
 name = "lum-metadata"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "image",
  "kamadak-exif",
@@ -2831,7 +2831,7 @@ dependencies = [
 
 [[package]]
 name = "lum-perf"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "libc",
  "lum-core",
@@ -2850,7 +2850,7 @@ dependencies = [
 
 [[package]]
 name = "lum-platform"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "arboard",
  "crc32fast",
@@ -2889,7 +2889,7 @@ dependencies = [
 
 [[package]]
 name = "lum-screen"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "ab_glyph",
  "image",
@@ -2905,7 +2905,7 @@ dependencies = [
 
 [[package]]
 name = "lum-theme"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "base64 0.22.1",
  "indexmap",
@@ -2920,7 +2920,7 @@ dependencies = [
 
 [[package]]
 name = "lum-ui"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "egui",
  "egui_kittest",
@@ -2954,7 +2954,7 @@ dependencies = [
 
 [[package]]
 name = "lum-update"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "flate2",
  "lum-core",
@@ -2970,7 +2970,7 @@ dependencies = [
 
 [[package]]
 name = "lum-vault"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "aes-gcm",
  "crossbeam-channel",
@@ -2989,7 +2989,7 @@ dependencies = [
 
 [[package]]
 name = "luminescent"
-version = "2.0.5"
+version = "2.0.6"
 dependencies = [
  "anyhow",
  "clap",

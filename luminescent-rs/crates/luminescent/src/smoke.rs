@@ -28,6 +28,7 @@ const CHECKS: &[(&str, Check)] = &[
     ("themes switch and restyle", themes),
     ("themes window, editor and colour dialog", themes_window),
     ("looks go on and off again", looks),
+    ("the day and night themes take turns", daylight),
     ("dashboard: boxes, items, palette, tray and running", dashboard),
     ("settings page: every section, save and apply", settings_page),
     ("everyday tools: panels, pages, palette", everyday_tools),
@@ -475,6 +476,33 @@ fn themes(app: &mut App) -> Result<(), String> {
         return Err(format!("an unknown theme answered {answer:?}"));
     }
     panel_glass(app)
+}
+
+/// The night theme comes on in its time, and one picked by hand stays until the next turn.
+fn daylight(app: &mut App) -> Result<(), String> {
+    let start = app.themes.active_id().to_owned();
+    app.apply_theme("light");
+    let now = jiff::ZonedDateTime::now();
+    let at =
+        |hours: i64| now.checked_add(jiff::Span::new().hours(hours)).map(|t| t.strftime("%H:%M").to_string());
+    let (night, day) = (at(-2).map_err(|e| e.to_string())?, at(2).map_err(|e| e.to_string())?);
+    let ctx = headless_context();
+    app.settings.set("appearance.theme_schedule", "times".into());
+    app.settings.set("appearance.night_from", night.into());
+    app.settings.set("appearance.day_from", day.into());
+    app.settings_saved(&["appearance".to_owned()]);
+    app.follow_daylight(&ctx);
+    if app.themes.active_id() != "dark" {
+        return Err(format!("it is night and the theme is {}", app.themes.active_id()));
+    }
+    app.apply_theme("light");
+    app.settings_saved(&["appearance".to_owned()]);
+    app.follow_daylight(&ctx);
+    let picked = app.themes.active_id().to_owned();
+    app.settings.set("appearance.theme_schedule", "off".into());
+    app.settings_saved(&["appearance".to_owned()]);
+    app.apply_theme(&start);
+    if picked == "light" { Ok(()) } else { Err("a theme picked by hand did not stay".into()) }
 }
 
 /// Every ready-made look is put on, and the look before it brings back exactly what there was.

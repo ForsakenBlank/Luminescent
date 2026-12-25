@@ -489,6 +489,8 @@
 * **Boost** has profiles: Quiet, Balanced, Gaming and your own, set with one password for all of it and only where something
   differs. **Settings → Performance** can put the last one back at login. Hyprland effects changed there stay after a config
   reload.
+* **My keybinds** can be for one app: **Only in** in the dialog takes the class of an open window. The same keys can do
+  something else in every app, and what is for no app in particular is used everywhere else.
 
 ## 2.0.5
 

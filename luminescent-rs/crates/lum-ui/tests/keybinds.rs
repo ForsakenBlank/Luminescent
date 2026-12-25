@@ -409,6 +409,32 @@ fn my_keybinds_from_the_dialog_to_the_key_press() {
     h.key_press(Key::Enter);
     steps(&mut h, 4);
     assert!(h.query_by_label("Save").is_some(), "the keys dialog is back");
+
+    // the same keys as the first one: refused for every app, fine for one app
+    type_keys(&mut h, "Hotkey: windows+c", "ctrl+mouse:276");
+    h.get_by_label("Save").click();
+    steps(&mut h, 4);
+    assert!(h.query_by_label_contains("is already your keybind Open sh. Say for which app").is_some());
+    h.key_press(Key::Enter);
+    steps(&mut h, 4);
+    h.get_by_label("Only in app").focus();
+    h.step();
+    h.get_by_label("Only in app").type_text("firefox");
+    steps(&mut h, 2);
+    h.query_all_by_label("Name").last().unwrap().focus();
+    h.step();
+    h.query_all_by_label("Name").last().unwrap().type_text("Tab");
+    steps(&mut h, 2);
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    let custom = saved(&h, "keybinds.custom").expect("saved");
+    assert_eq!(custom.as_array().unwrap().len(), 2);
+    assert_eq!((&custom[1]["only"], &custom[1]["name"]), (&json!("firefox"), &json!("Tab")));
+    assert!(custom[0].get("only").is_none());
+    assert_eq!(h.state().module.custom_binds().len(), 1, "one hotkey for both");
+    let rows = h.state().module.rows();
+    assert!(rows.iter().any(|r| r.contains("Tab (only in firefox)")), "{rows:?}");
+    assert!(h.state().module.clashing().iter().all(|c| !c.contains("Side")), "no clash");
 }
 
 #[test]

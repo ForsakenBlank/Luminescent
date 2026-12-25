@@ -114,6 +114,8 @@ enum Cmd {
     Loaded(u64, Vec<HyprBind>, Vec<String>),
     Edited(Result<(), String>, String),
     Apps(Vec<(String, String)>),
+    /// The apps of the windows that are open.
+    Classes(Vec<String>),
 }
 
 /// A row of the table: the bind it shows and its four texts.
@@ -430,9 +432,20 @@ impl KeybindsModule {
         self.session.is_some()
     }
 
-    fn custom_for(&self, combo: &str) -> Option<Map<String, Value>> {
-        let combo = normalize(combo);
-        self.custom.iter().find(|e| normalize(&text_of(e, "keys")) == combo).cloned()
+    /// The keybind a row of the list shows. Several can have the same keys, each for another app.
+    fn custom_for(&self, bind: &HyprBind) -> Option<Map<String, Value>> {
+        let combo = normalize(&bind.combo);
+        let mine: Vec<_> = self.custom.iter().filter(|e| normalize(&text_of(e, "keys")) == combo).collect();
+        let named = mine.iter().find(|e| {
+            let label = mine_label(e);
+            bind.action == label || bind.detail == label
+        });
+        named.or(mine.first()).map(|e| (*e).clone())
+    }
+
+    /// Whether other keybinds of yours have these keys, for another app.
+    fn shares_keys(&self, combo: &str) -> bool {
+        self.custom.iter().filter(|e| normalize(&text_of(e, "keys")) == combo).count() > 1
     }
 
     fn owner_title(&self, owner: &str) -> String {
@@ -506,14 +519,25 @@ impl KeybindsModule {
             self.tools = list;
         }
         self.hotkeys = listing;
+        let row = |h: &HotkeyRow, label: String| OwnBind {
+            combo: h.combo.clone(),
+            owner: h.owner.clone(),
+            label,
+            keys: keys::to_hyprland(&h.combo),
+        };
         let own: Vec<OwnBind> = self
             .hotkeys
             .iter()
-            .map(|h| OwnBind {
-                combo: h.combo.clone(),
-                owner: h.owner.clone(),
-                label: h.label.clone(),
-                keys: keys::to_hyprland(&h.combo),
+            .flat_map(|h| {
+                let combo = normalize(&h.combo);
+                let mine = |e: &&Map<String, Value>| normalize(&text_of(e, "keys")) == combo;
+                let all: Vec<_> = self.custom.iter().filter(mine).collect();
+                if h.owner == MY_KEYS && !all.is_empty() {
+                    // the app registers keys once, whoever they are for
+                    all.into_iter().map(|e| row(h, mine_label(e))).collect()
+                } else {
+                    vec![row(h, h.label.clone())]
+                }
             })
             .collect();
         let (config, session, serial) = (self.places.config.clone(), self.session.clone(), self.serial);
@@ -551,6 +575,21 @@ impl KeybindsModule {
                 row.detail = format!("Not active: {}", h.refused);
                 row.conflict = true;
             }
+        }
+        // the same keys for another app are no clash
+        let shared: Vec<bool> = self
+            .rows
+            .iter()
+            .map(|r| {
+                let same = |o: &&HyprBind| o.combo_id() == r.combo_id();
+                r.owner == MY_KEYS
+                    && self.shares_keys(&normalize(&r.combo))
+                    && self.rows.iter().filter(same).all(|o| o.owner == MY_KEYS)
+                    && !r.detail.starts_with("Not active")
+            })
+            .collect();
+        for (row, shared) in self.rows.iter_mut().zip(shared) {
+            row.conflict &= !shared;
         }
         self.selected = None;
         self.fill();
@@ -646,6 +685,9 @@ impl KeybindsModule {
             if let Some(apps) = &self.apps {
                 dialog.set_apps(apps.clone());
             }
+            self.on_thread("keybinds-windows", |inbox| {
+                inbox.push(Cmd::Classes(crate::caelestia::open_classes()));
+            });
         }
         self.ask = Some(Ask::Keys(dialog, job));
     }
@@ -825,7 +867,7 @@ impl KeybindsModule {
     fn test(&mut self) {
         let Some(bind) = self.selected_bind() else { return };
         if bind.owner == MY_KEYS {
-            if let Some(entry) = self.custom_for(&bind.combo) {
+            if let Some(entry) = self.custom_for(&bind) {
                 run::run_custom(&entry, &self.services, &self.command_log);
             }
             return;
@@ -846,7 +888,7 @@ impl KeybindsModule {
     fn change(&mut self) {
         let Some(bind) = self.selected_bind() else { return };
         if bind.origin == "luminescent" && bind.owner == MY_KEYS {
-            let Some(entry) = self.custom_for(&bind.combo) else { return };
+            let Some(entry) = self.custom_for(&bind) else { return };
             let dialog = KeysDialog::new("Edit keybind", &text_of(&entry, "keys")).mine(&entry, &self.tools);
             self.open_dialog(dialog, KeysJob::EditMine(entry));
             return;
@@ -892,7 +934,7 @@ impl KeybindsModule {
     fn delete(&mut self) {
         let Some(bind) = self.selected_bind() else { return };
         if bind.origin == "luminescent" && bind.owner == MY_KEYS {
-            if let Some(entry) = self.custom_for(&bind.combo) {
+            if let Some(entry) = self.custom_for(&bind) {
                 let text = format!("Remove {} ({})?", bind.keys, text_of(&entry, "name"));
                 let then = Then::RemoveMine { id: text_of(&entry, "id"), keys: bind.keys.clone() };
                 self.confirm("Remove keybind", &text, "Remove", then);
@@ -946,9 +988,24 @@ impl KeybindsModule {
         if text_of(entry, "value").is_empty() {
             return "Choose what it does.".into();
         }
+        let only = text_of(entry, "only").trim().to_lowercase();
+        let another = self.custom.iter().find(|e| {
+            normalize(&text_of(e, "keys")) == normalize(&combo)
+                && text_of(e, "only").trim().to_lowercase() == only
+                && ignore.is_none_or(|i| text_of(i, "id") != text_of(e, "id"))
+        });
+        if let Some(other) = another {
+            let keys = pretty(&combo, Os::current());
+            let name = text_of(other, "name");
+            return if only.is_empty() {
+                format!("{keys} is already your keybind {name}. Say for which app this one is, to have both.")
+            } else {
+                format!("{keys} is already your keybind {name} in that app.")
+            };
+        }
         let same = ignore.is_some_and(|i| normalize(&text_of(i, "keys")) == normalize(&combo));
         match self.owner_of(&combo) {
-            Some(owner) if !same => {
+            Some(owner) if !same && owner != MY_KEYS => {
                 format!(
                     "{} is already a Luminescent hotkey ({}).",
                     pretty(&combo, Os::current()),
@@ -1467,6 +1524,12 @@ fn uuid_hex() -> String {
     id
 }
 
+/// The name of one of your keybinds in the list, with the app it is for.
+fn mine_label(entry: &Map<String, Value>) -> String {
+    let (name, only) = (text_of(entry, "name"), text_of(entry, "only"));
+    if only.trim().is_empty() { name } else { format!("{name} (only in {})", only.trim()) }
+}
+
 impl Module for KeybindsModule {
     fn key(&self) -> &'static str {
         KEY
@@ -1512,15 +1575,25 @@ impl UiModule for KeybindsModule {
     }
 
     fn custom_binds(&self) -> Vec<CustomBind> {
-        self.custom
-            .iter()
-            .map(|e| CustomBind {
-                combo: text_of(e, "keys"),
+        let mut out: Vec<CustomBind> = Vec::new();
+        for e in &self.custom {
+            let combo = text_of(e, "keys");
+            let always = e.get("always").is_some_and(|v| v.as_bool().unwrap_or(false));
+            // keys with several keybinds, each for another app, are one hotkey
+            let there = out.iter_mut().find(|b| normalize(&b.combo) == normalize(&combo));
+            if let Some(there) = there.filter(|_| !combo.is_empty()) {
+                there.name = format!("{} / {}", there.name, text_of(e, "name"));
+                there.always |= always;
+                continue;
+            }
+            out.push(CustomBind {
+                combo,
                 id: format!("mine:{}", text_of(e, "id")),
                 name: text_of(e, "name"),
-                always: e.get("always").is_some_and(|v| v.as_bool().unwrap_or(false)),
-            })
-            .collect()
+                always,
+            });
+        }
+        out
     }
 
     fn bind_pressed(&mut self, id: &str) {
@@ -1529,7 +1602,10 @@ impl UiModule for KeybindsModule {
         } else if let Some(mine) = id.strip_prefix("mine:")
             && let Some(entry) = self.custom.iter().find(|e| text_of(e, "id") == mine)
         {
-            run::run_custom(entry, &self.services, &self.command_log);
+            let combo = normalize(&text_of(entry, "keys"));
+            let all =
+                self.custom.iter().filter(|e| normalize(&text_of(e, "keys")) == combo).cloned().collect();
+            run::run_for_app(all, &self.services, &self.command_log);
         }
     }
 
@@ -1550,6 +1626,11 @@ impl UiModule for KeybindsModule {
                 Cmd::Edited(result, ok) => {
                     self.busy = false;
                     self.done(result, &ok);
+                }
+                Cmd::Classes(classes) => {
+                    if let Some(Ask::Keys(dialog, _) | Ask::KeysError(_, dialog, _)) = self.ask.as_mut() {
+                        dialog.set_classes(classes);
+                    }
                 }
                 Cmd::Apps(apps) => {
                     if let Some(Ask::Keys(dialog, _) | Ask::KeysError(_, dialog, _)) = self.ask.as_mut() {

@@ -7,6 +7,8 @@ mod files;
 mod glass;
 mod options;
 
+pub(crate) use glass::open_classes;
+
 use std::sync::mpsc::Receiver;
 
 use egui::{Id, Response, Sense, Stroke, StrokeKind, Ui, vec2};

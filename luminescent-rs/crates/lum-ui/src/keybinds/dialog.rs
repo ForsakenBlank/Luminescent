@@ -247,6 +247,8 @@ struct Mine {
     shortcut: usize,
     name: String,
     always: bool,
+    /// Only while this app is in front (its window class), empty: always.
+    only: Search,
     apps_wanted: Option<String>,
 }
 
@@ -278,6 +280,7 @@ impl Mine {
             shortcut: 0,
             name: text("name"),
             always: entry.get("always").is_some_and(|v| v.as_bool().unwrap_or(false)),
+            only: Search { text: text("only"), ..Search::default() },
             apps_wanted: None,
         };
         let pick = |kind: &str| if does == kind { value.clone() } else { String::new() };
@@ -405,6 +408,13 @@ impl KeysDialog {
         }
     }
 
+    /// The apps of the windows that are open now, for "Only in".
+    pub fn set_classes(&mut self, classes: Vec<String>) {
+        if let Some(mine) = self.mine.as_mut() {
+            mine.only.choices = classes.into_iter().map(|c| (c.clone(), c)).collect();
+        }
+    }
+
     /// What is wrong with the app that was typed, when it is neither one of the apps nor a program or a file.
     pub fn unknown_app(&self) -> Option<String> {
         let mine = self.mine.as_ref().filter(|m| m.does() == "app" && !m.app.choices.is_empty())?;
@@ -459,6 +469,10 @@ impl KeysDialog {
         entry.insert("value".into(), json!(mine.value()));
         entry.insert("name".into(), json!(name));
         entry.insert("always".into(), json!(mine.always));
+        let only = mine.only.value();
+        if !only.is_empty() {
+            entry.insert("only".into(), json!(only));
+        }
         entry
     }
 
@@ -505,6 +519,10 @@ impl KeysDialog {
                             .width(width)
                             .name("Name"),
                     );
+                });
+                row(ui, "Only in", |ui| {
+                    let hint = "Every app. Or one of the open windows, by its class (firefox, steam_app_730)";
+                    mine.only.show(ui, id.with("only"), hint, "Only in app", None);
                 });
                 row(ui, "", |ui| {
                     tip(ui.add(Checkbox::new(&mut mine.always, ALWAYS)), ALWAYS_TIP);

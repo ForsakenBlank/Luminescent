@@ -871,6 +871,8 @@ mod screenshot {
     fn saved(dir: &std::path::Path) -> Vec<Frame> {
         let Ok(found) = std::fs::read_dir(dir.join("shots")) else { return Vec::new() };
         let mut paths: Vec<_> = found.flatten().map(|e| e.path()).collect();
+        // a picture has another name until all of it is written
+        paths.retain(|p| p.extension().is_none_or(|e| e != "part"));
         paths.sort();
         paths.iter().map(|p| Frame::from_image(image::open(p).unwrap().to_rgba8())).collect()
     }

@@ -88,6 +88,15 @@ impl Overview {
         }
     }
 
+    /// Whether page `key` still waits for what its thread reads.
+    pub fn is_reading(&self, key: &str) -> bool {
+        match key {
+            "today" => self.today.is_reading(),
+            "calendar" => self.calendar.is_reading(),
+            _ => false,
+        }
+    }
+
     /// A page that panicked starts again from scratch.
     pub fn reset(&mut self, key: &str) {
         match key {

@@ -130,13 +130,24 @@ fn picture(key: &'static str, light: bool, size: [f32; 2], name: &str) {
     photograph(&mut harness(make(dir.path(), key, light), size, true), name);
 }
 
-/// Frames until the calendar's thread has had time to work the page out.
+/// Frames until the page has what its thread reads. A busy machine can take far longer over it than a quiet one.
+fn run(h: &mut Harness<'_, State>) {
+    h.run();
+    for _ in 0..1000 {
+        if !h.state().overview.is_reading(h.state().key) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.run();
+    }
+}
+
 fn settle(h: &mut Harness<'_, State>) {
     for _ in 0..15 {
         h.run();
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    h.run();
+    run(h);
 }
 
 #[test]
@@ -197,7 +208,7 @@ fn today_lists_what_the_log_has_for_the_day() {
     let dir = tempfile::tempdir().unwrap();
     // the sample log is of the 23rd; the page opens on the day it is told is today
     let mut h = harness(make(dir.path(), "today", false), PAGE, false);
-    h.run();
+    run(&mut h);
     assert!(h.query_by_label("09:01 RUN Firefox").is_some());
     assert!(h.query_by_label("10:30 TIMER Focus").is_some());
     assert!(
@@ -210,7 +221,7 @@ fn today_lists_what_the_log_has_for_the_day() {
 fn the_arrows_step_to_an_earlier_day_and_back() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path(), "today", false), PAGE, false);
-    h.run();
+    run(&mut h);
     h.get_by_label("The day before").click();
     settle(&mut h);
     assert!(h.query_by_label("09:01 RUN Firefox").is_none(), "the 22nd has nothing in the log");
@@ -223,10 +234,10 @@ fn the_arrows_step_to_an_earlier_day_and_back() {
 fn a_line_added_while_the_page_was_away_shows_when_it_comes_back() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path(), "today", false), PAGE, false);
-    h.run();
+    run(&mut h);
     h.state_mut().usage.activity("tool", "Calculator", None, Some(at("2026-11-23T12:30:00")));
     h.state_mut().key = "stats";
-    h.run();
+    run(&mut h);
     h.state_mut().key = "today";
     settle(&mut h);
     assert!(h.query_by_label("12:30 TOOL Calculator").is_some());
@@ -236,7 +247,7 @@ fn a_line_added_while_the_page_was_away_shows_when_it_comes_back() {
 fn usage_lists_items_hotkeys_and_tools_with_their_counts() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path(), "stats", false), PAGE, false);
-    h.run();
+    run(&mut h);
     assert!(h.query_by_label("Firefox").is_some());
     assert!(h.query_by_label("Calculator").is_some());
     let keys = h.query_all_by_label_contains("Open Luminescent").count();
@@ -247,9 +258,9 @@ fn usage_lists_items_hotkeys_and_tools_with_their_counts() {
 fn reset_asks_first_and_then_forgets_every_count() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path(), "stats", false), PAGE, false);
-    h.run();
+    run(&mut h);
     h.get_by_label("Reset…").click();
-    h.run();
+    run(&mut h);
     assert!(
         h.query_by_label("Reset usage").is_some()
             || h.query_by_label("Forget every count (the Today log stays)?").is_some()
@@ -265,9 +276,9 @@ fn reset_asks_first_and_then_forgets_every_count() {
 fn cancelling_the_question_keeps_the_counts() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path(), "stats", false), PAGE, false);
-    h.run();
+    run(&mut h);
     h.get_by_label("Reset…").click();
-    h.run();
+    run(&mut h);
     h.get_by_label("Cancel").click();
     settle(&mut h);
     assert!(h.query_by_label("Firefox").is_some());
@@ -277,7 +288,7 @@ fn cancelling_the_question_keeps_the_counts() {
 fn the_calendar_opens_on_today_with_atlas_events_tasks_and_reminders() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path(), "calendar", false), PAGE, false);
-    h.run();
+    run(&mut h);
     assert!(h.query_by_label_contains("Stand-up").is_some());
     assert!(h.query_by_label_contains("Pay rent").is_some());
     assert!(h.query_by_label_contains("Book dentist").is_some());
@@ -288,7 +299,7 @@ fn the_calendar_opens_on_today_with_atlas_events_tasks_and_reminders() {
 fn picking_a_day_shows_that_days_agenda() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path(), "calendar", false), PAGE, false);
-    h.run();
+    run(&mut h);
     h.get_by_label("Wednesday 25 November").click();
     settle(&mut h);
     assert!(h.query_by_label_contains("Holiday in Wales").is_some());
@@ -302,7 +313,7 @@ fn picking_a_day_shows_that_days_agenda() {
 fn the_month_arrows_change_the_month_and_keep_the_chosen_day() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path(), "calendar", false), PAGE, false);
-    h.run();
+    run(&mut h);
     h.get_by_label("Month after").click();
     settle(&mut h);
     assert!(h.query_by_label("Tuesday 1 December").is_some());
@@ -318,7 +329,7 @@ fn without_atlas_sync_only_the_reminders_show() {
     let mut state = make(dir.path(), "calendar", false);
     state.atlas_on = false;
     let mut h = harness(state, PAGE, false);
-    h.run();
+    run(&mut h);
     assert!(h.query_by_label_contains("Stand-up").is_none());
     assert!(h.query_by_label_contains("Pay rent").is_none());
 }
@@ -331,11 +342,11 @@ fn without_reminders_running_their_lines_are_left_out() {
         json!({"title": "Bins out", "enabled": true, "schedule": {"type": "once", "date": "2026-11-23", "time": "19:30"}}),
     ]);
     let mut h = harness(with, PAGE, false);
-    h.run();
+    run(&mut h);
     assert!(h.query_by_label_contains("Bins out").is_some());
     h.state_mut().reminders = None;
     h.state_mut().key = "stats";
-    h.run();
+    run(&mut h);
     h.state_mut().key = "calendar";
     settle(&mut h);
     assert!(h.query_by_label_contains("Bins out").is_none());
@@ -345,9 +356,9 @@ fn without_reminders_running_their_lines_are_left_out() {
 fn sync_with_atlas_opens_its_settings() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path(), "calendar", false), PAGE, false);
-    h.run();
+    run(&mut h);
     h.get_by_label("Sync with Atlas").click();
-    h.run();
+    run(&mut h);
     let out = h.state_mut().overview.take_out();
     assert_eq!(out.open_settings.as_deref(), Some("atlas_sync"));
     assert_eq!(h.state_mut().overview.take_out().open_settings, None, "asked for once");
@@ -374,7 +385,7 @@ fn the_calendar_from_the_keyboard() {
     use egui::Key;
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(make(dir.path(), "calendar", false), PAGE, false);
-    h.run();
+    run(&mut h);
     for (key, day) in [
         (Key::ArrowRight, "Tuesday 24 November"),
         (Key::ArrowDown, "Tuesday 1 December"),
@@ -382,8 +393,8 @@ fn the_calendar_from_the_keyboard() {
         (Key::T, "Monday 23 November"),
     ] {
         h.key_press(key);
-        h.run();
-        h.run();
+        run(&mut h);
+        run(&mut h);
         let node = h.get_by_role_and_label(egui::Role::Button, day);
         assert_eq!(node.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "{day}");
     }
@@ -397,19 +408,19 @@ fn a_bar_of_the_usage_chart_opens_that_day() {
     let mut h = harness(state, PAGE, true);
     photograph(&mut h, "usage_week_dark");
     h.get_by_label("120 days").click();
-    h.run();
+    run(&mut h);
     assert_eq!(h.state_mut().overview.take_out().save, Some(("ui.usage_range", "120".to_owned())));
     let bar = h
         .query_all_by_role(egui::Role::Button)
         .find(|n| n.accesskit_node().label().is_some_and(|l| l.contains("22 Nov")));
     bar.unwrap().click();
-    h.run();
+    run(&mut h);
     assert!(h.state_mut().overview.take_out().open_today);
     h.state_mut().key = "today";
     settle(&mut h);
     // the log is read on a thread
     std::thread::sleep(std::time::Duration::from_millis(100));
-    h.run();
+    run(&mut h);
     assert!(h.query_all_by_label_contains("").count() > 0);
     photograph(&mut h, "today_from_usage_dark");
 }

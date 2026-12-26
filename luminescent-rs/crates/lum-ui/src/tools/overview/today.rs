@@ -52,6 +52,10 @@ impl TodayPage {
         self.coming = Some(rx);
     }
 
+    pub(super) fn is_reading(&self) -> bool {
+        self.wanted || self.coming.is_some()
+    }
+
     fn arrived(&mut self) {
         if let Some(got) = self.coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.loaded = Some(got);

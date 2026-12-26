@@ -134,8 +134,14 @@ impl CalendarPage {
             tracing::warn!("could not start the calendar thread: {e}");
         }
         // nearly always it is there at once, and then nothing flickers
-        self.cache = rx.recv_timeout(Duration::from_millis(4)).ok().or(self.cache.take());
-        self.coming = Some(rx);
+        match rx.recv_timeout(Duration::from_millis(4)) {
+            Ok(cache) => (self.cache, self.coming) = (Some(cache), None),
+            Err(_) => self.coming = Some(rx),
+        }
+    }
+
+    pub(super) fn is_reading(&self) -> bool {
+        self.stale || self.coming.is_some()
     }
 
     fn arrived(&mut self) {

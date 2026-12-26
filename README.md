@@ -28,7 +28,9 @@ settings, files, hotkeys and look, starts in a few milliseconds and needs a frac
 
 The [Releases page](https://github.com/ForsakenBlank/Luminescent/releases/latest) has ready-made builds:
 
-* **Windows**: `Luminescent-windows.zip`. Unzip it anywhere and run `Luminescent.exe`.
+* **Windows**: the 2.0 releases so far are Linux only, so stay on
+  [1.9.21](https://github.com/ForsakenBlank/Luminescent/releases/tag/v1.9.21) for now. The Windows download follows in a
+  later 2.0.x.
 * **Linux**: `Luminescent-linux.tar.gz`. Unpack it and run `Luminescent/Luminescent` (Hyprland needed for hotkeys;
   the build needs glibc 2.35 or newer, which every distro from 2022 on has).
 

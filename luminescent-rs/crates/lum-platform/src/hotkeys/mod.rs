@@ -62,6 +62,11 @@ pub enum HotkeyEvent {
     ReleaseUnknown {
         combo: String,
     },
+    /// After a config reload these could not be put back. They stay registered and are tried again at the next one.
+    NotBack {
+        combos: Vec<String>,
+        reason: String,
+    },
     /// The system would not take a hotkey registered a moment ago (the keys are in your own Hyprland config,
     /// or Hyprland said no). It is no longer registered.
     Refused {
@@ -113,7 +118,22 @@ pub struct Options {
     /// It also fires while other keys are held (W to walk, Ctrl to sprint in a game); the combo's own
     /// modifiers still have to be down.
     pub always: bool,
+    /// It never reaches the focused app, whatever `general.pass_keys` says: a 1 that picks a tool must not be typed.
+    pub keep: bool,
 }
+
+/// What a module's keys are registered under that it only has while it is in use (Doodle's tool keys): they come and
+/// go without its hotkeys, and count as its own while its hold key is down.
+pub fn in_use_owner(owner: &str) -> String {
+    format!("{owner}{IN_USE}")
+}
+
+/// Whose keys these are, when they are ones of [`in_use_owner`].
+pub fn in_use_of(owner: &str) -> Option<&str> {
+    owner.strip_suffix(IN_USE)
+}
+
+const IN_USE: &str = " in use";
 
 /// What a backend tells the manager.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +160,12 @@ pub(crate) enum Signal {
     Released {
         combo: String,
         unknown: bool,
+    },
+    /// These could not be put back after a config reload.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    NotBack {
+        combos: Vec<String>,
+        reason: String,
     },
     // the Windows hook takes every combo it can name
     #[cfg_attr(windows, allow(dead_code))]
@@ -206,6 +232,9 @@ pub struct Listed {
     pub label: String,
 }
 
+/// The hotkey that pauses and resumes all the others, by its id. It is the one that still works while they are paused.
+pub const PAUSE_ID: &str = "pause hotkeys";
+
 /// Wakes the UI thread when a backend has something to report.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -215,6 +244,8 @@ pub struct HotkeyManager {
     hotkeys: BTreeMap<String, Hotkey>,
     holds: BTreeMap<String, Hold>,
     suspended: bool,
+    /// Only [`PAUSE_ID`] reaches the system; the others are only written down.
+    paused: bool,
     dry: bool,
     os: Os,
     latency: Latency,
@@ -268,6 +299,7 @@ impl HotkeyManager {
             hotkeys: BTreeMap::new(),
             holds: BTreeMap::new(),
             suspended: false,
+            paused: false,
             dry,
             os: Os::current(),
             latency: Latency::default(),
@@ -303,6 +335,10 @@ impl HotkeyManager {
             tracing::warn!("{owner}: {msg}");
             return Err(msg);
         }
+        // on Hyprland both would be the same bind, and whichever came last took it from the other
+        if let Some(hold) = self.holds.get(&combo) {
+            return Err(format!("{} is already the hold key of {}", pretty(&combo, self.os), hold.owner));
+        }
         if self.hotkeys.contains_key(&combo) {
             self.backend.remove(&combo);
         }
@@ -310,10 +346,10 @@ impl HotkeyManager {
             combo.clone(),
             Hotkey { owner: owner.to_owned(), id: id.to_owned(), label: label.to_owned() },
         );
-        if !self.dry {
+        if !self.dry && (!self.paused || id == PAUSE_ID) {
             self.backend.add(&combo, opts, !(opts.non_consuming || opts.always));
         }
-        tracing::info!(
+        tracing::debug!(
             "{owner}: {} -> {}",
             pretty(&combo, self.os),
             if label.is_empty() { id } else { label }
@@ -338,6 +374,9 @@ impl HotkeyManager {
         if let Some(other) = self.holds.get(&key).filter(|h| h.owner != owner) {
             return Err(format!("{} is already a hold key for {}", pretty(&key, self.os), other.owner));
         }
+        if let Some(h) = self.hotkeys.get(&key) {
+            return Err(format!("{} is already used by {}", pretty(&key, self.os), h.owner));
+        }
         if self.holds.contains_key(&key) {
             self.backend.remove_hold(&key);
         }
@@ -345,10 +384,10 @@ impl HotkeyManager {
             key.clone(),
             Hold { owner: owner.to_owned(), interruptible, down: false, since: Instant::now() },
         );
-        if !self.dry {
+        if !self.dry && !self.paused {
             self.backend.add_hold(&key);
         }
-        tracing::info!("{owner}: hold {}", pretty(&key, self.os));
+        tracing::debug!("{owner}: hold {}", pretty(&key, self.os));
         Ok(())
     }
 
@@ -367,8 +406,23 @@ impl HotkeyManager {
         }
     }
 
+    /// Lets go of every key at once. Keys can only move from one owner to another when neither has them for a moment.
+    pub fn unregister_everyone(&mut self) {
+        let owners: std::collections::BTreeSet<String> = self
+            .hotkeys
+            .values()
+            .map(|h| h.owner.clone())
+            .chain(self.holds.values().map(|h| h.owner.clone()))
+            .collect();
+        for owner in owners {
+            self.unregister_all(&owner);
+        }
+    }
+
     pub fn owner_of(&self, combo: &str) -> Option<&str> {
-        self.hotkeys.get(&normalize(combo)).map(|h| h.owner.as_str())
+        let combo = normalize(combo);
+        let hold = || self.holds.get(&combo).map(|h| h.owner.as_str());
+        self.hotkeys.get(&combo).map(|h| h.owner.as_str()).or_else(hold)
     }
 
     /// Every hotkey and hold key, for the Keybinds page.
@@ -402,6 +456,28 @@ impl HotkeyManager {
         if !on {
             self.release_holds();
         }
+    }
+
+    /// Takes every hotkey but the pausing one out of the system, so the keys reach the apps. To resume, register them
+    /// all again.
+    pub fn set_paused(&mut self, on: bool) {
+        if on == self.paused {
+            return;
+        }
+        self.paused = on;
+        if on {
+            self.release_holds();
+            for combo in self.hotkeys.iter().filter(|(_, h)| h.id != PAUSE_ID).map(|(c, _)| c) {
+                self.backend.remove(combo);
+            }
+            for key in self.holds.keys() {
+                self.backend.remove_hold(key);
+            }
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
     }
 
     /// Lets go of every hold key and forgets every key thought to be held (tray → Reset stuck keys).
@@ -496,10 +572,13 @@ impl HotkeyManager {
             }
             Signal::Interrupt { hold, by, by_combo } => {
                 let Some(h) = self.holds.get(&hold) else { return };
+                let hotkey = by_combo.and_then(|c| self.hotkeys.get(&c).map(|h| (c, h)));
                 let same_owner =
-                    by_combo.and_then(|c| self.hotkeys.get(&c)).is_some_and(|c| c.owner == h.owner);
+                    hotkey.as_ref().is_some_and(|(_, c)| in_use_of(&c.owner).unwrap_or(&c.owner) == h.owner);
                 if h.down && h.interruptible && !same_owner && !self.suspended {
-                    self.out.push(HotkeyEvent::Interrupted { owner: h.owner.clone(), key: by });
+                    // another tool's Ctrl+C is not the C of Alt+C: the whole hotkey says which it was
+                    let key = hotkey.map_or(by, |(combo, _)| combo);
+                    self.out.push(HotkeyEvent::Interrupted { owner: h.owner.clone(), key });
                 }
             }
             Signal::Released { combo, unknown } => {
@@ -508,6 +587,10 @@ impl HotkeyManager {
                 } else {
                     HotkeyEvent::Released { combo }
                 });
+            }
+            Signal::NotBack { combos, reason } => {
+                tracing::warn!("{} hotkeys did not come back after a reload: {reason}", combos.len());
+                self.out.push(HotkeyEvent::NotBack { combos, reason });
             }
             Signal::Refused { combo, reason } => {
                 tracing::warn!("{combo}: {reason}");
@@ -636,7 +719,7 @@ mod tests {
         assert_eq!(m.owner_of("CTRL+SHIFT+SPACE"), Some("overlay"));
         assert_eq!(
             log.lock().expect("lock")[0],
-            "add ctrl+shift+space Options { non_consuming: false, always: false } clash=true"
+            "add ctrl+shift+space Options { non_consuming: false, always: false, keep: false } clash=true"
         );
         m.unregister_all("overlay");
         assert_eq!(m.owner_of("ctrl+shift+space"), None);
@@ -672,6 +755,28 @@ mod tests {
     }
 
     #[test]
+    fn while_paused_only_the_pausing_key_is_in_the_system() {
+        let (mut m, _tx, log) = manager();
+        let add = |m: &mut HotkeyManager, combo: &str, id: &str| {
+            m.register("launcher", combo, id, "", Options::default()).expect("ok");
+        };
+        add(&mut m, "ctrl+b", "overlay");
+        add(&mut m, "ctrl+f12", PAUSE_ID);
+        m.register_hold("doodle", "alt", true).expect("ok");
+        log.lock().expect("lock").clear();
+        m.set_paused(true);
+        assert_eq!(*log.lock().expect("lock"), ["remove ctrl+b", "unhold alt"]);
+        log.lock().expect("lock").clear();
+        add(&mut m, "ctrl+m", "notes");
+        m.register_hold("timers", "f8", false).expect("ok");
+        assert!(log.lock().expect("lock").is_empty(), "what comes meanwhile waits too");
+        assert_eq!(m.owner_of("ctrl+m"), Some("launcher"), "and is known");
+        m.set_paused(false);
+        add(&mut m, "ctrl+b", "overlay");
+        assert!(log.lock().expect("lock").iter().any(|l| l.starts_with("add ctrl+b")));
+    }
+
+    #[test]
     fn holds_go_down_once_and_come_up() {
         let (mut m, tx, _log) = manager();
         assert_eq!(
@@ -695,11 +800,28 @@ mod tests {
             m.poll(),
             [
                 HotkeyEvent::HoldDown { owner: "doodle".into(), key: "alt".into() },
-                HotkeyEvent::Interrupted { owner: "doodle".into(), key: "n".into() },
+                HotkeyEvent::Interrupted { owner: "doodle".into(), key: "alt+n".into() },
                 HotkeyEvent::HoldUp { owner: "doodle".into(), key: "alt".into() },
             ]
         );
         assert_eq!(m.listing().len(), 2);
+    }
+
+    #[test]
+    fn the_keys_of_a_tool_in_use_do_not_interrupt_its_hold_key() {
+        let (mut m, tx, _log) = manager();
+        m.register_hold("doodle", "alt", true).expect("ok");
+        let own = in_use_owner("doodle");
+        m.register(&own, "alt+1", "tool 1", "", Options { keep: true, ..Default::default() }).expect("ok");
+        tx.send(Signal::HoldDown { key: "alt".into() }).expect("send");
+        tx.send(Signal::Interrupt { hold: "alt".into(), by: "1".into(), by_combo: Some("alt+1".into()) })
+            .expect("send");
+        tx.send(pressed("alt+1")).expect("send");
+        let got = m.poll();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(matches!(&got[1], HotkeyEvent::Fired { owner, .. } if in_use_of(owner) == Some("doodle")));
+        m.unregister_all(&own);
+        assert_eq!((m.owner_of("alt+1"), m.owner_of("alt")), (None, Some("doodle")));
     }
 
     #[test]

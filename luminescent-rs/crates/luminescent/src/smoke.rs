@@ -27,6 +27,8 @@ const CHECKS: &[(&str, Check)] = &[
     ("notification cards, the warning, prewarm and quit", messages),
     ("themes switch and restyle", themes),
     ("themes window, editor and colour dialog", themes_window),
+    ("looks go on and off again", looks),
+    ("the day and night themes take turns", daylight),
     ("dashboard: boxes, items, palette, tray and running", dashboard),
     ("settings page: every section, save and apply", settings_page),
     ("everyday tools: panels, pages, palette", everyday_tools),
@@ -227,6 +229,36 @@ fn hello_tray(app: &mut App) -> Result<(), String> {
     if modules.unwrap_or(0) < 10 {
         return Err(format!("Tray → Modules lists {modules:?} modules"));
     }
+    // the switches scripts and Hyprland binds use, and settings only once that is allowed
+    let mut ask = |line: &str| app.handle_ctl(line).0;
+    for (line, answer) in [
+        ("toggle themes", "ok"),
+        ("toggle themes", "ok"),
+        ("module qr off", "off"),
+        ("module qr toggle", "on"),
+        ("hotkeys off", "off"),
+        ("hotkeys on", "on"),
+        ("get ui.click_outside_closes", "true"),
+    ] {
+        let got = ask(line);
+        if got != answer {
+            return Err(format!("ctl {line} answered {got:?}"));
+        }
+    }
+    if !ask("set ui.show_clock false").starts_with("error") {
+        return Err("a script changed a setting without being allowed to".into());
+    }
+    app.settings.set("general.ctl_set", serde_json::json!(true));
+    let mut ask = |line: &str| app.handle_ctl(line).0;
+    let wrong =
+        ["set ui.show_clock 3", "set ui.nothing 3", "set ui.overlay_screen moon", "module nothing on"];
+    if let Some(line) = wrong.into_iter().find(|line| !ask(line).starts_with("error")) {
+        return Err(format!("ctl {line} was taken"));
+    }
+    if ask("set ui.show_clock false") != "ok" || ask("get ui.show_clock") != "false" {
+        return Err("ctl set did not change the setting".into());
+    }
+    ask("set ui.show_clock true");
     if lum_platform::tray::sparkle_icon(32, [0x7B, 0x6C, 0xF6]).rgba.iter().all(|&b| b == 0) {
         return Err("the tray icon is empty".into());
     }
@@ -335,6 +367,16 @@ fn palette_and_cheat_sheet(app: &mut App) -> Result<(), String> {
         return Err("Enter did not apply the theme it found".into());
     }
     app.apply_theme(&start);
+    let entries = app.palette_entries();
+    let has = |id: &str| entries.iter().find(|e| e.id == id);
+    let field = has("set:ui:overlay_dim").ok_or("the palette does not list single settings")?;
+    if !field.label.contains("Dim") || has("flip:general:tray_messages").is_none() {
+        return Err(format!("the palette's settings are odd: {field:?}"));
+    }
+    match has("lum:Show the hotkey cheat sheet") {
+        Some(e) if e.hint.contains('+') => {}
+        other => return Err(format!("the palette shows no hotkey: {other:?}")),
+    }
     app.cheat_sheet("", true);
     pass(app, &[]);
     pass(app, &[]);
@@ -370,6 +412,23 @@ fn messages(app: &mut App) -> Result<(), String> {
     if app.toasts.len() != 1 || pass(app, &[]) == 0 {
         return Err("the card was not drawn".into());
     }
+    app.set_quiet(true);
+    let up = app.toasts.len();
+    let before = app.notices.list().len();
+    app.handle_ctl("notify Smoke test | A quiet one");
+    app.handle_ctl("notify Smoke test failed | A loud one");
+    pass(app, &[]);
+    let kept = app.notices.list();
+    if kept.len() != before + 2 || !kept[1].quiet || kept[0].quiet {
+        return Err(format!("Do not disturb kept {kept:?}"));
+    }
+    // the answer to switching it on, and the error
+    if app.toasts.len() != up + 2 {
+        return Err(format!("{} cards on Do not disturb", app.toasts.len()));
+    }
+    app.set_quiet(false);
+    // keys count only a moment after it came up
+    app.alerts.keys_after = 0.0;
     pass(app, &[key(Key::Enter, Modifiers::NONE)]);
     if !app.alerts.is_empty() {
         return Err("Enter did not close the warning".into());
@@ -417,6 +476,66 @@ fn themes(app: &mut App) -> Result<(), String> {
         return Err(format!("an unknown theme answered {answer:?}"));
     }
     panel_glass(app)
+}
+
+/// The night theme comes on in its time, and one picked by hand stays until the next turn.
+fn daylight(app: &mut App) -> Result<(), String> {
+    let start = app.themes.active_id().to_owned();
+    app.apply_theme("light");
+    let now = jiff::ZonedDateTime::now();
+    let at =
+        |hours: i64| now.checked_add(jiff::Span::new().hours(hours)).map(|t| t.strftime("%H:%M").to_string());
+    let (night, day) = (at(-2).map_err(|e| e.to_string())?, at(2).map_err(|e| e.to_string())?);
+    let ctx = headless_context();
+    app.settings.set("appearance.theme_schedule", "times".into());
+    app.settings.set("appearance.night_from", night.into());
+    app.settings.set("appearance.day_from", day.into());
+    app.settings_saved(&["appearance".to_owned()]);
+    app.follow_daylight(&ctx);
+    if app.themes.active_id() != "dark" {
+        return Err(format!("it is night and the theme is {}", app.themes.active_id()));
+    }
+    app.apply_theme("light");
+    app.settings_saved(&["appearance".to_owned()]);
+    app.follow_daylight(&ctx);
+    let picked = app.themes.active_id().to_owned();
+    app.settings.set("appearance.theme_schedule", "off".into());
+    app.settings_saved(&["appearance".to_owned()]);
+    app.apply_theme(&start);
+    if picked == "light" { Ok(()) } else { Err("a theme picked by hand did not stay".into()) }
+}
+
+/// Every ready-made look is put on, and the look before it brings back exactly what there was.
+fn looks(app: &mut App) -> Result<(), String> {
+    use lum_ui::themes::looks::LookAsk;
+    let now = |app: &App| {
+        let mut look = lum_core::looks::Look::default();
+        look.take_settings(&app.settings);
+        look.theme.insert("id".into(), app.themes.active_id().into());
+        look
+    };
+    let start = now(app);
+    let themes = app.themes.themes().len();
+    let ready = app.themes_ui.strip().ready().to_vec();
+    for look in ready.iter().chain(&ready) {
+        let parts = look.parts();
+        app.look_found(LookAsk::Apply(Box::new(look.clone()), parts), Default::default());
+        let missing = look.settings.iter().find(|(k, v)| app.settings.get(k) != Some(*v));
+        if missing.is_some() || !app.themes.active().name().starts_with(&look.name) {
+            return Err(format!("{} did not go on: {missing:?}", look.name));
+        }
+        let before = app.themes_ui.strip().looks().before().cloned().ok_or("nothing was kept")?;
+        let parts = before.parts();
+        app.look_found(LookAsk::Apply(Box::new(before), parts), Default::default());
+        if now(app) != start {
+            return Err(format!("{} left something behind", look.name));
+        }
+    }
+    if app.themes.themes().len() != themes + ready.len() {
+        return Err("a look used twice made its theme twice".into());
+    }
+    app.take_restyle();
+    Ok(())
 }
 
 /// Luminescent's own glass follows the setting, and performance mode turns it off.
@@ -535,7 +654,7 @@ fn everyday_tools(app: &mut App) -> Result<(), String> {
 /// at 2x), drawn, and closed with Esc.
 fn screen_tools(app: &mut App) -> Result<(), String> {
     use lum_ui::window::{self, Screen};
-    for module in ["colorpicker", "textgrab", "ruler"] {
+    for module in ["colorpicker", "textgrab", "ruler", "screenshot"] {
         if !app.host.is_running(module) {
             return Err(format!("{module} is not running"));
         }
@@ -552,29 +671,37 @@ fn screen_tools(app: &mut App) -> Result<(), String> {
     };
     // other tools' panels may still be fading out: count once things are still
     let settled = |app: &mut App| (0..5).map(|_| drawn(app)).last().unwrap_or(0);
-    for action in ["colorpicker:pick", "ruler:measure", "textgrab:grab"] {
-        let before = settled(app);
+    // a frozen screen is a picture of its own: shapes alone also change with a card that comes or goes
+    let pictures = |app: &mut App, events: &[egui::Event]| {
+        let output = lum_ui::headless_pass(&ctx, input(events), |ui| app.show_modules(ui.ctx()));
+        let drawn = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let of_its_own = |p: &&egui::ClippedPrimitive| matches!(&p.primitive, egui::epaint::Primitive::Mesh(m) if m.texture_id != egui::TextureId::default());
+        drawn.iter().filter(of_its_own).count()
+    };
+    // where there is no snippets folder yet, the question about it is still up from before and takes the first Esc
+    pictures(app, &[key(egui::Key::Escape, egui::Modifiers::NONE)]);
+    for action in ["colorpicker:pick", "ruler:measure", "textgrab:grab", "screenshot:area"] {
+        settled(app);
+        let before = pictures(app, &[]);
         let answer = app.run_action(action);
         if answer != "ok" {
             return Err(format!("{action}: {answer}"));
         }
-        let mut shapes = 0;
-        for _ in 0..40 {
-            let output = lum_ui::headless_pass(&ctx, input(&[]), |ui| app.show_modules(ui.ctx()));
-            shapes = ctx.tessellate(output.shapes, output.pixels_per_point).len();
-            // a picture for each of the two screens at least
-            if shapes >= before + 2 {
+        let mut shown = 0;
+        for _ in 0..100 {
+            shown = pictures(app, &[]);
+            // one for each of the two screens
+            if shown >= before + 2 {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        if shapes < before + 2 {
+        if shown < before + 2 {
             return Err(format!("{action} showed no frozen screens"));
         }
-        lum_ui::headless_pass(&ctx, input(&[key(egui::Key::Escape, egui::Modifiers::NONE)]), |ui| {
-            app.show_modules(ui.ctx())
-        });
-        if settled(app) > before {
+        pictures(app, &[key(egui::Key::Escape, egui::Modifiers::NONE)]);
+        settled(app);
+        if pictures(app, &[]) > before {
             return Err(format!("Esc left {action}'s frozen screens behind"));
         }
     }
@@ -603,7 +730,6 @@ fn screen_tools(app: &mut App) -> Result<(), String> {
 /// The Settings page drawn section by section: every shown field gets a widget, and applying what changed does
 /// not trouble the app.
 fn settings_page(app: &mut App) -> Result<(), String> {
-    use lum_core::settings::FieldType;
     app.open_settings("");
     let ctx = headless_context();
     let pass = |app: &mut App| {
@@ -616,7 +742,7 @@ fn settings_page(app: &mut App) -> Result<(), String> {
         .schema()
         .sections
         .iter()
-        .map(|s| (s.key.clone(), s.fields.iter().filter(|f| f.kind != FieldType::Hidden).count()))
+        .map(|s| (s.key.clone(), s.fields.iter().filter(|f| lum_ui::settings::model::is_shown(f)).count()))
         .collect();
     for (key, shown) in sections {
         app.settings_ui.open_section(&key);
@@ -1098,8 +1224,9 @@ fn updater(app: &mut App) -> Result<(), String> {
     let program = Program::at(dir.path().join("apps").join("Luminescent"), windows);
     std::fs::create_dir_all(&program.dir).map_err(err)?;
     std::fs::write(program.exe(), "2.0.0").map_err(err)?;
+    let release = lum_update::Release { asset: asset.to_owned(), ..Default::default() };
     let done =
-        lum_update::install(&program, asset, net.as_ref(), dir.path(), std::process::id(), &mut |_| {})
+        lum_update::install(&program, &release, net.as_ref(), dir.path(), std::process::id(), &mut |_| {})
             .map_err(|e| e.to_string())?;
     let new_exe = match done {
         Installed::Swapped => program.exe(),

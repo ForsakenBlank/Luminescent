@@ -413,6 +413,28 @@ pub fn search(meta: &Meta, query: &str, name_limit: usize) -> Listing {
     listing
 }
 
+/// The files under `root`, newest folders last, with the folder each is in: for finding one by its name. It stops at
+/// `most`.
+pub fn every_file(root: &Path, most: usize) -> Vec<(PathBuf, String)> {
+    let mut out = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        let Ok(names) = visible_names(&dir) else { continue };
+        let place = relative(&dir, root);
+        for name in names {
+            let path = dir.join(&name);
+            if path.is_dir() {
+                pending.push(path);
+            } else if out.len() < most {
+                out.push((path, if place == "." { String::new() } else { place.clone() }));
+            } else {
+                return out;
+            }
+        }
+    }
+    out
+}
+
 /// `path` relative to `base` with the system's separator, `.` for the folder itself.
 pub fn relative(path: &Path, base: &Path) -> String {
     let (path, base) = (normpath(path), normpath(base));
@@ -577,6 +599,13 @@ impl Meta {
                 .map(|(k, v)| if under(&k) { (moved(&k), v) } else { (k, v) })
                 .collect();
             *colours = renamed;
+        }
+        // the order inside a folder is kept under its path, and so is that of every folder in it
+        if let Some(Value::Object(order)) = self.data.get_mut("order") {
+            *order = std::mem::take(order)
+                .into_iter()
+                .map(|(k, v)| if under(&k) { (moved(&k), v) } else { (k, v) })
+                .collect();
         }
         let folder = old.parent().map(|p| self.order_key(p)).unwrap_or_default();
         let (old_name, new_name) = (name_of(old), name_of(new));
@@ -931,6 +960,24 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_folder_keeps_the_order_inside_it() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let (old, new) = (dir.path().join("F"), dir.path().join("G"));
+        fs::create_dir_all(old.join("in")).expect("folders");
+        for name in ["F/a.txt", "F/b.txt", "F/in/a.txt", "F/in/b.txt"] {
+            write(dir.path(), name, name);
+        }
+        let mut meta = Meta::load(dir.path());
+        meta.place_before(&old.join("b.txt"), &old.join("a.txt"));
+        meta.place_before(&old.join("in/b.txt"), &old.join("in/a.txt"));
+        fs::rename(&old, &new).expect("renamed");
+        meta.path_moved(&old, &new);
+        assert_eq!(meta.order_of(&new), ["b.txt", "a.txt"]);
+        assert_eq!(meta.order_of(&new.join("in")), ["b.txt", "a.txt"]);
+        assert!(meta.order_of(&old).is_empty());
+    }
+
+    #[test]
     fn moving_a_clip_into_a_folder_leaves_the_order() {
         let dir = tempfile::tempdir().expect("a temp folder");
         write(dir.path(), "a.txt", "a");
@@ -1004,5 +1051,20 @@ mod tests {
         assert_eq!(normpath(Path::new("")), PathBuf::from("."));
         assert_eq!(relative(Path::new("/a/b/c"), Path::new("/a")), format!("b{MAIN_SEPARATOR}c"));
         assert_eq!(relative(Path::new("/a"), Path::new("/a/")), ".");
+    }
+
+    #[test]
+    fn every_file_is_listed_with_its_folder() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let inner = dir.path().join("Work/Mail");
+        fs::create_dir_all(&inner).expect("made");
+        for path in [dir.path().join("a.txt"), inner.join("b.txt"), dir.path().join(".hidden")] {
+            fs::write(path, "x").expect("written");
+        }
+        let mut found = every_file(dir.path(), 100);
+        found.sort();
+        let places: Vec<&str> = found.iter().map(|(_, f)| f.as_str()).collect();
+        assert_eq!(places, [format!("Work{MAIN_SEPARATOR}Mail").as_str(), ""]);
+        assert_eq!(every_file(dir.path(), 1).len(), 1);
     }
 }

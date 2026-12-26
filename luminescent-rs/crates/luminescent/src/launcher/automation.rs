@@ -4,11 +4,13 @@
 //! answers the node through the engine's handle.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lum_automation::{Answer, Automation, Config, Engine, Handle, Host, Level, Out, Reply, SystemClock};
+use lum_automation::{
+    Answer, Automation, Config, Engine, Handle, Host, Level, Out, Playing, Reply, SystemClock,
+};
 use lum_core::module::Notifier;
 use lum_platform::{clipboard, control, hotkeys, runner, sounds};
 use lum_ui::Request;
@@ -32,8 +34,15 @@ pub(super) struct AppHost {
     perf: lum_perf::Perf,
     online: Mutex<(Option<bool>, Option<Instant>)>,
     keep_awake: Arc<AtomicBool>,
+    idle_respects_inhibit: Arc<AtomicBool>,
     /// Settings → Dashboard & Scripts → Terminal, for commands shown in a terminal.
     terminal: Arc<Mutex<String>>,
+    /// Asked for what plays, once something wants to know.
+    player: Mutex<Option<lum_audio::media::NowPlaying>>,
+    /// How many triggers want Hyprland's events, and how many other programs' notifications.
+    wants_desktop: Arc<AtomicUsize>,
+    wants_notices: Arc<AtomicUsize>,
+    notice_round: Arc<AtomicUsize>,
 }
 
 impl Host for AppHost {
@@ -61,6 +70,10 @@ impl Host for AppHost {
         control::script_in_terminal(cwd, lines, shell, stop_on_error, marker, "", &terminal)
     }
 
+    fn trash(&self, path: &Path) -> Result<(), String> {
+        lum_platform::trash::move_to_trash(path)
+    }
+
     fn close_program(&self, name: &str, force: bool) -> bool {
         control::close_program(name, force)
     }
@@ -70,7 +83,13 @@ impl Host for AppHost {
     }
 
     fn idle_seconds(&self) -> f64 {
-        self.idle.lock().map(|mut c| c.seconds()).unwrap_or(0.0)
+        self.idle
+            .lock()
+            .map(|mut c| {
+                c.respect_inhibitors = self.idle_respects_inhibit.load(Ordering::Relaxed);
+                c.seconds()
+            })
+            .unwrap_or(0.0)
     }
 
     fn focused_window(&self) -> (String, String) {
@@ -109,7 +128,65 @@ impl Host for AppHost {
     fn volume(&self) -> Option<(f64, bool)> {
         control::volume()
     }
+
+    fn now_playing(&self) -> Option<Playing> {
+        let mut player = self.player.lock().ok()?;
+        let p = player.get_or_insert_default().ask()?;
+        Some(Playing {
+            player: p.name.clone(),
+            title: p.title.clone(),
+            artist: p.artist.clone(),
+            playing: p.status == "Playing",
+        })
+    }
+
+    fn usb_devices(&self) -> std::collections::BTreeSet<String> {
+        lum_platform::devices::usb()
+    }
+
+    fn screen_locked(&self) -> Option<bool> {
+        lum_platform::power::screen_locked()
+    }
+
+    fn listen(&self, type_id: &str, on: bool) {
+        let count = if type_id == "notice" { &self.wants_notices } else { &self.wants_desktop };
+        let before = if on {
+            count.fetch_add(1, Ordering::SeqCst)
+        } else {
+            count.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).unwrap_or(0)
+        };
+        if type_id != "notice" {
+            lum_platform::desktop::listen_for(count.load(Ordering::SeqCst) > 0);
+        } else if on && before == 0 {
+            let (wanted, mailbox) = (count.clone(), self.mailbox.clone());
+            // one that is stopping and starts again would hear everything twice
+            let round = self.notice_round.fetch_add(1, Ordering::SeqCst) + 1;
+            let rounds = self.notice_round.clone();
+            let still = move || wanted.load(Ordering::SeqCst) > 0 && rounds.load(Ordering::SeqCst) == round;
+            lum_platform::heard::listen(still, move |heard| {
+                let values = [("app", heard.app), ("title", heard.title), ("text", heard.text)];
+                let values = values.into_iter().map(|(k, v)| (k.to_owned(), json!(v))).collect();
+                let news =
+                    lum_platform::desktop::DesktopEvent::News { what: "notice", port: "arrived", values };
+                mailbox.send(AppMsg::Desktop(news));
+            });
+        }
+    }
+
+    fn missing(&self, type_id: &str) -> Option<String> {
+        let lacks = |program: &str| lum_platform::terminal::which(program).is_none();
+        match type_id {
+            "cael_drawer" | "cael_scheme" if lacks("caelestia") => Some("needs Caelestia".to_owned()),
+            "sound_output" if lacks("pactl") => Some("needs pactl".to_owned()),
+            id if id.starts_with("hypr_") && !lum_platform::desktop::is_hyprland() => {
+                Some("needs Hyprland".to_owned())
+            }
+            _ => None,
+        }
+    }
 }
+
+const CLOSE_ALL: &str = "Close all from this workspace";
 
 /// A box an automation put up, and where its answer goes.
 pub(super) struct AutoDialog {
@@ -131,8 +208,16 @@ pub(super) fn config(settings: &lum_core::settings::Settings, safe_mode: bool) -
         enabled: settings.get_bool("automation.enabled", true) && !safe_mode,
         max_rate: settings.get_f64("automation.max_rate").unwrap_or(200.0).max(1.0) as u32,
         shell: settings.get_str("automation.shell").unwrap_or(control::default_shell()).to_owned(),
+        delete_to_bin: settings.get_bool("automation.delete_to_bin", true),
+        escape_json: settings.get_bool("automation.escape_json", true),
+        notify_failures: settings.get_bool("automation.notify_failures", true),
+        history: settings.get_bool("automation.history", true),
         command_timeout: settings.get_f64("automation.command_timeout").unwrap_or(0.0).max(0.0) as u64,
     }
+}
+
+fn done_if(ok: bool, why: &str) -> Answer {
+    if ok { Answer::Done(String::new()) } else { Answer::Failed(why.to_owned()) }
 }
 
 impl App {
@@ -140,15 +225,21 @@ impl App {
     pub(super) fn start_automation(&mut self, mailbox: Mailbox) {
         let path = self.paths.data_file("automation.json");
         let saved = lum_core::store::load_json(&path);
+        self.follow_idle_setting();
         *self.auto_terminal.lock().unwrap_or_else(|e| e.into_inner()) =
             self.settings.get_str("dashboard.terminal").unwrap_or_default().to_owned();
         let host = Arc::new(AppHost {
             mailbox,
             idle: Mutex::new(lum_platform::system::IdleClock::new()),
+            idle_respects_inhibit: self.auto_idle_respects.clone(),
             perf: self.perf.clone(),
             online: Mutex::new((None, None)),
             keep_awake: self.auto_keep_awake.clone(),
             terminal: self.auto_terminal.clone(),
+            player: Mutex::default(),
+            wants_desktop: Arc::default(),
+            wants_notices: Arc::default(),
+            notice_round: Arc::default(),
         });
         let config = config(&self.settings, self.safe_mode);
         let engine = Engine::new(saved, Arc::new(SystemClock::default()), host, config);
@@ -157,6 +248,21 @@ impl App {
         let auto = Automation::start_with_events(engine, path, move || waker.wake(), events);
         self.automation_ui.set_engine(auto.handle());
         self.automation = Some(auto);
+    }
+
+    /// Every dashboard item that runs something: id and where it is.
+    pub(super) fn item_choices(&self) -> Vec<(String, String)> {
+        let several = self.dashboard.board_count() > 1;
+        let mut items = Vec::new();
+        for board in self.dashboard.boards() {
+            for tab in board.tabs() {
+                for item in tab.items().filter(|i| matches!(i.kind(), "item" | "group")) {
+                    let head = if several { format!("{} › ", board.name()) } else { String::new() };
+                    items.push((item.id().to_owned(), format!("{head}{} › {}", tab.title(), item.name())));
+                }
+            }
+        }
+        items
     }
 
     /// The lists the page's choice fields show that only the app knows, by the Python function's name.
@@ -178,17 +284,7 @@ impl App {
             "_pages",
             lum_ui::overlay::pages::all_pages().map(|(k, t)| ((*k).to_owned(), (*t).to_owned())).collect(),
         );
-        let several = self.dashboard.board_count() > 1;
-        let mut items = Vec::new();
-        for board in self.dashboard.boards() {
-            for tab in board.tabs() {
-                for item in tab.items().filter(|i| matches!(i.kind(), "item" | "group")) {
-                    let head = if several { format!("{} › ", board.name()) } else { String::new() };
-                    items.push((item.id().to_owned(), format!("{head}{} › {}", tab.title(), item.name())));
-                }
-            }
-        }
-        out.insert("_items", items);
+        out.insert("_items", self.item_choices());
         out.insert(
             "_boards",
             self.dashboard.boards().map(|b| (b.id().to_owned(), b.name().to_owned())).collect(),
@@ -209,6 +305,18 @@ impl App {
             self.automation_ui.hidden();
         }
         let out = self.automation_ui.take_out();
+        if let Some(text) = out.copy {
+            self.services.copy("Automation", text);
+        }
+        if let Some(recent) = out.recent {
+            self.settings.set("automation.recent_nodes", serde_json::json!(recent));
+            if let Err(e) = self.settings.save_quiet() {
+                tracing::warn!("could not store the nodes used last: {e}");
+            }
+        }
+        if out.hint_used {
+            self.hint_used("automation");
+        }
         if out.start && self.automation.is_none() {
             self.start_automation(self.mailbox.clone());
         }
@@ -274,6 +382,7 @@ impl App {
     pub(super) fn automation_settings(&mut self) {
         *self.auto_terminal.lock().unwrap_or_else(|e| e.into_inner()) =
             self.settings.get_str("dashboard.terminal").unwrap_or_default().to_owned();
+        self.follow_idle_setting();
         let config = config(&self.settings, self.safe_mode);
         if let Some(auto) = &self.automation {
             auto.with(|e| {
@@ -285,6 +394,11 @@ impl App {
         self.register_automation_hotkeys();
     }
 
+    fn follow_idle_setting(&self) {
+        let on = self.settings.get_bool("automation.idle_respects_inhibit", true);
+        self.auto_idle_respects.store(on, Ordering::Relaxed);
+    }
+
     /// Pause all automations / Resume automations (palette, tray, the pause hotkey).
     pub(super) fn toggle_automation_pause(&mut self) {
         let paused = !self.settings.get_bool("automation.enabled", true);
@@ -292,7 +406,6 @@ impl App {
         if let Err(e) = self.settings.save_quiet() {
             tracing::warn!("could not store the automation pause: {e}");
         }
-        self.settings_ui.mark_stale();
         self.automation_settings();
         let text = if paused { "Automations running again." } else { "Automations paused." };
         self.notifier.notify("Automation", text, 2000);
@@ -316,9 +429,20 @@ impl App {
         }
         let Some(auto) = &self.automation else { return };
         let mut problems = Vec::new();
+        let mut taken = std::collections::HashMap::new();
+        if !combo.is_empty() {
+            taken.insert(hotkeys::normalize(&combo), "Pause automations".to_owned());
+        }
         for n in auto.read(|e| e.hotkey_nodes()) {
             let id = format!("{}/{}", n.workspace, n.node);
             let label = format!("automation {}", n.label);
+            // the later one would take the key from the earlier without a word
+            if let Some(by) = taken.get(&hotkeys::normalize(&n.combo)) {
+                let status = format!("⚠ Also used by {by}");
+                auto.with(|e| e.set_status(&n.workspace, &n.node, &status));
+                continue;
+            }
+            taken.insert(hotkeys::normalize(&n.combo), n.label.clone());
             let status =
                 match self.hotkeys.register("automation", &n.combo, &id, &label, hotkeys::Options::default())
                 {
@@ -380,8 +504,9 @@ impl App {
             Out::Notify { title, text, ms } => self.notifier.notify(&title, &text, ms),
             Out::Card { title, text, ms } => {
                 tracing::info!("card: {title} - {text}");
-                if self.notifier.running {
-                    self.notifier.card(&title, &text, ms);
+                // a card, whatever the notification style is
+                if !self.notifier.keep(&title, &text, false) && self.notifier.running {
+                    self.notifier.card(&title, &text, ms, Vec::new());
                 }
             }
             Out::Toast { title, text, ms } => self.notifier.toast(&title, &text, ms),
@@ -389,9 +514,12 @@ impl App {
                 if !sound.is_empty() && sound != "none" {
                     sounds::play(&sound, "", 1.0);
                 }
-                self.alert(&title, &text, &level, seconds);
                 if let Some(reply) = reply {
+                    self.drop_auto_alerts(&reply.workspace, &reply.node);
+                    self.alert(&title, &text, &level, seconds);
                     self.auto_alerts.push((title, reply));
+                } else {
+                    self.alert(&title, &text, &level, seconds);
                 }
             }
             Out::Message { title, text, reply } => {
@@ -419,29 +547,50 @@ impl App {
                 );
                 self.auto_dialog(reply, DialogKind::Confirm, dialog);
             }
-            Out::RunAction(id) => {
-                let answer = self.run_action(&id);
-                if let Some(e) = answer.strip_prefix("error: ") {
-                    tracing::warn!("automation: {id}: {e}");
-                }
+            Out::Failed { node, workspace, why } => {
+                tracing::warn!("automation: {workspace}: {node}: {why}");
+                self.notifier.notify(
+                    &format!("{node} did not work"),
+                    &format!("{why}\nIn {workspace}."),
+                    8000,
+                );
+            }
+            Out::RunAction { id, reply } => {
+                let answer = match self.run_action(&id).strip_prefix("error: ") {
+                    Some(e) => Answer::Failed(e.to_owned()),
+                    None => Answer::Done(String::new()),
+                };
+                self.answer_node(&reply, answer);
             }
             Out::Overlay { mode, page } => match mode.as_str() {
                 "close" => self.hide_overlay(),
                 "toggle" if self.overlay.is_open() => self.hide_overlay(),
                 _ => self.open_overlay(&page),
             },
-            Out::Theme(id) => match id.as_str() {
-                "next" => self.next_theme(1),
-                "previous" => self.next_theme(-1),
-                _ => self.apply_theme(&id),
-            },
-            Out::RunItem(id) => self.run_dashboard_item(&id, None),
-            Out::SwitchBoard(id) => {
+            Out::Theme { id, reply } => {
+                let there = matches!(id.as_str(), "next" | "previous") || self.themes.get(&id).is_some();
+                match id.as_str() {
+                    "next" => self.next_theme(1),
+                    "previous" => self.next_theme(-1),
+                    _ => self.apply_theme(&id),
+                }
+                self.answer_node(&reply, done_if(there, "that theme is gone"));
+            }
+            Out::RunItem { id, reply } => {
+                let answer = match self.try_dashboard_item(&id, None) {
+                    Ok(()) => Answer::Done(String::new()),
+                    Err((_, why)) => Answer::Failed(why),
+                };
+                self.answer_node(&reply, answer);
+            }
+            Out::SwitchBoard { id, reply } => {
+                let there = self.dashboard.boards().any(|b| b.id() == id);
                 if self.dashboard.switch_board(&id) {
                     let name = self.dashboard.active_board().name().to_owned();
                     self.emit("dashboard.switched", &name);
                     self.waker.wake();
                 }
+                self.answer_node(&reply, done_if(there, "that dashboard is gone"));
             }
             Out::StartTimer { ms, label, reply } => {
                 let mut started = false;
@@ -460,8 +609,8 @@ impl App {
                     if shown { Answer::Done(id) } else { Answer::Failed("the Notes module is off".into()) };
                 self.answer_node(&reply, answer);
             }
-            Out::Open { target, args, name, reply } => {
-                let answer = match self.open_for_automation(&target, &args, &name) {
+            Out::Open { target, args, name, outside, reply } => {
+                let answer = match self.open_for_automation(&target, &args, &name, outside) {
                     Ok(()) => Answer::Done(target),
                     Err(e) => Answer::Failed(e),
                 };
@@ -474,29 +623,35 @@ impl App {
                 Err(e) => Answer::Failed(e),
             }),
             Out::Wallpaper { path, reply } => self.automation_wallpaper(path, reply),
-            Out::TypeText(text) => {
+            Out::TypeText { text, reply } => {
                 let services = self.services.clone();
-                std::thread::spawn(move || match control::type_text(&text) {
-                    Ok(true) => {}
+                self.answer_later(reply, move || match control::type_text(&text) {
+                    Ok(true) => Answer::Done(String::new()),
                     // nothing here can type: paste it instead
                     Ok(false) => {
                         if let Err(e) = clipboard::set_text(&text) {
-                            tracing::warn!("automation: could not copy the text to type: {e}");
-                            return;
+                            return Answer::Failed(format!("could not copy the text to type: {e}"));
                         }
                         std::thread::sleep(Duration::from_millis(120));
                         services.send(Request::SendKeys { combo: "ctrl+v".into(), release_modifiers: false });
+                        // the window needs a moment to take it in
+                        std::thread::sleep(Duration::from_millis(120));
+                        Answer::Done(String::new())
                     }
-                    Err(e) => tracing::warn!("automation: could not type: {e}"),
+                    Err(e) => Answer::Failed(e),
                 });
             }
             Out::PressKeys(combo) => self.hotkeys.send(&combo),
-            Out::SetClipboard(text) => {
-                std::thread::spawn(move || {
-                    if let Err(e) = clipboard::set_text(&text) {
-                        tracing::warn!("automation: could not copy: {e}");
-                    }
+            Out::SetClipboard { text, reply } => {
+                self.answer_later(reply, move || match clipboard::set_text(&text) {
+                    Ok(()) => Answer::Done(String::new()),
+                    Err(e) => Answer::Failed(format!("could not copy: {e}")),
                 });
+            }
+            Out::Dismiss { workspace, node } => {
+                self.auto_dialogs.retain(|d| d.reply.workspace != workspace || d.reply.node != node);
+                self.drop_auto_alerts(&workspace, &node);
+                self.waker.wake();
             }
             Out::KeepAwake { on, why, reply } => {
                 let answer = match &mut self.keep_awake {
@@ -518,6 +673,7 @@ impl App {
                     }),
                 })
             }
+            Out::Desk { what, fields, reply } => self.do_on_desktop(&what, fields, reply),
             Out::Power { action, reply } => self.answer_later(reply, move || match control::power(&action) {
                 Ok(()) => Answer::Done(String::new()),
                 Err(e) => Answer::Failed(e),
@@ -527,8 +683,96 @@ impl App {
         }
     }
 
+    /// The desktop's own actions: windows, players, Caelestia, the sound.
+    fn do_on_desktop(
+        &mut self,
+        what: &str,
+        fields: serde_json::Map<String, serde_json::Value>,
+        reply: Reply,
+    ) {
+        let text = |key: &str| {
+            fields.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().trim().to_owned()
+        };
+        // these are the modules' own actions
+        let action = match what {
+            "screen_light" => Some(format!("syscontrol:{}", text("action"))),
+            "screenshot" => Some(format!("screenshot:{}", text("what"))),
+            _ => None,
+        };
+        if let Some(action) = action {
+            let answer = match self.run_action(&action).strip_prefix("error: ") {
+                Some(e) => Answer::Failed(e.to_owned()),
+                None => Answer::Done(String::new()),
+            };
+            return self.answer_node(&reply, answer);
+        }
+        let answer = |done: Result<String, String>| done.map_or_else(Answer::Failed, Answer::Done);
+        let nothing = |done: Result<(), String>| done.map(|()| String::new());
+        match what {
+            "media_control" => {
+                let to = match text("action").as_str() {
+                    "next" => lum_audio::media::Control::Next,
+                    "previous" => lum_audio::media::Control::Previous,
+                    _ => lum_audio::media::Control::PlayPause,
+                };
+                self.answer_later(reply, move || {
+                    answer(nothing(lum_audio::media::NowPlaying::default().control(to)))
+                });
+            }
+            "sound_output" => {
+                let name = text("name");
+                self.answer_later(reply, move || answer(lum_platform::devices::switch_output(&name)));
+            }
+            "cael_drawer" => {
+                let drawer = text("drawer");
+                self.answer_later(reply, move || {
+                    use lum_desktop::caelestia::shell;
+                    let tool = shell::TOOLS.iter().find(|t| t.id == drawer);
+                    let done = tool.ok_or_else(|| format!("{drawer} is not a part of Caelestia"));
+                    answer(nothing(done.and_then(|t| shell::run(&lum_desktop::Tools::system(), t))))
+                });
+            }
+            "cael_scheme" => {
+                let [name, flavour, mode, variant] = ["name", "flavour", "mode", "variant"].map(text);
+                self.answer_later(reply, move || {
+                    let tools = lum_desktop::Tools::system();
+                    let done =
+                        lum_desktop::caelestia::shell::set_scheme(&tools, &name, &flavour, &mode, &variant);
+                    answer(nothing(done))
+                });
+            }
+            _ => {
+                let what = what.to_owned();
+                self.answer_later(reply, move || answer(nothing(lum_platform::desktop::act(&what, &fields))));
+            }
+        }
+    }
+
+    /// What Hyprland said goes to the triggers that wait for it.
+    pub(super) fn automation_news(&self, event: &lum_platform::desktop::DesktopEvent) {
+        use lum_platform::desktop::DesktopEvent;
+        let Some(auto) = &self.automation else { return };
+        match event {
+            DesktopEvent::News { what, port, values } => auto.with(|e| e.news(what, port, values)),
+            DesktopEvent::Focused { app, title } => auto.with(|e| e.window_focused(app, title)),
+            _ => {}
+        }
+    }
+
+    /// The monitors that show a full-screen window changed from `before` to what they are now.
+    pub(super) fn automation_fullscreen(&self, before: &[String]) {
+        let Some(auto) = &self.automation else { return };
+        let now = &self.fullscreen;
+        let gone = before.iter().filter(|m| !now.contains(m)).map(|m| ("normal", m));
+        let come = now.iter().filter(|m| !before.contains(m)).map(|m| ("full", m));
+        for (port, monitor) in gone.chain(come) {
+            let values = serde_json::Map::from_iter([("monitor".to_owned(), json!(monitor))]);
+            auto.with(|e| e.news("hypr_fullscreen", port, &values));
+        }
+    }
+
     /// Open a program, file or URL: started as a dashboard item would be, with the Dashboard's settings.
-    fn open_for_automation(&self, target: &str, args: &str, name: &str) -> Result<(), String> {
+    fn open_for_automation(&self, target: &str, args: &str, name: &str, outside: bool) -> Result<(), String> {
         let options = runner::Options {
             use_terminal: self.settings.get_bool("dashboard.use_terminal", true),
             keep_open: self.settings.get_bool("dashboard.keep_open", true),
@@ -537,6 +781,7 @@ impl App {
             preferred_terminal: self.settings.get_str("dashboard.terminal").unwrap_or_default().to_owned(),
             cwd: String::new(),
             admin: false,
+            no_shell: outside,
         };
         runner::launch(target, args, name, &options, &self.paths.data_file("command_log.txt")).map(|_| ())
     }
@@ -547,6 +792,16 @@ impl App {
             let answer =
                 if kind == DialogKind::Message { Answer::Done(String::new()) } else { Answer::Cancelled };
             self.answer_node(&reply, answer);
+            return;
+        }
+        // one box for each node: a flow that runs every second put up a new one every second
+        let same = |d: &&mut AutoDialog| {
+            d.kind == kind && d.reply.workspace == reply.workspace && d.reply.node == reply.node
+        };
+        if let Some(open) = self.auto_dialogs.iter_mut().find(same) {
+            open.window.dialog.replace(dialog);
+            open.reply = reply;
+            self.waker.wake();
             return;
         }
         let screens = lum_ui::window::screens();
@@ -560,9 +815,17 @@ impl App {
     /// The boxes automations put up, drawn with the other messages.
     pub(super) fn show_automation_dialogs(&mut self, ctx: &egui::Context) {
         let mut answered = Vec::new();
+        let mut close_all = None;
+        let from: Vec<String> = self.auto_dialogs.iter().map(|d| d.reply.workspace.clone()).collect();
         for (i, d) in self.auto_dialogs.iter_mut().enumerate() {
+            let several = from.iter().filter(|w| **w == d.reply.workspace).count() > 1;
+            d.window.dialog.set_also(several.then_some(CLOSE_ALL));
             let answer = match d.window.show(ctx) {
                 Outcome::Open => continue,
+                Outcome::Accepted(label) if label == CLOSE_ALL => {
+                    close_all = Some(d.reply.workspace.clone());
+                    continue;
+                }
                 Outcome::Accepted(_) if d.kind == DialogKind::Ask => {
                     Answer::Done(d.window.dialog.text().to_owned())
                 }
@@ -576,6 +839,30 @@ impl App {
         for (i, answer) in answered.into_iter().rev() {
             let d = self.auto_dialogs.remove(i);
             self.answer_node(&d.reply, answer);
+        }
+        if let Some(wid) = close_all {
+            let (gone, kept): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut self.auto_dialogs).into_iter().partition(|d| d.reply.workspace == wid);
+            self.auto_dialogs = kept;
+            for d in gone {
+                let read = d.kind == DialogKind::Message;
+                let answer = if read { Answer::Done(String::new()) } else { Answer::Cancelled };
+                self.answer_node(&d.reply, answer);
+            }
+        }
+    }
+
+    /// The warnings a node put up go, and nobody answers for them.
+    fn drop_auto_alerts(&mut self, workspace: &str, node: &str) {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.auto_alerts)
+            .into_iter()
+            .partition(|(_, r)| r.workspace == workspace && r.node == node);
+        self.auto_alerts = kept;
+        for (title, _) in gone {
+            // another node may have put the same one up
+            if !self.auto_alerts.iter().any(|(t, _)| *t == title) {
+                self.alerts.dismiss(&title);
+            }
         }
     }
 
@@ -597,12 +884,13 @@ impl App {
         });
         match wid {
             Ok(wid) => {
+                let unknown = auto.read(|e| e.workspace(&wid).map_or(0, lum_automation::doc::unknown_nodes));
                 self.automation_ui.show_workspace(&wid);
-                self.notifier.notify(
-                    "Automation",
-                    "Imported. It is switched off until you turn it on.",
-                    4000,
-                );
+                let mut text = "Imported. It is switched off until you turn it on.".to_owned();
+                if unknown > 0 {
+                    text += &format!(" Nodes this version does not know: {unknown}. They do nothing here.");
+                }
+                self.notifier.notify("Automation", &text, 4000 + 3000 * u32::from(unknown > 0));
             }
             Err(e) => self.notifier.notify("Import", &format!("Could not read that file: {e}"), 6000),
         }

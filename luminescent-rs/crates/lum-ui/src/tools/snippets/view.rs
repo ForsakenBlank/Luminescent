@@ -17,15 +17,24 @@ use lum_core::snippets::{self, Clip, FolderEntry, Kind, Listing};
 use super::thumbs::Thumbs;
 use crate::fonts::Weight;
 use crate::theme::{Tokens, luminance};
-use crate::widgets::{Button, TextInput, menu};
+use crate::widgets::{Button, EmptyState, IconShape, TextInput, menu};
 
 const PREVIEW_H: f32 = 128.0;
 const FOOT_H: f32 = 34.0;
 const CARD_H: f32 = PREVIEW_H + FOOT_H + 2.0;
+/// Room for what an empty folder or search says.
+const MESSAGE_H: f32 = 220.0;
 const FOLDER_H: f32 = 52.0;
 const GAP: f32 = 12.0;
 const SECTION_GAP: f32 = 20.0;
 const HEAD_H: f32 = 52.0;
+const SEARCH_W: f32 = 220.0;
+/// It says what it does: "Paste here" sounded like what a click on a card does.
+const SAVE: &str = "Save clipboard here";
+const SAVE_SHORT: &str = "Save here";
+const SAVE_W: f32 = 152.0;
+const SIZES: [&str; 3] = ["S", "M", "L"];
+const SIZES_W: f32 = 118.0;
 const HOVER_AFTER: f64 = 0.65;
 const SEARCH_AFTER: f64 = 0.22;
 const FOLDER_ACCENTS: [Color32; 3] = [
@@ -44,15 +53,24 @@ pub enum Event {
         ctrl: bool,
     },
     Copy(PathBuf),
+    /// Copy it and be done, from the keyboard.
+    CopyAndClose(PathBuf),
+    /// A picture as the file it is, whatever the setting says.
+    CopyFile(PathBuf),
     OpenFile(PathBuf),
     Favourite(PathBuf, bool),
     FolderColour(PathBuf),
     Rename(PathBuf),
     Reveal(PathBuf),
     Delete(PathBuf),
+    /// Change what is in a text clip.
+    Edit(PathBuf),
+    NewSnippet,
     NewFolder,
     OpenCurrent,
     SaveClipboard,
+    /// Another card size: 0 small, 1 medium, 2 large.
+    CardSize(usize),
     /// The search text settled (or was cleared): list again.
     Search,
     /// A card was dropped on a folder card or a folder in the breadcrumb.
@@ -100,6 +118,12 @@ pub struct Browser {
     drag: Option<PathBuf>,
     targets: Vec<(Rect, Target)>,
     focus_search: bool,
+    /// The card the arrow keys are on, counted over favourites, folders and clips.
+    at: Option<usize>,
+    /// It moved: bring it into view.
+    show_at: bool,
+    /// How many cards stood beside each other in the last frame.
+    cols: usize,
     /// A fresh listing is wanted: the module starts one and clears this.
     pub wanted: bool,
 }
@@ -119,6 +143,9 @@ impl Browser {
             drag: None,
             targets: Vec::new(),
             focus_search: false,
+            at: None,
+            show_at: false,
+            cols: 1,
             wanted: false,
         }
     }
@@ -128,6 +155,7 @@ impl Browser {
         self.root = snippets::normpath(root);
         self.path = snippets::normpath(at);
         self.query.clear();
+        self.at = None;
         self.listing = None;
         self.searching_at = None;
         self.hover = None;
@@ -148,6 +176,7 @@ impl Browser {
         if let Some(parent) = self.path.parent() {
             self.path = parent.to_owned();
         }
+        self.at = None;
         self.listing = None;
         self.wanted = true;
         true
@@ -156,6 +185,7 @@ impl Browser {
     pub fn open_folder(&mut self, path: &Path) {
         self.path = snippets::normpath(path);
         self.query.clear();
+        self.at = None;
         self.searching_at = None;
         self.listing = None;
         self.wanted = true;
@@ -187,6 +217,12 @@ pub struct Look {
     pub pad: f32,
     /// A small box: fewer buttons in the header.
     pub narrow: bool,
+    /// Which of the three card sizes is chosen, where that can be changed.
+    pub size: Option<usize>,
+    /// Letters typed anywhere go into the search box.
+    pub type_to_search: bool,
+    /// 1 to 9 use the first nine clips.
+    pub number_keys: bool,
 }
 
 /// How a block of text looks: size, weight, colour, and whether a word longer than the line may be broken.
@@ -283,12 +319,14 @@ pub fn show(
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     let ui = &mut child;
     browser.targets_next();
-    let head =
-        Rect::from_min_size(rect.min, vec2(rect.width(), if look.narrow { HEAD_H + 40.0 } else { HEAD_H }));
-    header(ui, head, browser, look, events, &tokens);
+    // under a header that says Clipboard, the top folder needs no name of its own
+    let nameless = browser.at_root() && crate::panel::is_named(ui);
+    let height = if look.narrow && !nameless { HEAD_H + 40.0 } else { HEAD_H };
+    let head = Rect::from_min_size(rect.min, vec2(rect.width(), height));
+    keys(ui, browser, look, events);
+    header(ui, head, browser, look, nameless, events, &tokens);
     let body = Rect::from_min_max(pos2(rect.min.x, head.max.y), rect.max);
     grid(ui, body, browser, thumbs, look, events, &tokens);
-    keys(ui, browser, events);
     finish_drag(ui, browser, events, &tokens);
     settle_search(ui, browser, events);
 }
@@ -300,13 +338,172 @@ impl Browser {
     }
 }
 
-fn keys(ui: &mut Ui, browser: &mut Browser, events: &mut Vec<Event>) {
+/// Before the search box is drawn, so Enter and the arrows are ours while it has the keyboard.
+fn keys(ui: &mut Ui, browser: &mut Browser, look: Look, events: &mut Vec<Event>) {
     if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
         browser.focus_search = true;
+    }
+    let focused = ui.memory(|m| m.focused());
+    let in_search = focused == Some(browser.salt.with("search"));
+    if focused.is_none() || in_search {
+        choose_keys(ui, browser, in_search, events);
+    }
+    if focused.is_none() {
+        typed_keys(ui, browser, look, events);
     }
     let typing = ui.ctx().egui_wants_keyboard_input();
     if !typing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace)) && browser.go_up() {
         events.push(Event::Up);
+    }
+}
+
+/// The arrows move over the cards, Enter uses the one they are on.
+fn choose_keys(ui: &mut Ui, b: &mut Browser, in_search: bool, events: &mut Vec<Event>) {
+    let Some(counts) = b.counts() else { return };
+    let all: usize = counts.iter().sum();
+    let arrow = ui.input_mut(|i| {
+        // left and right move through the text while there is some
+        let sideways = !in_search || b.query.is_empty();
+        [
+            (Key::ArrowUp, true),
+            (Key::ArrowDown, true),
+            (Key::ArrowLeft, sideways),
+            (Key::ArrowRight, sideways),
+        ]
+        .into_iter()
+        .find(|(key, ours)| *ours && i.consume_key(Modifiers::NONE, *key))
+        .map(|(key, _)| key)
+    });
+    if let Some(key) = arrow.filter(|_| all > 0) {
+        b.at = Some(b.chosen().filter(|_| b.at.is_some()).map_or(0, |at| step(counts, b.cols, at, key)));
+        b.show_at = true;
+    }
+    let Some(chosen) = b.chosen() else { return };
+    let (copy, enter_too, plain) = ui.input_mut(|i| {
+        (
+            i.consume_key(Modifiers::SHIFT, Key::Enter),
+            i.consume_key(Modifiers::COMMAND, Key::Enter),
+            i.consume_key(Modifiers::NONE, Key::Enter),
+        )
+    });
+    if !(copy || enter_too || plain) {
+        return;
+    }
+    let Some(listing) = &b.listing else { return };
+    let (favourites, folders) = (counts[0], counts[0] + counts[1]);
+    if (favourites..folders).contains(&chosen) {
+        events.push(Event::OpenFolder(listing.folders[chosen - favourites].path.clone()));
+        return;
+    }
+    let clip =
+        if chosen < favourites { &listing.favourites[chosen] } else { &listing.clips[chosen - folders] };
+    let path = clip.path.clone();
+    events.push(if copy { Event::CopyAndClose(path) } else { Event::Use { path, ctrl: enter_too } });
+}
+
+/// Letters start a search and digits use a clip, in the window the hotkey opens.
+fn typed_keys(ui: &mut Ui, b: &mut Browser, look: Look, events: &mut Vec<Event>) {
+    if look.number_keys && b.query.is_empty() {
+        let digit = ui.input_mut(|i| {
+            NUMBERS.iter().enumerate().find_map(|(n, key)| {
+                let ctrl = i.consume_key(Modifiers::COMMAND, *key);
+                (ctrl || i.consume_key(Modifiers::NONE, *key)).then_some((n, ctrl))
+            })
+        });
+        if let Some((n, ctrl)) = digit {
+            // the digit itself must not go on into the search
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+            let nth = b.listing.as_ref().and_then(|l| l.favourites.iter().chain(&l.clips).nth(n));
+            if let Some(clip) = nth {
+                events.push(Event::Use { path: clip.path.clone(), ctrl });
+            }
+            return;
+        }
+    }
+    if !look.type_to_search {
+        return;
+    }
+    let typed = ui.input_mut(|i| {
+        let mut typed = String::new();
+        i.events.retain(|e| match e {
+            egui::Event::Text(text) if !text.trim().is_empty() || !typed.is_empty() => {
+                typed.push_str(text);
+                false
+            }
+            _ => true,
+        });
+        typed
+    });
+    if !typed.is_empty() {
+        b.query.push_str(&typed);
+        b.focus_search = true;
+        b.searching_at = Some(ui.input(|i| i.time) + SEARCH_AFTER);
+    }
+}
+
+const NUMBERS: [Key; 9] =
+    [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+
+/// The card an arrow leads to. Favourites, folders and clips are grids of their own under each other.
+fn step(counts: [usize; 3], cols: usize, at: usize, key: Key) -> usize {
+    let all: usize = counts.iter().sum();
+    let cols = cols.max(1);
+    match key {
+        Key::ArrowLeft => return at.saturating_sub(1),
+        Key::ArrowRight => return (at + 1).min(all.saturating_sub(1)),
+        _ => {}
+    }
+    let mut start = 0;
+    let mut section = 0;
+    while at >= start + counts[section] && section < 2 {
+        start += counts[section];
+        section += 1;
+    }
+    let (row, col) = ((at - start) / cols, (at - start) % cols);
+    if key == Key::ArrowDown {
+        if row + 1 < rows(counts[section], cols) {
+            return start + (at - start + cols).min(counts[section] - 1);
+        }
+        let mut next = start + counts[section];
+        for count in counts.iter().skip(section + 1) {
+            if *count > 0 {
+                return next + col.min(count - 1);
+            }
+            next += count;
+        }
+        return at;
+    }
+    if row > 0 {
+        return at - cols;
+    }
+    let mut end = start;
+    for count in counts.iter().take(section).rev() {
+        end -= count;
+        if *count > 0 {
+            let last_row = (rows(*count, cols) - 1) * cols;
+            return end + (last_row + col).min(count - 1);
+        }
+    }
+    at
+}
+
+impl Browser {
+    fn counts(&self) -> Option<[usize; 3]> {
+        self.listing.as_ref().map(|l| [l.favourites.len(), l.folders.len(), l.clips.len()])
+    }
+
+    /// The card Enter uses: the one the arrows are on, or the first result of a search.
+    fn chosen(&self) -> Option<usize> {
+        let all: usize = self.counts()?.iter().sum();
+        self.at.or(self.searching().then_some(0)).filter(|at| *at < all)
+    }
+
+    /// The listing that was asked for is there.
+    pub fn arrived(&mut self, listing: Listing) {
+        self.listing = Some(listing);
+        if self.searching() {
+            self.at = None;
+        }
     }
 }
 
@@ -323,13 +520,26 @@ fn settle_search(ui: &mut Ui, browser: &mut Browser, events: &mut Vec<Event>) {
 
 // ── header ─────────────────────────────────────────────────────────────────
 
-fn header(ui: &mut Ui, head: Rect, b: &mut Browser, look: Look, events: &mut Vec<Event>, tokens: &Tokens) {
+fn header(
+    ui: &mut Ui,
+    head: Rect,
+    b: &mut Browser,
+    look: Look,
+    nameless: bool,
+    events: &mut Vec<Event>,
+    tokens: &Tokens,
+) {
     let inner =
         Rect::from_min_max(pos2(head.min.x + look.pad, head.min.y), pos2(head.max.x - look.pad, head.max.y));
     let crumb_row = Rect::from_min_size(inner.min, vec2(inner.width(), HEAD_H));
-    crumbs(ui, crumb_row, b, look, events, tokens);
+    if !nameless {
+        crumbs(ui, crumb_row, b, look, events, tokens);
+    }
     let controls = if look.narrow {
-        Rect::from_min_size(pos2(inner.min.x, inner.min.y + HEAD_H - 10.0), vec2(inner.width(), 30.0))
+        let down = if nameless { 11.0 } else { HEAD_H - 10.0 };
+        Rect::from_min_size(pos2(inner.min.x, inner.min.y + down), vec2(inner.width(), 30.0))
+    } else if nameless {
+        Rect::from_min_size(pos2(inner.min.x, inner.min.y + 11.0), vec2(inner.width(), 30.0))
     } else {
         Rect::from_min_size(
             pos2(inner.max.x - controls_width(look), inner.min.y + 11.0),
@@ -340,9 +550,35 @@ fn header(ui: &mut Ui, head: Rect, b: &mut Browser, look: Look, events: &mut Vec
         UiBuilder::new().max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     row.spacing_mut().item_spacing.x = 8.0;
-    let search_w = if look.narrow { (controls.width() - 96.0).clamp(90.0, 220.0) } else { 220.0 };
+    let search_w = if look.narrow {
+        (controls.width() - 128.0).clamp(90.0, 220.0)
+    } else {
+        // the whole row but the buttons: only 220 px while the folder's name is in it
+        (controls.width() - controls_width(look) + SEARCH_W).max(SEARCH_W)
+    };
     search_box(&mut row, b, search_w, tokens);
     if !look.narrow {
+        if let Some(size) = look.size {
+            if let Some(size) = crate::widgets::segmented(&mut row, &SIZES, size) {
+                events.push(Event::CardSize(size));
+            }
+            let wheel: f32 = row.input(|i| {
+                let turns = i.events.iter().filter_map(|e| match e {
+                    egui::Event::MouseWheel { delta, modifiers, .. } if modifiers.ctrl => Some(delta.y),
+                    _ => None,
+                });
+                turns.sum()
+            });
+            if wheel != 0.0 {
+                let next = if wheel > 0.0 { size + 1 } else { size.saturating_sub(1) }.min(2);
+                if next != size {
+                    events.push(Event::CardSize(next));
+                }
+            }
+        }
+        if row.add(Button::ghost("New snippet")).on_hover_text("Write a text to paste later").clicked() {
+            events.push(Event::NewSnippet);
+        }
         if row.add(Button::ghost("New folder")).clicked() {
             events.push(Event::NewFolder);
         }
@@ -350,7 +586,7 @@ fn header(ui: &mut Ui, head: Rect, b: &mut Browser, look: Look, events: &mut Vec
             events.push(Event::OpenCurrent);
         }
     }
-    let paste = row.add(Button::primary("Paste here"));
+    let paste = row.add(Button::primary(if look.narrow { SAVE_SHORT } else { SAVE }));
     let paste = paste.on_hover_text("Saves the text, image or files on the clipboard into this folder");
     if paste.clicked() {
         events.push(Event::SaveClipboard);
@@ -359,6 +595,9 @@ fn header(ui: &mut Ui, head: Rect, b: &mut Browser, look: Look, events: &mut Vec
         let more =
             row.add(crate::widgets::IconButton::new("⋯").size(28.0).font_px(12.0).ghost().tooltip("More"));
         egui::Popup::menu(&more).show(|ui| {
+            if menu::item(ui, "New snippet…").clicked() {
+                events.push(Event::NewSnippet);
+            }
             if menu::item(ui, "New folder").clicked() {
                 events.push(Event::NewFolder);
             }
@@ -369,8 +608,9 @@ fn header(ui: &mut Ui, head: Rect, b: &mut Browser, look: Look, events: &mut Vec
     }
 }
 
-fn controls_width(_look: Look) -> f32 {
-    220.0 + 8.0 + 98.0 + 8.0 + 98.0 + 8.0 + 92.0
+fn controls_width(look: Look) -> f32 {
+    let sizes = if look.size.is_some() { SIZES_W + 8.0 } else { 0.0 };
+    SEARCH_W + 8.0 + sizes + 104.0 + 8.0 + 98.0 + 8.0 + 98.0 + 8.0 + SAVE_W
 }
 
 fn search_box(ui: &mut Ui, b: &mut Browser, width: f32, tokens: &Tokens) {
@@ -379,15 +619,13 @@ fn search_box(ui: &mut Ui, b: &mut Browser, width: f32, tokens: &Tokens) {
         ui.memory_mut(|m| m.request_focus(id));
     }
     let before = b.query.clone();
-    let response = ui.add(TextInput::new(&mut b.query).id(id).hint("Search every folder").width(width));
+    let response =
+        ui.add(TextInput::new(&mut b.query).search().id(id).hint("Search every folder").width(width));
     let hint = mono_caps(ui, "CTRL+F", 10.0, tokens.p.text_muted);
     if width > 150.0 {
         let at =
             pos2(response.rect.max.x - hint.size().x - 10.0, response.rect.center().y - hint.size().y / 2.0);
         ui.painter().galley(at, hint, tokens.p.text_muted);
-    }
-    if response.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) && !b.query.is_empty() {
-        b.query.clear();
     }
     if b.query != before {
         let now = ui.input(|i| i.time);
@@ -484,7 +722,7 @@ fn plan(listing: &Listing, cols: usize) -> Plan {
     plan.clips = section(&mut y, listing.clips.len(), CARD_H, 0.0);
     if !listing.message.is_empty() {
         plan.message = Some(y);
-        y += listing.message.lines().count() as f32 * 20.0 + 40.0;
+        y += if listing.clips.is_empty() { MESSAGE_H } else { 60.0 };
     }
     plan.height = y + 8.0;
     plan
@@ -527,6 +765,27 @@ fn grid(
     let inner_w = (body.width() - look.pad * 2.0).max(60.0);
     let card_w = ((inner_w - GAP * (cols as f32 - 1.0)) / cols as f32).max(40.0);
     let plan = plan(&listing, cols);
+    b.cols = cols;
+    let chosen = b.chosen();
+    let bring = std::mem::take(&mut b.show_at);
+    let mark = |ui: &Ui, index: usize, rect: Rect| {
+        if chosen == Some(index) {
+            let edge = Stroke::new(2.0, tokens.p.primary);
+            ui.painter().rect_stroke(rect.expand(1.0), tokens.rs() + 1.0, edge, StrokeKind::Outside);
+        }
+    };
+    let numbered = look.number_keys && b.query.is_empty();
+    let number = |ui: &Ui, n: usize, rect: Rect| {
+        if numbered && n < 9 {
+            let number = (n + 1).to_string();
+            let size = crate::widgets::key_cap_size(ui, &number);
+            // the corner no preview writes in
+            let corner = pos2(rect.max.x - 8.0, rect.min.y + PREVIEW_H - 8.0);
+            crate::widgets::key_cap(ui, corner - size, &number);
+        }
+    };
+    let (folders_from, clips_from) =
+        (listing.favourites.len(), listing.favourites.len() + listing.folders.len());
     let mut draw = Draw {
         tokens,
         thumbs,
@@ -555,12 +814,29 @@ fn grid(
                     Rect::from_min_size(origin + vec2(col as f32 * (card_w + GAP), y), vec2(card_w, row_h))
                 })
             };
+            if let Some(at) = chosen.filter(|_| bring) {
+                let part = |from: usize, plan: &Option<(f32, usize)>, row_h: f32| {
+                    let (top, count) = (*plan)?;
+                    (from..from + count).contains(&at).then(|| {
+                        let y = area.min.y + top + ((at - from) / cols) as f32 * (row_h + GAP);
+                        Rect::from_min_size(pos2(area.min.x, y - GAP), vec2(10.0, row_h + 2.0 * GAP))
+                    })
+                };
+                let rect = part(0, &plan.favourites, CARD_H)
+                    .or_else(|| part(folders_from, &plan.folders, FOLDER_H))
+                    .or_else(|| part(clips_from, &plan.clips, CARD_H));
+                if let Some(rect) = rect {
+                    ui.scroll_to_rect(rect, None);
+                }
+            }
             if let Some((top, count)) = plan.favourites {
                 let head = mono_caps(ui, "FAVOURITES", 10.0, tokens.p.text_muted);
                 ui.painter().galley(origin + vec2(0.0, top - 22.0), head, tokens.p.text_muted);
                 for (i, clip) in listing.favourites.iter().enumerate().take(count) {
                     if let Some(rect) = cell(i, top, CARD_H) {
                         clip_card(ui, rect, clip, true, b, &mut draw);
+                        mark(ui, i, rect);
+                        number(ui, i, rect);
                     }
                 }
             }
@@ -568,6 +844,7 @@ fn grid(
                 for (i, folder) in listing.folders.iter().enumerate().take(count) {
                     if let Some(rect) = cell(i, top, FOLDER_H) {
                         folder_card(ui, rect, folder, i, b, &mut draw);
+                        mark(ui, folders_from + i, rect);
                     }
                 }
             }
@@ -575,10 +852,13 @@ fn grid(
                 for (i, clip) in listing.clips.iter().enumerate().take(count) {
                     if let Some(rect) = cell(i, top, CARD_H) {
                         clip_card(ui, rect, clip, false, b, &mut draw);
+                        mark(ui, clips_from + i, rect);
+                        number(ui, folders_from + i, rect);
                     }
                 }
             }
-            if let Some(top) = plan.message {
+            if let Some(top) = plan.message.filter(|_| !listing.clips.is_empty()) {
+                // "Showing the first 300 matches", under them
                 ui.painter().text(
                     area.min + vec2(body.width() / 2.0, top + 20.0),
                     Align2::CENTER_TOP,
@@ -586,6 +866,16 @@ fn grid(
                     tokens.font(13.0, Weight::Regular, false),
                     tokens.p.text_muted,
                 );
+            } else if let Some(top) = plan.message {
+                let from = area.min + vec2(0.0, top);
+                let rect = Rect::from_min_size(from, vec2(body.width(), MESSAGE_H));
+                let said = listing.message.as_str();
+                let (title, text) =
+                    said.split_once('\n').or_else(|| said.split_once(". ")).unwrap_or((said, ""));
+                let icon = if b.query.trim().is_empty() { IconShape::Clipboard } else { IconShape::Search };
+                EmptyState::new(icon, title.trim_end_matches('.'))
+                    .text(text)
+                    .show(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)));
             }
         });
     let (hovered, wanted) = (draw.hovered, draw.wanted);
@@ -635,6 +925,13 @@ fn folder_card(
     }
     let target = drop_target(b, ui, rect, &folder.path);
     card_frame(ui, rect, &response, target, tokens);
+    if tokens.p.folder_color != tokens.p.bg_card {
+        // a theme can give folders a look of their own ("Folder cards")
+        let lit = if response.hovered() { 0.85 } else { 1.0 };
+        crate::paint::fill(ui.painter(), rect, tokens.r(), tokens, lum_theme::Role::FolderColor, lit);
+        let edge = if target { tokens.p.primary } else { crate::theme::alpha(tokens.p.folder_border, 0.55) };
+        ui.painter().rect_stroke(rect, tokens.r(), Stroke::new(1.0, edge), StrokeKind::Inside);
+    }
     let own = d.colours.get(&snippets::norm(&folder.path)).and_then(|c| crate::tools::draw::hex(c));
     let colour = own.unwrap_or_else(|| folder_accent(index, d.searching, tokens));
     let icon = Rect::from_center_size(pos2(rect.min.x + 14.0 + 11.0, rect.center().y), vec2(22.0, 16.0));
@@ -710,7 +1007,7 @@ fn clip_card(ui: &mut Ui, rect: Rect, clip: &Clip, favourite: bool, b: &mut Brow
     let painter = ui.painter().with_clip_rect(preview.intersect(ui.clip_rect()));
     paint_preview(ui, &painter, preview, clip, d.thumbs, &mut d.wanted, tokens);
     let foot = Rect::from_min_max(pos2(rect.min.x, preview.max.y), rect.max);
-    ui.painter().hline(foot.x_range(), preview.max.y, Stroke::new(1.0, tokens.p.border));
+    ui.painter().hline(foot.x_range(), preview.max.y, tokens.p.line());
     paint_foot(ui, foot, clip, tokens);
     if matches!(clip.kind, Kind::File(_)) {
         response.clone().on_hover_text(&name);
@@ -730,6 +1027,14 @@ fn clip_card(ui: &mut Ui, rect: Rect, clip: &Clip, favourite: bool, b: &mut Brow
     response.context_menu(|ui| {
         if menu::item(ui, "Copy (don't paste)").clicked() {
             d.events.push(Event::Copy(path.clone()));
+        }
+        if matches!(clip.kind, Kind::Image) && menu::item(ui, "Copy as a file").clicked() {
+            d.events.push(Event::CopyFile(path.clone()));
+        }
+        if matches!(clip.kind, Kind::Text(_) | Kind::Code(_) | Kind::Link { .. } | Kind::Colour(_))
+            && menu::item(ui, "Edit…").clicked()
+        {
+            d.events.push(Event::Edit(path.clone()));
         }
         if menu::item(ui, "Open file").clicked() {
             d.events.push(Event::OpenFile(path.clone()));
@@ -795,7 +1100,7 @@ fn paint_preview(
                 .unwrap_or_else(|| "FILE".into());
             let ext: String = ext.chars().take(4).collect();
             let doc = Rect::from_center_size(pos2(area.center().x, area.center().y - 18.0), vec2(34.0, 42.0));
-            painter.rect_stroke(doc, 4.0, Stroke::new(2.0, p.text_muted), StrokeKind::Inside);
+            painter.rect_stroke(doc, tokens.p.chip(4.0), Stroke::new(2.0, p.text_muted), StrokeKind::Inside);
             let galley = painter.layout_no_wrap(ext, tokens.font(8.0, Weight::SemiBold, true), p.text_muted);
             painter.galley(
                 pos2(doc.center().x - galley.size().x / 2.0, doc.max.y - 4.0 - galley.size().y),
@@ -996,7 +1301,7 @@ fn hover_preview(
     let layer = egui::LayerId::new(egui::Order::Tooltip, b.salt.with("preview"));
     let painter = ui.ctx().layer_painter(layer);
     painter.rect_filled(rect, tokens.r(), tokens.p.bg_base);
-    painter.rect_stroke(rect, tokens.r(), Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+    painter.rect_stroke(rect, tokens.r(), tokens.p.line(), StrokeKind::Inside);
     let inner = rect.shrink(11.0);
     match &kind {
         Kind::Image | Kind::Video => {
@@ -1010,7 +1315,11 @@ fn hover_preview(
             }
         }
         Kind::Colour(hex) => {
-            painter.rect_filled(inner, 6.0, crate::tools::draw::hex(hex).unwrap_or(tokens.p.bg_frame));
+            painter.rect_filled(
+                inner,
+                crate::theme::Tokens::of(ui.ctx()).p.chip(6.0),
+                crate::tools::draw::hex(hex).unwrap_or(tokens.p.bg_frame),
+            );
         }
         _ => {
             let more = if text.chars().count() >= 4000 { "…" } else { "" };
@@ -1045,15 +1354,19 @@ pub fn no_folder(ui: &mut Ui, rect: Rect, base: &Path) -> Option<NoFolder> {
         tokens.p.text_primary,
     );
     ui.painter().galley(pos2(centre.x - title.size().x / 2.0, centre.y - 70.0), title, tokens.p.text_primary);
-    let text = format!("Snippets keeps what you save from the clipboard in\n{}", base.display());
-    ui.painter().text(
-        pos2(centre.x, centre.y - 40.0),
-        Align2::CENTER_TOP,
-        text,
-        tokens.font(12.0, Weight::Regular, false),
-        tokens.p.text_muted,
-    );
-    let row = Rect::from_center_size(pos2(centre.x, centre.y + 30.0), vec2(300.0, 32.0));
+    let room = (rect.width() - 32.0).clamp(80.0, 420.0);
+    let mut at = centre.y - 40.0;
+    let path = middle_elided(&base.display().to_string(), (room / 7.0) as usize);
+    for line in ["Snippets keeps what you save from the clipboard in".to_owned(), path] {
+        let font = tokens.font(12.0, Weight::Regular, false);
+        let mut job = egui::text::LayoutJob::simple(line, font, tokens.p.text_muted, room);
+        job.halign = egui::Align::Center;
+        let galley = ui.painter().layout_job(job);
+        let height = galley.size().y;
+        ui.painter().galley(pos2(centre.x, at), galley, tokens.p.text_muted);
+        at += height + 2.0;
+    }
+    let row = Rect::from_center_size(pos2(centre.x, (at + 30.0).max(centre.y + 30.0)), vec2(300.0, 32.0));
     let mut child =
         ui.new_child(UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
     child.spacing_mut().item_spacing.x = 10.0;
@@ -1064,4 +1377,22 @@ pub fn no_folder(ui: &mut Ui, rect: Rect, base: &Path) -> Option<NoFolder> {
         chosen = Some(NoFolder::Make);
     }
     chosen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_arrows_go_through_favourites_folders_and_clips() {
+        // two favourites, five folders and four clips, three beside each other
+        let counts = [2, 5, 4];
+        let go = |at, key| step(counts, 3, at, key);
+        assert_eq!((go(0, Key::ArrowLeft), go(10, Key::ArrowRight), go(1, Key::ArrowRight)), (0, 10, 2));
+        assert_eq!((go(1, Key::ArrowDown), go(3, Key::ArrowDown)), (3, 6));
+        assert_eq!(go(4, Key::ArrowDown), 6, "a shorter last row: its last one");
+        assert_eq!((go(6, Key::ArrowDown), go(10, Key::ArrowDown)), (8, 10));
+        assert_eq!((go(7, Key::ArrowUp), go(9, Key::ArrowUp), go(2, Key::ArrowUp)), (5, 6, 0));
+        assert_eq!(step([0, 0, 4], 3, 1, Key::ArrowUp), 1);
+    }
 }

@@ -52,8 +52,8 @@ impl Sessions {
             album: properties.AlbumTitle()?.to_string(),
             position: timeline.as_ref().map_or(0, |t| micros(t.Position())),
             length: timeline.as_ref().map_or(0, |t| micros(t.EndTime())),
-            cover: None,
             id,
+            ..Player::default()
         };
         let key = format!("{}\n{}\n{}\n{}", player.id, player.title, player.artist, player.album);
         player.cover = match self.cover.as_ref().filter(|c| c.key == key) {
@@ -75,6 +75,8 @@ impl Sessions {
             Control::PlayPause => session.TryTogglePlayPauseAsync()?,
             Control::Next => session.TrySkipNextAsync()?,
             Control::Previous => session.TrySkipPreviousAsync()?,
+            // Windows' sessions say they can not do these, so nothing offers them
+            _ => return Ok(true),
         };
         call.join()
     }
@@ -102,6 +104,8 @@ impl Backend for Sessions {
             Control::PlayPause => 0xB3,
             Control::Next => 0xB0,
             Control::Previous => 0xB1,
+            // only sessions that answered are offered these
+            _ => return,
         };
         // SAFETY: plain key events with no pointers; Windows hands them to whoever plays media.
         unsafe {

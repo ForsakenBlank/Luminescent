@@ -20,6 +20,7 @@ use lum_core::store::{Writer, load_json};
 use serde_json::{Map, Value, json};
 
 use crate::colour::Rgb;
+use crate::follow::{self, Follow, Scheme};
 use crate::history::{RECENT_KEPT, RECENT_SAVED, Recent};
 use crate::palette::{self, Palette, Role, Section, colours_from_roles, derive_primary_text, preset_colours};
 use crate::shades;
@@ -122,6 +123,25 @@ impl std::fmt::Debug for ThemeStore {
 
 fn random_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..10].to_owned()
+}
+
+/// The pictures of a theme that travel with it, by where they are in it.
+const PICTURES_INSIDE: [&str; 5] = [
+    "background_image",
+    "icon",
+    "terminal.logo",
+    "caelestia.extras.lock_image",
+    "caelestia.extras.lyrics_image",
+];
+
+/// The place of a picture's path in a theme, when the theme has that part.
+fn picture_mut<'t>(theme: &'t mut Map<String, Value>, key: &str) -> Option<&'t mut Value> {
+    let mut parts = key.split('.');
+    let mut at = theme.get_mut(parts.next()?)?;
+    for part in parts {
+        at = at.as_object_mut()?.get_mut(part)?;
+    }
+    Some(at)
 }
 
 impl ThemeStore {
@@ -526,6 +546,18 @@ impl ThemeStore {
     }
 
     /// Swaps two themes' places (the order they show in on the Themes page and in Next theme).
+    /// Puts a theme into a folder, before the theme `before` or after the last one there.
+    pub fn place_theme(&mut self, id: &str, folder: &str, before: Option<&str>) {
+        let Some(from) = self.themes.iter().position(|t| t.id() == id).filter(|_| before != Some(id)) else {
+            return;
+        };
+        let mut t = self.themes.remove(from);
+        t.set("folder", json!(folder));
+        let at = before.and_then(|b| self.themes.iter().position(|t| t.id() == b));
+        self.themes.insert(at.unwrap_or(self.themes.len()), t);
+        self.changed();
+    }
+
     pub fn swap_themes(&mut self, a: &str, b: &str) {
         let find = |id: &str| self.themes.iter().position(|t| t.id() == id);
         if let (Some(i), Some(j)) = (find(a), find(b)) {
@@ -718,6 +750,7 @@ impl ThemeStore {
         let value = Value::Object(cols.into_iter().map(|(k, v)| (k, json!(v))).collect());
         if let Some(old) = self.themes.iter().find(|t| t.name() == name && !t.builtin_flag()) {
             let mut t = old.clone();
+            drop_gradients(&mut t, value.as_object().into_iter().flatten().map(|(k, _)| k.as_str()));
             t.set("colours", value);
             let id = t.id().to_owned();
             self.update_theme(t);
@@ -725,9 +758,36 @@ impl ThemeStore {
         }
         let mut t = Theme::new((self.next_id)(), name, None);
         t.set("colours", value);
+        // the new colours are plain ones: a gradient left from Dark would be drawn over them
+        t.0.shift_remove("gradients");
         let id = t.id().to_owned();
         self.add(t);
         Some(id)
+    }
+
+    /// Caelestia has these colours now (`None`: it is not there): the theme that follows it takes them, and is switched
+    /// to again when it is on. Nothing happens when they are the ones it has.
+    pub fn follow_caelestia(&mut self, scheme: Option<&Scheme>, how: Follow) {
+        let old = self.get(follow::ID).cloned();
+        let Some(scheme) = scheme else {
+            // while it is on it stays as it was last
+            if old.is_some() && self.active_id() != follow::ID {
+                self.themes.retain(|t| t.id() != follow::ID);
+                self.changed();
+            }
+            return;
+        };
+        let from = old.clone().unwrap_or_else(|| Theme::builtin(follow::ID, follow::NAME));
+        let Some(new) = scheme.onto(&from, how, self.keep_shades) else { return };
+        match old {
+            Some(old) if old == new => {}
+            Some(_) => self.update_theme(new),
+            None => {
+                let after_ours = self.themes.iter().take_while(|t| t.builtin_flag()).count();
+                self.themes.insert(after_ours, new);
+                self.changed();
+            }
+        }
     }
 
     /// Gives a theme a new accent colour; its accent shades follow.
@@ -744,6 +804,8 @@ impl ThemeStore {
         } else {
             palette::accent_roles(accent, bg)
         };
+        // a gradient wins over the plain colour, so the new accent did not show where the theme had one
+        drop_gradients(&mut t, roles.iter().map(|(role, _)| role.key()).chain(["folder_border"]));
         for (role, colour) in roles {
             t.colours_mut().insert(role.key().to_owned(), json!(colour.hex()));
         }
@@ -754,60 +816,123 @@ impl ThemeStore {
         self.update_theme(t);
     }
 
-    /// The built-in theme back to its original colours.
-    pub fn reset_builtin(&mut self, id: &str) {
+    /// The built-in theme back to its original colours and shape. Its key, wallpaper, profile and what it does to the
+    /// desktop stay, unless `everything` goes back.
+    pub fn reset_builtin(&mut self, id: &str, everything: bool) {
         let Some(t) = self.get(id) else { return };
         if !t.builtin_flag() || !matches!(id, "dark" | "light") {
             return;
         }
         let mut fresh = Theme::builtin(id, t.name());
-        fresh.set("folder", json!(t.folder()));
+        if everything {
+            fresh.set("folder", json!(t.folder()));
+        } else {
+            let mut kept = t.clone();
+            for key in ["colours", "gradients", "font_family", "radius", "glow", "image_opacity", "style"] {
+                match fresh.0.get(key) {
+                    Some(v) => kept.set(key, v.clone()),
+                    None => {
+                        kept.0.shift_remove(key);
+                    }
+                }
+            }
+            fresh = kept;
+        }
         self.update_theme(fresh);
     }
 
     // ── sharing ────────────────────────────────────────────────────────────
 
-    /// Writes one theme to a `.lumtheme` file (JSON). Its background image and card icon go inside it.
+    /// Writes one theme to a `.lumtheme` file (JSON). Its pictures go inside it.
     pub fn export(&self, id: &str, path: &Path) -> Result<(), ThemeError> {
-        let t = self.get(id).ok_or(ThemeError::NoSuchTheme)?;
-        let mut out: Map<String, Value> =
-            t.0.iter()
-                .filter(|(k, _)| !matches!(k.as_str(), "id" | "builtin" | "folder" | "profile"))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-        let mut files = Map::new();
-        for key in ["background_image", "icon"] {
-            let picture = Path::new(t.str(key));
-            if !t.str(key).is_empty()
-                && let Ok(meta) = fs::metadata(picture)
-                && meta.is_file()
-                && meta.len() < MAX_PICTURE
-                && let Ok(bytes) = fs::read(picture)
-            {
-                let name = picture.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                files.insert(key.into(), json!({"name": name, "data": BASE64.encode(bytes)}));
-            }
-            out.insert(key.into(), json!(""));
-        }
-        // a path on this PC means nothing on another one
-        out.insert("wallpaper".into(), json!(""));
-        let doc = json!({"luminescent_theme": 1, "theme": out, "files": files});
-        lum_core::store::save_json(path, &doc, Style::indented(1)).map_err(|e| ThemeError::Io(e.to_string()))
+        export_theme(self.get(id).ok_or(ThemeError::NoSuchTheme)?, path)
     }
 
     /// Adds the theme in a `.lumtheme` file.
     pub fn import_file(&mut self, path: &Path) -> Result<Theme, ThemeError> {
-        let d = fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .ok_or(ThemeError::NotATheme)?;
+        let t = self.importer().read(path)?;
+        self.add(t.clone());
+        Ok(t)
+    }
+
+    /// What reads a `.lumtheme` file for this store on any thread; [`ThemeStore::add`] the theme it gives.
+    pub fn importer(&mut self) -> Importer {
+        Importer { id: (self.next_id)(), images_dir: self.images_dir.clone() }
+    }
+}
+
+/// Takes the gradients of these roles out of a theme, so their plain colours show.
+fn drop_gradients<'a>(t: &mut Theme, roles: impl Iterator<Item = &'a str>) {
+    if let Some(Value::Object(gradients)) = t.0.get_mut("gradients") {
+        for role in roles {
+            gradients.shift_remove(role);
+        }
+    }
+}
+
+/// Writes a theme to a `.lumtheme` file (JSON) with its pictures inside. They can be 20 MB each: not for the UI thread.
+pub fn export_theme(t: &Theme, path: &Path) -> Result<(), ThemeError> {
+    lum_core::store::save_json(path, &theme_file(t), Style::indented(1))
+        .map_err(|e| ThemeError::Io(e.to_string()))
+}
+
+/// What is in a `.lumtheme` file.
+pub fn theme_file(t: &Theme) -> Value {
+    let mut out: Map<String, Value> =
+        t.0.iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "id" | "builtin" | "folder" | "profile"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+    let mut files = Map::new();
+    for key in ["background_image", "icon"] {
+        out.entry(key).or_insert_with(|| json!(""));
+    }
+    for key in PICTURES_INSIDE {
+        let Some(typed) = picture_mut(&mut out, key) else { continue };
+        // a path on this PC means nothing on another one
+        let typed = std::mem::replace(typed, json!(""));
+        let typed = typed.as_str().unwrap_or("");
+        let picture = match typed.strip_prefix("~/") {
+            Some(rest) => lum_core::paths::user_home().join(rest),
+            None => PathBuf::from(typed),
+        };
+        if !typed.is_empty()
+            && let Ok(meta) = fs::metadata(&picture)
+            && meta.is_file()
+            && meta.len() < MAX_PICTURE
+            && let Ok(bytes) = fs::read(&picture)
+        {
+            let name = picture.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            files.insert(key.into(), json!({"name": name, "data": BASE64.encode(bytes)}));
+        }
+    }
+    out.insert("wallpaper".into(), json!(""));
+    json!({"luminescent_theme": 1, "theme": out, "files": files})
+}
+
+/// See [`ThemeStore::importer`].
+#[derive(Debug)]
+pub struct Importer {
+    id: String,
+    images_dir: PathBuf,
+}
+
+impl Importer {
+    /// The theme in a `.lumtheme` file, its pictures unpacked.
+    pub fn read(self, path: &Path) -> Result<Theme, ThemeError> {
+        self.read_text(&fs::read_to_string(path).map_err(|_| ThemeError::NotATheme)?)
+    }
+
+    /// The same from what is in one.
+    pub fn read_text(self, text: &str) -> Result<Theme, ThemeError> {
+        let d = serde_json::from_str::<Value>(text).map_err(|_| ThemeError::NotATheme)?;
         let src = d.get("theme").and_then(Value::as_object).filter(|_| d.get("luminescent_theme").is_some());
         let src = src.ok_or(ThemeError::NotATheme)?;
         let name = match src.get("name").and_then(Value::as_str) {
             Some(n) if !n.is_empty() => n.to_owned(),
             _ => "Imported theme".to_owned(),
         };
-        let mut t = Theme::new((self.next_id)(), &name, None);
+        let mut t = Theme::new(self.id.clone(), &name, None);
         for key in [
             "colours",
             "gradients",
@@ -815,9 +940,19 @@ impl ThemeStore {
             "radius",
             "glow",
             "image_opacity",
+            "status",
             "modules",
             "toasts",
             "caelestia",
+            "terminal",
+            "glass",
+            "borders",
+            "cursor",
+            "cava",
+            "cmatrix",
+            "gif_speed",
+            "nav",
+            "style",
         ] {
             if let Some(v) = src.get(key) {
                 t.set(key, v.clone());
@@ -833,18 +968,22 @@ impl ThemeStore {
         t.set("colours", Value::Object(colours));
         if let Some(files) = d.get("files").and_then(Value::as_object) {
             for (key, f) in files {
-                if !matches!(key.as_str(), "background_image" | "icon") {
+                if !PICTURES_INSIDE.contains(&key.as_str()) {
                     continue;
                 }
                 let Some(f) = f.as_object() else { continue };
                 match self.unpack_picture(t.id(), key, f) {
+                    Ok(dst) if key.contains('.') => {
+                        if let Some(slot) = picture_mut(&mut t.0, key) {
+                            *slot = json!(dst.to_string_lossy());
+                        }
+                    }
                     Ok(dst) => t.set(key, json!(dst.to_string_lossy())),
-                    Err(e) => tracing::warn!("could not unpack {key} from {}: {e}", path.display()),
+                    Err(e) => tracing::warn!("could not unpack a theme's {key}: {e}"),
                 }
             }
         }
         t.0.shift_remove("hotkey");
-        self.add(t.clone());
         Ok(t)
     }
 
@@ -861,11 +1000,15 @@ impl ThemeStore {
         let data = BASE64
             .decode(file.get("data").and_then(Value::as_str).unwrap_or(""))
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        let dst = self.images_dir.join(format!("{theme_id}-{name}"));
+        // two pictures of one theme can have the same file name
+        let part = key.rsplit_once('.').map(|(_, last)| format!("{last}-")).unwrap_or_default();
+        let dst = self.images_dir.join(format!("{theme_id}-{part}{name}"));
         fs::write(&dst, data)?;
         Ok(dst)
     }
+}
 
+impl ThemeStore {
     // ── what stays with a theme ────────────────────────────────────────────
 
     /// "Recently changed" for one theme, newest first.

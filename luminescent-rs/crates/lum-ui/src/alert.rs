@@ -7,7 +7,7 @@
 
 use egui::{
     Align, Area, Color32, Context, Id, Key, Layout, Order, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder, ViewportBuilder, ViewportId, pos2, vec2,
+    UiBuilder, Vec2, ViewportBuilder, ViewportId, pos2, vec2,
 };
 use lum_platform::desktop::APP_ID;
 
@@ -15,7 +15,8 @@ use crate::anim::{self, Ease, Kind};
 use crate::fonts::Weight;
 use crate::paint;
 use crate::text::Text;
-use crate::theme::{DANGER, OK, Role, Tokens, Tone};
+use crate::theme::{Role, Tokens, Tone};
+use crate::widgets::IconShape;
 use crate::window::{Input, Keyboard, Layer, LayerSpec, Screen};
 
 pub const LEVELS: &[(&str, &str)] = &[
@@ -35,23 +36,21 @@ pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
     LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::OnDemand).input(Input::Whole)
 }
 
-const AMBER: Color32 = Color32::from_rgb(0xF2, 0xB7, 0x05);
-
 fn colour(level: &str, tokens: &Tokens) -> Color32 {
     match level {
-        "warning" => AMBER,
-        "danger" => DANGER,
-        "ok" => OK,
+        "warning" => tokens.p.alarm,
+        "danger" => tokens.p.danger,
+        "ok" => tokens.p.ok,
         _ => tokens.p.primary,
     }
 }
 
-fn icon(level: &str) -> &'static str {
+fn icon(level: &str) -> IconShape {
     match level {
-        "danger" => "⛔",
-        "info" => "✦",
-        "ok" => "✔",
-        _ => "⚠",
+        "danger" => IconShape::Stop,
+        "info" => IconShape::Info,
+        "ok" => IconShape::Done,
+        _ => IconShape::Warning,
     }
 }
 
@@ -64,14 +63,25 @@ struct Alert {
     /// When it closes by itself (`ctx` time), set on its first frame from `seconds`.
     closes_at: Option<f64>,
     seconds: f64,
+    /// When it came up (`ctx` time): keys close it only a moment after that.
+    since: Option<f64>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Alerts {
     open: Vec<Alert>,
     serial: u64,
     /// The screen they open on (the one with the mouse), in desktop coordinates.
     screen: Option<Rect>,
+    /// `general.alert_keys_delay` in seconds: a warning that came up while you were typing took the next space
+    /// as "Got it" and was gone before it was read.
+    pub keys_after: f64,
+}
+
+impl Default for Alerts {
+    fn default() -> Alerts {
+        Alerts { open: Vec::new(), serial: 0, screen: None, keys_after: 0.8 }
+    }
 }
 
 fn base_id() -> Id {
@@ -102,7 +112,13 @@ impl Alerts {
             level: level.to_owned(),
             closes_at: None,
             seconds,
+            since: None,
         });
+    }
+
+    /// Takes a warning away without anyone having read it: what put it up is gone.
+    pub fn dismiss(&mut self, title: &str) {
+        self.open.retain(|a| a.title != title);
     }
 
     /// Draws the warnings for this frame. Gives back the titles of the ones that closed.
@@ -117,7 +133,9 @@ impl Alerts {
         let screen = self.screen.unwrap_or_else(|| crate::window::fallback_screen(ctx).rect);
         let now = ctx.input(|i| i.time);
         let width = 640.0_f32.min((screen.width() / 3.0).max(420.0)).floor();
+        let keys_after = self.keys_after;
         for alert in &mut self.open {
+            let keys = now - *alert.since.get_or_insert(now) >= keys_after;
             if alert.closes_at.is_none() && alert.seconds > 0.0 {
                 alert.closes_at = Some(now + alert.seconds);
             }
@@ -134,7 +152,7 @@ impl Alerts {
                     let mut child = ui.new_child(
                         UiBuilder::new().max_rect(Rect::from_min_size(ui.cursor().min, vec2(width, 4000.0))),
                     );
-                    (done, measured) = draw(&mut child, alert, &tokens, now, screen.height());
+                    (done, measured) = draw(&mut child, alert, &tokens, now, screen.height(), keys);
                     ui.allocate_rect(
                         Rect::from_min_size(ui.cursor().min, vec2(width, measured)),
                         Sense::hover(),
@@ -162,7 +180,7 @@ impl Alerts {
                 ctx.show_viewport_immediate(viewport, builder, |ui, _| {
                     let rect = ui.max_rect();
                     let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-                    (done, measured) = draw(&mut child, alert, &tokens, now, screen.height());
+                    (done, measured) = draw(&mut child, alert, &tokens, now, screen.height(), keys);
                 });
                 if layered {
                     if last_height.is_none() {
@@ -200,7 +218,7 @@ impl Alerts {
 }
 
 /// The warning's box; gives back whether it was closed and how tall it is.
-fn draw(ui: &mut Ui, alert: &Alert, tokens: &Tokens, now: f64, screen_h: f32) -> (bool, f32) {
+fn draw(ui: &mut Ui, alert: &Alert, tokens: &Tokens, now: f64, screen_h: f32, keys: bool) -> (bool, f32) {
     let c = colour(&alert.level, tokens);
     let fade = anim::value_from(
         ui.ctx(),
@@ -220,10 +238,15 @@ fn draw(ui: &mut Ui, alert: &Alert, tokens: &Tokens, now: f64, screen_h: f32) ->
     body.spacing_mut().item_spacing.y = 12.0;
     body.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
-        ui.label(
-            egui::RichText::new(icon(&alert.level)).font(tokens.font(34.0, Weight::SemiBold, false)).color(c),
+        let mut job = Text::new(crate::text::without_sign(&alert.title)).px(24.0).semibold().job(tokens);
+        let line = ui.fonts_mut(|f| f.row_height(&job.sections[0].format.font_id));
+        let size = tokens.fs(34.0);
+        let (at, _) = ui.allocate_exact_size(vec2(size, line), Sense::hover());
+        icon(&alert.level).paint_line(
+            ui.painter(),
+            Rect::from_center_size(at.center(), Vec2::splat(size)),
+            c,
         );
-        let mut job = Text::new(&alert.title).px(24.0).semibold().job(tokens);
         job.wrap.max_width = ui.available_width();
         ui.add(egui::Label::new(job).wrap());
     });
@@ -274,8 +297,21 @@ fn draw(ui: &mut Ui, alert: &Alert, tokens: &Tokens, now: f64, screen_h: f32) ->
             egui::Shape::rect_stroke(frame.shrink(1.0), radius, Stroke::new(2.0, c), StrokeKind::Inside),
         ]),
     );
-    let keys = ui.input(|i| [Key::Enter, Key::Escape, Key::Space].iter().any(|k| i.key_pressed(*k)));
-    (close || keys, height)
+    // a key held down since before the warning does not count
+    let pressed = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: Key::Enter | Key::Escape | Key::Space,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        })
+    });
+    (close || (keys && pressed), height)
 }
 
 #[cfg(test)]
@@ -299,7 +335,11 @@ mod tests {
         alerts.show_alert("CPU is hot", "95 °C", "danger", 0.0, None);
         assert_eq!(alerts.open.len(), 2);
         assert_eq!(alerts.open[1].message, "95 °C");
-        assert_eq!(icon("danger"), "⛔");
-        assert_eq!(colour("ok", &Tokens::dark()), OK);
+        assert_eq!(icon("danger"), IconShape::Stop);
+        let mut own = lum_theme::Palette::dark();
+        assert_eq!(colour("ok", &Tokens::dark()), crate::theme::OK);
+        own.status[1] = Some(lum_theme::Rgb::from_u32(0x2F6BFF));
+        let blue = Tokens::new(crate::theme::Palette::from(&own), 1.0);
+        assert_eq!(colour("warning", &blue), Color32::from_rgb(0x2F, 0x6B, 0xFF), "the theme's own");
     }
 }

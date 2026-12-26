@@ -130,6 +130,17 @@ impl Glass {
         }
     }
 
+    /// What an earlier run remembered and could not put back.
+    pub fn remember(&self, original: BTreeMap<String, f64>) {
+        if let Ok(mut o) = self.original.lock() {
+            *o = original;
+        }
+    }
+
+    pub fn remembered(&self) -> BTreeMap<String, f64> {
+        self.original.lock().map(|o| o.clone()).unwrap_or_default()
+    }
+
     fn option(hypr: &Hypr, name: &str) -> Option<f64> {
         let reply = hypr.request(&format!("j/getoption decoration:{}", name.replace('.', ":"))).ok()?;
         let d: Value = serde_json::from_str(&reply).ok()?;

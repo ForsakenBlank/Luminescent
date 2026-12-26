@@ -1,0 +1,836 @@
+[
+ {
+  "id": "hypr_window",
+  "title": "Window opens / closes",
+  "category": "trigger",
+  "ins": [],
+  "outs": [
+   "opened",
+   "closed"
+  ],
+  "values": [
+   "title",
+   "app",
+   "workspace"
+  ],
+  "fields": [
+   {
+    "key": "match",
+    "label": "App or title contains (empty: any)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "steam, kitty…"
+   }
+  ],
+  "help": "Fires at once when a window opens or closes. Its input is the window title. Needs Hyprland.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "hypr_workspace",
+  "title": "Workspace changes",
+  "category": "trigger",
+  "ins": [],
+  "outs": [
+   "changed"
+  ],
+  "values": [
+   "workspace",
+   "monitor"
+  ],
+  "fields": [
+   {
+    "key": "match",
+    "label": "Name contains (empty: any)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "3, gaming…"
+   }
+  ],
+  "help": "Fires when you go to another workspace. Its input is the workspace's name. Needs Hyprland.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "hypr_monitor",
+  "title": "Monitor plugged in / out",
+  "category": "trigger",
+  "ins": [],
+  "outs": [
+   "plugged",
+   "unplugged"
+  ],
+  "values": [
+   "monitor"
+  ],
+  "fields": [
+   {
+    "key": "match",
+    "label": "Name contains (empty: any)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "HDMI-A-1"
+   }
+  ],
+  "help": "Fires when a monitor comes or goes. Its input is the monitor's name, such as DP-1. Needs Hyprland.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "hypr_fullscreen",
+  "title": "Full screen on / off",
+  "category": "trigger",
+  "ins": [],
+  "outs": [
+   "full",
+   "normal"
+  ],
+  "values": [
+   "monitor"
+  ],
+  "fields": [
+   {
+    "key": "match",
+    "label": "Monitor (empty: any)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "DP-1"
+   }
+  ],
+  "help": "Fires when an app fills a monitor (a game, a film) and when it no longer does. Needs Hyprland.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "hypr_submap",
+  "title": "Submap changes",
+  "category": "trigger",
+  "ins": [],
+  "outs": [
+   "changed"
+  ],
+  "values": [
+   "submap"
+  ],
+  "fields": [
+   {
+    "key": "match",
+    "label": "Name contains (empty: any)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "resize"
+   }
+  ],
+  "help": "Fires when Hyprland goes into a submap or out of it (its name is empty then). Needs Hyprland.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "track",
+  "title": "Track changes",
+  "category": "trigger",
+  "ins": [],
+  "outs": [
+   "track",
+   "playing",
+   "paused"
+  ],
+  "values": [
+   "title",
+   "artist",
+   "player"
+  ],
+  "fields": [
+   {
+    "key": "match",
+    "label": "Title, artist or player contains (empty: any)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "spotify"
+   }
+  ],
+  "help": "Fires when another track begins and when the player starts or stops. Its input is the title. It looks every two seconds.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "notice",
+  "title": "Notification arrives",
+  "category": "trigger",
+  "ins": [],
+  "outs": [
+   "arrived"
+  ],
+  "values": [
+   "title",
+   "text",
+   "app"
+  ],
+  "fields": [
+   {
+    "key": "app",
+    "label": "App contains (empty: any)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "discord"
+   },
+   {
+    "key": "match",
+    "label": "Title or text contains (empty: any)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": ""
+   }
+  ],
+  "help": "Fires for every desktop notification of another program. Its input is the title.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "usb",
+  "title": "USB device plugged in",
+  "category": "trigger",
+  "ins": [],
+  "outs": [
+   "plugged",
+   "unplugged"
+  ],
+  "values": [
+   "device"
+  ],
+  "fields": [
+   {
+    "key": "match",
+    "label": "Name contains (empty: any)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "YubiKey, Kingston…"
+   }
+  ],
+  "help": "Fires when a USB device comes or goes. Its input is the device's name. It looks every two seconds.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "session_lock",
+  "title": "Screen locked / unlocked",
+  "category": "trigger",
+  "ins": [],
+  "outs": [
+   "locked",
+   "unlocked"
+  ],
+  "values": [],
+  "fields": [],
+  "help": "Fires when the lock screen comes and when it is gone. It looks every two seconds. Needs Hyprland.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "sun",
+  "title": "Sunrise / sunset",
+  "category": "trigger",
+  "ins": [],
+  "outs": [
+   "sunrise",
+   "sunset"
+  ],
+  "values": [
+   "next"
+  ],
+  "fields": [
+   {
+    "key": "lat",
+    "label": "Latitude",
+    "kind": "text",
+    "default": "51.5",
+    "choices": [],
+    "pin": false,
+    "hint": "51.5 (north), -33.9 (south)"
+   },
+   {
+    "key": "lon",
+    "label": "Longitude",
+    "kind": "text",
+    "default": "-0.1",
+    "choices": [],
+    "pin": false,
+    "hint": "-0.1 (west), 13.4 (east)"
+   },
+   {
+    "key": "offset",
+    "label": "Minutes later (minus: earlier)",
+    "kind": "number",
+    "default": 0,
+    "choices": [],
+    "pin": false,
+    "hint": ""
+   }
+  ],
+  "help": "Fires when the sun comes up and goes down at that place, worked out here without asking the internet.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "hypr_go",
+  "title": "Go to a workspace",
+  "category": "action",
+  "ins": [
+   "run"
+  ],
+  "outs": [
+   "done",
+   "failed"
+  ],
+  "values": [],
+  "fields": [
+   {
+    "key": "workspace",
+    "label": "Workspace",
+    "kind": "text",
+    "default": "1",
+    "choices": [],
+    "pin": true,
+    "hint": "3, +1, -1, name:gaming, previous"
+   }
+  ],
+  "help": "Shows that workspace. Needs Hyprland.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "hypr_move",
+  "title": "Move a window",
+  "category": "action",
+  "ins": [
+   "run"
+  ],
+  "outs": [
+   "done",
+   "failed"
+  ],
+  "values": [],
+  "fields": [
+   {
+    "key": "match",
+    "label": "App or title contains (empty: the one in use)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "firefox, kitty…"
+   },
+   {
+    "key": "to",
+    "label": "To",
+    "kind": "choice",
+    "default": "workspace",
+    "choices": [
+     [
+      "workspace",
+      "A workspace"
+     ],
+     [
+      "monitor",
+      "A monitor"
+     ]
+    ],
+    "pin": false,
+    "hint": ""
+   },
+   {
+    "key": "target",
+    "label": "Which one",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": true,
+    "hint": "3, name:gaming, DP-1, +1"
+   },
+   {
+    "key": "follow",
+    "label": "Go there with it",
+    "kind": "bool",
+    "default": false,
+    "choices": [],
+    "pin": false,
+    "hint": ""
+   }
+  ],
+  "help": "Moves a window to another workspace or monitor. Needs Hyprland.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "hypr_state",
+  "title": "Window: float, full screen, close…",
+  "category": "action",
+  "ins": [
+   "run"
+  ],
+  "outs": [
+   "done",
+   "failed"
+  ],
+  "values": [],
+  "fields": [
+   {
+    "key": "match",
+    "label": "App or title contains (empty: the one in use)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "firefox, kitty…"
+   },
+   {
+    "key": "action",
+    "label": "Do",
+    "kind": "choice",
+    "default": "float_toggle",
+    "choices": [
+     [
+      "float_toggle",
+      "Float, or tile again"
+     ],
+     [
+      "float",
+      "Float"
+     ],
+     [
+      "tile",
+      "Tile"
+     ],
+     [
+      "fullscreen",
+      "Full screen on / off"
+     ],
+     [
+      "maximise",
+      "Fill the workspace on / off"
+     ],
+     [
+      "pin",
+      "Pin on top on / off"
+     ],
+     [
+      "centre",
+      "Put in the middle"
+     ],
+     [
+      "focus",
+      "Go to it"
+     ],
+     [
+      "close",
+      "Close"
+     ]
+    ],
+    "pin": false,
+    "hint": ""
+   }
+  ],
+  "help": "Changes a window. Needs Hyprland.",
+  "width": 300,
+  "live": false
+ },
+ {
+  "id": "hypr_launch",
+  "title": "Open on a workspace",
+  "category": "action",
+  "ins": [
+   "run"
+  ],
+  "outs": [
+   "done",
+   "failed"
+  ],
+  "values": [],
+  "fields": [
+   {
+    "key": "command",
+    "label": "Command",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "kitty, steam…"
+   },
+   {
+    "key": "workspace",
+    "label": "Workspace",
+    "kind": "text",
+    "default": "1",
+    "choices": [],
+    "pin": false,
+    "hint": "3, name:gaming, special:music"
+   },
+   {
+    "key": "silent",
+    "label": "Stay where I am",
+    "kind": "bool",
+    "default": true,
+    "choices": [],
+    "pin": false,
+    "hint": ""
+   }
+  ],
+  "help": "Starts a program with its window on that workspace. The command is used as you typed it: {input} and variables are not filled in. Needs Hyprland.",
+  "width": 300,
+  "live": false
+ },
+ {
+  "id": "hypr_dispatch",
+  "title": "Hyprland dispatcher",
+  "category": "action",
+  "ins": [
+   "run"
+  ],
+  "outs": [
+   "done",
+   "failed"
+  ],
+  "values": [],
+  "fields": [
+   {
+    "key": "call",
+    "label": "Dispatcher",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "hl.dsp.window.center() or centerwindow"
+   }
+  ],
+  "help": "Runs one of Hyprland's dispatchers, written as in a Lua config (hl.dsp…) or as in the old one (movefocus l). It is used as you typed it. Needs Hyprland.",
+  "width": 320,
+  "live": false
+ },
+ {
+  "id": "media_control",
+  "title": "Media control",
+  "category": "action",
+  "ins": [
+   "run"
+  ],
+  "outs": [
+   "done",
+   "failed"
+  ],
+  "values": [],
+  "fields": [
+   {
+    "key": "action",
+    "label": "Do",
+    "kind": "choice",
+    "default": "play_pause",
+    "choices": [
+     [
+      "play_pause",
+      "Play / pause"
+     ],
+     [
+      "next",
+      "Next track"
+     ],
+     [
+      "previous",
+      "Previous track"
+     ]
+    ],
+    "pin": false,
+    "hint": ""
+   }
+  ],
+  "help": "Tells the player that plays now (Spotify, Firefox, mpv…).",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "cael_drawer",
+  "title": "Caelestia: open a part",
+  "category": "action",
+  "ins": [
+   "run"
+  ],
+  "outs": [
+   "done",
+   "failed"
+  ],
+  "values": [],
+  "fields": [
+   {
+    "key": "drawer",
+    "label": "Part",
+    "kind": "choice",
+    "default": "dashboard",
+    "choices": [
+     [
+      "dashboard",
+      "Dashboard"
+     ],
+     [
+      "launcher",
+      "Launcher"
+     ],
+     [
+      "sidebar",
+      "Sidebar (notifications)"
+     ],
+     [
+      "session",
+      "Power menu"
+     ],
+     [
+      "settings",
+      "Its settings window"
+     ]
+    ],
+    "pin": false,
+    "hint": ""
+   }
+  ],
+  "help": "Opens a part of the Caelestia shell, or closes it.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "cael_scheme",
+  "title": "Caelestia: colour scheme",
+  "category": "action",
+  "ins": [
+   "run"
+  ],
+  "outs": [
+   "done",
+   "failed"
+  ],
+  "values": [],
+  "fields": [
+   {
+    "key": "name",
+    "label": "Scheme",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": true,
+    "hint": "dynamic, catppuccin, gruvbox… (empty: stays)"
+   },
+   {
+    "key": "flavour",
+    "label": "Flavour",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": false,
+    "hint": "mocha, medium… (empty: stays)"
+   },
+   {
+    "key": "mode",
+    "label": "Light or dark",
+    "kind": "choice",
+    "default": "",
+    "choices": [
+     [
+      "",
+      "Stays"
+     ],
+     [
+      "dark",
+      "Dark"
+     ],
+     [
+      "light",
+      "Light"
+     ]
+    ],
+    "pin": false,
+    "hint": ""
+   },
+   {
+    "key": "variant",
+    "label": "Variant",
+    "kind": "choice",
+    "default": "",
+    "choices": [
+     [
+      "",
+      "Stays"
+     ],
+     [
+      "tonalspot",
+      "Tonal spot"
+     ],
+     [
+      "vibrant",
+      "Vibrant"
+     ],
+     [
+      "expressive",
+      "Expressive"
+     ],
+     [
+      "fidelity",
+      "Fidelity"
+     ],
+     [
+      "fruitsalad",
+      "Fruit salad"
+     ],
+     [
+      "content",
+      "Content"
+     ],
+     [
+      "rainbow",
+      "Rainbow"
+     ],
+     [
+      "neutral",
+      "Neutral"
+     ],
+     [
+      "monochrome",
+      "Monochrome"
+     ]
+    ],
+    "pin": false,
+    "hint": ""
+   }
+  ],
+  "help": "Changes the colours of Caelestia, as caelestia scheme set does.",
+  "width": 300,
+  "live": false
+ },
+ {
+  "id": "screen_light",
+  "title": "Brightness / night light",
+  "category": "action",
+  "ins": [
+   "run"
+  ],
+  "outs": [
+   "done",
+   "failed"
+  ],
+  "values": [],
+  "fields": [
+   {
+    "key": "action",
+    "label": "Do",
+    "kind": "choice",
+    "default": "night",
+    "choices": [
+     [
+      "night",
+      "Night light on / off"
+     ],
+     [
+      "brightness_up",
+      "Brighter"
+     ],
+     [
+      "brightness_down",
+      "Darker"
+     ]
+    ],
+    "pin": false,
+    "hint": ""
+   }
+  ],
+  "help": "As the keys in System Settings do. The System Settings module has to be on.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "screenshot",
+  "title": "Screenshot",
+  "category": "action",
+  "ins": [
+   "run"
+  ],
+  "outs": [
+   "done",
+   "failed"
+  ],
+  "values": [],
+  "fields": [
+   {
+    "key": "what",
+    "label": "Of",
+    "kind": "choice",
+    "default": "screen",
+    "choices": [
+     [
+      "screen",
+      "The screen with the mouse"
+     ],
+     [
+      "window",
+      "The window in use"
+     ],
+     [
+      "area",
+      "An area you choose"
+     ],
+     [
+      "last",
+      "The same area as last time"
+     ]
+    ],
+    "pin": false,
+    "hint": ""
+   }
+  ],
+  "help": "Takes a screenshot; what happens to it is in Settings, Screenshot. The Screenshot module has to be on.",
+  "width": 280,
+  "live": false
+ },
+ {
+  "id": "sound_output",
+  "title": "Switch sound output",
+  "category": "action",
+  "ins": [
+   "run"
+  ],
+  "outs": [
+   "done",
+   "failed"
+  ],
+  "values": [
+   "output"
+  ],
+  "fields": [
+   {
+    "key": "name",
+    "label": "Name contains (empty: the next one)",
+    "kind": "text",
+    "default": "",
+    "choices": [],
+    "pin": true,
+    "hint": "headphones, HDMI, WH-1000"
+   }
+  ],
+  "help": "Sends the sound somewhere else. Needs pactl (libpulse), which PipeWire also answers.",
+  "width": 280,
+  "live": false
+ }
+]

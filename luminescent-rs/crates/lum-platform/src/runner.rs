@@ -62,6 +62,9 @@ pub struct Options {
     /// The working folder; empty for the item's own folder.
     pub cwd: String,
     pub admin: bool,
+    /// The target comes from somewhere else (a copied text): it may be a file, an address or a program's name, but
+    /// never a line for a shell.
+    pub no_shell: bool,
 }
 
 impl Default for Options {
@@ -74,6 +77,7 @@ impl Default for Options {
             preferred_terminal: String::new(),
             cwd: String::new(),
             admin: false,
+            no_shell: false,
         }
     }
 }
@@ -311,7 +315,7 @@ pub fn open_path(path: &str) -> Result<(), String> {
     #[cfg(windows)]
     return win::shell_execute("open", path, "", "").map(|_| ());
     #[cfg(not(windows))]
-    spawn(&["xdg-open".to_owned(), path.to_owned()], None).map(|_| ()).map_err(|e| e.to_string())
+    spawn(&["xdg-open".to_owned(), path.to_owned()], None).map(reap).map_err(|e| e.to_string())
 }
 
 /// `cmd` through pkexec, keeping what a graphical program needs to reach your session.
@@ -394,7 +398,16 @@ mod imp {
         }
         if !path.exists() {
             let cmd = format!("{target} {args}").trim().to_owned();
-            let sh = vec!["sh".to_owned(), "-c".to_owned(), cmd.clone()];
+            let sh = if opts.no_shell {
+                let words: Vec<String> = split_args(target).into_iter().chain(argv).collect();
+                let known = words.first().is_some_and(|program| terminal::which(program).is_some());
+                if !known {
+                    return Err(format!("There is no file, address or program called {target}"));
+                }
+                words
+            } else {
+                vec!["sh".to_owned(), "-c".to_owned(), cmd.clone()]
+            };
             let full = if opts.admin { elevated(sh) } else { sh };
             let dir = if work.is_empty() { super::home() } else { PathBuf::from(work) };
             let child = spawn(&full, Some(&dir)).map_err(err)?;
@@ -427,7 +440,7 @@ mod imp {
                     .collect(),
                 (None, None) => vec!["xdg-open".to_owned(), file],
             };
-            spawn(&cmd, Some(&cwd)).map_err(err)?;
+            spawn(&cmd, Some(&cwd)).map(reap).map_err(err)?;
             log_command(log, &joined(&cmd));
             return Ok(None);
         }
@@ -726,7 +739,35 @@ pub fn open_terminal(cwd: &Path, command: &str, configured: &str, preferred: &st
     }
     let term = terminal::find(configured, preferred).unwrap_or_else(|| "powershell.exe".into());
     let full = terminal::command(&term, "PowerShell", cwd, &cmd, &[]);
-    spawn(&full, Some(cwd)).map(|_| ()).map_err(|e| e.to_string())
+    spawn(&full, Some(cwd)).map(reap).map_err(|e| e.to_string())
+}
+
+/// [`open_terminal`] for a command out of a shell's history: `shell` runs it (`fish`, `bash`, `zsh`; empty for the
+/// login shell) with its own aliases and functions, and in its own language.
+pub fn open_terminal_in(shell: &str, cwd: &Path, command: &str, preferred: &str) -> Result<(), String> {
+    #[cfg(not(windows))]
+    {
+        let term = terminal::find("", preferred).ok_or("No terminal program found.")?;
+        let argv = shell_argv(shell, std::env::var("SHELL").ok().as_deref(), command);
+        spawn(&terminal::command(&term, "Terminal", cwd, &keep_open(&argv), &[]), Some(cwd))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(windows)]
+    {
+        let _ = shell;
+        open_terminal(cwd, command, "", preferred)
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_argv(shell: &str, login: Option<&str>, command: &str) -> Vec<String> {
+    let there = |s: &&str| !s.is_empty() && (Path::new(s).is_file() || terminal::which(s).is_some());
+    match [shell, login.unwrap_or_default()].iter().find(|s| there(s)) {
+        // interactive, or it does not read the file its aliases are in
+        Some(shell) => vec![(*shell).to_owned(), "-i".into(), "-c".into(), command.to_owned()],
+        None => vec!["sh".into(), "-c".into(), command.to_owned()],
+    }
 }
 
 /// A new terminal window in `cwd`, optionally running a shell command first (then staying open).
@@ -796,6 +837,15 @@ mod tests {
             launch(" ", "", "", &opts, &log).err(),
             Some("No file or command is set for this item.".into())
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_history_command_runs_in_its_own_shell() {
+        let line = "set x 1; and echo $x";
+        assert_eq!(shell_argv("no-such-shell", Some("/bin/sh"), line), ["/bin/sh", "-i", "-c", line]);
+        assert_eq!(shell_argv("sh", Some("/bin/none"), line)[0], "sh");
+        assert_eq!(shell_argv("", None, line), ["sh", "-c", line]);
     }
 
     #[cfg(not(windows))]

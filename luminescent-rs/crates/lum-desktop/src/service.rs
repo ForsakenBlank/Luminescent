@@ -43,6 +43,8 @@ pub struct CaelestiaConfig {
     pub extras: bool,
     /// `caelestia.glow`: a theme may give Caelestia's panels a glow (it needs the extras).
     pub glow: bool,
+    /// `caelestia.restore_on_off`: switching the module off gives Caelestia back what it had before the theme.
+    pub restore_on_off: bool,
 }
 
 /// The 2026-12-02 extras (Settings → Overlay & Interface) and what their writers remembered.
@@ -107,6 +109,10 @@ pub enum Output {
     },
     /// Caelestia's scheme.json changed: its Colours page shows the new ones.
     SchemeChanged,
+    /// What Caelestia draws with, at the start and whenever it changes; `None` when it is not there.
+    Scheme(Option<lum_theme::follow::Scheme>),
+    /// Caelestia's settings were changed for a theme: its bar and border may be somewhere else now.
+    ShellChanged,
     /// What the desktop has now, asked for by [`ThemeDesktop::read_now`] for the theme editor.
     Now(Box<crate::DesktopNow>),
 }
@@ -133,11 +139,14 @@ enum Msg {
     /// Caelestia & Glass: the glass rules were changed or "Apply now" was pressed.
     Glass(Config),
     /// Caelestia & Glass: colours edited in the Colours page go into scheme.json.
-    Colours(Config, Vec<(String, String)>),
+    /// `true`: more on top of changes written a moment ago.
+    Colours(Config, Vec<(String, String)>, bool),
     /// Caelestia & Glass: the extras (pictures for the lyrics and the lock screen) on or off.
     Extras(Config, bool),
     LockScreen,
     Now,
+    /// The app is quitting: what only lives in the running Hyprland goes back. Says when it is done.
+    Quit(mpsc::Sender<()>),
 }
 
 type Sink = Arc<dyn Fn(Output) + Send + Sync>;
@@ -191,6 +200,7 @@ impl ThemeDesktop {
             hypr: wallpapers.hypr().cloned(),
         };
         let spawned = std::thread::Builder::new().name("theme-desktop".into()).spawn(move || {
+            worker.recall();
             for msg in rx {
                 match msg {
                     Msg::Job(job) => worker.run(job),
@@ -200,10 +210,15 @@ impl ThemeDesktop {
                     Msg::LinkOwn(config) => worker.link_own(config),
                     Msg::SchemeChanged => worker.scheme_changed(),
                     Msg::Glass(config) => worker.glass_now(config),
-                    Msg::Colours(config, changes) => worker.apply_colours(config, &changes),
+                    Msg::Colours(config, changes, more) => worker.apply_colours(config, &changes, more),
                     Msg::Extras(config, on) => worker.set_extras(config, on),
                     Msg::LockScreen => worker.lock_screen(),
                     Msg::Now => worker.read_now(),
+                    Msg::Quit(done) => {
+                        worker.quit();
+                        let _ = done.send(());
+                        return;
+                    }
                 }
             }
         });
@@ -248,8 +263,8 @@ impl ThemeDesktop {
         let _ = self.tx.send(Msg::Glass(config));
     }
 
-    pub fn apply_colours(&self, config: Config, changes: Vec<(String, String)>) {
-        let _ = self.tx.send(Msg::Colours(config, changes));
+    pub fn apply_colours(&self, config: Config, changes: Vec<(String, String)>, more: bool) {
+        let _ = self.tx.send(Msg::Colours(config, changes, more));
     }
 
     pub fn set_extras(&self, config: Config, on: bool) {
@@ -263,6 +278,14 @@ impl ThemeDesktop {
     /// Reads what the desktop has now; the answer comes back as [`Output::Now`].
     pub fn read_now(&self) {
         let _ = self.tx.send(Msg::Now);
+    }
+
+    /// Puts back what the theme changed in the running Hyprland, and waits a moment for that.
+    pub fn quit(&self) {
+        let (done, wait) = mpsc::channel();
+        if self.tx.send(Msg::Quit(done)).is_ok() && wait.recv_timeout(Duration::from_secs(1)).is_err() {
+            tracing::warn!("the desktop was still busy: the theme's borders stay until Hyprland reloads");
+        }
     }
 
     /// The answer yes to [`Output::AskOwnTerminal`].
@@ -309,6 +332,39 @@ impl Worker {
         self.theme_extras(&job);
         self.last = Some(job.clone());
         self.theme_caelestia(&job);
+        self.keep();
+    }
+
+    /// Takes over what an earlier run (one that crashed) had changed in this Hyprland.
+    fn recall(&self) {
+        #[cfg(unix)]
+        if let Some(hypr) = &self.hypr {
+            let kept = crate::kept::read(hypr);
+            self.borders.remember(&kept.borders);
+            self.glass.remember(kept.decoration);
+        }
+    }
+
+    /// Writes down what Hyprland had before, for a start after a crash.
+    pub(super) fn keep(&self) {
+        #[cfg(unix)]
+        if let Some(hypr) = &self.hypr {
+            let kept = crate::kept::Kept {
+                hyprland: hypr.instance(),
+                borders: self.borders.remembered(),
+                decoration: self.glass.remembered(),
+            };
+            crate::kept::write(hypr, &kept);
+        }
+    }
+
+    fn quit(&mut self) {
+        self.scheme_watch = None;
+        self.theme_borders(&Map::new());
+        if self.caelestia_on {
+            self.apply_glass_off();
+        }
+        self.keep();
     }
 
     fn start(&mut self, job: Job) {
@@ -318,16 +374,38 @@ impl Worker {
         self.theme_cursor(&job);
         self.last = Some(job.clone());
         self.sync_caelestia(true);
+        self.tell_scheme();
+        // also with the module off: a theme can follow Caelestia's colours without it
+        if self.scheme_watch.is_none() {
+            self.watch_scheme();
+        }
+        self.keep();
     }
 
     fn settings(&mut self, config: Config) {
-        self.config = config.clone();
+        let was = std::mem::replace(&mut self.config, config.clone());
         self.sync_own_terminal(&config, true);
         let Some(job) = self.last.take() else { return };
         let job = Job { config, ..job };
         self.theme_terminal(&job);
-        self.last = Some(job);
+        // unticking "Themes may change the cursor" (or cava, cmatrix) takes the theme's away at once
+        let switches = |c: &Config| (c.extras.cursor, c.extras.cava, c.extras.cmatrix);
+        if switches(&was) != switches(&self.config) {
+            self.theme_extras(&job);
+        }
+        self.last = Some(job.clone());
+        let was_on = self.caelestia_on;
         self.sync_caelestia(false);
+        if self.caelestia_on && !was_on {
+            // switched on again: the theme's look for Caelestia comes back with it
+            self.theme_caelestia(&job);
+        } else if self.caelestia_on
+            && (was.caelestia.glow, was.performance_mode)
+                != (self.config.caelestia.glow, self.config.performance_mode)
+        {
+            self.write_look_state(Some(&job.theme));
+        }
+        self.keep();
     }
 
     fn read_now(&self) {
@@ -364,6 +442,7 @@ impl Worker {
                 self.theme_cursor(&job);
                 self.last = Some(job);
             }
+            self.keep();
         }
     }
 

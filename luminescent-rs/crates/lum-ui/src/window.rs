@@ -123,6 +123,9 @@ pub struct LayerSpec {
     pub blur: bool,
     /// Still there but see-through and out of the way, while one of our file dialogs is open below it.
     pub aside: bool,
+    /// The part of the surface the desktop's bars leave free, when it is spread under them: clicks beside it are
+    /// the bars' own, and menus and questions stay inside it.
+    pub room: Option<Rect>,
 }
 
 impl LayerSpec {
@@ -137,7 +140,24 @@ impl LayerSpec {
             place: Place::Cover,
             blur: false,
             aside: false,
+            room: None,
         }
+    }
+
+    /// The surface of something drawn across a whole screen: the overlay, a dim, a canvas. `over`: above
+    /// everything, bars included, which it always is where a full-screen window is (those are above the top
+    /// layer and have no bars).
+    ///
+    /// It has the size of the monitor either way. A surface that leaves the bars their room is cut off exactly
+    /// where they end, and Caelestia's border ends in a pixel you can half see through: that pixel was never
+    /// dimmed and showed as a bright line. What is drawn keeps to [`Edge::of`] instead.
+    pub fn spread(screen: &Screen, over: bool) -> LayerSpec {
+        if over || fullscreen_on(&screen.name) {
+            return LayerSpec::cover(screen, Layer::Overlay, -1);
+        }
+        let room = screen.work.translate(-screen.rect.min.to_vec2());
+        let bars = screen.work != screen.rect;
+        LayerSpec { room: bars.then_some(room), ..LayerSpec::cover(screen, Layer::Top, -1) }
     }
 
     /// A surface at `rect` (desktop coordinates) on `screen`, placed from the screen's corner whatever the bars
@@ -156,7 +176,10 @@ impl LayerSpec {
     }
 
     pub fn input(mut self, input: Input) -> LayerSpec {
-        self.input = input;
+        self.input = match (input, self.room) {
+            (Input::Whole, Some(room)) => Input::Rects(vec![room]),
+            (input, _) => input,
+        };
         self
     }
 
@@ -164,24 +187,96 @@ impl LayerSpec {
         self.blur = blur;
         self
     }
+}
 
-    /// Over the whole screen and above everything while a full-screen window is on it: the desktop puts those above
-    /// the top layer, so a surface there would not be seen at all, and the bars it leaves room for are gone.
-    pub fn over_fullscreen(mut self) -> LayerSpec {
-        if fullscreen_on(&self.screen) {
-            self.layer = Layer::Overlay;
-            self.zone = -1;
+/// Where something drawn across a whole screen meets the desktop's bars, in the coordinates it is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Edge {
+    /// The part of the screen the bars leave free (all of it when they are covered).
+    pub free: Rect,
+    /// How round the border's inner corners are (Caelestia's `border.rounding`), 0 for square.
+    pub round: f32,
+    /// How far a dim reaches under the border: the border's last pixels are soft, and whatever is behind them
+    /// shows through.
+    pub overlap: f32,
+}
+
+/// Caelestia's screen border as the settings and its shell.json say: its rounding while the dim is to fit it, and
+/// how far the dim goes under it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Border {
+    pub round: f32,
+    pub overlap: f32,
+}
+
+static BORDER_ROUND: std::sync::RwLock<Option<f32>> = std::sync::RwLock::new(None);
+static BORDER_FIT: std::sync::RwLock<Option<f32>> = std::sync::RwLock::new(None);
+
+/// How round the inner corners of Caelestia's border are, read from its shell.json off the UI thread. `None` when
+/// Caelestia is not set up.
+pub fn set_border_round(round: Option<f32>) {
+    if let Ok(mut r) = BORDER_ROUND.write() {
+        *r = round.map(|r| r.max(0.0));
+    }
+}
+
+pub fn border_round() -> Option<f32> {
+    BORDER_ROUND.read().ok().and_then(|r| *r)
+}
+
+/// `ui.fit_caelestia_edge` with `ui.edge_overlap`: `None` when the dim is not to follow the border.
+pub fn set_border_fit(overlap: Option<f32>) {
+    if let Ok(mut o) = BORDER_FIT.write() {
+        *o = overlap.map(|o| o.clamp(0.0, 6.0));
+    }
+}
+
+pub fn border() -> Option<Border> {
+    let round = BORDER_ROUND.read().ok().and_then(|r| *r)?;
+    let overlap = BORDER_FIT.read().ok().and_then(|o| *o)?;
+    Some(Border { round, overlap })
+}
+
+impl Edge {
+    /// The edge on `screen`, measured from its top-left corner. `over`: the bars are covered.
+    pub fn of(screen: &Screen, over: bool) -> Edge {
+        if over || fullscreen_on(&screen.name) {
+            return Edge::whole(Rect::from_min_size(egui::Pos2::ZERO, screen.rect.size()));
         }
-        self
+        let free = screen.work.translate(-screen.rect.min.to_vec2());
+        // other bars have hard edges, and a dim on top of them would show
+        let border = border().unwrap_or(Border { round: 0.0, overlap: 0.0 });
+        Edge { free, round: border.round, overlap: border.overlap }
     }
 
-    /// Where the screen's top-left corner is in the surface. A cover surface that leaves the bars' room starts
-    /// below a top bar, so a whole-screen drawing goes up by the bar's height and its top part is never seen.
-    pub fn origin(&self, screen: &Screen) -> egui::Pos2 {
-        match self.place {
-            Place::Cover if self.zone == 0 => (screen.rect.min - screen.work.min).to_pos2(),
-            _ => egui::Pos2::ZERO,
-        }
+    /// No bars at all: the whole of `rect`.
+    pub fn whole(rect: Rect) -> Edge {
+        Edge { free: rect, round: 0.0, overlap: 0.0 }
+    }
+
+    pub fn translate(self, by: egui::Vec2) -> Edge {
+        Edge { free: self.free.translate(by), ..self }
+    }
+
+    /// What may be painted at all.
+    pub fn reach(&self) -> Rect {
+        self.free.expand(self.overlap)
+    }
+
+    /// The rounded shape a fill or picture is cut to, or `None` for straight edges.
+    pub fn rounded(&self) -> Option<(Rect, f32)> {
+        (self.round > 0.5).then(|| (self.reach(), self.round + self.overlap))
+    }
+
+    /// Fills the free part.
+    pub fn fill(&self, painter: &egui::Painter, colour: egui::Color32) {
+        let painter = painter.with_clip_rect(painter.clip_rect().intersect(self.reach()));
+        match self.rounded() {
+            Some((rect, round)) => painter.rect_filled(rect, round, colour),
+            // past the edge and cut off there: egui feathers a fill's outermost pixel, which left a half-dimmed
+            // line of wallpaper next to the bars
+            None => painter.rect_filled(self.reach().expand(2.0), 0.0, colour),
+        };
     }
 }
 
@@ -204,6 +299,27 @@ static OVERLAY_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 
 pub fn set_overlay_up(up: bool) {
     OVERLAY_UP.store(up, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How often the overlay was opened, and how often its surfaces were made again while it was open.
+static OVERLAY_OPENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static OVERLAY_REMADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The overlay's surfaces are new. Within a layer the newest is on top, so what has to stay in front of the
+/// overlay and was there before it is made again: `opened` for an open, or a new surface while it is up.
+pub fn overlay_is_new(opened: bool) {
+    let count = if opened { &OVERLAY_OPENS } else { &OVERLAY_REMADE };
+    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Changes when the overlay's surfaces were made again while it was open (for what was opened above it).
+pub fn overlay_remade() -> u64 {
+    OVERLAY_REMADE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Changes with every new overlay surface, an open included (for what is always above it).
+pub fn overlay_made() -> (u64, u64) {
+    (OVERLAY_OPENS.load(std::sync::atomic::Ordering::Relaxed), overlay_remade())
 }
 
 pub fn overlay_up() -> bool {
@@ -421,6 +537,24 @@ pub fn take_raw_buttons() -> Vec<RawButton> {
     RAW_BUTTONS.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default()
 }
 
+/// SUPER is held, as the layer surfaces and as the windows heard it: only the one with the keyboard knows.
+static LOGO_LAYER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LOGO_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn note_logo_on_layer(held: bool) {
+    LOGO_LAYER.store(held, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn note_logo_on_window(held: bool) {
+    LOGO_WINDOW.store(held, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether SUPER is held. egui's modifiers have no place for it on Linux.
+pub fn logo_held() -> bool {
+    let on = std::sync::atomic::Ordering::Relaxed;
+    LOGO_LAYER.load(on) || LOGO_WINDOW.load(on)
+}
+
 /// `ui.panels_as_windows`: tool panels are normal windows even where there is a layer-shell host, so the
 /// desktop moves them (SUPER + drag works, and they cross to another monitor). A layer surface belongs to one
 /// output and has to be moved by the app a frame behind the mouse.
@@ -443,6 +577,15 @@ pub fn set_clear_of_side_bars(on: bool) {
 
 pub fn clear_of_side_bars() -> bool {
     CLEAR_OF_SIDE_BARS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The screens as they are now, when they are not the ones in `had` any more: a monitor was plugged in or out, or
+/// moved. `None` while nothing changed or the screens are not known.
+pub fn other_screens(had: &[Screen]) -> Option<Vec<Screen>> {
+    let now = screens();
+    let same = now.len() == had.len()
+        && now.iter().all(|n| had.iter().any(|h| h.name == n.name && h.rect == n.rect));
+    (!now.is_empty() && !same).then_some(now)
 }
 
 /// The screens the layer-shell host sees, for desktops nothing else lists them on (Sway, river, KDE).
@@ -490,12 +633,28 @@ pub fn refresh_screens() -> Vec<Screen> {
 
 /// [`refresh_screens`] on a thread of its own.
 pub fn refresh_screens_soon() {
-    let spawned = std::thread::Builder::new().name("lum-screens".into()).spawn(|| {
-        refresh_screens();
+    refresh_screens_after(std::time::Duration::ZERO, || {});
+}
+
+/// [`refresh_screens_soon`] after `wait` (a bar that just came has not taken its room yet), calling `changed` when
+/// the list is different now.
+pub fn refresh_screens_after(wait: std::time::Duration, changed: impl FnOnce() + Send + 'static) {
+    let spawned = std::thread::Builder::new().name("lum-screens".into()).spawn(move || {
+        std::thread::sleep(wait);
+        let before = SYSTEM_SCREENS.read().ok().and_then(|s| s.clone());
+        if before.as_ref() != Some(&refresh_screens()) {
+            changed();
+        }
     });
     if let Err(e) = spawned {
         tracing::warn!("could not ask for the screens: {e}");
     }
+}
+
+/// What the bars leave free on this screen as the system said last, `None` when it does not list it like that.
+pub fn work_now(screen: &Screen) -> Option<Rect> {
+    let list = SYSTEM_SCREENS.read().ok()?;
+    list.as_ref()?.iter().find(|s| s.name == screen.name && s.rect == screen.rect).map(|s| s.work)
 }
 
 fn query_screens() -> Vec<Screen> {
@@ -522,6 +681,11 @@ fn screens_id() -> Id {
 /// Pretends these are the screens (tests: two monitors with different scales inside one window).
 pub fn install_screens(ctx: &Context, screens: Vec<Screen>) {
     ctx.data_mut(|d| d.insert_temp(screens_id(), Arc::new(screens)));
+}
+
+/// Whether a test said which screens there are.
+pub(crate) fn screens_are_given(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<Arc<Vec<Screen>>>(screens_id())).is_some()
 }
 
 /// The screens the tools that cover whole screens use: the system's, or the ones a test installed. Never empty.
@@ -558,35 +722,53 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[test]
-    fn a_cover_that_leaves_the_bars_room_is_drawn_from_above_and_left_of_the_surface() {
-        // Caelestia: a bar of 60 px on the left and 10 px borders, on the screen at x 1920
+    /// The owner's right-hand screen: Caelestia with a bar of 60 px on the left and 10 px borders, at x 1920.
+    fn caelestia_screen(name: &str) -> Screen {
         let rect = Rect::from_min_size(pos2(1920.0, 0.0), vec2(1920.0, 1080.0));
-        let mut screen = Screen::new("HDMI-A-2", rect);
+        let mut screen = Screen::new(name, rect);
         screen.work = Rect::from_min_max(rect.min + vec2(60.0, 10.0), rect.max - vec2(10.0, 10.0));
-        let spec = LayerSpec::cover(&screen, Layer::Top, 0);
-        let origin = spec.origin(&screen);
-        assert_eq!(origin, pos2(-60.0, -10.0));
-        // the surface's own corner is then the work area's corner on the desktop
-        let to_desktop = screen.rect.min - origin;
-        assert_eq!(pos2(0.0, 0.0) + to_desktop, screen.work.min);
-        assert_eq!(LayerSpec::cover(&screen, Layer::Top, -1).origin(&screen), pos2(0.0, 0.0));
+        screen
+    }
+
+    #[test]
+    fn a_surface_under_the_bars_is_the_whole_monitor_and_leaves_them_their_clicks() {
+        let screen = caelestia_screen("HDMI-A-2");
+        let free = Rect::from_min_max(pos2(60.0, 10.0), pos2(1910.0, 1070.0));
+        let spec = LayerSpec::spread(&screen, false).input(Input::Whole);
+        assert_eq!((spec.layer, spec.zone, spec.place), (Layer::Top, -1, Place::Cover));
+        assert_eq!((spec.room, &spec.input), (Some(free), &Input::Rects(vec![free])));
+        assert_eq!(LayerSpec::spread(&screen, false).input, Input::Through);
+        let over = LayerSpec::spread(&screen, true).input(Input::Whole);
+        assert_eq!((over.layer, over.room, over.input), (Layer::Overlay, None, Input::Whole));
         let monitor = screen.monitor();
         assert_eq!((monitor.left_inset, monitor.top_inset, monitor.right_inset), (60, 10, 10));
     }
 
     #[test]
+    fn a_dim_reaches_under_caelestias_soft_border_but_not_onto_other_bars() {
+        let screen = caelestia_screen("HDMI-A-2");
+        let free = Rect::from_min_max(pos2(60.0, 10.0), pos2(1910.0, 1070.0));
+        set_border_round(None);
+        set_border_fit(Some(2.0));
+        let waybar = Edge::of(&screen, false);
+        assert_eq!((waybar.reach(), waybar.rounded()), (free, None), "a bar with a hard edge");
+        set_border_round(Some(25.0));
+        let caelestia = Edge::of(&screen, false);
+        assert_eq!(caelestia.rounded(), Some((free.expand(2.0), 27.0)));
+        assert_eq!(Edge::of(&screen, true).reach().size(), screen.rect.size(), "covering the bars");
+        set_border_fit(None);
+        assert_eq!(Edge::of(&screen, false).reach(), free, "switched off");
+        set_border_round(None);
+    }
+
+    #[test]
     fn a_full_screen_window_is_covered_whole_and_only_on_its_own_screen() {
-        let screen = |name: &str| {
-            let mut s = Screen::new(name, Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0)));
-            s.work.min = pos2(60.0, 10.0);
-            s
-        };
         set_fullscreen(vec!["TEST-GAME".into()]);
-        let game = LayerSpec::cover(&screen("TEST-GAME"), Layer::Top, 0).over_fullscreen();
-        assert_eq!((game.layer, game.zone), (Layer::Overlay, -1), "the top layer is under it");
-        let other = LayerSpec::cover(&screen("TEST-OTHER"), Layer::Top, 0).over_fullscreen();
-        assert_eq!((other.layer, other.zone), (Layer::Top, 0), "the bars there keep their room");
+        let game = LayerSpec::spread(&caelestia_screen("TEST-GAME"), false);
+        assert_eq!((game.layer, game.room), (Layer::Overlay, None), "the top layer is under it");
+        assert_eq!(Edge::of(&caelestia_screen("TEST-GAME"), false).free.min, pos2(0.0, 0.0));
+        let other = LayerSpec::spread(&caelestia_screen("TEST-OTHER"), false);
+        assert!(other.layer == Layer::Top && other.room.is_some(), "the bars there keep their room");
         set_fullscreen(Vec::new());
         assert!(!fullscreen_on("TEST-GAME"));
     }
@@ -692,13 +874,11 @@ mod tests {
     }
 
     #[test]
-    fn surfaces_place_the_screen_where_the_bars_leave_it() {
+    fn a_small_surface_is_placed_from_its_screens_corner() {
         let screen = one_screen();
-        assert_eq!(LayerSpec::cover(&screen, Layer::Top, 0).origin(&screen), pos2(0.0, -30.0));
-        assert_eq!(LayerSpec::cover(&screen, Layer::Top, -1).origin(&screen), pos2(0.0, 0.0));
         let hud = Rect::from_min_size(pos2(1292.0, 12.0), vec2(200.0, 80.0));
         let spec = LayerSpec::at(&screen, hud, Layer::Top);
         assert_eq!(spec.place, Place::At(Rect::from_min_size(pos2(12.0, 12.0), vec2(200.0, 80.0))));
-        assert_eq!((spec.zone, spec.origin(&screen)), (-1, pos2(0.0, 0.0)));
+        assert_eq!(spec.zone, -1);
     }
 }

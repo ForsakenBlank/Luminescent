@@ -13,6 +13,7 @@ pub mod schema;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crossbeam_channel::{Receiver, Sender};
 use serde_json::{Map, Value};
@@ -20,7 +21,7 @@ use serde_json::{Map, Value};
 use crate::paths::Paths;
 use crate::pyjson::Style;
 use crate::store::{self, StoreError};
-pub use schema::{DefaultPlaces, Field, FieldType, Schema, Section};
+pub use schema::{DefaultPlaces, Field, FieldType, Group, Schema, Section};
 
 pub(crate) use migrate::truthy;
 
@@ -70,8 +71,15 @@ pub struct Settings {
     /// settings.json was there but could not be read. It is left alone until the first save, which keeps it
     /// as settings.json.bad instead of writing over it.
     damaged: bool,
+    /// Values being tried on the Settings page: they are what `get` answers, and never reach the file.
+    preview: Map<String, Value>,
     listeners: Vec<Sender<SettingsChange>>,
     new_id: Box<dyn FnMut() -> String + Send>,
+    revision: u64,
+    /// profiles.json as it was last read or written: the Settings page asks for the profiles on every frame.
+    meta: Mutex<Option<Map<String, Value>>>,
+    /// Quiet saves go through it once the app runs with windows: no frame waits for the disk.
+    writer: Option<store::Writer>,
 }
 
 impl Settings {
@@ -88,8 +96,12 @@ impl Settings {
             data: Map::new(),
             raw_saved: Map::new(),
             damaged: false,
+            preview: Map::new(),
             listeners: Vec::new(),
             new_id: Box::new(|| uuid::Uuid::new_v4().simple().to_string()[..10].to_owned()),
+            revision: 0,
+            meta: Mutex::new(None),
+            writer: None,
         };
         settings.reload();
         settings
@@ -108,8 +120,17 @@ impl Settings {
         self.schema.defaults(&self.places)
     }
 
+    /// Goes up each time the settings are stored or read, whoever did it, so a page that shows them can tell that
+    /// it has to look again.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Reads settings.json again.
     pub fn reload(&mut self) {
+        self.flush();
+        self.revision += 1;
+        self.keep_meta(None);
         let defaults = self.defaults();
         self.damaged = false;
         self.raw_saved = Map::new();
@@ -171,12 +192,34 @@ impl Settings {
 
     /// Stores a value a module changed itself, without a re-apply round.
     pub fn save_quiet(&mut self) -> Result<(), StoreError> {
-        self.write()?;
+        match &self.writer {
+            Some(writer) if !self.damaged => {
+                self.revision += 1;
+                let text = crate::pyjson::to_string(&Value::Object(self.data.clone()), FILE_STYLE);
+                writer.save(&self.files.settings, text);
+            }
+            _ => self.write()?,
+        }
         self.notify(SettingsChange::QuietlySaved);
         Ok(())
     }
 
+    /// From here on quiet saves are written on a thread. [`Settings::flush`] before the file is read by someone else.
+    pub fn write_on_a_thread(&mut self) {
+        self.writer.get_or_insert_with(|| store::Writer::new("settings-save"));
+    }
+
+    /// Waits until what was saved is on the disk.
+    pub fn flush(&self) {
+        if let Some(writer) = &self.writer {
+            writer.flush();
+        }
+    }
+
     fn write(&mut self) -> Result<(), StoreError> {
+        // an older text still in the queue must not land on top of this one
+        self.flush();
+        self.revision += 1;
         if self.damaged {
             store::keep_as_bad(&self.files.settings);
             self.damaged = false;
@@ -185,6 +228,9 @@ impl Settings {
     }
 
     pub fn get(&self, dotted: &str) -> Option<&Value> {
+        if let Some(tried) = self.preview.get(dotted) {
+            return Some(tried);
+        }
         let (section, key) = dotted.split_once('.')?;
         self.data.get(section)?.as_object()?.get(key)
     }
@@ -212,7 +258,16 @@ impl Settings {
         items.map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
     }
 
+    /// Values (by `section.key`) that hold until the next call, whatever is stored. Gives back whether that
+    /// changed anything.
+    pub fn try_out(&mut self, values: Map<String, Value>) -> bool {
+        let new = self.preview != values;
+        self.preview = values;
+        new
+    }
+
     pub fn set(&mut self, dotted: &str, value: Value) {
+        self.preview.remove(dotted);
         let (section, key) = dotted.split_once('.').unwrap_or((dotted, ""));
         let entry = self.data.entry(section.to_owned()).or_insert_with(|| Value::Object(Map::new()));
         if !entry.is_object() {
@@ -244,7 +299,16 @@ impl Settings {
         self.save(false)
     }
 
+    fn keep_meta(&self, meta: Option<Map<String, Value>>) {
+        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = meta;
+    }
+
     fn profiles_meta(&self) -> Map<String, Value> {
+        let mut kept = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        kept.get_or_insert_with(|| self.read_profiles_meta()).clone()
+    }
+
+    fn read_profiles_meta(&self) -> Map<String, Value> {
         let default_id = self.schema.default_profile.as_str();
         let default_entry = || Value::Object(profile_entry(default_id, "Default"));
         let loaded = store::load_json(&self.files.profiles);
@@ -302,7 +366,14 @@ impl Settings {
     }
 
     fn save_meta(&self, meta: Map<String, Value>) -> Result<(), StoreError> {
-        store::save_json(&self.files.profiles, &Value::Object(meta), FILE_STYLE)
+        let meta = Value::Object(meta);
+        let saved = store::save_json(&self.files.profiles, &meta, FILE_STYLE);
+        // read again when it could not be written: the file is what counts
+        self.keep_meta(match meta {
+            Value::Object(meta) if saved.is_ok() => Some(meta),
+            _ => None,
+        });
+        saved
     }
 
     fn make_profiles_dir(&self) -> Result<(), StoreError> {

@@ -240,6 +240,7 @@ impl Perf {
 /// The thread: waits for a demand, samples, rests, and ends when nothing has wanted it for a while.
 fn run(shared: &Shared) {
     let mut sampler: Option<Sampler> = None;
+    let mut had_procs = false;
     loop {
         let want = {
             let mut st = shared.lock();
@@ -268,15 +269,18 @@ fn run(shared: &Shared) {
                 }
             }
         };
-        if sampler.is_none() {
-            let fresh = Sampler::new();
-            {
-                let st = shared.lock();
-                let _ = shared.cv.wait_timeout_while(st, PRIME, |s| !s.quit);
+        // rates need two looks: the first one is thrown away, or every app was at 0 % and the graphs dipped. The same
+        // when apps are wanted again after a while
+        if sampler.is_none() || (want.procs && !had_procs) {
+            let fresh = sampler.get_or_insert_with(Sampler::new);
+            if catch_unwind(AssertUnwindSafe(|| fresh.sample(want.procs, false))).is_err() {
+                sampler = None;
             }
-            sampler = Some(fresh);
+            let st = shared.lock();
+            let _ = shared.cv.wait_timeout_while(st, PRIME, |s| !s.quit);
         }
-        let Some(s) = sampler.as_mut() else { continue };
+        had_procs = want.procs;
+        let s = sampler.get_or_insert_with(Sampler::new);
         let started = Instant::now();
         match catch_unwind(AssertUnwindSafe(|| s.sample(want.procs, true))) {
             Ok(sample) => {

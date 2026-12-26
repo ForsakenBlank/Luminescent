@@ -11,7 +11,7 @@ game mode, quiet hours, activation key, a built-in auto clicker) are not in here
 - [x] Small clock + date in the overlay's top-left corner
 - [x] Status strip in the overlay: running timers, Hearing Guard level, next reminder
 - [x] Choose which screen the overlay opens on (primary / the one with the mouse)
-- [ ] Overlay size setting (compact / normal / full screen)
+- [x] Overlay size setting (compact / normal / full screen)
 - [x] Blur-style frosted background (Windows acrylic, off in performance mode)
 - [x] Extra and editable (you can add or remove pages in the main section) pages in the nav bar you can switch on (e.g. Notes, Timers, Calculator as full pages)
 
@@ -27,7 +27,7 @@ game mode, quiet hours, activation key, a built-in auto clicker) are not in here
 - [x] Multiple dashboards (e.g. Work / Gaming) switchable from the toolbar
 - [x] Lock layout button (stops accidental dragging)
 - [x] Search/filter box on the dashboard that highlights matching items
-- [ ] Show a "last run" time and run count on each item (tooltip)
+- [x] Show a "last run" time and run count on each item (tooltip)
 - [x] Mark an item as running and offer "Stop" for scripts started from it
 - [x] Item groups: one item that runs multiple items in order
 
@@ -48,7 +48,7 @@ game mode, quiet hours, activation key, a built-in auto clicker) are not in here
 ## Themes
 - [x] Import / export a single theme as a file (to share themes)
 - [x] Generate a theme from one accent colour (picks matching shades for you)
-- [ ] Generate a theme from your current wallpaper's colours
+- [x] Generate a theme from your current wallpaper's colours
 - [ ] Follow Windows' light/dark mode automatically (pick a theme for each)
 - [x] Per-module colour overrides inside a theme (e.g. Notes in a different accent)
 - [ ] A few more built-in themes (e.g. Midnight Blue, Forest, Rose, High Contrast)
@@ -59,10 +59,10 @@ game mode, quiet hours, activation key, a built-in auto clicker) are not in here
 - [x] Search box across all snippet folders
 - [x] Drag cards to reorder them / move them into folders
 - [x] Favourites row at the top of the root folder
-- [ ] Number keys 1–9 paste the first nine cards while the grid is open
+- [x] Number keys 1–9 paste the first nine cards while the grid is open
 - [ ] Paste as plain text option for rich content
 - [x] Preview a card on hover (bigger image / full text)
-- [ ] Card size slider right in the page (instead of only in Settings)
+- [x] Card size slider right in the page (instead of only in Settings)
 - [x] Text snippets with placeholders (e.g. `{date}`, `{clipboard}`) filled in when pasted
 
 ## Notes
@@ -70,7 +70,7 @@ game mode, quiet hours, activation key, a built-in auto clicker) are not in here
 - [x] Note colours / tags
 - [x] Drag to reorder notes and to-do items
 - [x] To-do due dates that create a reminder
-- [ ] Quick-add hotkey: type a line, it goes into a chosen note without opening the panel
+- [x] Quick-add hotkey: type a line, it goes into a chosen note without opening the panel
 - [x] Undo after deleting a note (a few seconds to bring it back)
 - [x] Export a note to a .txt / .md file
 - [x] Multiple Notes panels on screen at once (pin a note as its own sticky)
@@ -78,20 +78,20 @@ game mode, quiet hours, activation key, a built-in auto clicker) are not in here
 ## Screen Doodle
 - [x] Text tool (click and type on screen)
 - [x] Highlighter pen (wide, semi-transparent)
-- [ ] Spotlight mode (dims everything except a circle around the cursor)
-- [ ] Redo (alongside undo)
+- [x] Spotlight mode (dims everything except a circle around the cursor)
+- [x] Redo (alongside undo)
 - [x] Fill option for rectangles/circles
-- [ ] Choose the colour from the tool strip with the mouse (no colour hotkeys)
-- [ ] Remember the last tool between sessions
-- [ ] Save the drawing only (transparent PNG), without the screenshot
+- [x] Choose the colour from the tool strip with the mouse (no colour hotkeys)
+- [x] Remember the last tool between sessions
+- [x] Save the drawing only (transparent PNG), without the screenshot
 
 ## Timer / Stopwatch
 - [x] Type the time straight into the panel (e.g. "5m", "1h30") instead of a dialog
-- [ ] +1 min / +5 min buttons on a running timer
+- [x] +1 min / +5 min buttons on a running timer
 - [ ] Export laps to the clipboard / CSV
-- [ ] Compact mini mode (just the digits, no frame)
-- [ ] Repeat a timer automatically when it finishes (loop)
-- [ ] Pause/resume all timers hotkey
+- [x] Compact mini mode (just the digits, no frame)
+- [x] Repeat a timer automatically when it finishes (loop)
+- [x] Pause/resume all timers hotkey
 - [x] Progress ring/bar on countdown timers
 
 ## Calculator
@@ -104,11 +104,11 @@ game mode, quiet hours, activation key, a built-in auto clicker) are not in here
 - [x] Copy result as you type with Ctrl+Enter (calculate + copy + close) and a copy result button to clipboard
 
 ## Colour picker / Text grab
-- [ ] Colour picker: copy in more formats (RGBA, CMYK, Qt/C# code)
-- [ ] Colour picker: show a contrast check between two picked colours
+- [x] Colour picker: copy in more formats (RGBA, CMYK, Qt/C# code)
+- [x] Colour picker: show a contrast check between two picked colours
 - [x] Colour picker: save picked colours into a theme
 - [x] Text grab: option to open the result in a small editable box before copying
-- [ ] Text grab: grab from the last area again (repeat hotkey)
+- [x] Text grab: grab from the last area again (repeat hotkey)
 - [ ] Text grab: translate the grabbed text (needs internet)
 
 ## Prompt Log / Terminal
@@ -120,9 +120,9 @@ game mode, quiet hours, activation key, a built-in auto clicker) are not in here
 
 ## Reminders
 - [x] Quick reminder from the palette ("remind me in 20m to …")
-- [ ] Reminder actions: run a dashboard item, open a note, start a timer
+- [x] Reminder actions: run a dashboard item, open a note, start a timer
 - [x] Monthly / "every N days" schedules
-- [ ] Upcoming reminders list in the overlay
+- [x] Upcoming reminders list in the overlay
 
 ## Hearing Guard
 - [x] Weekly history chart (average level, dose per day)
@@ -137,9 +137,9 @@ game mode, quiet hours, activation key, a built-in auto clicker) are not in here
 
 ## Settings & general QoL
 - [x] Hotkey conflict warning while you record (not only on Save)
-- [ ] "Disable all hotkeys" toggle hotkey (pause Luminescent temporarily)
-- [ ] First-run welcome tour of the overlay and main hotkeys
-- [ ] What's-new popup after an update
+- [x] "Disable all hotkeys" toggle hotkey (pause Luminescent temporarily)
+- [x] First-run welcome tour of the overlay and main hotkeys
+- [x] What's-new popup after an update
 - [x] Auto backup once a week (keeps the last 5)
 - [ ] Settings sync folder (e.g. OneDrive) so two PCs share setup
 - [x] Per-module "show on start" for every panel in one place
@@ -150,9 +150,9 @@ game mode, quiet hours, activation key, a built-in auto clicker) are not in here
 
 ## New tools
 - [x] Window snapper: hotkeys to move/resize the active window into halves, thirds, corners
-- [ ] Always-on-top toggle for any window (hotkey)
+- [x] Always-on-top toggle for any window (hotkey)
 - [x] Quick screen ruler (measure pixels between two points)
-- [ ] Mouse jiggler / keep-awake toggle (stops the PC sleeping)
+- [x] Mouse jiggler / keep-awake toggle (stops the PC sleeping)
 - [x] Mini media controls panel (play/pause/next + current song)
 - [ ] Quick folder jumper (search your favourite folders and open them)
 - [ ] Text expander: type a short code (e.g. `;addr`) and it turns into saved text

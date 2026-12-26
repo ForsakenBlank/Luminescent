@@ -37,6 +37,9 @@ symbol font (`assets/fonts`, loaded by `fonts.rs`); the sparkle logo is painted 
 - `panel.rs`: the floating panel with its header (accent bar, title, header buttons, ✕), drag by header, edge
   resize and the edit look. Used by Notes, Timer, Calculator, Prompt Log, Hearing Guard, Metadata, Vault, Snippets
   and the rest.
+- `widgets/sidebar.rs`: the side list of Settings, Performance, System Settings and the theme editor. `widgets/icons.rs`:
+  the drawn icons, one per page and module; an emoji in a label is drawn as one of them.
+- `anim.rs`: every movement, by kind; `backing.rs` keeps the clock and chips readable on any wallpaper.
 - `dialog.rs`: questions, text prompts and message boxes in Luminescent's look (`AskDialog`, `DialogWindow`).
 - `text.rs` (labels with a tone: primary, secondary, muted, accent, danger; elided with "…" when asked),
   `toast.rs` (notification cards), `alert.rs` (the on-screen warning).
@@ -49,22 +52,25 @@ symbol font (`assets/fonts`, loaded by `fonts.rs`); the sparkle logo is painted 
 Full screen, game-bar style: every screen is dimmed with a dot grid (optional theme background image and glow),
 drawn as a few cached textures (`backdrop.rs`). The primary screen carries the logo, clock and status chips
 top-left, the **page switcher** hanging from the top-centre edge (a 2 px accent line over pills, order set by the
-user, with a sliding marker; `switcher.rs`) and the hotkey hint, edit and ✕ buttons top-right (`chrome.rs`). The
+user, with a sliding marker; `nav/`, twelve ready-made styles and every edge) and the hotkey hint, edit and ✕ buttons top-right (`chrome.rs`). The
 Dashboard floats on the whole screen; the other pages sit in a centred panel below the switcher. Esc, ✕ or a click
 on empty space hides it.
 
 - **Dashboard** (`dashboard/`): boxes of items floating on the screen, a toolbar pill at the bottom centre, folding,
-  dragging on a grid, resizing, right-click menus and the item editor (name, path, arguments, hotkey).
+  dragging on a grid, resizing, right-click menus and the item editor (name, path, arguments, hotkey). Widgets are boxes
+  too (`widget.rs`), and `script.rs` shows what a script prints.
 - **Automation** (`automation/`): the node canvas with zoom, ports and wires, the node list and each node's fields.
 - **Themes** (`themes/`): theme cards grouped under colour-coded folders, and the theme editor with its colour rows,
-  quick tools, desktop pages (Caelestia, glass, borders, terminal, cursor and more) and a live preview.
+  quick tools, desktop pages (Caelestia, glass, borders, terminal, cursor and more) and a live preview. Above the cards
+  are the looks (`themes/looks.rs`).
 - **Clipboard** (`tools/snippets/`): a breadcrumb and buttons over a card grid (folders, pictures, videos, links,
   text, files). The same view is the Ctrl+B pop-up.
 - **Settings** (`settings/`): the profile bar, a sidebar with search and sections, pages built from the settings
   schema, and a bottom bar (Reset page, status, Undo changes, Save & Apply). Settings → General → Updates lists the
   releases (`settings/updates.rs`).
-- Extra pages: Notes, Timers, Calculator, Today, Usage, Calendar (`tools/overview/`), Hearing Guard, System Monitor,
-  Media, System Settings and Performance, each drawn by its module.
+- Extra pages: Notes, Timers, Reminders, Calculator, Today, Usage, Calendar (`tools/overview/`), Hearing Guard, System
+  Monitor, Media, System Settings, Performance, Screenshots, Notifications (`notices.rs`) and Wallpapers
+  (`wallpapers/`), each drawn by its module.
 
 ### 2. Pop-ups
 - **Command palette** (`palette.rs`, Ctrl+Alt+Space): a search box and a list (label, monospace hint, accent bar on
@@ -73,6 +79,9 @@ on empty space hides it.
 - **Colour picker** (`tools/colorpicker/`, `picker.rs`): a frozen screen with a loupe, and the colour dialog (SV
   square, hue strip, old and new, hex / rgb / hsl / names, readability, recent and theme colours).
 - **Text grab** (`tools/textgrab/`), **Screen ruler** (`tools/ruler/`): a dimmed frozen screen with a drag box.
+- **Screenshots** (`tools/screenshot/`): the frozen screens with the area, the tools beside it, pins, and the chip of a
+  recording (`film.rs`).
+- **Quick ring** (`tools/ring/`): up to eight choices round the mouse, in three looks, and the window that fills it.
 - **Reminder pop-up** (`tools/reminders/`): a corner card with Snooze and Dismiss.
 
 ### 3. Floating tool panels

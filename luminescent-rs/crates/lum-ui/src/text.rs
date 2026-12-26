@@ -135,6 +135,12 @@ impl Widget for Text {
     }
 }
 
+/// A title without the warning sign in front, for where a warning icon is drawn beside it.
+pub fn without_sign(title: &str) -> &str {
+    let rest = title.trim_start_matches(['⚠', '\u{fe0f}', ' ']);
+    if rest.is_empty() { title } else { rest }
+}
+
 /// Body text in a tone.
 pub fn label(text: impl Into<String>) -> Text {
     Text::new(text)
@@ -147,7 +153,7 @@ pub fn caps(text: impl AsRef<str>) -> Text {
 
 /// A small muted line under a control, like `#lumHint`.
 pub fn hint(text: impl Into<String>) -> Text {
-    Text::new(text).px(12.0).tone(Tone::Muted)
+    Text::new(text).px(12.0).tone(Tone::Help)
 }
 
 /// Monospace figures: counts, hotkeys, times.
@@ -160,12 +166,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_title_beside_a_warning_icon_has_no_sign_of_its_own() {
+        assert_eq!(without_sign("⚠ CPU is hot"), "CPU is hot");
+        assert_eq!(without_sign("⚠\u{fe0f} CPU is hot"), "CPU is hot");
+        assert_eq!(without_sign("CPU ⚠ hot"), "CPU ⚠ hot");
+        assert_eq!(without_sign("⚠"), "⚠");
+    }
+
+    #[test]
     fn spacing_is_in_em_of_the_scaled_size() {
         let tokens = Tokens::new(crate::Palette::dark(), 1.25);
         let f = caps("notes").format(&tokens);
         assert_eq!(f.font_id.size, 13.0, "13.125 is drawn at whole pixels");
         assert!((f.extra_letter_spacing - 13.0 * 0.16).abs() < 1e-4);
         assert_eq!(caps("notes").job(&tokens).text, "NOTES");
-        assert_eq!(hint("x").format(&tokens).color, tokens.p.text_muted);
+        assert_eq!(hint("x").format(&tokens).color, tokens.tone(Tone::Help));
     }
 }

@@ -59,17 +59,121 @@ pub(super) fn places(paths: &Paths, live: bool) -> Places {
     if paths.custom_home { places.without_running_programs() } else { places }
 }
 
+/// "17:00  Dentist", with the day in front when it is not today.
+fn upcoming(
+    now: jiff::civil::DateTime,
+    count: usize,
+    calendar: &lum_calc::calendar::Calendar,
+    reminders: Option<&[Value]>,
+) -> Vec<(String, String)> {
+    use lum_calc::calendar::Kind;
+    lum_calc::calendar::upcoming(now, count, calendar, reminders, &jiff::tz::TimeZone::system())
+        .into_iter()
+        .map(|(day, item)| {
+            let icon = match item.kind {
+                Kind::Reminder => "⏰",
+                Kind::Event => "📅",
+                Kind::Task | Kind::Done => "✓",
+            };
+            let day = if day == now.date() { String::new() } else { day.strftime("%a %-d %b  ").to_string() };
+            (icon.to_owned(), format!("{day}{}  {}", item.when, item.title))
+        })
+        .collect()
+}
+
 impl App {
     /// Reads how round Caelestia's screen border is, on a thread of its own, for the overlay's dim.
     pub(super) fn refresh_edge(&self, live: bool) {
         let places = places(&self.paths, live);
         let spawned = std::thread::Builder::new().name("lum-edge".into()).spawn(move || {
-            let round = lum_desktop::caelestia::look::border_of(&places).map_or(0.0, |(_, round)| round);
-            lum_ui::overlay::set_edge_rounding(round);
+            let round = lum_desktop::caelestia::look::border_of(&places).map(|(_, round)| round);
+            lum_ui::window::set_border_round(round);
+            let surface = round.and_then(|_| {
+                let colours = lum_desktop::caelestia::scheme::colours(&places);
+                colours.into_iter().find(|(name, _)| name == "surface")
+            });
+            let surface = surface.and_then(|(_, hex)| lum_theme::Rgb::parse(&hex));
+            lum_ui::overlay::nav::set_caelestia_colour(surface.map(lum_ui::theme::colour));
         });
         if let Err(e) = spawned {
             tracing::warn!("could not read Caelestia's border: {e}");
         }
+    }
+
+    /// The rows of the overlay's "Coming up" element. They are worked out on a thread, when the overlay opens, the
+    /// reminders change or a minute has gone by: Atlas's calendar is read from its file.
+    pub(super) fn upcoming_lines(&self, wanted: bool, now: jiff::civil::DateTime) -> Vec<(String, String)> {
+        type Made = (Option<u64>, Vec<(String, String)>);
+        static MADE: std::sync::Mutex<Made> = std::sync::Mutex::new((None, Vec::new()));
+        let Ok(mut made) = MADE.lock() else { return Vec::new() };
+        if !wanted {
+            made.0 = None;
+            return Vec::new();
+        }
+        let reminders = self
+            .host
+            .is_running("reminders")
+            .then(|| self.settings.get("reminders.items").and_then(Value::as_array).cloned())
+            .flatten();
+        let count = self.settings.get_f64("ui.upcoming_count").unwrap_or(4.0).clamp(1.0, 10.0) as usize;
+        let atlas = self.settings.get_bool("atlas_sync.enabled", false);
+        let of = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::hash::DefaultHasher::new();
+            (now.date().to_string(), now.hour(), now.minute(), count, atlas).hash(&mut hasher);
+            reminders.as_ref().map(|r| serde_json::to_string(r).unwrap_or_default()).hash(&mut hasher);
+            hasher.finish()
+        };
+        if made.0 != Some(of) {
+            made.0 = Some(of);
+            let file = atlas.then(|| self.paths.data_file("atlas_sync.json"));
+            let waker = self.waker.clone();
+            let spawned = std::thread::Builder::new().name("lum-upcoming".into()).spawn(move || {
+                let calendar = file.map(|f| lum_calc::calendar::Calendar::load(&f)).unwrap_or_default();
+                let lines = upcoming(now, count, &calendar, reminders.as_deref());
+                if let Ok(mut made) = MADE.lock()
+                    && made.1 != lines
+                {
+                    made.1 = lines;
+                    waker.wake();
+                }
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("could not work out what is coming up: {e}");
+            }
+        }
+        made.1.clone()
+    }
+
+    /// The battery for the navigation bar, when it is on it: `84 %`. It is read on a thread of its own, once a
+    /// minute while the overlay is up.
+    pub(super) fn battery_line(&self) -> String {
+        use lum_ui::overlay::nav::Extra;
+        static READ: std::sync::Mutex<(Option<std::time::Instant>, String)> =
+            std::sync::Mutex::new((None, String::new()));
+        let bar = self.overlay_config.bar_with(&self.tokens());
+        let element = self.overlay_config.chrome_items.iter().any(|i| i["kind"] == "battery");
+        if !element && !bar.start.iter().chain(&bar.end).any(|e| *e == Extra::Battery) {
+            return String::new();
+        }
+        let Ok(mut read) = READ.lock() else { return String::new() };
+        if read.0.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(55)) {
+            read.0 = Some(std::time::Instant::now());
+            let waker = self.waker.clone();
+            let spawned = std::thread::Builder::new().name("lum-battery".into()).spawn(move || {
+                let text = lum_perf::battery().map(|b| format!("{:.0} %", b.percent)).unwrap_or_default();
+                if let Ok(mut read) = READ.lock()
+                    && read.1 != text
+                {
+                    read.1 = text;
+                    waker.wake();
+                }
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("could not read the battery: {e}");
+            }
+        }
+        read.1.clone()
     }
 
     pub(super) fn start_theme_desktop(&mut self, mailbox: &Mailbox, live: bool) {
@@ -141,6 +245,7 @@ impl App {
             },
             extras: self.settings.get_bool("caelestia.extras", false),
             glow: self.settings.get_bool("caelestia.glow", true),
+            restore_on_off: self.settings.get_bool("caelestia.restore_on_off", true),
         }
     }
 
@@ -175,12 +280,35 @@ impl App {
         }
     }
 
+    /// The theme that follows Caelestia takes its colours as the settings say.
+    pub(super) fn follow_caelestia(&mut self) {
+        let Some(scheme) = &self.scheme else { return };
+        let how = lum_theme::follow::Follow {
+            keeps_font: self.settings.get_bool("caelestia.follow_keeps_font", true),
+            fixes_contrast: self.settings.get_bool("caelestia.follow_contrast_fix", true),
+        };
+        self.themes.follow_caelestia(scheme.as_ref(), how);
+        self.theme_events();
+    }
+
     pub(super) fn desktop_output(&mut self, output: Output) {
         match output {
             Output::Notify { title, text, ms } => self.notifier.notify(&title, &text, ms),
             Output::AskOwnTerminal { name, what } => self.ask_own_terminal(&name, &what),
             // the Colours page notices the new file on its next pass; this makes sure there is one
             Output::SchemeChanged => self.waker.wake(),
+            Output::Scheme(scheme) => {
+                self.scheme = Some(scheme);
+                self.follow_caelestia();
+            }
+            Output::ShellChanged => {
+                // Caelestia takes a moment to read the file and move
+                let waker = self.waker.clone();
+                lum_ui::window::refresh_screens_after(std::time::Duration::from_secs(2), move || {
+                    waker.wake()
+                });
+                self.refresh_edge(self.notifier.running);
+            }
             Output::Setting { key, value } => {
                 self.settings.set(&key, value);
                 if let Err(e) = self.settings.save_quiet() {
@@ -240,6 +368,22 @@ impl App {
     }
 
     /// The Set wallpaper node.
+    /// The Wallpapers page and its slideshow. What did not work is said; what did is there to see.
+    pub(super) fn put_wallpaper(&self, path: String, monitor: Option<String>) {
+        let Some(walls) = self.theme_desktop.as_ref().map(lum_desktop::ThemeDesktop::wallpapers) else {
+            return;
+        };
+        let (options, services) = (self.wallpaper_options(), self.services.clone());
+        let spawned = std::thread::Builder::new().name("wallpaper".into()).spawn(move || {
+            if let Err(text) = walls.apply_on(&path, monitor.as_deref(), &options) {
+                services.send(lum_ui::Request::Notify { title: "Wallpapers".into(), text, ms: 6000 });
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("could not set the wallpaper: {e}");
+        }
+    }
+
     pub(super) fn automation_wallpaper(&self, path: String, reply: Reply) {
         let Some(walls) = self.theme_desktop.as_ref().map(lum_desktop::ThemeDesktop::wallpapers) else {
             self.answer_node(&reply, Answer::Failed("the desktop is not available".into()));
@@ -323,7 +467,13 @@ impl App {
             CaelestiaAsk::Colours(changes) => {
                 let config = self.desktop_config();
                 if let Some(d) = &self.theme_desktop {
-                    d.apply_colours(config, changes);
+                    d.apply_colours(config, changes, false);
+                }
+            }
+            CaelestiaAsk::MoreColours(changes) => {
+                let config = self.desktop_config();
+                if let Some(d) = &self.theme_desktop {
+                    d.apply_colours(config, changes, true);
                 }
             }
             CaelestiaAsk::Extras(on) => {
@@ -342,6 +492,12 @@ impl App {
                 reply.send(ThemeNotes {
                     active_name: active.name().to_owned(),
                     glass: active.0.get("glass").and_then(Value::as_object).cloned().unwrap_or_default(),
+                    shell: lum_desktop::caelestia::look::clean(
+                        active.0.get("caelestia").and_then(|c| c.get("shell")),
+                    )
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect(),
                     themes: self
                         .themes
                         .themes()

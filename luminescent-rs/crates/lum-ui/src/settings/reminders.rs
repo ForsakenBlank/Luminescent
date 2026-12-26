@@ -11,9 +11,12 @@ use lum_platform::dialogs::Request;
 use serde_json::{Value, json};
 
 use super::{Env, FileAsk, FileJob, SettingsUi};
+use crate::Choices;
 use crate::text::{Text, caps};
 use crate::theme::{Tokens, Tone};
-use crate::widgets::{Button, Checkbox, Combo, SpinBox, TextArea, TextInput, Variant, card};
+use crate::widgets::{
+    Button, Checkbox, Combo, EmptyState, IconShape, SpinBox, TextArea, TextInput, Variant, card,
+};
 
 const REPEAT: [(&str, &str); 7] = [
     ("once", "Once (a specific day)"),
@@ -48,11 +51,11 @@ pub struct RemindersEditor {
     pub save: bool,
 }
 
-fn id_of(rem: &Value) -> String {
+pub(crate) fn id_of(rem: &Value) -> String {
     rem.get("id").and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
-fn text<'a>(map: &'a Value, key: &str, default: &'a str) -> &'a str {
+pub(crate) fn text<'a>(map: &'a Value, key: &str, default: &'a str) -> &'a str {
     map.get(key).and_then(Value::as_str).unwrap_or(default)
 }
 
@@ -60,8 +63,36 @@ fn whole(map: &Value, key: &str, default: i64) -> i64 {
     map.get(key).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))).unwrap_or(default)
 }
 
-fn flag(map: &Value, key: &str, default: bool) -> bool {
+pub(crate) fn flag(map: &Value, key: &str, default: bool) -> bool {
     map.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+/// When it fires next, and whether that is never: a date that has passed was saved, stayed on and did nothing.
+fn next_in_words(rem: &Value, now: jiff::civil::DateTime) -> (String, bool) {
+    let schedule = rem.get("schedule").cloned().unwrap_or_else(|| json!({}));
+    let kind = text(&schedule, "type", "daily");
+    if kind == "startup" {
+        return (String::new(), false);
+    }
+    if !flag(rem, "enabled", true) {
+        return ("Switched off: it does not fire.".to_owned(), false);
+    }
+    let Some(due) = lum_calc::reminder::next_due(rem, now) else {
+        let why = match kind {
+            "once" => "the date and time have passed",
+            "weekly" => "no day is ticked",
+            _ => "its schedule has no next time",
+        };
+        return (format!("This will never fire: {why}."), true);
+    };
+    let minutes = (due - now).total(jiff::SpanTotal::from(jiff::Unit::Minute).days_are_24_hours());
+    let away = match minutes.unwrap_or(0.0).round() as i64 {
+        m if m < 1 => "in less than a minute".to_owned(),
+        m if m < 60 => format!("in {m} min"),
+        m if m < 48 * 60 => format!("in {} h", (m + 30) / 60),
+        m => format!("in {} days", (m + 720) / 1440),
+    };
+    (format!("Next: {} ({away})", due.strftime("%a %-d %b %H:%M")), false)
 }
 
 /// One line of the list: a dot for on or off, the title and the schedule in words.
@@ -124,7 +155,7 @@ fn form_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 fn heading(ui: &mut Ui, title: &str) {
-    ui.add(caps(title).px(9.5).spacing(0.12).tone(Tone::Muted));
+    ui.add(caps(title).px(10.5).spacing(0.12).tone(Tone::Muted));
 }
 
 impl SettingsUi {
@@ -142,6 +173,8 @@ impl SettingsUi {
         let wide = ui.available_width() >= 620.0;
         let mut preview = None;
         let mut browse = None;
+        let (themes, choices, notes) = ((env.themes)(), (env.items)(), (env.notes)());
+        let choices = Choices { themes: &themes, items: &choices, notes: &notes };
         if wide {
             // two columns laid out by hand: the list is a fixed 250 wide and the form takes the rest
             let room = ui.available_rect_before_wrap();
@@ -152,14 +185,14 @@ impl SettingsUi {
             self.reminder_list(&mut list_ui, &mut items);
             let mut form_ui = ui.new_child(UiBuilder::new().max_rect(right));
             let current = self.reminders.current.clone();
-            form(&mut form_ui, &mut items, current.as_deref(), env, &mut preview, &mut browse);
+            form(&mut form_ui, &mut items, current.as_deref(), &choices, env.now, &mut preview, &mut browse);
             let bottom = list_ui.min_rect().max.y.max(form_ui.min_rect().max.y);
             ui.allocate_rect(Rect::from_min_max(room.min, pos2(room.max.x, bottom)), Sense::hover());
         } else {
             self.reminder_list(ui, &mut items);
             ui.add_space(8.0);
             let current = self.reminders.current.clone();
-            form(ui, &mut items, current.as_deref(), env, &mut preview, &mut browse);
+            form(ui, &mut items, current.as_deref(), &choices, env.now, &mut preview, &mut browse);
         }
         if items != before {
             self.set_value(&section.key, &field.key, Value::Array(items));
@@ -186,7 +219,11 @@ impl SettingsUi {
 
     fn reminder_list(&mut self, ui: &mut Ui, items: &mut Vec<Value>) {
         if items.is_empty() {
-            ui.add(Text::new("No reminders yet. Press Add to make one.").px(12.0).tone(Tone::Muted));
+            let size = egui::vec2(ui.available_width(), 220.0);
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            EmptyState::new(IconShape::Bell, "No reminders yet")
+                .text("Press Add to make the first one.")
+                .show(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect)));
         }
         for rem in items.iter() {
             let id = id_of(rem);
@@ -245,11 +282,13 @@ fn set(rem: &mut Value, section: &str, key: &str, value: Value) {
     rem[section][key] = value;
 }
 
-fn form(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn form(
     ui: &mut Ui,
     items: &mut [Value],
     current: Option<&str>,
-    env: &Env<'_>,
+    from: &Choices<'_>,
+    now: jiff::civil::DateTime,
     preview: &mut Option<Value>,
     browse: &mut Option<String>,
 ) {
@@ -441,6 +480,12 @@ fn form(
         }
     });
 
+    let (words, never) = next_in_words(rem, now);
+    if !words.is_empty() {
+        let tone = if never { Tone::Danger } else { Tone::Help };
+        ui.add(Text::new(words).px(12.0).tone(tone).wrap());
+    }
+
     card(ui, |ui| {
         ui.set_width(ui.available_width());
         heading(ui, "HOW IT TELLS YOU");
@@ -450,7 +495,7 @@ fn form(
             set(rem, "actions", "popup", json!(popup));
         }
         form_row(ui, "Pop-up position", |ui| {
-            let mut labels = vec!["Default (from settings below)"];
+            let mut labels = vec!["Default (from the settings)"];
             labels.extend(POSITIONS.iter().map(|(_, l)| *l));
             let key = text(&actions, "position", "default");
             let mut at = POSITIONS.iter().position(|(k, _)| *k == key).map_or(0, |i| i + 1);
@@ -464,7 +509,7 @@ fn form(
         }
         let sound = text(&actions, "sound", "default").to_owned();
         form_row(ui, "Sound", |ui| {
-            let mut labels = vec!["Default (from settings below)"];
+            let mut labels = vec!["Default (from the settings)"];
             labels.extend(SOUNDS.iter().map(|(_, l)| *l));
             let mut at = SOUNDS.iter().position(|(k, _)| *k == sound).map_or(0, |i| i + 1);
             if ui.add(Combo::new(id.with("sound"), &mut at, &labels).width(260.0)).changed() {
@@ -506,7 +551,7 @@ fn form(
             }
         });
         form_row(ui, "Theme", |ui| {
-            let themes = (env.themes)();
+            let themes = from.themes;
             let chosen = text(&actions, "theme", "").to_owned();
             let mut labels = vec!["(don't change the theme)".to_owned()];
             labels.extend(themes.iter().map(|(_, name)| format!("Switch to: {name}")));
@@ -524,6 +569,37 @@ fn form(
                 set(rem, "actions", "theme", json!(value));
             }
         });
+        for (key, label, none, choices) in [
+            ("item", "Dashboard item", "(run nothing)", from.items),
+            ("note", "Note", "(open no note)", from.notes),
+        ] {
+            form_row(ui, label, |ui| {
+                let chosen = text(&actions, key, "").to_owned();
+                let mut labels = vec![none.to_owned()];
+                labels.extend(choices.iter().map(|(_, name)| name.clone()));
+                let mut at = choices.iter().position(|(id, _)| *id == chosen).map_or(0, |i| i + 1);
+                if at == 0 && !chosen.is_empty() {
+                    labels.push("(it is gone)".to_owned());
+                    at = labels.len() - 1;
+                }
+                if ui.add(Combo::new(id.with(key), &mut at, &labels).width(260.0)).changed() {
+                    let value = match at {
+                        0 => String::new(),
+                        at => choices.get(at - 1).map_or(chosen.clone(), |(id, _)| id.clone()),
+                    };
+                    set(rem, "actions", key, json!(value));
+                }
+            });
+        }
+        form_row(ui, "Start a timer", |ui| {
+            let mut typed = text(&actions, "timer", "").to_owned();
+            let reads = typed.trim().is_empty()
+                || lum_calc::timer::parse_entry(&typed, now).is_some_and(|(ms, _)| ms > 0.0);
+            let edit = TextInput::new(&mut typed).id(id.with("timer")).hint("25m focus").invalid(!reads);
+            if ui.add(edit.width(260.0).name("Timer to start")).changed() {
+                set(rem, "actions", "timer", json!(typed));
+            }
+        });
         ui.add(
             Text::new("Untick the pop-up and notification for a silent theme switch, for example to Light at 08:00 and Dark at 20:00.")
                 .px(11.0)
@@ -537,4 +613,22 @@ fn form(
             *preview = Some(rem.clone());
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reminder_says_when_it_fires_next_or_that_it_never_will() {
+        let now = jiff::civil::date(2026, 12, 22).at(19, 0, 0, 0);
+        let rem = |schedule: Value| json!({"enabled": true, "schedule": schedule});
+        let words = |schedule: Value| next_in_words(&rem(schedule), now);
+        let daily = words(json!({"type": "daily", "time": "09:00"}));
+        assert_eq!(daily, ("Next: Wed 23 Dec 09:00 (in 14 h)".to_owned(), false));
+        assert!(words(json!({"type": "once", "date": "2026-12-22", "time": "09:00"})).1);
+        assert!(words(json!({"type": "weekly", "days": [], "time": "09:00"})).1);
+        assert!(!words(json!({"type": "once", "date": "2026-12-31", "time": "09:00"})).1);
+        assert_eq!(words(json!({"type": "startup"})).0, "");
+    }
 }

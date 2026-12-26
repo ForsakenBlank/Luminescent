@@ -132,7 +132,12 @@ pub fn note_change(
         && top.live
         && top.new.keys().eq(new.keys())
     {
-        top.new = new;
+        if top.old == new {
+            // cancelled, or dragged back to where it was: nothing changed
+            list.remove(0);
+        } else {
+            top.new = new;
+        }
         return;
     }
     let live = new.len() == 1;
@@ -188,5 +193,8 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].old["primary"], "#111111");
         assert_eq!(list[0].new["primary"], "#333333");
+        let (o, n) = one("#333333", "#111111");
+        note_change(&mut list, "lum", o, n, "Accent", Map::new());
+        assert!(list.is_empty(), "back to the start is no change");
     }
 }

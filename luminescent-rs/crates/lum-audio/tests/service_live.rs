@@ -93,6 +93,12 @@ fn a_loud_app_is_turned_down_and_given_back() {
     let pid = player.id();
     assert!(wait_for(Duration::from_secs(3), || player_stream(&mut conn, pid).is_some()), "the tone plays");
     let (index, before) = player_stream(&mut conn, pid).expect("the stream");
+    let app = lum_audio::output::Server::all_streams(&mut conn)
+        .expect("streams")
+        .into_iter()
+        .find(|s| s.key == index.to_string())
+        .expect("the stream")
+        .app;
 
     let (mut hearing, _) = start(dir.path(), Mode::Limit);
     assert!(
@@ -117,7 +123,11 @@ fn a_loud_app_is_turned_down_and_given_back() {
     conn.set_input_volume(index, pulse::per_channel(&[0.3, 0.3])).expect("volume");
     std::fs::write(
         dir.path().join("hearing_dips.json"),
-        format!(r#"{{"streams": {{"{index}": [1.0, 1.0]}}}}"#),
+        serde_json::json!({"dips": [{
+            "key": "another number", "app": app, "volumes": [1.0, 1.0],
+            "since": jiff::Timestamp::now().as_second(),
+        }]})
+        .to_string(),
     )
     .expect("dips file");
     let (mut hearing, _) = start(dir.path(), Mode::Record);

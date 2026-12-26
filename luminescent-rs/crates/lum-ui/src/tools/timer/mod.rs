@@ -1,13 +1,14 @@
 //! Timers and stopwatches: as many floating panels as you like, kept in `timers.json` and brought back still
 //! running after a restart, plus the overlay's Timers page that shows them as cards.
 
+mod page;
 mod view;
 
 use std::time::{Duration, Instant};
 
 use egui::{Rect, Ui, vec2};
 use jiff::ZonedDateTime;
-use lum_calc::timer::{Mode, TimerState, parse_entry, wall_seconds};
+use lum_calc::timer::{Logged, Mode, TimerState, parse_entry, wall_seconds};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_core::pyjson::{self, Style};
@@ -17,14 +18,17 @@ use serde_json::Value;
 
 use crate::overlay::PageFrame;
 use crate::panel::{FloatingPanel, Geometry, centred_on};
-use crate::text::Text;
-use crate::theme::Tokens;
 use crate::tools::edit;
-use crate::widgets::{Button, IconButton, IconShape, TextInput};
+use crate::widgets::{IconButton, IconShape};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
-use view::{Act, Entry, Progress, RUN_GREEN};
+use view::{Act, CardProgress, Entry, Options, Progress, RUN_GREEN};
 
 const SAVE_GEOMETRY_AFTER: Duration = Duration::from_millis(500);
+/// The alarm of a timer that ran out comes again this often, and gives up after this long.
+const ALARM_EVERY: Duration = Duration::from_secs(3);
+const ALARM_FOR: Duration = Duration::from_secs(120);
+/// How long the page offers to bring a closed timer back.
+const OFFER_FOR: Duration = Duration::from_secs(12);
 
 #[derive(Debug)]
 enum Cmd {
@@ -39,6 +43,31 @@ enum Cmd {
         ms: f64,
         label: String,
     },
+    /// More minutes for the countdown started last.
+    AddTime(i64),
+    PauseAll,
+    ResumeAll,
+    /// Pause what runs, or start what that paused.
+    PauseOrResume,
+    /// The timer closed last comes back.
+    Reopen,
+    /// Whatever rings stops, the timers stay as they are.
+    Silence,
+}
+
+/// The sound of a timer that ran out, until someone reacts.
+#[derive(Debug)]
+struct Alarm {
+    panels: Vec<u64>,
+    next: Instant,
+    until: Instant,
+}
+
+#[derive(Debug)]
+struct Closed {
+    state: TimerState,
+    geometry: [f32; 4],
+    at: Instant,
 }
 
 #[derive(Debug)]
@@ -61,6 +90,8 @@ impl Panel {
 struct PageState {
     typed: String,
     hint: String,
+    /// The card whose time and label are being changed.
+    editing: Option<(u64, Entry)>,
 }
 
 pub struct TimerModule {
@@ -75,12 +106,22 @@ pub struct TimerModule {
     /// When a moved or resized panel is written to the file.
     geometry_due: Option<Instant>,
     page: PageState,
+    /// `timer.count_sleep`, as it was when the module started: the two clocks do not mix.
+    count_sleep: bool,
+    alarm: Option<Alarm>,
+    closed: Option<Closed>,
 }
 
 impl std::fmt::Debug for TimerModule {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TimerModule").field("panels", &self.panels.len()).finish_non_exhaustive()
     }
+}
+
+fn finish_sound(settings: &Settings) {
+    let kind = settings.get_str("timer.finish_sound").unwrap_or("alarm");
+    let file = settings.get_str("timer.finish_sound_file").unwrap_or_default();
+    lum_platform::sounds::play(kind, file, 1.0);
 }
 
 fn number(settings: &Settings, key: &str, default: f32) -> f32 {
@@ -100,7 +141,36 @@ impl TimerModule {
             writer: Writer::new("timers-save"),
             geometry_due: None,
             page: PageState::default(),
+            count_sleep: true,
+            alarm: None,
+            closed: None,
         }
+    }
+
+    fn options(&self, settings: &Settings) -> Options {
+        Options {
+            now: self.now(),
+            progress: Progress::from_setting(settings.get_str("timer.progress")),
+            card: CardProgress::from_setting(settings.get_str("timer.card_progress")),
+            add_buttons: settings.get_bool("timer.add_buttons", true),
+            step: settings.get_i64("timer.add_step_minutes").unwrap_or(1).clamp(1, 60),
+            compact: settings.get_bool("timer.compact", false),
+        }
+    }
+
+    /// A new countdown, or a stopwatch for no time at all.
+    fn made(ms: f64, label: &str, settings: &Settings) -> TimerState {
+        if ms <= 0.0 {
+            return TimerState::new(Mode::Stopwatch, 0, label);
+        }
+        let mut state = TimerState::new(Mode::Timer, ms as i64, label);
+        state.repeat = settings.get_bool("timer.repeat_default", false);
+        state
+    }
+
+    /// The clock the timers run on: it goes on while the computer sleeps, unless that is switched off.
+    fn now(&self) -> Instant {
+        if self.count_sleep { lum_platform::power::now() } else { Instant::now() }
     }
 
     fn path(&self) -> std::path::PathBuf {
@@ -114,7 +184,7 @@ impl TimerModule {
     /// Writes every open panel that has a time (a panel still asking for one is not kept).
     fn save(&mut self) {
         self.geometry_due = None;
-        let now = Instant::now();
+        let now = self.now();
         let wall = wall_seconds();
         let list: Vec<Value> = self
             .panels
@@ -163,7 +233,7 @@ impl TimerModule {
 
     fn restore(&mut self, settings: &Settings) {
         let saved = store::load_json(&self.path());
-        let now = Instant::now();
+        let now = self.now();
         let wall = wall_seconds();
         for cfg in saved.as_ref().and_then(Value::as_array).into_iter().flatten() {
             let Some(cfg) = cfg.as_object() else { continue };
@@ -184,7 +254,8 @@ impl TimerModule {
             panel.entry = Some(Entry::open());
             return;
         }
-        let state = if ask { TimerState::asking() } else { TimerState::new(Mode::Stopwatch, 0, "") };
+        let mut state = if ask { TimerState::asking() } else { TimerState::new(Mode::Stopwatch, 0, "") };
+        state.repeat = ask && settings.get_bool("timer.repeat_default", false);
         self.add_panel(state, None, settings);
         self.save();
         self.status_changed();
@@ -209,26 +280,105 @@ impl TimerModule {
                     }
                 }
                 Cmd::Lap => {
+                    let now = self.now();
                     if let Some(i) = self.lap_target()
-                        && self.panels[i].state.lap(Instant::now())
+                        && self.panels[i].state.lap(now)
                     {
                         self.save();
                     }
                 }
                 Cmd::Start { ms, label } => {
-                    let state = if ms > 0.0 {
-                        TimerState::new(Mode::Timer, ms as i64, &label)
-                    } else {
-                        TimerState::new(Mode::Stopwatch, 0, &label)
-                    };
-                    self.add_panel(state, None, settings);
+                    self.add_panel(TimerModule::made(ms, &label, settings), None, settings);
                     let last = self.panels.len() - 1;
                     self.act(last, Act::PlayPause);
                     self.save();
                     self.status_changed();
                 }
+                Cmd::AddTime(minutes) => {
+                    if let Some(i) = self.countdown_target() {
+                        self.act(i, Act::Add(minutes));
+                        self.panels[i].panel.open();
+                        self.save();
+                        self.status_changed();
+                    }
+                }
+                Cmd::PauseAll => self.pause_all(),
+                Cmd::ResumeAll => self.resume_all(),
+                Cmd::PauseOrResume => {
+                    if self.panels.iter().any(|p| p.state.is_running()) {
+                        self.pause_all();
+                    } else {
+                        self.resume_all();
+                    }
+                }
+                Cmd::Reopen => self.reopen(settings),
+                Cmd::Silence => self.alarm = None,
             }
         }
+    }
+
+    /// The countdown started last, or else the newest one that runs or has just run out.
+    fn countdown_target(&self) -> Option<usize> {
+        let counts = |p: &Panel| p.state.mode == Mode::Timer && p.state.duration_ms > 0;
+        let last = self.last_started.and_then(|id| self.panels.iter().position(|p| p.id == id && counts(p)));
+        last.or_else(|| {
+            self.panels.iter().rposition(|p| counts(p) && (p.state.is_running() || p.state.finished))
+        })
+    }
+
+    fn pause_all(&mut self) {
+        let now = self.now();
+        let mut logged = Vec::new();
+        for p in self.panels.iter_mut().filter(|p| p.state.is_running()) {
+            logged.push((p.state.name(), p.state.play_pause(now)));
+            p.state.held = true;
+        }
+        self.all_changed(logged);
+    }
+
+    /// Starts what [`TimerModule::pause_all`] paused, and nothing that was paused before.
+    fn resume_all(&mut self) {
+        let now = self.now();
+        for p in self.panels.iter_mut().filter(|p| p.state.held) {
+            p.state.play_pause(now);
+        }
+        self.all_changed(Vec::new());
+    }
+
+    fn all_changed(&mut self, logged: Vec<(String, Logged)>) {
+        for (name, l) in logged {
+            self.log(name, l);
+        }
+        self.save();
+        self.status_changed();
+    }
+
+    /// The timer closed last, as if it had never gone: a running one ran on.
+    fn reopen(&mut self, settings: &Settings) {
+        let Some(closed) = self.closed.take() else { return };
+        self.add_panel(closed.state, Some(closed.geometry), settings);
+        self.save();
+        self.status_changed();
+    }
+
+    /// Someone reacted to a timer: its alarm is over.
+    fn silence(&mut self, id: u64) {
+        if let Some(alarm) = &mut self.alarm {
+            alarm.panels.retain(|p| *p != id);
+        }
+        self.alarm.take_if(|a| a.panels.is_empty());
+    }
+
+    /// The next round of the alarm, and when to look again.
+    fn ring_on(&mut self, settings: &Settings, ctx: &egui::Context) {
+        let now = Instant::now();
+        self.alarm.take_if(|a| now >= a.until);
+        let Some(alarm) = &mut self.alarm else { return };
+        if now >= alarm.next {
+            alarm.next = now + ALARM_EVERY;
+            finish_sound(settings);
+        }
+        ctx.request_repaint_after(alarm.next.saturating_duration_since(now) + Duration::from_millis(10));
     }
 
     fn log(&self, name: String, logged: lum_calc::timer::Logged) {
@@ -240,10 +390,24 @@ impl TimerModule {
     /// Does what a click on a timer asked for. Gives back whether anything changed that is kept or shown in
     /// the tray.
     fn act(&mut self, index: usize, act: Act) -> bool {
-        let now = Instant::now();
+        let now = self.now();
+        self.silence(self.panels[index].id);
         let p = &mut self.panels[index];
         let name = p.state.name();
         match act {
+            Act::Add(minutes) => return p.state.add_ms(minutes * 60_000, now),
+            Act::Restart => {
+                let logged = p.state.restart(now);
+                self.last_started = Some(p.id);
+                self.log(name, logged);
+            }
+            Act::Dismiss => p.panel.close(),
+            Act::Repeat(on) => p.state.repeat = on,
+            Act::Compact(on) => p.state.compact = Some(on),
+            Act::CopyLaps => {
+                crate::tools::clip::copy(p.state.laps_text());
+                return false;
+            }
             Act::PlayPause => {
                 let logged = p.state.play_pause(now);
                 if p.state.is_running() {
@@ -299,6 +463,8 @@ impl TimerModule {
     fn finish(&mut self, index: usize, finish: lum_calc::timer::Finish, settings: &Settings) {
         let p = &mut self.panels[index];
         let name = p.state.name();
+        let called = if p.state.label.is_empty() { format!("{name} {}", finish.text) } else { name.clone() };
+        let now = if self.count_sleep { lum_platform::power::now() } else { Instant::now() };
         self.services.send(Request::Emit { name: "timer.finished".into(), text: finish.text });
         if let Some(secs) = finish.logged.0 {
             self.services.send(Request::Activity { kind: "timer".into(), label: name, secs: Some(secs) });
@@ -308,9 +474,30 @@ impl TimerModule {
         if settings.get_bool("timer.flash_on_finish", true) {
             p.panel.flash(8);
         }
-        let kind = settings.get_str("timer.finish_sound").unwrap_or("alarm");
-        let file = settings.get_str("timer.finish_sound_file").unwrap_or_default();
-        lum_platform::sounds::play(kind, file, 1.0);
+        let again = p.state.repeat;
+        if again {
+            p.state.restart(now);
+        }
+        let id = p.id;
+        finish_sound(settings);
+        // one that goes on by itself needs nobody to react
+        if !again && settings.get_bool("timer.sound_until_dismissed", false) {
+            let from = Instant::now();
+            let alarm = self.alarm.get_or_insert(Alarm {
+                panels: Vec::new(),
+                next: from + ALARM_EVERY,
+                until: from + ALARM_FOR,
+            });
+            alarm.panels.push(id);
+            alarm.until = from + ALARM_FOR;
+        }
+        if settings.get_bool("timer.finish_notify", true) {
+            let text = if again { "Time is up. It has started again." } else { "Time is up." };
+            let ringing = self.alarm.is_some();
+            let actions = ringing.then(|| ("Stop the sound".to_owned(), "timer:silence".to_owned()));
+            let actions = actions.into_iter().collect();
+            self.services.send(Request::ToastWith { title: called, text: text.into(), ms: 8000, actions });
+        }
         self.save();
         self.status_changed();
     }
@@ -354,6 +541,7 @@ impl Module for TimerModule {
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
         self.running = true;
+        self.count_sleep = cx.settings.get_bool("timer.count_sleep", true);
         if cx.settings.get_bool("timer.restore_on_start", true) {
             self.restore(cx.settings);
         }
@@ -370,6 +558,8 @@ impl Module for TimerModule {
         }
         self.panels.clear();
         self.edit = false;
+        self.alarm = None;
+        self.closed = None;
         self.last_started = None;
         self.running = false;
         self.status_changed();
@@ -386,6 +576,11 @@ impl Module for TimerModule {
             self.inbox.action("new_stopwatch", "New stopwatch", || Cmd::New { ask: false }),
             self.inbox.action("edit", "Timer edit mode (move, reset, snap)", || Cmd::ToggleEdit),
             self.inbox.action("lap", "Lap the last stopwatch", || Cmd::Lap),
+            self.inbox.action("add_time", "Add 5 minutes to the last timer", || Cmd::AddTime(5)),
+            self.inbox.action("pause_all", "Pause all timers", || Cmd::PauseAll),
+            self.inbox.action("resume_all", "Resume all timers", || Cmd::ResumeAll),
+            self.inbox.action("silence", "Stop the sound of a finished timer", || Cmd::Silence),
+            self.inbox.action("reopen", "Bring back the timer closed last", || Cmd::Reopen),
         ]
     }
 }
@@ -401,6 +596,7 @@ impl UiModule for TimerModule {
             Bind { setting: "new_hotkey", id: "new", label: "new timer" },
             Bind { setting: "edit_hotkey", id: "edit", label: "timer edit mode" },
             Bind { setting: "lap_hotkey", id: "lap", label: "lap" },
+            Bind { setting: "pause_all_hotkey", id: "pause_all", label: "pause all timers" },
         ]
     }
 
@@ -409,6 +605,7 @@ impl UiModule for TimerModule {
             "new" => self.inbox.push(Cmd::New { ask: true }),
             "edit" => self.inbox.push(Cmd::ToggleEdit),
             "lap" => self.inbox.push(Cmd::Lap),
+            "pause_all" => self.inbox.push(Cmd::PauseOrResume),
             _ => {}
         }
     }
@@ -426,7 +623,7 @@ impl UiModule for TimerModule {
     }
 
     fn status_lines(&self) -> Vec<String> {
-        let now = Instant::now();
+        let now = self.now();
         self.panels
             .iter()
             .filter(|p| p.state.is_running() || p.state.finished)
@@ -439,8 +636,8 @@ impl UiModule for TimerModule {
         if !self.running {
             return;
         }
-        let now = Instant::now();
-        let progress = Progress::from_setting(cx.settings.get_str("timer.progress"));
+        let opts = self.options(cx.settings);
+        let now = opts.now;
         let mut changed = false;
         for i in 0..self.panels.len() {
             if let Some(finish) = self.panels[i].state.tick(now) {
@@ -449,6 +646,7 @@ impl UiModule for TimerModule {
         }
         let mut acts = Vec::new();
         let mut moved = false;
+        let mut seen = Vec::new();
         for (i, p) in self.panels.iter_mut().enumerate() {
             if !p.panel.is_open() {
                 continue;
@@ -458,6 +656,9 @@ impl UiModule for TimerModule {
             let tokens = cx.tokens.clone();
             let running = state.is_running();
             let ask = std::cell::Cell::new(false);
+            let mut touched = false;
+            let bare = state.compact.unwrap_or(opts.compact) && entry.is_none() && !state.finished;
+            p.panel.set_bare(bare);
             let mut body_acts = Vec::new();
             let response = p.panel.show_with(
                 cx.ctx,
@@ -478,8 +679,16 @@ impl UiModule for TimerModule {
                         ui.painter().circle_filled(dot.center(), 3.0, RUN_GREEN);
                     }
                 },
-                |ui| body_acts = view::panel_body(ui, id, state, entry, edit, progress, now, &tokens),
+                |ui| {
+                    let on_it = |p: egui::Pos2| ui.max_rect().contains(p);
+                    touched =
+                        ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(on_it));
+                    body_acts = view::panel_body(ui, id, state, entry, edit, &opts, &tokens);
+                },
             );
+            if touched {
+                seen.push(p.id);
+            }
             if ask.get() {
                 acts.push((i, Act::AskTime));
             }
@@ -489,14 +698,23 @@ impl UiModule for TimerModule {
             }
             moved |= response.geometry_changed;
         }
+        for id in seen {
+            self.silence(id);
+        }
         for (i, act) in acts {
             changed |= self.act(i, act);
         }
         // closed panels go: what ran is logged and the file and tray are brought up to date
         let before = self.panels.len();
         let mut logged = Vec::new();
+        let mut closed = None;
         self.panels.retain_mut(|p| {
             let gone = !p.panel.is_open();
+            if gone && !p.state.fresh {
+                let g = p.panel.geometry;
+                let geometry = [g.x, g.y, g.w, g.h];
+                closed = Some((p.id, Closed { state: p.state.clone(), geometry, at: Instant::now() }));
+            }
             if gone && p.state.is_running() {
                 logged.push((p.state.name(), p.state.reset(now)));
             }
@@ -504,6 +722,12 @@ impl UiModule for TimerModule {
         });
         for (name, l) in logged {
             self.log(name, l);
+        }
+        if let Some((id, closed)) = closed {
+            self.silence(id);
+            if cx.settings.get_bool("timer.undo_close", true) {
+                self.closed = Some(closed);
+            }
         }
         if self.panels.len() != before {
             changed = true;
@@ -522,6 +746,7 @@ impl UiModule for TimerModule {
             }
         }
         self.edit_bar(cx);
+        self.ring_on(cx.settings, cx.ctx);
         if let Some(wait) = self.next_wake(now) {
             cx.ctx.request_repaint_after(wait);
         }
@@ -532,114 +757,7 @@ impl UiModule for TimerModule {
         if !self.running {
             return PageFrame::default();
         }
-        let now = Instant::now();
-        let tokens = Tokens::of(cx.ctx);
-        let inner = rect.shrink2(vec2(24.0, 0.0));
-        let mut page = ui.new_child(
-            egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        page.add_space(12.0);
-        let mut typed = std::mem::take(&mut self.page.typed);
-        let mut submit = false;
-        let mut stopwatch = false;
-        page.horizontal(|ui| {
-            ui.add(Text::new("Timers").px(15.0).semibold());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                stopwatch = ui.add(Button::ghost("New stopwatch")).clicked();
-                let response = ui.add(
-                    TextInput::new(&mut typed)
-                        .hint("New timer: 5m, 1h30, 25m focus, at 17:30…   (Enter)")
-                        .width(380.0),
-                );
-                submit = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if submit {
-                    response.request_focus();
-                }
-            });
-        });
-        self.page.typed = typed;
-        let mut closed = None;
-        let mut shown = None;
-        let mut page_acts = Vec::new();
-        let items: Vec<(u64, TimerState)> = self.cards().map(|p| (p.id, p.state.clone())).collect();
-        if items.is_empty() {
-            let hint = if self.page.hint.is_empty() {
-                "No timers yet. Type a time above, or start a stopwatch."
-            } else {
-                &self.page.hint
-            };
-            page.add_space(16.0);
-            page.add(Text::new(hint).px(12.0).tone(crate::theme::Tone::Muted));
-        } else if !self.page.hint.is_empty() {
-            page.add(Text::new(self.page.hint.clone()).px(12.0).tone(crate::theme::Tone::Muted));
-        }
-        page.add_space(16.0);
-        let width = (inner.width() - 32.0) / 3.0;
-        let top = page.cursor().min;
-        for (n, (id, state)) in items.iter().enumerate() {
-            let col = (n % 3) as f32;
-            let row = (n / 3) as f32;
-            let card = Rect::from_min_size(
-                top + vec2(col * (width + 16.0), row * (190.0 + 16.0)),
-                vec2(width, 190.0),
-            );
-            let (acts, close, show_panel) = view::card(&mut page, card, state, now, &tokens);
-            page_acts.extend(acts.into_iter().map(|a| (*id, a)));
-            if close {
-                closed = Some(*id);
-            }
-            if show_panel {
-                shown = Some(*id);
-            }
-        }
-        let mut changed = false;
-        if submit {
-            match parse_entry(&self.page.typed, ZonedDateTime::now().datetime()) {
-                None => {
-                    self.page.hint = "Could not read a time. Try 5m, 1h30, 90s, 2:30 or at 17:30.".to_owned()
-                }
-                Some((ms, label)) => {
-                    let state = if ms > 0.0 {
-                        TimerState::new(Mode::Timer, ms as i64, &label)
-                    } else {
-                        TimerState::new(Mode::Stopwatch, 0, &label)
-                    };
-                    self.page.typed.clear();
-                    self.page.hint.clear();
-                    self.add_panel(state, None, cx.settings);
-                    let last = self.panels.len() - 1;
-                    self.act(last, Act::PlayPause);
-                    changed = true;
-                }
-            }
-        }
-        if stopwatch {
-            self.add_panel(TimerState::new(Mode::Stopwatch, 0, ""), None, cx.settings);
-            changed = true;
-        }
-        for (id, act) in page_acts {
-            if let Some(i) = self.panels.iter().position(|p| p.id == id) {
-                changed |= self.act(i, act);
-            }
-        }
-        if let Some(id) = shown
-            && let Some(p) = self.panels.iter_mut().find(|p| p.id == id)
-        {
-            p.panel.open();
-        }
-        if let Some(id) = closed
-            && let Some(p) = self.panels.iter_mut().find(|p| p.id == id)
-        {
-            p.panel.close();
-        }
-        if changed {
-            self.save();
-            self.status_changed();
-        }
-        if self.panels.iter().any(|p| p.state.is_running()) {
-            cx.ctx.request_repaint_after(Duration::from_millis(250));
-        }
-        PageFrame { busy: false }
+        page::show(self, ui, rect, cx)
     }
 }
 

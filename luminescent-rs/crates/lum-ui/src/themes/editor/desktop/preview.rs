@@ -488,7 +488,8 @@ pub fn paint_borders(
         } else {
             ("Another window", p.text_muted)
         };
-        painter.text(rect.min + vec2(12.0, 10.0), Align2::LEFT_TOP, text, font.clone(), colour);
+        let words = painter.layout(text.to_owned(), font.clone(), colour, rect.width() - 24.0);
+        painter.with_clip_rect(rect.shrink(4.0)).galley(rect.min + vec2(12.0, 10.0), words, colour);
     }
     230.0
 }

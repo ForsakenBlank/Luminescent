@@ -31,8 +31,18 @@ mod windows;
 #[cfg(windows)]
 mod winset;
 
+pub use nvidia::stuck as nvidia_stuck;
 pub use sample::{
     Battery, Cpu, Disk, Drive, Gpu, Memory, Net, Priority, Proc, ProcMeta, Sample, Sensor, System,
 };
 pub use sampler::{Sampler, cpu_temp};
 pub use service::{Perf, Waker, Want};
+
+/// The battery now, without a sampler. It reads files, so not on the UI thread. `None` without one, and on Windows,
+/// where only the sampler asks.
+pub fn battery() -> Option<sample::Battery> {
+    #[cfg(target_os = "linux")]
+    return linux::battery();
+    #[cfg(not(target_os = "linux"))]
+    None
+}

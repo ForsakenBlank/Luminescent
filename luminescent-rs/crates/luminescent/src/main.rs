@@ -6,8 +6,7 @@
 //!     luminescent --safe-mode           start without modules and with automations paused
 //!     luminescent --idle-check <secs>   start, measure idle CPU, wake-ups and memory, print them, then quit
 //!     luminescent --spike <name>        one of the UI framework checks (`--spike list` names them)
-//!     luminescent ctl <command>         talk to the running app (ping, status, overlay, palette, action <id>,
-//!                                       theme <name>, notify <title> | <text>, alert <title> | <text>, quit)
+//!     luminescent ctl <command>         talk to the running app (`luminescent ctl help` lists the commands)
 //!     luminescent --strip-metadata <paths>   clean copies into the Metadata save folder (Dolphin / Explorer menu)
 
 // a release build on Windows starts without a console window, as the PyInstaller build did
@@ -76,8 +75,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Send a command to the running Luminescent: ping, status, overlay [page], palette, settings, action <id>,
-    /// theme <name>, notify <title> | <text>, alert <title> | <text>, quit
+    /// Send a command to the running Luminescent: overlay [page], toggle, hide, palette, settings, action <id>,
+    /// theme <name>, module <key> on|off, notify <title> | <text> and more. `ctl help` lists them all
     Ctl {
         #[arg(required = true, num_args = 1.., allow_hyphen_values = true)]
         command: Vec<String>,
@@ -96,6 +95,10 @@ fn main() -> ExitCode {
         return strip_metadata(&paths);
     }
     if let Some(Command::Ctl { command }) = cli.command {
+        if command == ["help"] {
+            println!("{}", ctl::HELP);
+            return ExitCode::SUCCESS;
+        }
         return send_ctl(&command.join(" "));
     }
 
@@ -137,7 +140,14 @@ fn strip_metadata(paths: &[PathBuf]) -> ExitCode {
         None => lum_core::paths::user_home().join("Documents").join("MetaStripped"),
     };
     let quality = section.get("jpeg_quality").and_then(|v| v.as_u64()).unwrap_or(95).clamp(1, 100) as u8;
-    let (done, errors) = lum_metadata::strip_paths(paths, &out_root, quality);
+    let on = |key: &str| section.get(key).and_then(|v| v.as_bool()).unwrap_or(true);
+    let options = lum_metadata::Options {
+        jpeg_quality: quality,
+        keep_dates: on("keep_dates"),
+        lossless: on("lossless"),
+        keep_profile: on("keep_colour_profile"),
+    };
+    let (done, errors) = lum_metadata::strip_paths(paths, &out_root, &options);
     let message = lum_metadata::summary(done, &errors, &out_root);
     lum_platform::notify::show_now("Metadata Stripper", &message, 6000, None);
     println!("{message}");

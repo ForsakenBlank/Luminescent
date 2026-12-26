@@ -53,6 +53,19 @@ pub fn virtual_list(
     count: usize,
     row_height: f32,
     max_height: f32,
+    add_row: impl FnMut(&mut Ui, usize) -> Response,
+) -> Option<usize> {
+    virtual_list_at(ui, id, count, row_height, max_height, None, add_row)
+}
+
+/// Like [`virtual_list`], and brings row `show` into view (the arrows moved the selection to it).
+pub fn virtual_list_at(
+    ui: &mut Ui,
+    id: Id,
+    count: usize,
+    row_height: f32,
+    max_height: f32,
+    show: Option<usize>,
     mut add_row: impl FnMut(&mut Ui, usize) -> Response,
 ) -> Option<usize> {
     let mut clicked = None;
@@ -62,6 +75,13 @@ pub fn virtual_list(
         count,
         |ui, visible| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(at) = show {
+                // from its number: it may be far from the rows that are built
+                let from = ui.cursor().min;
+                let step = row_height + ui.spacing().item_spacing.y;
+                let y = from.y + (at as f32 - visible.start as f32) * step;
+                ui.scroll_to_rect(Rect::from_min_size(egui::pos2(from.x, y), vec2(1.0, row_height)), None);
+            }
             for i in visible {
                 if add_row(ui, i).clicked() {
                     clicked = Some(i);

@@ -11,27 +11,61 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use crate::engine::{Answer, Cx, NodeRuntime, Out};
+use crate::engine::{Answer, Cx, NodeRuntime, Out, Reply};
 use crate::spec::Choices;
-use crate::text::{self, MAX_TEXT, clip_chars, expand_user, last_chars};
+use crate::text::{self, Filter, MAX_TEXT, clip_chars, expand_user, last_chars};
 use crate::work::{Job, JobHandle, JobMsg};
 
 /// The inputs of requests still waiting for the app's answer, by token.
 #[derive(Default)]
-struct Waiting {
+pub(super) struct Waiting {
     next: u64,
     inputs: HashMap<u64, String>,
 }
 
 impl Waiting {
-    fn push(&mut self, input: &str) -> u64 {
+    pub(super) fn push(&mut self, input: &str) -> u64 {
         self.next += 1;
         self.inputs.insert(self.next, input.to_owned());
         self.next
     }
 
+    /// For what has one box on the screen however often it is asked: the earlier questions are gone with it.
+    fn only(&mut self, input: &str) -> u64 {
+        self.inputs.clear();
+        self.push(input)
+    }
+
     fn take(&mut self, token: u64) -> Option<String> {
         self.inputs.remove(&token)
+    }
+}
+
+/// One job at a time, the next pulses behind it. A quick interval in front of a slow server started a thread for
+/// every pulse.
+#[derive(Default)]
+struct Line {
+    busy: bool,
+    waiting: VecDeque<String>,
+}
+
+/// More than this wait for nothing: they are dropped.
+const LONGEST_LINE: usize = 20;
+
+impl Line {
+    /// Whether this one can go now.
+    fn go(&mut self, input: &str) -> bool {
+        if self.busy && self.waiting.len() < LONGEST_LINE {
+            self.waiting.push_back(input.to_owned());
+        }
+        !std::mem::replace(&mut self.busy, true)
+    }
+
+    /// The job is done: whose turn it is.
+    fn next(&mut self) -> Option<String> {
+        let next = self.waiting.pop_front();
+        self.busy = next.is_some();
+        next
     }
 }
 
@@ -42,7 +76,7 @@ impl NodeRuntime for VarSet {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
         let name = cx.raw_str("name").trim().to_owned();
         if name.is_empty() {
-            cx.set_status("⚠ give it a name", None);
+            cx.fail("give it a name");
             return;
         }
         let value = cx.f("value", input);
@@ -54,7 +88,7 @@ impl NodeRuntime for VarSet {
                 match (as_number(&old), as_number(&value)) {
                     (Some(a), Some(b)) => text::fmt_number(a + b),
                     _ => {
-                        cx.set_status("⚠ not a number", None);
+                        cx.fail("not a number");
                         return;
                     }
                 }
@@ -94,6 +128,16 @@ struct InTerminal {
     marker: PathBuf,
     script: PathBuf,
     started: f64,
+    /// The marker was there, but not written yet.
+    seen: bool,
+}
+
+impl InTerminal {
+    /// Nobody waits for it any more. Without its script the window writes no marker.
+    fn forget(&self) {
+        let _ = std::fs::remove_file(&self.script);
+        let _ = std::fs::remove_file(&self.marker);
+    }
 }
 
 const RUN: u64 = 1;
@@ -101,14 +145,14 @@ const POLL: u64 = 2;
 
 impl Command {
     fn run(&mut self, input: &str, cx: &mut Cx<'_>) {
-        let commands = cx.f("commands", input);
-        let lines: Vec<String> = text::split_lines(&commands)
-            .into_iter()
-            .filter(|l| !l.trim().is_empty())
-            .map(str::to_owned)
-            .collect();
+        cx.working_on(input);
+        let (mut lines, given) = if keeps_text_apart(cx) {
+            quoted_lines(input, cx)
+        } else {
+            (split_commands(&cx.f("commands", input)), Vec::new())
+        };
         if lines.is_empty() {
-            cx.set_status("⚠ no commands", None);
+            cx.fail("no commands");
             return;
         }
         let folder = cx.raw_str("folder").trim().to_owned();
@@ -119,11 +163,14 @@ impl Command {
         let stop_on_error = cx.flag("stop_on_error");
         let shell = cx.config().shell.clone();
         if cx.flag("terminal") {
+            // the terminal is another program, so the script sets them itself
+            lines.splice(0..0, given.iter().map(|(name, value)| set_variable(&shell, name, value)));
             self.in_terminal(&lines, &cwd, &shell, stop_on_error, cx);
             return;
         }
         let timeout = cx.config().command_timeout;
-        let job = cx.spawn(RUN, move |job| run_lines(job, &lines, &cwd, &shell, stop_on_error, timeout));
+        let job =
+            cx.spawn(RUN, move |job| run_lines(job, &lines, &given, &cwd, &shell, stop_on_error, timeout));
         self.running = Some(job);
     }
 
@@ -132,12 +179,11 @@ impl Command {
         let marker = std::env::temp_dir().join(format!("lum-auto-{}.code", crate::doc::new_id()));
         match cx.host().clone().run_in_terminal(cwd, lines, shell, stop, &marker) {
             Err(e) => {
-                cx.set_status(format!("⚠ {e}"), None);
-                cx.fire("failed", &e);
+                cx.fail(&e);
             }
             Ok(script) => {
                 cx.set_status("running in a terminal", None);
-                self.terminal = Some(InTerminal { marker, script, started: cx.mono() });
+                self.terminal = Some(InTerminal { marker, script, started: cx.mono(), seen: false });
                 cx.after(0.5, POLL);
             }
         }
@@ -152,18 +198,86 @@ impl Command {
     fn finished(&mut self, failed: bool, code: &str, output: String, cx: &mut Cx<'_>) {
         self.output = output;
         cx.set_status(if failed { format!("failed (exit code {code})") } else { "done".to_owned() }, None);
+        if failed {
+            let last = self.output.lines().rev().find(|l| !l.trim().is_empty() && *l != code);
+            let said = last.map(|l| format!(": {}", clip_chars(l.trim(), 160))).unwrap_or_default();
+            cx.tell_failed(&format!("exit code {code}{said}"));
+        }
         let output = self.output.clone();
         cx.fire(if failed { "failed" } else { "done" }, &output);
         self.next_in_queue(cx);
     }
 }
 
+/// How long a text may be to go into an environment variable: Linux takes 128 KiB, its name included.
+const LONGEST_GIVEN: usize = 120_000;
+
+fn split_commands(text: &str) -> Vec<String> {
+    let lines = text::split_lines(text).into_iter();
+    lines.filter(|l| !l.trim().is_empty()).map(str::to_owned).collect()
+}
+
+/// Whether what `{input}` and the like bring in is kept apart from the commands. Windows' shells have no safe place
+/// to put it.
+fn keeps_text_apart(cx: &Cx<'_>) -> bool {
+    let shell = cx.config().shell.as_str();
+    cx.flag("quote") && !cx.is_wired("commands") && !matches!(shell, "cmd" | "powershell")
+}
+
+/// The commands with their tokens replaced by environment variables, and those. The lines are split before anything
+/// is filled in, so a copied text of three lines does not become three commands.
+fn quoted_lines(input: &str, cx: &mut Cx<'_>) -> (Vec<String>, Vec<(String, String)>) {
+    let mut given: Vec<(String, String)> = Vec::new();
+    let mut lines = Vec::new();
+    for line in split_commands(&cx.raw_str("commands")) {
+        lines.push(cx.expand_with(&line, input, &mut |token| {
+            if !token.is_outside() {
+                return token.value;
+            }
+            // as a variable it is one word already
+            let plain = matches!(token.filter, None | Some(Filter::Shell));
+            let name = match token.name {
+                "input" if plain => "LUM_INPUT".to_owned(),
+                "clipboard" if plain => "LUM_CLIPBOARD".to_owned(),
+                _ => format!("LUM_TEXT_{}", given.len() + 1),
+            };
+            let inserted = text::shell_variable(&name, token.before);
+            if !given.iter().any(|(n, _)| *n == name) {
+                let value = if plain { token.value } else { token.text() };
+                let end = value.floor_char_boundary(LONGEST_GIVEN);
+                given.push((name, value[..end].replace('\0', "")));
+            }
+            inserted
+        }));
+    }
+    (lines, given)
+}
+
+fn set_variable(shell: &str, name: &str, value: &str) -> String {
+    if shell == "fish" {
+        format!("set -gx {name} '{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+    } else {
+        format!("export {name}='{}'", value.replace('\'', "'\\''"))
+    }
+}
+
 impl NodeRuntime for Command {
+    fn start(&mut self, cx: &mut Cx<'_>) {
+        if !cx.flag("quote") && cx.is_outside("commands") && !cx.is_wired("commands") {
+            cx.set_status("⚠ text put in here can run as a command: tick the box above", None);
+        }
+    }
+
     fn receive(&mut self, port: &str, input: &str, cx: &mut Cx<'_>) {
         if port == "stop" {
             self.queue.clear();
             if let Some(job) = &self.running {
                 job.stop();
+            }
+            if let Some(t) = self.terminal.take() {
+                t.forget();
+                cx.cancel_all();
+                cx.set_status("stopped", None);
             }
             return;
         }
@@ -189,15 +303,18 @@ impl NodeRuntime for Command {
     }
 
     fn timer(&mut self, _token: u64, cx: &mut Cx<'_>) {
-        let Some(t) = &self.terminal else { return };
+        let Some(t) = &mut self.terminal else { return };
         if t.marker.exists() {
-            let code: i32 = std::fs::read_to_string(&t.marker)
+            let code: Option<i32> = std::fs::read_to_string(&t.marker)
                 .ok()
                 .and_then(|s| s.split_whitespace().next().map(str::to_owned))
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            let _ = std::fs::remove_file(&t.marker);
-            let _ = std::fs::remove_file(&t.script);
+                .and_then(|s| s.parse().ok());
+            if code.is_none() && !std::mem::replace(&mut t.seen, true) {
+                cx.after(0.5, POLL);
+                return;
+            }
+            let code = code.unwrap_or(0);
+            t.forget();
             self.terminal = None;
             self.finished(code != 0, &code.to_string(), code.to_string(), cx);
         } else if cx.mono() - t.started > 86_400.0 {
@@ -216,11 +333,22 @@ impl NodeRuntime for Command {
         if let Some(job) = &self.running {
             job.stop();
         }
+        if let Some(t) = self.terminal.take() {
+            t.forget();
+        }
     }
 }
 
 /// Runs the lines one after another on a worker thread and says how it went.
-fn run_lines(job: &Job, lines: &[String], cwd: &Path, shell: &str, stop_on_error: bool, timeout: u64) {
+fn run_lines(
+    job: &Job,
+    lines: &[String],
+    given: &[(String, String)],
+    cwd: &Path,
+    shell: &str,
+    stop_on_error: bool,
+    timeout: u64,
+) {
     let mut out = String::new();
     let (mut failed, mut code) = (false, 0);
     for line in lines {
@@ -228,7 +356,7 @@ fn run_lines(job: &Job, lines: &[String], cwd: &Path, shell: &str, stop_on_error
             break;
         }
         job.send(JobMsg::Status(format!("running: {}", clip_chars(line, 40))));
-        let ended = run_one(job, line, cwd, shell, timeout, &mut out);
+        let ended = run_one(job, line, given, cwd, shell, timeout, &mut out);
         if ended != 0 {
             (failed, code) = (true, ended);
             if stop_on_error {
@@ -241,9 +369,17 @@ fn run_lines(job: &Job, lines: &[String], cwd: &Path, shell: &str, stop_on_error
 }
 
 /// One line, with what it prints (both streams together) added to `out`. Gives back its exit code.
-fn run_one(job: &Job, line: &str, cwd: &Path, shell: &str, timeout: u64, out: &mut String) -> i32 {
+fn run_one(
+    job: &Job,
+    line: &str,
+    given: &[(String, String)],
+    cwd: &Path,
+    shell: &str,
+    timeout: u64,
+    out: &mut String,
+) -> i32 {
     let mut cmd = job.host().shell_command(shell, line);
-    cmd.current_dir(cwd).stdin(Stdio::null());
+    cmd.current_dir(cwd).stdin(Stdio::null()).envs(given.iter().map(|(name, value)| (name, value)));
     let pipe = std::io::pipe().and_then(|(r, w)| Ok((r, w.try_clone()?, w)));
     let (reader, stdout, stderr) = match pipe {
         Ok(ends) => ends,
@@ -288,8 +424,24 @@ fn run_one(job: &Job, line: &str, cwd: &Path, shell: &str, timeout: u64, out: &m
     if let Ok(text) = done_rx.recv_timeout(Duration::from_secs(1)) {
         out.push_str(&text);
     }
-    // Python's QProcess ends a killed command "normally" with code 0, so a stop counts as done.
-    status.and_then(|s| s.code()).unwrap_or(0)
+    if job.stopped() {
+        // Python's QProcess ends a killed command "normally" with code 0, so a stop counts as done.
+        return 0;
+    }
+    if timed_out {
+        // what `timeout` says
+        return 124;
+    }
+    status.map_or(1, exit_code)
+}
+
+/// The exit code as a shell would say it: 128 and the signal for a program that crashed or was killed.
+fn exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    status.code().unwrap_or(1)
 }
 
 fn read_output(reader: impl Read, job: &Job) -> String {
@@ -305,6 +457,7 @@ fn read_output(reader: impl Read, job: &Job) -> String {
         let chunk = String::from_utf8_lossy(&buf);
         let line = chunk.trim_end_matches(['\n', '\r']);
         if !line.trim().is_empty() {
+            job.wait_for_room();
             job.send(JobMsg::Line(line.to_owned()));
         }
         if all.len() < MAX_TEXT * 4 {
@@ -322,11 +475,12 @@ impl NodeRuntime for Open {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
         let target = cx.f("target", input).trim().to_owned();
         if target.is_empty() {
-            cx.set_status("⚠ nothing to open", None);
+            cx.fail("nothing to open");
             return;
         }
         let args = cx.f("args", input);
-        cx.send(Out::Open { target, args, name: cx.label(), reply: cx.reply(1) });
+        let outside = cx.is_outside("target") || cx.is_outside("args");
+        cx.send(Out::Open { target, args, name: cx.label(), outside, reply: cx.reply(1) });
     }
 
     fn answer(&mut self, _token: u64, answer: Answer, cx: &mut Cx<'_>) {
@@ -335,7 +489,7 @@ impl NodeRuntime for Open {
                 cx.set_status("", None);
                 cx.fire("done", &target);
             }
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             Answer::Cancelled => {}
         }
     }
@@ -364,16 +518,6 @@ impl NodeRuntime for CloseProgram {
     }
 }
 
-/// Luminescent tool: anything from the Dashboard's Tools tab.
-pub struct LumAction;
-
-impl NodeRuntime for LumAction {
-    fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
-        cx.send(Out::RunAction(cx.raw_str("action")));
-        cx.fire("done", input);
-    }
-}
-
 /// Open / close Luminescent.
 pub struct Overlay;
 
@@ -388,13 +532,36 @@ impl NodeRuntime for Overlay {
     }
 }
 
-/// Run a dashboard item, Switch dashboard and Switch theme: ask the app, then pass the pulse on.
-pub struct AskApp(pub fn(String) -> Out, pub &'static str);
+const CHOOSE: &str = "Choose one";
+
+/// Luminescent tool, Run a dashboard item, Switch dashboard and Switch theme: ask the app, and pass the pulse on
+/// once it was done.
+pub struct AskApp {
+    ask: fn(String, Reply) -> Out,
+    field: &'static str,
+    waiting: Waiting,
+}
+
+impl AskApp {
+    pub fn new(field: &'static str, ask: fn(String, Reply) -> Out) -> AskApp {
+        AskApp { ask, field, waiting: Waiting::default() }
+    }
+}
 
 impl NodeRuntime for AskApp {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
-        cx.send((self.0)(cx.raw_str(self.1)));
-        cx.fire("done", input);
+        let choice = cx.raw_str(self.field);
+        if choice.is_empty() {
+            cx.fail(CHOOSE);
+            return;
+        }
+        cx.set_status("", None);
+        let reply = cx.reply(self.waiting.push(input));
+        cx.send((self.ask)(choice, reply));
+    }
+
+    fn answer(&mut self, token: u64, answer: Answer, cx: &mut Cx<'_>) {
+        done_or_failed(&mut self.waiting, token, answer, cx);
     }
 }
 
@@ -408,7 +575,7 @@ impl NodeRuntime for Timer {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
         let typed = cx.f("time", input);
         let Some((ms, label)) = lum_calc::timer::parse_entry(&typed, cx.local()) else {
-            cx.set_status("⚠ could not read that time", None);
+            cx.fail("could not read that time");
             return;
         };
         let shown = if label.is_empty() { typed } else { label.clone() };
@@ -420,7 +587,7 @@ impl NodeRuntime for Timer {
         let Some(shown) = self.waiting.take(token) else { return };
         match answer {
             Answer::Done(_) => cx.fire("started", &shown),
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             Answer::Cancelled => {}
         }
     }
@@ -478,7 +645,7 @@ pub struct Message {
 
 impl NodeRuntime for Message {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
-        let token = self.waiting.push(input);
+        let token = self.waiting.only(input);
         let (title, text) = (cx.f("title", input), cx.f("text", input));
         cx.send(Out::Message { title, text, reply: cx.reply(token) });
     }
@@ -499,7 +666,7 @@ pub struct Ask {
 
 impl NodeRuntime for Ask {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
-        let token = self.waiting.push(input);
+        let token = self.waiting.only(input);
         let question = cx.f("question", input);
         let default = cx.f("default", input);
         cx.send(Out::Ask { title: cx.label(), question, default, reply: cx.reply(token) });
@@ -541,25 +708,45 @@ impl NodeRuntime for Sound {
 #[derive(Default)]
 pub struct Speak {
     waiting: Waiting,
+    line: Line,
+}
+
+impl Speak {
+    fn say(&mut self, input: &str, cx: &mut Cx<'_>) -> bool {
+        cx.working_on(input);
+        let text = cx.f("text", input).trim().to_owned();
+        if text.is_empty() {
+            cx.fire("done", input);
+            return false;
+        }
+        let token = self.waiting.push(input);
+        cx.send(Out::Speak { text, reply: cx.reply(token) });
+        true
+    }
+
+    fn next(&mut self, cx: &mut Cx<'_>) {
+        while let Some(input) = self.line.next() {
+            if self.say(&input, cx) {
+                return;
+            }
+        }
+    }
 }
 
 impl NodeRuntime for Speak {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
-        let text = cx.f("text", input).trim().to_owned();
-        if text.is_empty() {
-            cx.fire("done", input);
-            return;
+        if self.line.go(input) && !self.say(input, cx) {
+            self.next(cx);
         }
-        let token = self.waiting.push(input);
-        cx.send(Out::Speak { text, reply: cx.reply(token) });
     }
 
     fn answer(&mut self, token: u64, answer: Answer, cx: &mut Cx<'_>) {
         let Some(input) = self.waiting.take(token) else { return };
         match answer {
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             _ => cx.fire("done", &input),
         }
+        self.next(cx);
     }
 }
 
@@ -582,16 +769,14 @@ impl NodeRuntime for Wallpaper {
             };
             let mut last = cx.state()["last"].as_str().unwrap_or_default().to_owned();
             let Some(picked) = lum_core::wallpaper::pick_from_folder(&folder, &mode, &mut last) else {
-                cx.set_status("⚠ no pictures in that folder", None);
-                cx.fire("failed", input);
+                cx.fail_with("no pictures in that folder", input);
                 return;
             };
             cx.save_state("last", json!(last));
             path = picked.to_string_lossy().into_owned();
         }
         if path.is_empty() {
-            cx.set_status("⚠ pick a picture", None);
-            cx.fire("failed", input);
+            cx.fail_with("pick a picture", input);
             return;
         }
         let shown =
@@ -605,19 +790,34 @@ impl NodeRuntime for Wallpaper {
         let Some(path) = self.waiting.take(token) else { return };
         match answer {
             Answer::Failed(e) => {
-                cx.set_status(format!("⚠ {e}"), None);
-                cx.fire("failed", &e);
+                cx.fail(&e);
             }
             _ => cx.fire("done", &path),
         }
     }
 }
 
-/// Type text: types into the focused window after a short wait.
+/// The answer of a node that says `done` once it happened, or `failed` with why.
+pub(super) fn done_or_failed(waiting: &mut Waiting, token: u64, answer: Answer, cx: &mut Cx<'_>) {
+    let Some(input) = waiting.take(token) else { return };
+    match answer {
+        Answer::Failed(e) => {
+            cx.fail(&e);
+        }
+        _ => {
+            cx.set_status("", None);
+            cx.fire("done", &input);
+        }
+    }
+}
+
+/// Type text: types into the focused window after a short wait. Done fires when the last letter is out, so an
+/// Enter wired behind it does not land in the middle.
 #[derive(Default)]
 pub struct TypeText {
     next: u64,
     waiting: HashMap<u64, (String, String)>,
+    typing: Waiting,
 }
 
 impl NodeRuntime for TypeText {
@@ -631,9 +831,13 @@ impl NodeRuntime for TypeText {
 
     fn timer(&mut self, token: u64, cx: &mut Cx<'_>) {
         if let Some((text, input)) = self.waiting.remove(&token) {
-            cx.send(Out::TypeText(text));
-            cx.fire("done", &input);
+            let token = self.typing.push(&input);
+            cx.send(Out::TypeText { text, reply: cx.reply(token) });
         }
+    }
+
+    fn answer(&mut self, token: u64, answer: Answer, cx: &mut Cx<'_>) {
+        done_or_failed(&mut self.typing, token, answer, cx);
     }
 }
 
@@ -650,14 +854,21 @@ impl NodeRuntime for Keys {
     }
 }
 
-/// Copy to clipboard.
-pub struct SetClipboard;
+/// Copy to clipboard. Done fires when the text is there to paste.
+#[derive(Default)]
+pub struct SetClipboard {
+    waiting: Waiting,
+}
 
 impl NodeRuntime for SetClipboard {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
         let text = cx.f("text", input);
-        cx.send(Out::SetClipboard(text));
-        cx.fire("done", input);
+        let token = self.waiting.push(input);
+        cx.send(Out::SetClipboard { text, reply: cx.reply(token) });
+    }
+
+    fn answer(&mut self, token: u64, answer: Answer, cx: &mut Cx<'_>) {
+        done_or_failed(&mut self.waiting, token, answer, cx);
     }
 }
 
@@ -666,16 +877,18 @@ impl NodeRuntime for SetClipboard {
 pub struct Http {
     body: String,
     code: String,
+    line: Line,
 }
 
-impl NodeRuntime for Http {
-    fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
+impl Http {
+    fn ask(&mut self, input: &str, cx: &mut Cx<'_>) {
+        cx.working_on(input);
         let url = cx.f("url", input).trim().to_owned();
         let method = match cx.raw_str("method") {
             m if m.is_empty() => "GET".to_owned(),
             m => m,
         };
-        let data = cx.f("body", input);
+        let data = body(input, cx);
         let mut headers = vec![("User-Agent".to_owned(), "Luminescent".to_owned())];
         for line in text::split_lines(&cx.raw_str("headers")) {
             let (k, v) = line.split_once(':').unwrap_or((line, ""));
@@ -698,14 +911,48 @@ impl NodeRuntime for Http {
             job.send(JobMsg::Done { ok, text, code });
         });
     }
+}
+
+/// The body with its tokens filled in. In JSON, what goes between quotes is escaped: a quote or a line break in the
+/// output of a command made the server refuse it.
+fn body(input: &str, cx: &mut Cx<'_>) -> String {
+    let template = cx.raw_str("body");
+    let json = template.trim_start().starts_with(['{', '[']);
+    if !json || !cx.config().escape_json || cx.is_wired("body") {
+        return cx.f("body", input);
+    }
+    cx.expand_with(&template, input, &mut |token| {
+        if token.filter.is_none() && text::in_json_text(token.before) {
+            Filter::Json.apply(&token.value)
+        } else {
+            token.text()
+        }
+    })
+}
+
+impl NodeRuntime for Http {
+    fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
+        if self.line.go(input) {
+            self.ask(input, cx);
+        }
+    }
 
     fn job(&mut self, _token: u64, msg: JobMsg, cx: &mut Cx<'_>) {
         let JobMsg::Done { ok, text, code } = msg else { return };
         self.body = text;
         self.code = code;
-        cx.set_status(if ok { self.code.clone() } else { format!("⚠ failed {}", self.code) }, None);
         let body = self.body.clone();
-        cx.fire(if ok { "done" } else { "failed" }, &body);
+        if ok {
+            cx.set_status(self.code.clone(), None);
+            cx.fire("done", &body);
+        } else {
+            // without a code the server never answered, and the text says why
+            let why = if self.code.is_empty() { clip_chars(&body, 160) } else { &self.code };
+            cx.fail_with(&format!("failed {why}"), &body);
+        }
+        if let Some(input) = self.line.next() {
+            self.ask(&input, cx);
+        }
     }
 
     fn value(&self, port: &str, _input: &str, _cx: &mut Cx<'_>) -> String {
@@ -747,10 +994,14 @@ fn run(request: ureq::http::Request<impl ureq::AsSendBody>) -> Result<(u16, Stri
 }
 
 /// Download a file: done carries the saved file's path.
-pub struct Download;
+#[derive(Default)]
+pub struct Download {
+    line: Line,
+}
 
-impl NodeRuntime for Download {
-    fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
+impl Download {
+    fn fetch(&mut self, input: &str, cx: &mut Cx<'_>) {
+        cx.working_on(input);
         let url = cx.f("url", input).trim().to_owned();
         let folder = match cx.raw_str("folder") {
             f if f.is_empty() => "~/Downloads".to_owned(),
@@ -767,7 +1018,7 @@ impl NodeRuntime for Download {
         let path = folder.join(name);
         cx.set_status("downloading…", None);
         cx.spawn(1, move |job| {
-            let got = download(&url, &folder, &path);
+            let got = download(job, &url, &folder, &path);
             let (ok, text) = match got {
                 Ok(()) => (true, path.to_string_lossy().into_owned()),
                 Err(e) => (false, e),
@@ -775,15 +1026,32 @@ impl NodeRuntime for Download {
             job.send(JobMsg::Done { ok, text, code: String::new() });
         });
     }
+}
+
+impl NodeRuntime for Download {
+    fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
+        if self.line.go(input) {
+            self.fetch(input, cx);
+        }
+    }
 
     fn job(&mut self, _token: u64, msg: JobMsg, cx: &mut Cx<'_>) {
-        let JobMsg::Done { ok, text, .. } = msg else { return };
+        let (ok, text) = match msg {
+            JobMsg::Done { ok, text, .. } => (ok, text),
+            JobMsg::Status(text) => {
+                cx.set_status(text, None);
+                return;
+            }
+            JobMsg::Line(_) => return,
+        };
         if ok {
             cx.set_status("done", None);
             cx.fire("done", &text);
         } else {
-            cx.set_status(format!("⚠ {text}"), None);
-            cx.fire("failed", &text);
+            cx.fail(&text);
+        }
+        if let Some(input) = self.line.next() {
+            self.fetch(&input, cx);
         }
     }
 }
@@ -796,10 +1064,29 @@ fn url_file_name(url: &str) -> String {
     path.rsplit('/').next().unwrap_or_default().to_owned()
 }
 
-fn download(url: &str, folder: &Path, path: &Path) -> Result<(), String> {
+/// A server that sends nothing for this long has gone. A big file on a slow line may take as long as it needs.
+const STALLED: Duration = Duration::from_secs(60);
+
+/// Into `<name>.part` first: a download that breaks off leaves the older file as it was.
+fn download(job: &Job, url: &str, folder: &Path, path: &Path) -> Result<(), String> {
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    let mut response =
-        agent(60).get(url).header("User-Agent", "Luminescent").call().map_err(|e| e.to_string())?;
+    let part = lum_core::store::with_suffix(path, ".part");
+    let done =
+        fetch_into(job, url, &part).and_then(|()| std::fs::rename(&part, path).map_err(|e| e.to_string()));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+
+fn fetch_into(job: &Job, url: &str, part: &Path) -> Result<(), String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(30)))
+        .timeout_recv_response(Some(STALLED))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let response = agent.get(url).header("User-Agent", "Luminescent").call().map_err(|e| e.to_string())?;
     let status = response.status();
     if status.as_u16() >= 400 {
         return Err(format!(
@@ -808,26 +1095,122 @@ fn download(url: &str, folder: &Path, path: &Path) -> Result<(), String> {
             status.canonical_reason().unwrap_or_default()
         ));
     }
-    let mut file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    std::io::copy(&mut response.body_mut().as_reader(), &mut file).map_err(|e| e.to_string())?;
-    file.flush().map_err(|e| e.to_string())
+    let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    let mut file = std::fs::File::create(part).map_err(|e| e.to_string())?;
+    // a read that hangs can not be called off, so it hangs on a thread of its own
+    let (tx, rx) = crossbeam_channel::bounded::<std::io::Result<Vec<u8>>>(4);
+    std::thread::spawn(move || {
+        let mut body = response.into_body().into_reader();
+        loop {
+            let mut chunk = vec![0; 64 * 1024];
+            let read = body.read(&mut chunk).map(|n| {
+                chunk.truncate(n);
+                chunk
+            });
+            let last = !matches!(&read, Ok(chunk) if !chunk.is_empty());
+            if tx.send(read).is_err() || last {
+                return;
+            }
+        }
+    });
+    let (mut got, mut heard, mut told) = (0, Instant::now(), Instant::now());
+    loop {
+        if job.stopped() {
+            return Err("stopped".into());
+        }
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(Ok(chunk)) if chunk.is_empty() => break,
+            Ok(Ok(chunk)) => {
+                file.write_all(&chunk).map_err(|e| e.to_string())?;
+                got += chunk.len() as u64;
+                heard = Instant::now();
+            }
+            Ok(Err(e)) => return Err(e.to_string()),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) if heard.elapsed() < STALLED => {}
+            Err(_) => return Err("the server stopped sending".into()),
+        }
+        if told.elapsed() >= Duration::from_millis(500) {
+            told = Instant::now();
+            job.send(JobMsg::Status(how_far(got, total)));
+        }
+    }
+    if total.is_some_and(|total| got < total) {
+        return Err("the server stopped half way".into());
+    }
+    file.sync_all().map_err(|e| e.to_string())
 }
 
-/// Copy / move / delete: done carries the new path. Delete moves nothing to the bin.
-pub struct FileOp;
+fn how_far(got: u64, total: Option<u64>) -> String {
+    let mb = |bytes: u64| bytes as f64 / 1e6;
+    match total {
+        Some(total) if total > 0 => {
+            format!("{:.1} of {:.1} MB ({} %)", mb(got), mb(total), got.min(total) * 100 / total)
+        }
+        _ => format!("{:.1} MB", mb(got)),
+    }
+}
 
-impl NodeRuntime for FileOp {
-    fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
+/// A path field with its tokens filled in, and whether a wire or a token had nothing to put there.
+fn path_field(key: &str, input: &str, cx: &mut Cx<'_>) -> (PathBuf, bool) {
+    if let Some(pulled) = cx.pull(key, input) {
+        return (expand_user(pulled.trim()), pulled.trim().is_empty());
+    }
+    let mut hole = false;
+    let typed = cx.expand_with(&cx.raw_str(key), input, &mut |token| {
+        hole |= token.value.trim().is_empty();
+        token.value
+    });
+    (expand_user(typed.trim()), hole)
+}
+
+/// Copy / move / delete: done carries the new path.
+#[derive(Default)]
+pub struct FileOp {
+    line: Line,
+}
+
+impl FileOp {
+    fn next(&mut self, cx: &mut Cx<'_>) {
+        while let Some(input) = self.line.next() {
+            if self.work(&input, cx) {
+                return;
+            }
+        }
+    }
+
+    /// Whether there is something to wait for.
+    fn work(&mut self, input: &str, cx: &mut Cx<'_>) -> bool {
         let op = cx.raw_str("op");
-        let src = expand_user(cx.f("src", input).trim());
-        let dst = expand_user(cx.f("dst", input).trim());
+        let (src, hole) = path_field("src", input, cx);
+        if hole && op == "delete" {
+            // "~/Downloads/{input}" with nothing in it is all of Downloads
+            let text = "nothing was deleted: a part of the path is empty";
+            cx.fail(text);
+            return false;
+        }
+        let (dst, _) = path_field("dst", input, cx);
+        let to_bin = cx.config().delete_to_bin;
         cx.spawn(1, move |job| {
-            let (ok, text) = match file_op(&op, &src, &dst) {
+            let done = if op == "delete" {
+                delete(&src, &expand_user("~"), to_bin.then(|| job.host()))
+            } else {
+                file_op(&op, &src, &dst)
+            };
+            let (ok, text) = match done {
                 Ok(done) => (true, done.to_string_lossy().into_owned()),
                 Err(e) => (false, e.to_string()),
             };
             job.send(JobMsg::Done { ok, text, code: String::new() });
         });
+        true
+    }
+}
+
+impl NodeRuntime for FileOp {
+    fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
+        if self.line.go(input) && !self.work(input, cx) {
+            self.next(cx);
+        }
     }
 
     fn job(&mut self, _token: u64, msg: JobMsg, cx: &mut Cx<'_>) {
@@ -836,28 +1219,21 @@ impl NodeRuntime for FileOp {
             cx.set_status("", None);
             cx.fire("done", &text);
         } else {
-            cx.set_status(format!("⚠ {text}"), None);
-            cx.fire("failed", &text);
+            cx.fail(&text);
         }
+        self.next(cx);
     }
 }
 
 fn file_op(op: &str, src: &Path, dst: &Path) -> std::io::Result<PathBuf> {
     match op {
         "mkdir" => std::fs::create_dir_all(src).map(|_| src.to_owned()),
-        "delete" => {
-            if src.is_dir() {
-                std::fs::remove_dir_all(src)?;
-            } else {
-                std::fs::remove_file(src)?;
-            }
-            Ok(src.to_owned())
-        }
         _ => {
             let target = match src.file_name() {
                 Some(name) if dst.is_dir() => dst.join(name),
                 _ => dst.to_owned(),
             };
+            refuse_onto_itself(src, &target)?;
             if op == "move" {
                 move_path(src, &target)?;
             } else if src.is_dir() {
@@ -867,6 +1243,39 @@ fn file_op(op: &str, src: &Path, dst: &Path) -> std::io::Result<PathBuf> {
             }
             Ok(target)
         }
+    }
+}
+
+/// Deletes `src`, into the bin when there is one to use. Never `home`, nor a folder it is in.
+fn delete(src: &Path, home: &Path, bin: Option<&dyn crate::Host>) -> std::io::Result<PathBuf> {
+    use std::io::Error;
+    // a link is deleted itself, not what it points at
+    let is_link = src.symlink_metadata()?.file_type().is_symlink();
+    let real = if is_link { src.to_owned() } else { src.canonicalize()? };
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_owned());
+    if !is_link && home.starts_with(&real) {
+        return Err(Error::other("your home folder and what it is in are never deleted"));
+    }
+    match bin {
+        Some(host) => host.trash(src).map_err(Error::other)?,
+        None if !is_link && src.is_dir() => std::fs::remove_dir_all(src)?,
+        None => std::fs::remove_file(src)?,
+    }
+    Ok(src.to_owned())
+}
+
+/// Copying a file onto itself empties it, and a folder into itself has no end.
+fn refuse_onto_itself(src: &Path, target: &Path) -> std::io::Result<()> {
+    let from = src.canonicalize()?;
+    let folder = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let to =
+        target.canonicalize().ok().or_else(|| Some(folder.canonicalize().ok()?.join(target.file_name()?)));
+    match to {
+        Some(to) if to == from => Err(std::io::Error::other("it is there already: both paths are the same")),
+        Some(to) if from.is_dir() && to.starts_with(&from) => {
+            Err(std::io::Error::other("a folder can not go into itself"))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -912,10 +1321,7 @@ impl NodeRuntime for WriteFile {
         let append = cx.raw_str("mode") == "append";
         match write_file(&path, &text, append) {
             Ok(()) => cx.fire("done", &path.to_string_lossy()),
-            Err(e) => {
-                cx.set_status(format!("⚠ {e}"), None);
-                cx.fire("failed", &e.to_string());
-            }
+            Err(e) => cx.fail(&e.to_string()),
         }
     }
 }
@@ -936,7 +1342,7 @@ pub struct Alert {
 
 impl NodeRuntime for Alert {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
-        let token = self.waiting.push(input);
+        let token = self.waiting.only(input);
         let level = match cx.raw_str("level") {
             l if l.is_empty() => "warning".to_owned(),
             l => l,
@@ -980,7 +1386,7 @@ impl NodeRuntime for Volume {
                 cx.set_status(status, None);
                 cx.fire("done", &input);
             }
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             Answer::Cancelled => {}
         }
     }
@@ -1028,7 +1434,7 @@ impl NodeRuntime for Power {
                 self.go(action, &input, cx);
             }
         } else if let Answer::Failed(e) = answer {
-            cx.set_status(format!("⚠ {e}"), None);
+            cx.fail(&e);
         }
     }
 
@@ -1072,7 +1478,7 @@ impl NodeRuntime for KeepAwake {
                 cx.set_status(status, None);
                 cx.fire("done", &input);
             }
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             Answer::Cancelled => {}
         }
     }
@@ -1090,16 +1496,53 @@ pub struct OpenNote {
 
 impl NodeRuntime for OpenNote {
     fn receive(&mut self, _port: &str, input: &str, cx: &mut Cx<'_>) {
+        let id = cx.raw_str("note");
+        if id.is_empty() {
+            cx.fail(CHOOSE);
+            return;
+        }
+        cx.set_status("", None);
         let token = self.waiting.push(input);
-        cx.send(Out::OpenNote { id: cx.raw_str("note"), reply: cx.reply(token) });
+        cx.send(Out::OpenNote { id, reply: cx.reply(token) });
     }
 
     fn answer(&mut self, token: u64, answer: Answer, cx: &mut Cx<'_>) {
         let Some(input) = self.waiting.take(token) else { return };
         match answer {
             Answer::Done(_) => cx.fire("done", &input),
-            Answer::Failed(e) => cx.set_status(format!("⚠ {e}"), None),
+            Answer::Failed(e) => cx.fail(&e),
             Answer::Cancelled => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With a folder of its own as the home folder: a mistake in the check must not cost anyone theirs.
+    #[test]
+    fn the_home_folder_and_what_it_is_in_are_never_deleted() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let home = dir.path().join("home/me");
+        std::fs::create_dir_all(home.join("Downloads")).expect("made");
+        for path in [home.clone(), home.join("Downloads/.."), dir.path().join("home")] {
+            assert!(delete(&path, &home, None).is_err_and(|e| e.to_string().contains("never deleted")));
+        }
+        assert!(home.join("Downloads").exists());
+        delete(&home.join("Downloads"), &home, None).expect("deleted");
+        assert!(home.exists() && !home.join("Downloads").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deleting_a_link_leaves_what_it_points_at() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let (home, kept) = (dir.path().join("home"), dir.path().join("kept"));
+        std::fs::create_dir_all(&home).expect("made");
+        std::fs::create_dir_all(&kept).expect("made");
+        std::os::unix::fs::symlink(&kept, home.join("link")).expect("linked");
+        delete(&home.join("link"), &home, None).expect("deleted");
+        assert!(kept.exists() && home.join("link").symlink_metadata().is_err());
     }
 }

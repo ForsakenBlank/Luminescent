@@ -139,6 +139,11 @@ impl Gifs {
         first
     }
 
+    /// Lets go of every GIF but these.
+    pub fn keep(&mut self, paths: &[&str]) {
+        self.slots.retain(|have, _| paths.contains(&have.as_str()));
+    }
+
     /// Reads the file again next time (the box was given another picture).
     pub fn forget(&mut self, path: &str) {
         self.slots.remove(path);

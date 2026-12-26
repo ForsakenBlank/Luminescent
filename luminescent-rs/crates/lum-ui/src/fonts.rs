@@ -2,12 +2,14 @@
 //! `assets/fonts`). egui has no font weights, so each weight is a family of its own.
 //!
 //! Qt finds symbols Geist lacks (✕, ✓, ✦, ⚙) in the system's fonts; egui only has what it is given. So every
-//! family falls back to Luminescent Symbols (a subset of DejaVu Sans, `luminescent-rs/assets/fonts`), then to
+//! family falls back to the app's icons ([`crate::icon_font`]), to Luminescent Symbols (a subset of DejaVu Sans, `luminescent-rs/assets/fonts`), then to
 //! egui's own fonts with their black and white emoji, which cover the emoji the Python app uses as icons.
 
 use std::sync::Arc;
 
 use egui::{FontData, FontDefinitions, FontFamily, FontId};
+
+use crate::widgets::icons::IconLook;
 
 const GEIST: [(&str, &[u8]); 3] = [
     ("Geist", include_bytes!("../../../../assets/fonts/Geist-Regular.ttf")),
@@ -65,9 +67,9 @@ pub const GEIST_REGULAR: &[u8] = GEIST[0].1;
 const SYMBOLS: (&str, &[u8]) =
     ("Luminescent Symbols", include_bytes!("../../../assets/fonts/LuminescentSymbols.ttf"));
 
-/// The fonts, each falling back to the symbols and then to egui's own fonts.
+/// The fonts, each falling back to the icons, the symbols and then to egui's own fonts.
 pub fn definitions() -> FontDefinitions {
-    definitions_with(None)
+    definitions_with(&[None, None], IconLook::default())
 }
 
 /// A theme's own font, read from its files: the regular, medium and semibold (or bold) faces, the last two
@@ -84,27 +86,34 @@ impl std::fmt::Debug for ThemeFont {
     }
 }
 
-/// [`definitions`] with a theme's font in front of Geist in every weight (Geist, the symbols and egui's fonts
-/// still fill in what it lacks). Monospace stays Geist Mono.
-pub fn definitions_with(theme: Option<&ThemeFont>) -> FontDefinitions {
-    let mut fonts = definitions_geist();
-    let Some(theme) = theme else { return fonts };
-    for (i, weight) in [Weight::Regular, Weight::Medium, Weight::SemiBold].into_iter().enumerate() {
-        // a missing weight uses the regular face rather than dropping back to Geist halfway through a line
-        let Some(bytes) = theme.faces[i].as_ref().or(theme.faces[0].as_ref()) else { continue };
-        let key = format!("Theme {} {i}", theme.name);
-        fonts.font_data.insert(key.clone(), Arc::new(FontData::from_owned(bytes.as_ref().clone())));
-        if let Some(chain) = fonts.families.get_mut(&family(weight, false)) {
-            chain.insert(0, key);
+/// A theme's font for the UI and its own one for hotkeys, counts and code.
+pub type ThemeFonts = [Option<ThemeFont>; 2];
+
+/// [`definitions`] with a theme's fonts in front of Geist and Geist Mono in every weight (Geist, the symbols and egui's
+/// fonts still fill in what they lack).
+pub fn definitions_with(theme: &ThemeFonts, icons: IconLook) -> FontDefinitions {
+    let mut fonts = definitions_geist(icons);
+    for (theme, mono) in theme.iter().zip([false, true]) {
+        let Some(theme) = theme else { continue };
+        for (i, weight) in [Weight::Regular, Weight::Medium, Weight::SemiBold].into_iter().enumerate() {
+            // a missing weight uses the regular face rather than dropping back to Geist halfway through a line
+            let Some(bytes) = theme.faces[i].as_ref().or(theme.faces[0].as_ref()) else { continue };
+            let key = format!("Theme {} {i}", theme.name);
+            fonts.font_data.insert(key.clone(), Arc::new(FontData::from_owned(bytes.as_ref().clone())));
+            if let Some(chain) = fonts.families.get_mut(&family(weight, mono)) {
+                chain.insert(0, key);
+            }
         }
     }
     fonts
 }
 
-fn definitions_geist() -> FontDefinitions {
+fn definitions_geist(icons: IconLook) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
+    let made = FontData::from_owned(crate::icon_font::build(icons));
+    fonts.font_data.insert(ICONS.to_owned(), Arc::new(made));
     fonts.font_data.insert(SYMBOLS.0.to_owned(), Arc::new(FontData::from_static(SYMBOLS.1)));
-    let mut fallbacks = vec![SYMBOLS.0.to_owned()];
+    let mut fallbacks = vec![ICONS.to_owned(), SYMBOLS.0.to_owned()];
     fallbacks.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     for (list, mono) in [(&GEIST, false), (&GEIST_MONO, true)] {
         for (i, (name, bytes)) in list.iter().enumerate() {
@@ -122,8 +131,26 @@ fn definitions_geist() -> FontDefinitions {
     fonts
 }
 
+const ICONS: &str = "Luminescent Icons";
+
+fn generation_id() -> egui::Id {
+    egui::Id::unique("lum-fonts-set")
+}
+
+/// Every font egui has is replaced by these, the ones added later too (the font picker's rows).
+fn set_all(ctx: &egui::Context, fonts: FontDefinitions) {
+    ctx.set_fonts(fonts);
+    ctx.data_mut(|d| *d.get_temp_mut_or_default::<u64>(generation_id()) += 1);
+}
+
+/// Changes whenever all of egui's fonts were replaced: what was added before is gone.
+pub fn generation(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| d.get_temp(generation_id())).unwrap_or(0)
+}
+
 pub fn install(ctx: &egui::Context) {
-    ctx.set_fonts(definitions());
+    crate::widgets::focus::watch(ctx);
+    set_all(ctx, definitions());
 }
 
 fn theme_font_id() -> egui::Id {
@@ -133,31 +160,37 @@ fn theme_font_id() -> egui::Id {
 /// Where loading the theme's font is at: the name wanted, and the files once a thread has read them.
 #[derive(Clone, Default)]
 struct Following {
-    wanted: String,
-    loaded: Arc<std::sync::Mutex<Option<Option<ThemeFont>>>>,
+    wanted: [String; 2],
+    loaded: Arc<std::sync::Mutex<Option<ThemeFonts>>>,
 }
 
 /// Uses the theme's `font_family` for the UI. Call it every frame: it only does something when the name changes
 /// (the files are found and read on a thread of its own, then installed on a later frame). "Geist", an empty
 /// name or a font that is not installed keep the bundled Geist.
-pub fn follow_theme(ctx: &egui::Context, name: &str) {
-    let name = name.trim();
+pub fn follow_theme(ctx: &egui::Context, name: &str, mono: &str) {
+    let (name, mono) = (name.trim(), mono.trim());
+    let name = if name == GEIST[0].0 { "" } else { name };
     let mut state: Following = ctx.data(|d| d.get_temp(theme_font_id())).unwrap_or_default();
-    if state.wanted != name {
-        state.wanted = name.to_owned();
+    let both = [name.to_owned(), mono.to_owned()];
+    if state.wanted != both {
+        state.wanted = both;
         state.loaded = Arc::default();
-        if name.is_empty() || name == GEIST[0].0 {
-            ctx.set_fonts(definitions());
+        if name.is_empty() && mono.is_empty() {
+            use_theme_font(ctx, [None, None]);
         } else {
             let slot = state.loaded.clone();
-            let (wanted, ctx2) = (name.to_owned(), ctx.clone());
+            let (wanted, ctx2) = (state.wanted.clone(), ctx.clone());
             let spawned = std::thread::Builder::new().name("lum-theme-font".into()).spawn(move || {
-                let font = read_family(&wanted);
-                if font.is_none() {
-                    tracing::info!("the theme's font {wanted} is not installed: Geist it is");
-                }
+                let read = |name: String| {
+                    let font = if name.is_empty() { None } else { read_family(&name) };
+                    if font.is_none() && !name.is_empty() {
+                        tracing::info!("the theme's font {name} is not installed: Geist it is");
+                    }
+                    font
+                };
+                let found = wanted.map(read);
                 if let Ok(mut slot) = slot.lock() {
-                    *slot = Some(font);
+                    *slot = Some(found);
                 }
                 ctx2.request_repaint();
             });
@@ -168,9 +201,28 @@ pub fn follow_theme(ctx: &egui::Context, name: &str) {
         ctx.data_mut(|d| d.insert_temp(theme_font_id(), state.clone()));
     }
     let ready = state.loaded.lock().ok().and_then(|mut l| l.take());
-    if let Some(font) = ready {
-        ctx.set_fonts(definitions_with(font.as_ref()));
+    if let Some(fonts) = ready {
+        use_theme_font(ctx, fonts);
     }
+}
+
+fn in_use_id() -> egui::Id {
+    egui::Id::unique("lum-theme-font-in-use")
+}
+
+fn use_theme_font(ctx: &egui::Context, fonts: ThemeFonts) {
+    set_all(ctx, definitions_with(&fonts, IconLook::of(ctx)));
+    ctx.data_mut(|d| d.insert_temp(in_use_id(), fonts));
+}
+
+/// Draws the icons this way from now on. Call it every frame: it only does something when that changed.
+pub fn follow_icons(ctx: &egui::Context, look: IconLook) {
+    if IconLook::of(ctx) == look {
+        return;
+    }
+    look.install(ctx);
+    let theme = ctx.data(|d| d.get_temp::<ThemeFonts>(in_use_id())).unwrap_or_default();
+    set_all(ctx, definitions_with(&theme, look));
 }
 
 /// The regular, medium and semibold faces of the installed family `name`, read from disk. Blocks: call it off

@@ -39,7 +39,12 @@ impl Hyprland for FakeHypr {
     }
 
     fn config_errors(&self) -> Vec<String> {
-        self.errors.lock().unwrap().clone()
+        // they come with the change
+        if self.reloads.load(Ordering::SeqCst) == 0 {
+            Vec::new()
+        } else {
+            self.errors.lock().unwrap().clone()
+        }
     }
 }
 
@@ -117,7 +122,11 @@ fn answer(state: &mut State) {
                     row("super+c", "notes", "Clashes with Close window", "Notes"),
                 ];
                 for bind in state.module.custom_binds() {
-                    rows.push(row(&bind.combo, MY_KEYS, &bind.name, "My keybinds"));
+                    let mut mine = row(&bind.combo, MY_KEYS, &bind.name, "My keybinds");
+                    if bind.name == "Refused" {
+                        mine.refused = "Hyprland uses it".into();
+                    }
+                    rows.push(mine);
                 }
                 reply.send(rows);
             }
@@ -139,13 +148,26 @@ fn answer(state: &mut State) {
 }
 
 fn row(combo: &str, owner: &str, label: &str, title: &str) -> HotkeyRow {
-    HotkeyRow { combo: combo.into(), owner: owner.into(), label: label.into(), owner_title: title.into() }
+    HotkeyRow {
+        combo: combo.into(),
+        owner: owner.into(),
+        label: label.into(),
+        owner_title: title.into(),
+        refused: String::new(),
+    }
 }
 
 fn harness(state: State) -> Harness<'static, State> {
-    Harness::builder().with_size([1100.0, 760.0]).with_pixels_per_point(1.0).build_ui_state(
+    built(state, false)
+}
+
+fn built(state: State, render: bool) -> Harness<'static, State> {
+    let builder = Harness::builder().with_size([1100.0, 760.0]).with_pixels_per_point(1.0);
+    let builder = if render && cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+    builder.build_ui_state(
         |ui, state: &mut State| {
             if !state.ready {
+                lum_platform::apps::no_icons();
                 lum_ui::fonts::install(ui.ctx());
                 lum_ui::Motion::off().install(ui.ctx());
                 Tokens::dark().install(ui.ctx());
@@ -242,13 +264,14 @@ fn the_list_with_clashes_and_a_search() {
     assert!(
         rows.contains(&"SUPER + c | Notes: Clashes with Close window |  | Luminescent · Notes".to_owned())
     );
-    assert_eq!(h.state().module.clashing(), ["SUPER + C", "SUPER + c"]);
-    assert_eq!(h.state().module.count(), "19 shown · 19 keybinds · 2 clashing");
+    // the 1 key bound by its name and by its code is one key
+    assert_eq!(h.state().module.clashing(), ["SUPER + C", "SUPER + 1", "SUPER + 1", "SUPER + c"]);
+    assert_eq!(h.state().module.count(), "19 shown · 19 keybinds · 4 clashing");
 
     h.get_by_role(egui::Role::TextInput).type_text("fuzzel");
     steps(&mut h, 2);
     assert_eq!(h.state().module.rows().len(), 2);
-    assert_eq!(h.state().module.count(), "2 shown · 19 keybinds · 2 clashing");
+    assert_eq!(h.state().module.count(), "2 shown · 19 keybinds · 4 clashing");
 }
 
 #[test]
@@ -357,7 +380,7 @@ fn my_keybinds_from_the_dialog_to_the_key_press() {
     }
     steps(&mut h, 2);
     type_keys(&mut h, "Hotkey: Not set", "ctrl+mouse:276");
-    type_app(&mut h, "lum-test-app");
+    type_app(&mut h, "sh");
     h.get_by_label(lum_ui::keybinds::ALWAYS).click();
     steps(&mut h, 2);
     h.get_by_label("Save").click();
@@ -366,33 +389,53 @@ fn my_keybinds_from_the_dialog_to_the_key_press() {
     let entry = &custom[0];
     assert_eq!(entry["keys"], "ctrl+mouse:276");
     assert_eq!(entry["does"], "app");
-    assert_eq!(entry["value"], "lum-test-app");
-    assert_eq!(entry["name"], "Open lum-test-app");
+    assert_eq!(entry["value"], "sh");
+    assert_eq!(entry["name"], "Open sh");
     assert_eq!(entry["always"], true);
     assert_eq!(entry["id"].as_str().unwrap().len(), 8);
     let binds = h.state().module.custom_binds();
     assert_eq!(binds.len(), 1);
     assert!(binds[0].always);
     // it shows in the list, under My keybinds
-    assert!(
-        h.state()
-            .module
-            .rows()
-            .iter()
-            .any(|r| r.ends_with("Open lum-test-app |  | Luminescent · My keybinds"))
-    );
+    assert!(h.state().module.rows().iter().any(|r| r.ends_with("Open sh |  | Luminescent · My keybinds")));
 
     // a key already taken is refused, and the dialog comes back
     h.get_by_label(lum_ui::keybinds::NEW).click();
     steps(&mut h, 4);
     type_keys(&mut h, "Hotkey: Not set", "super+c");
-    type_app(&mut h, "lum-test-app");
+    type_app(&mut h, "sh");
     h.get_by_label("Save").click();
     steps(&mut h, 4);
     assert!(h.query_by_label_contains("Super+C is already a Luminescent hotkey (Notes).").is_some());
     h.key_press(Key::Enter);
     steps(&mut h, 4);
     assert!(h.query_by_label("Save").is_some(), "the keys dialog is back");
+
+    // the same keys as the first one: refused for every app, fine for one app
+    type_keys(&mut h, "Hotkey: windows+c", "ctrl+mouse:276");
+    h.get_by_label("Save").click();
+    steps(&mut h, 4);
+    assert!(h.query_by_label_contains("is already your keybind Open sh. Say for which app").is_some());
+    h.key_press(Key::Enter);
+    steps(&mut h, 4);
+    h.get_by_label("Only in app").focus();
+    h.step();
+    h.get_by_label("Only in app").type_text("firefox");
+    steps(&mut h, 2);
+    h.query_all_by_label("Name").last().unwrap().focus();
+    h.step();
+    h.query_all_by_label("Name").last().unwrap().type_text("Tab");
+    steps(&mut h, 2);
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    let custom = saved(&h, "keybinds.custom").expect("saved");
+    assert_eq!(custom.as_array().unwrap().len(), 2);
+    assert_eq!((&custom[1]["only"], &custom[1]["name"]), (&json!("firefox"), &json!("Tab")));
+    assert!(custom[0].get("only").is_none());
+    assert_eq!(h.state().module.custom_binds().len(), 1, "one hotkey for both");
+    let rows = h.state().module.rows();
+    assert!(rows.iter().any(|r| r.contains("Tab (only in firefox)")), "{rows:?}");
+    assert!(h.state().module.clashing().iter().all(|c| !c.contains("Side")), "no clash");
 }
 
 #[test]
@@ -439,4 +482,109 @@ fn the_smoke_stand_in_reads_no_real_config() {
     let module = KeybindsModule::new(&services, false);
     let inside = dir.path().join("smoke-home").join(".config").join("hypr");
     assert!(format!("{module:?}").contains(&format!("{inside:?}")), "{module:?}");
+}
+
+#[test]
+fn a_refused_keybind_stays_in_the_list_and_can_be_removed() {
+    let sample = Sample::new();
+    let mut state = sample.state();
+    state.settings.set(
+        "keybinds.custom",
+        json!([{"id": "a1", "keys": "ctrl+f9", "does": "tool", "value": "notes:new", "name": "Refused"}]),
+    );
+    let mut cx = ModuleCx {
+        settings: &mut state.settings,
+        events: &state.events,
+        notifier: &LogNotifier,
+        safe_mode: false,
+    };
+    state.module.apply_settings(&mut cx).unwrap();
+    let mut h = harness(state);
+    h.state_mut().module.bind_pressed("open");
+    settle(&mut h);
+    let rows = h.state().module.rows();
+    assert!(rows.iter().any(|r| r.contains("Refused | Not active: Hyprland uses it")), "{rows:#?}");
+    h.get_by_role(egui::Role::TextInput).type_text("Refused");
+    steps(&mut h, 2);
+    pick(&mut h, "CTRL + F9  Refused");
+    h.get_by_label(REMOVE).click();
+    steps(&mut h, 4);
+    yes(&mut h, "Remove");
+    settle(&mut h);
+    assert_eq!(saved(&h, "keybinds.custom"), Some(json!([])));
+}
+
+#[test]
+fn the_list_from_the_keyboard() {
+    let sample = Sample::new();
+    let mut h = open(&sample);
+    // the cursor is in the search box, and the arrows still move through the list
+    for _ in 0..3 {
+        h.key_press(Key::ArrowDown);
+        steps(&mut h, 2);
+    }
+    h.key_press(Key::ArrowUp);
+    steps(&mut h, 2);
+    h.key_press(Key::F2);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Save").is_some(), "F2 edits the one it is on");
+    h.key_press(Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Save").is_none() && h.state().module.is_open());
+    h.key_press(Key::Delete);
+    steps(&mut h, 3);
+    assert!(h.query_by_label("Cancel").is_some(), "Delete asks before it removes");
+}
+
+#[test]
+fn a_search_without_a_match_can_be_cleared() {
+    let sample = Sample::new();
+    let mut h = open(&sample);
+    let all = h.state().module.rows();
+    h.event(egui::Event::Text("zzz".into()));
+    steps(&mut h, 3);
+    assert!(h.state().module.rows().is_empty());
+    h.get_by_label("Clear search").click();
+    steps(&mut h, 3);
+    assert_eq!(h.state().module.rows(), all);
+}
+
+#[test]
+fn a_third_click_on_a_header_brings_the_config_order_back() {
+    let sample = Sample::new();
+    let mut h = open(&sample);
+    let config = h.state().module.rows();
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        h.get_by_label("Action").click();
+        steps(&mut h, 2);
+        seen.push(h.state().module.rows());
+    }
+    assert!(seen[0] != config && seen[1] != config);
+    assert_eq!(seen[2], config);
+}
+
+#[test]
+fn the_map_shows_what_super_does_and_a_free_key_starts_a_new_keybind() {
+    let sample = Sample::new();
+    let mut h = built(sample.state(), true);
+    h.state_mut().module.bind_pressed("open");
+    settle(&mut h);
+    h.get_by_label("Map").click();
+    steps(&mut h, 3);
+    assert_eq!(saved(&h, "keybinds.view"), Some(json!("map")));
+    h.get_by_label("Q: Open TERMINAL");
+    if cfg!(target_os = "linux") {
+        let options = egui_kittest::SnapshotOptions::new().threshold(1.5).max_failed_pixels(300);
+        h.snapshot_options("keybinds_map_dark", &options);
+    }
+    // the 1 key bound by its name and by its code is one key, so nothing is free there
+    assert!(h.query_by_label("1 is free").is_none());
+    h.get_by_label("Shift").click();
+    steps(&mut h, 3);
+    h.get_by_label("Q is free").click();
+    steps(&mut h, 4);
+    // the dialog is there, with the keys that were clicked in its box
+    assert!(h.query_by_label("Cancel").is_some());
+    h.get_by_label("Hotkey: windows+shift+q");
 }

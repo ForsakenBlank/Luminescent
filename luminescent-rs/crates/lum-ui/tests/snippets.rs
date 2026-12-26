@@ -489,3 +489,115 @@ fn a_page_that_comes_back_lists_the_folder_again() {
     assert!(h.query_by_label("Clip fresh.txt").is_some());
     finish(h);
 }
+
+fn asked_to_paste(h: &mut Harness<'_, State>) -> Vec<Request> {
+    // the paste waits a moment on its thread
+    std::thread::sleep(Duration::from_millis(450));
+    h.step();
+    h.state().services.take()
+}
+
+fn popup(dir: &Path, base: &Path) -> Harness<'static, State> {
+    let mut state = make(dir, false, Show::Popup, base);
+    state.module.bind_pressed("open");
+    let mut h = harness(state, [1000.0, 620.0], false);
+    settle(&mut h);
+    h
+}
+
+fn is_open(h: &Harness<'_, State>) -> bool {
+    h.query_by_label("Search every folder").is_some()
+}
+
+#[test]
+fn the_popup_works_without_the_mouse() {
+    use egui::Key;
+    let dir = tempfile::tempdir().unwrap();
+    let base = snippets_folder(dir.path());
+    let mut h = popup(dir.path(), &base);
+    h.event(egui::Event::Text("invoice".into()));
+    settle(&mut h);
+    assert!(h.query_by_label("Clip invoice.txt").is_some(), "typing searches");
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(!is_open(&h));
+    let asked = asked_to_paste(&mut h);
+    assert!(
+        asked.iter().any(|r| matches!(r, Request::SendKeys { .. } | Request::Notify { .. })),
+        "{asked:?}"
+    );
+
+    // the arrows, and a folder opens with Enter
+    let mut h = popup(dir.path(), &base);
+    for _ in 0..12 {
+        h.key_press(Key::ArrowRight);
+        h.step();
+    }
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
+    h.run();
+    assert!(!is_open(&h), "Shift+Enter copies and closes");
+    assert!(
+        !asked_to_paste(&mut h).iter().any(|r| matches!(r, Request::SendKeys { .. })),
+        "it does not paste"
+    );
+}
+
+#[test]
+fn a_digit_uses_that_clip_and_in_the_search_it_is_a_digit() {
+    use egui::Key;
+    let dir = tempfile::tempdir().unwrap();
+    let base = snippets_folder(dir.path());
+    let mut h = popup(dir.path(), &base);
+    h.key_press(Key::F);
+    h.event(egui::Event::Text("4".into()));
+    settle(&mut h);
+    h.event(egui::Event::Key {
+        key: Key::Num2,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.event(egui::Event::Text("2".into()));
+    settle(&mut h);
+    assert!(is_open(&h) && h.query_by_label("Clip invoice.txt").is_some(), "42 was searched for");
+    let mut h = popup(dir.path(), &base);
+    h.event(egui::Event::Key {
+        key: Key::Num2,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.event(egui::Event::Text("2".into()));
+    h.run();
+    assert!(!is_open(&h));
+}
+
+#[test]
+fn a_snippet_is_written_and_changed_in_the_app() {
+    use egui::Key;
+    let dir = tempfile::tempdir().unwrap();
+    let base = snippets_folder(dir.path());
+    let mut h = harness(make(dir.path(), false, Show::Page, &base), [1180.0, 780.0], true);
+    settle(&mut h);
+    h.get_by_label("New snippet").click();
+    h.run();
+    h.event(egui::Event::Text("Kind regards,".into()));
+    h.run();
+    photograph(&mut h, "snippets_editor_dark");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    settle(&mut h);
+    let file = base.join("Kind regards,.txt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Kind regards,");
+    h.get_by_label("Clip Kind regards,.txt").click_secondary();
+    h.run();
+    h.get_by_label("Edit…").click();
+    settle(&mut h);
+    h.event(egui::Event::Text("\nAlex".into()));
+    h.run();
+    h.get_by_label("Save").click();
+    settle(&mut h);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("Alex") && text.contains("Kind regards,"), "{text}");
+}

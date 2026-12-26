@@ -52,6 +52,11 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 tempfile.workspace = true
 
+# a pretend ratbagd at the other end of a socket pair
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }
+tokio = { workspace = true, features = ["net", "macros"] }
+
 [target.'cfg(unix)'.dev-dependencies]
 lum-hypr = { workspace = true, features = ["fake"] }
 

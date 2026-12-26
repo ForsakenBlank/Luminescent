@@ -9,7 +9,7 @@ use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 use lum_core::dashboard::DashboardStore;
-use lum_ui::dashboard::{DashboardUi, Env, Out as DashOut};
+use lum_ui::dashboard::{BoxLook, DashboardUi, Env, Hints, Out as DashOut, Toolbar, WidgetData};
 use lum_ui::overlay::{ChromeData, Config, MainOverlay, PageFrame, PageSlot, pages};
 use lum_ui::themes::demo::{Demo, Look};
 use lum_ui::window::Screen;
@@ -27,6 +27,22 @@ struct State {
     running: Vec<String>,
     snap: i64,
     guides: bool,
+    single_click: bool,
+    hints: Hints,
+    toolbar: Toolbar,
+    look: BoxLook,
+}
+
+fn data() -> WidgetData {
+    let line = |icon: &str, text: &str| (icon.to_owned(), text.to_owned());
+    WidgetData {
+        time: "14:30".into(),
+        date: "MONDAY 23 NOVEMBER".into(),
+        today: jiff::civil::date(2026, 11, 23),
+        timers: vec![line("⏱", "Focus: 12:30 left")],
+        upcoming: vec![line("⏰", "17:00  Stretch"), line("📅", "Tue 09:30  Stand-up with the whole team")],
+        system: vec![("CPU", 12.0), ("GPU", 64.0), ("RAM", 41.0)],
+    }
 }
 
 fn wall() -> String {
@@ -101,6 +117,10 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
         running: vec!["code".into()],
         snap: 8,
         guides: true,
+        single_click: false,
+        hints: Hints::Shown,
+        toolbar: Toolbar::default(),
+        look: BoxLook::default(),
     };
     let builder = Harness::builder().with_size(SIZE).with_pixels_per_point(1.0);
     let builder = if render && cfg!(target_os = "linux") { builder.wgpu() } else { builder };
@@ -108,7 +128,21 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
         |ui, state: &mut State| {
             let ctx = ui.ctx().clone();
             state.demo.ready(&ctx);
-            let State { overlay, config, demo, store, ui: dash, outs, running, snap, guides } = state;
+            let State {
+                overlay,
+                config,
+                demo,
+                store,
+                ui: dash,
+                outs,
+                running,
+                snap,
+                guides,
+                single_click,
+                hints,
+                toolbar,
+                look,
+            } = state;
             let is_running = |id: &str| running.iter().any(|r| r == id);
             let owner = |_: &str| None::<String>;
             let env = Env {
@@ -121,13 +155,22 @@ fn build(dir: &tempfile::TempDir, look: Look, json: &str, render: bool) -> Harne
                 key_owner: &owner,
                 tools: &[],
                 guides: *guides,
+                single_click: *single_click,
+                run_stats: &|id| (id == "code").then(|| "Run 12 times, last Tue 14:30".to_owned()),
+                hints: *hints,
+                toolbar: *toolbar,
+                undo_steps: 50,
+                app_picker: true,
+                lock_screen: false,
+                look: *look,
+                widgets: &data(),
             };
             let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| {
                 let mut sub = |ui: &mut egui::Ui, key: &str, rect: Rect| {
                     if key == "themes" {
                         demo.page(ui, rect);
                     } else {
-                        pages::placeholder(ui, key, None);
+                        pages::placeholder(ui, key);
                     }
                     PageFrame::default()
                 };
@@ -237,6 +280,134 @@ fn an_empty_dashboard_says_so() {
         r#"{"layout": 3, "boards": [{"id": "main", "name": "Main", "tabs": []}]}"#,
     );
     photograph(&mut h, "dashboard_empty");
+    h.get_by_label("Widgets").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains("This dashboard is empty").is_none(), "it has boxes now");
+    photograph(&mut h, "dashboard_widgets");
+}
+
+#[test]
+fn boxes_have_looks_of_their_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let items = r#"[{"id": "ID1", "name": "Firefox", "path": "firefox"}, {"id": "ID2", "name": "Files", "path": "nautilus",
+        "hotkey": "ctrl+alt+f"}, {"id": "ID3", "name": "Visual Studio Code", "path": "code"}, {"id": "ID4", "kind":
+        "heading", "name": "Games"}, {"id": "ID5", "name": "Steam", "path": "steam"}]"#;
+    let tab = |id: &str, x: i64, y: i64, look: &str| {
+        let items = items.replace("ID", id);
+        format!(
+            r#"{{"id": "{id}", "kind": "items", "title": "Apps {id}", "x": {x}, "y": {y}, "w": 288, "items": {items}{look}}}"#
+        )
+    };
+    let tabs = [
+        tab("a", 40, 220, ""),
+        tab("b", 344, 220, r##", "view": "icons", "accent": "#E5484D", "icon": "Gamepad""##),
+        tab("c", 648, 220, r##", "view": "tiles", "header": "filled", "accent": "#30A46C""##),
+        tab("d", 952, 220, r#", "header": "none", "solid": 0.45"#),
+        r#"{"id": "clock", "kind": "widget", "widget": "clock", "x": 40, "y": 560, "w": 420, "h": 160, "items": []}"#
+            .to_owned(),
+        r#"{"id": "power", "kind": "widget", "widget": "power", "x": 480, "y": 560, "title": "Power", "w": 296, "h": 72, "header": "bar",
+            "items": []}"#
+            .to_owned(),
+    ];
+    let json = format!(
+        r#"{{"layout": 3, "boards": [{{"id": "main", "name": "Main", "tabs": [{}]}}]}}"#,
+        tabs.join(",")
+    );
+    let mut h = shot_harness(&dir, Look::Dark, &json);
+    photograph(&mut h, "dashboard_box_looks");
+}
+
+#[cfg(unix)]
+#[test]
+fn script_boxes_show_what_is_printed_and_ask_when_they_came_from_someone_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("clicked");
+    let boxes = [
+        ("a", 40, "text", "printf 'one\\\\ntwo\\\\n'", ""),
+        ("b", 344, "number", "printf '42\\\\nupdates'", ""),
+        ("c", 648, "bar", "echo 64", ""),
+        ("d", 952, "json", "cat $LUM_TEST_JSON", ""),
+    ];
+    let json_file = dir.path().join("json");
+    std::fs::write(
+        &json_file,
+        r##"{"text": "21°", "sub": "Sunny", "icon": "☀", "colour": "#ffcc00", "percent": 60}"##,
+    )
+    .unwrap();
+    let mut tabs: Vec<String> = boxes
+        .iter()
+        .map(|(id, x, shows, command, _)| {
+            let command = command.replace("$LUM_TEST_JSON", &json_file.to_string_lossy());
+            let click = if *id == "b" { format!("touch {}", marker.display()) } else { String::new() };
+            format!(
+                r#"{{"id": "{id}", "kind": "widget", "widget": "script", "title": "Box {id}", "x": {x}, "y": 220, "w": 288,
+                    "h": 100, "items": [], "script": {{"command": "{command}", "shows": "{shows}", "every": 0,
+                    "click": "{click}"}}}}"#
+            )
+        })
+        .collect();
+    let bad = |id: &str, x: i64, more: &str| {
+        format!(
+            r#"{{"id": "{id}", "kind": "widget", "widget": "script", "title": "Box {id}", "x": {x}, "y": 400, "w": 288, "h": 100,
+                "items": [] {more}}}"#
+        )
+    };
+    tabs.push(bad("e", 40, r#", "script": {"command": "no-such-program-anywhere"}"#));
+    tabs.push(bad("f", 344, r#", "script": {"command": "true /tmp/never", "ask": true}"#));
+    tabs.push(bad("g", 648, ""));
+    let json = format!(
+        r#"{{"layout": 3, "boards": [{{"id": "main", "name": "Main", "tabs": [{}]}}]}}"#,
+        tabs.join(",")
+    );
+    let mut h = shot_harness(&dir, Look::Dark, &json);
+    let start = std::time::Instant::now();
+    while h.query_by_label("Running…").is_some() || h.query_by_label("Sunny").is_none() {
+        assert!(start.elapsed().as_secs() < 20, "they never answered");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    for text in ["one\ntwo", "42", "updates", "64%", "21°"] {
+        assert!(h.query_by_label(text).is_some(), "{text:?} is missing");
+    }
+    assert!(h.query_by_label_contains("not found").is_some());
+    photograph(&mut h, "dashboard_script_boxes");
+
+    h.query_all_by_label("Box b").last().unwrap().click();
+    h.run();
+    while !marker.exists() {
+        assert!(start.elapsed().as_secs() < 20, "the click ran nothing");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!std::path::Path::new("/tmp/never").exists(), "it ran without being asked");
+    h.get_by_label("Look at it…").click();
+    h.run();
+    h.query_all_by_label("Command").last().unwrap().focus();
+    h.run();
+    h.get_by_label("Save").click();
+    h.run();
+    assert!(h.query_by_label("Look at it…").is_none(), "it is allowed now");
+}
+
+#[test]
+fn shutting_down_takes_two_clicks() {
+    let dir = tempfile::tempdir().unwrap();
+    let json = r#"{"layout": 3, "boards": [{"id": "main", "name": "Main", "tabs": [
+        {"id": "p", "kind": "widget", "widget": "power", "x": 400, "y": 300, "w": 400, "h": 72, "items": []}]}]}"#;
+    let mut h = harness(&dir, Look::Dark, json);
+    h.run();
+    let press = |h: &mut Harness<'_, State>, name: &str| {
+        h.get_by_label(name).click();
+        h.step();
+        h.step();
+    };
+    let asked = |h: &Harness<'_, State>| h.state().outs.iter().rev().find_map(|o| o.power);
+    press(&mut h, "Shut down");
+    assert_eq!(asked(&h), None);
+    press(&mut h, "Shut down now");
+    assert_eq!(asked(&h), Some("shutdown"));
+    press(&mut h, "Lock");
+    assert_eq!(asked(&h), Some("lock"), "that one can not lose anything");
 }
 
 #[test]
@@ -426,6 +597,88 @@ fn double_clicking_a_row_runs_it_and_hides_the_overlay_for_it() {
 }
 
 #[test]
+fn an_item_runs_with_the_keyboard_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    let ran = |h: &Harness<'_, State>| -> Vec<String> {
+        h.state().outs.iter().flat_map(|o| o.run.iter().map(|(id, _)| id.clone())).collect()
+    };
+    let focused = |h: &Harness<'_, State>, name: &str| h.get_by_label(name).is_focused();
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert!(focused(&h, "Firefox"), "an arrow goes to the first item");
+    h.key_press(Key::ArrowDown);
+    h.run();
+    h.run();
+    assert!(!focused(&h, "Firefox"), "and on from there");
+    h.key_press(Key::ArrowUp);
+    h.run();
+    h.run();
+    assert!(ran(&h).is_empty());
+    h.key_press(Key::Menu);
+    h.run();
+    assert!(h.query_by_label("Edit…").is_some(), "the menu key opens its menu");
+    h.key_press(Key::Escape);
+    h.run();
+    h.get_by_label("Firefox").focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(ran(&h).len(), 1);
+}
+
+#[test]
+fn one_click_runs_an_item_only_when_it_is_wanted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    let at = h.get_by_label("Firefox").rect().center();
+    click(&mut h, at);
+    h.run();
+    assert!(h.state().outs.iter().all(|o| o.run.is_empty()));
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.state_mut().single_click = true;
+    h.run();
+    click(&mut h, at);
+    h.run();
+    assert_eq!(h.state().outs.iter().map(|o| o.run.len()).sum::<usize>(), 1);
+}
+
+#[test]
+fn a_box_that_comes_later_fades_in_and_the_first_ones_do_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    lum_ui::Motion::default().install(&h.ctx);
+    h.run();
+    let steps = |h: &mut Harness<'_, State>| h.run();
+    assert!(steps(&mut h) <= 2, "nothing moves");
+    let screen = h.state().ui.drawn_at("page").map(|(s, _)| s.to_owned()).unwrap();
+    assert!(!screen.is_empty());
+    h.state_mut().store.add_tab("Later", 900, 500, "", "");
+    assert!(steps(&mut h) > 2, "the new one fades in");
+    // hiding forgets the selection
+    h.key_press_modifiers(Modifiers::CTRL, Key::A);
+    h.run();
+    h.state_mut().ui.hidden();
+    h.key_press(Key::Delete);
+    h.run();
+    assert!(h.query_by_label_contains("Delete 3").is_none());
+}
+
+#[test]
+fn the_toolbar_tips_can_be_folded_or_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    assert!(h.query_by_label_contains("Drag headers").is_some());
+    h.state_mut().hints = Hints::Never;
+    h.run();
+    assert!(h.query_by_label_contains("Drag headers").is_none());
+}
+
+#[test]
 fn a_selection_band_picks_the_boxes_it_touches_and_delete_asks_first() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, Look::Dark, &layout());
@@ -452,6 +705,153 @@ fn tidy_up_lines_the_boxes_up_and_undo_puts_them_back() {
     h.run();
     h.run();
     assert_eq!(tab_xy(&h, "games"), before);
+}
+
+#[test]
+fn tidying_beside_a_bar_on_the_left_puts_back_exactly_and_does_not_drift() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    let mut screen = Screen::new("screen", Rect::from_min_size(pos2(0.0, 0.0), vec2(SIZE[0], SIZE[1])));
+    screen.work.min.x += 60.0;
+    screen.work.max.x -= 10.0;
+    h.state_mut().overlay.open("dashboard", vec![screen], 0);
+    h.run();
+    let before = tab_xy(&h, "games");
+    h.get_by_label("Tidy up").click();
+    h.run();
+    h.run();
+    let tidied = tab_xy(&h, "games");
+    assert_ne!(tidied, before);
+    h.get_by_label("Tidy up").click();
+    h.run();
+    h.run();
+    assert_eq!(tab_xy(&h, "games"), tidied, "a second time changes nothing");
+    h.get_by_label_contains("Undo").click();
+    h.run();
+    h.run();
+    assert_eq!(tab_xy(&h, "games"), before, "and is nothing to undo");
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    let mut screen = Screen::new("screen", Rect::from_min_size(pos2(0.0, 0.0), vec2(SIZE[0], SIZE[1])));
+    screen.work.min.x += 60.0;
+    h.state_mut().overlay.open("dashboard", vec![screen], 0);
+    h.run();
+    h.get_by_label("Tidy up").click();
+    h.run();
+    h.run();
+    h.get_by_label_contains("Undo").click();
+    h.run();
+    h.run();
+    assert_eq!(tab_xy(&h, "games"), before, "Undo puts it back to the pixel");
+}
+
+#[test]
+fn ctrl_z_brings_back_a_box_with_its_items_and_ctrl_shift_z_takes_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    h.run();
+    h.key_press_modifiers(Modifiers::CTRL, Key::A);
+    h.run();
+    h.key_press(Key::Delete);
+    h.run();
+    h.get_by_label("Remove").click();
+    h.run();
+    let there = |h: &Harness<'_, State>| h.state().store.tab("games").map(|t| t.items().count());
+    assert_eq!(there(&h), None);
+    h.get_by_label_contains("Undo");
+    h.key_press_modifiers(Modifiers::CTRL, Key::Z);
+    h.run();
+    assert_eq!(there(&h), Some(2));
+    h.key_press_modifiers(Modifiers::CTRL | Modifiers::SHIFT, Key::Z);
+    h.run();
+    assert_eq!(there(&h), None);
+}
+
+#[test]
+fn boxes_keep_clear_of_the_toolbar_on_every_edge() {
+    use lum_ui::overlay::nav::Side;
+    for side in [Side::Top, Side::Left, Side::Right, Side::Bottom] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(&dir, Look::Dark, &many(12, 6));
+        h.state_mut().toolbar.side = side;
+        h.run();
+        h.get_by_label("Tidy up").click();
+        h.run();
+        h.run();
+        let bar = h.get_by_label("+ Add").rect().union(h.get_by_label("Find an item").rect());
+        for b in 0..12 {
+            let (_, drawn) = h.state().ui.drawn_at(&format!("t{b}")).unwrap();
+            assert!(!drawn.intersects(bar), "{side:?}: box {b} {drawn:?} lies on the toolbar {bar:?}");
+        }
+    }
+}
+
+#[test]
+fn a_hidden_toolbar_comes_when_the_mouse_is_at_its_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.state_mut().toolbar.hides = true;
+    h.run();
+    assert!(h.query_by_label("Tidy up").is_none());
+    h.hover_at(pos2(SIZE[0] / 2.0, SIZE[1] - 6.0));
+    h.run();
+    let tidy = h.get_by_label("Tidy up").rect().center();
+    h.hover_at(tidy);
+    h.run();
+    h.get_by_label("Tidy up");
+    h.hover_at(pos2(60.0, 500.0));
+    h.run();
+    assert!(h.query_by_label("Tidy up").is_none());
+}
+
+#[test]
+fn the_toolbar_on_the_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = shot_harness(&dir, Look::Dark, &many(6, 4));
+    h.state_mut().toolbar.side = lum_ui::overlay::nav::Side::Left;
+    h.run();
+    h.get_by_label("Tidy up").click();
+    photograph(&mut h, "dashboard_toolbar_left_dark");
+}
+
+#[test]
+fn the_app_list_ticks_several() {
+    use lum_ui::dashboard::app_picker::{App, AppPicker, Picked};
+    let names = ["Dolphin", "Firefox", "GIMP", "kitty", "Spotify", "Steam"];
+    let apps: Vec<App> = names.map(|n| (n.to_owned(), format!("/apps/{n}.desktop"))).to_vec();
+    let mut picker = AppPicker::with(Some(apps), true);
+    let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = picked.clone();
+    let mut ready = false;
+    let builder = Harness::builder().with_size([560.0, 660.0]).with_pixels_per_point(1.0);
+    let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
+    let mut h = builder.build_ui(move |ui| {
+        if !std::mem::replace(&mut ready, true) {
+            lum_ui::setup(ui.ctx(), lum_ui::Tokens::dark());
+            return;
+        }
+        if let Picked::Apps(apps) = picker.show(ui.ctx()) {
+            *seen.borrow_mut() = apps.into_iter().map(|(name, _)| name).collect::<Vec<String>>();
+        }
+    });
+    // the first frame of a dialog only measures it
+    h.run();
+    h.run();
+    h.get_by_label("Firefox").click();
+    h.run();
+    h.get_by_label("Steam").click();
+    h.run();
+    if cfg!(target_os = "linux") {
+        h.snapshot_options(
+            "dashboard_app_picker_dark",
+            &SnapshotOptions::new().threshold(1.5).max_failed_pixels(400),
+        );
+    }
+    h.get_by_label("Add 2 apps").click();
+    h.run();
+    assert_eq!(*picked.borrow(), ["Firefox", "Steam"]);
 }
 
 #[test]
@@ -561,6 +961,7 @@ mod two_screens {
         Harness::builder().with_size([1600.0, 800.0]).build_ui_state(
             |ui, state: &mut Two| {
                 if !state.ready {
+                    lum_platform::apps::no_icons();
                     lum_ui::fonts::install(ui.ctx());
                     lum_ui::Tokens::dark().install(ui.ctx());
                     lum_ui::Motion::off().install(ui.ctx());
@@ -578,6 +979,15 @@ mod two_screens {
                     key_owner: &owner,
                     tools: &[],
                     guides: true,
+                    single_click: false,
+                    run_stats: &|_| None,
+                    hints: Hints::Shown,
+                    toolbar: Default::default(),
+                    undo_steps: 50,
+                    app_picker: true,
+                    lock_screen: false,
+                    look: Default::default(),
+                    widgets: &Default::default(),
                 };
                 for (i, screen) in state.screens.clone().iter().enumerate() {
                     let canvas = Rect::from_min_size(pos2(800.0 * i as f32, 0.0), vec2(800.0, 800.0));
@@ -587,9 +997,13 @@ mod two_screens {
                         extra_screen: (i > 0).then_some(screen.name.as_str()),
                         screen: &screen.name,
                         canvas,
+                        area: canvas,
                         to_desktop: vec2(0.0, 0.0),
                         screens: &state.screens,
+                        alone: false,
                         chrome_bottom: 0.0,
+                        bar_above: 0.0,
+                        bar_below: 0.0,
                     };
                     let mut child = ui.new_child(UiBuilder::new().max_rect(canvas));
                     let mut sub = |_: &mut egui::Ui, _: &str, _: Rect| PageFrame::default();
@@ -652,4 +1066,46 @@ mod two_screens {
         // snap to the 8 px grid with halves going to the even number, as Python's round() does
         assert_eq!((tab.x(), tab.y()), (144, 336));
     }
+}
+
+#[test]
+fn a_box_saved_past_the_edge_moves_with_the_first_arrow_and_keeps_a_sane_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let far = layout().replace(r#""title": "Games", "x": 392"#, r#""title": "Games", "x": 5000"#);
+    let mut h = harness(&dir, Look::Dark, &far);
+    h.run();
+    h.run();
+    let drawn = h.state().ui.drawn_at("games").map(|(_, r)| r).unwrap();
+    h.key_press_modifiers(Modifiers::CTRL, Key::A);
+    h.run();
+    h.key_press(Key::ArrowLeft);
+    h.run();
+    let (x, _) = tab_xy(&h, "games");
+    assert_eq!(x, drawn.min.x as i64 - 1, "one press, one pixel from where it was seen");
+
+    let edge = h.state().ui.drawn_at("games").map(|(_, r)| r).unwrap();
+    let grip = pos2(edge.max.x - 2.0, edge.center().y);
+    drag(&mut h, grip, grip - vec2(40.0, 0.0));
+    let w = h.state().store.tab("games").unwrap().w();
+    assert!((184..=720).contains(&w), "{w}");
+}
+
+#[test]
+fn enter_in_the_search_box_runs_the_marked_match_and_the_overlay_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, &layout());
+    h.run();
+    h.run();
+    h.get_by_label("Find an item").focus();
+    h.run();
+    h.get_by_label("Find an item").type_text("games/c");
+    h.run();
+    assert!(h.query_by_label_contains("↑↓ pick").is_some());
+    h.key_press(Key::ArrowDown);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    let out = h.state().outs.iter().find(|o| !o.run.is_empty()).expect("something ran");
+    assert_eq!(out.run[0].0, "g2", "Cards, the one after Chess");
+    assert!(out.hide_overlay);
 }

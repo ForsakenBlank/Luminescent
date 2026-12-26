@@ -26,7 +26,9 @@ pub mod list;
 pub mod parse;
 
 pub use edit::{ADDED_MARK, Places, add, change_keys, delete, edit};
-pub use list::{Bind, OwnBind, find_conf_line, key_label, load, mods_of, runs_command};
+pub use list::{
+    Bind, OwnBind, WORKSPACES_OWNER, find_conf_line, key_label, keysym_of_code, load, mods_of, runs_command,
+};
 pub use parse::{config_files, parse_config, parse_file};
 
 /// Whether a bind from `hyprctl binds` was made in Lua, so its `arg` is a number in the Lua registry.

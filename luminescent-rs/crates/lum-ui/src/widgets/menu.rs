@@ -50,7 +50,7 @@ fn entry(ui: &mut Ui, e: &Entry<'_>) -> (Response, egui::layers::ShapeIdx) {
     let enabled = ui.is_enabled();
     let colour = match (enabled, e.look) {
         (false, _) => p.text_muted,
-        (true, Look::Danger) => crate::theme::DANGER,
+        (true, Look::Danger) => p.danger,
         (true, Look::Plain) => p.text_primary,
     };
     let mut job = LayoutJob::single_section(
@@ -77,15 +77,14 @@ fn entry(ui: &mut Ui, e: &Entry<'_>) -> (Response, egui::layers::ShapeIdx) {
     let width = (left + galley.size().x + right + 24.0).max(MIN_WIDTH);
     let behind = ui.painter().add(Shape::Noop);
     // at least this wide; the justified menu layout widens it to the menu's width
-    let (rect, response) = ui.allocate_at_least(vec2(width, galley.size().y + 13.0), Sense::click());
+    let (rect, response) =
+        ui.allocate_at_least(vec2(width, galley.size().y + tokens.gap(13.0)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, e.text));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if (response.hovered() || response.has_focus()) && enabled {
             let lit = match e.look {
-                Look::Danger => {
-                    Shape::rect_filled(rect, tokens.rs(), crate::theme::alpha(crate::theme::DANGER, 0.14))
-                }
+                Look::Danger => Shape::rect_filled(rect, tokens.rs(), crate::theme::alpha(p.danger, 0.14)),
                 Look::Plain => {
                     paint::fill_shape(ui.ctx(), rect, tokens.rs(), &tokens, Role::BgCardHover, 1.0)
                 }
@@ -96,14 +95,19 @@ fn entry(ui: &mut Ui, e: &Entry<'_>) -> (Response, egui::layers::ShapeIdx) {
         if let Some(on) = e.tick {
             let tick_rect = Rect::from_center_size(lead, vec2(14.0, 14.0));
             if on {
-                paint::fill(painter, tick_rect, 4.0, &tokens, Role::Primary, 1.0);
+                paint::fill(painter, tick_rect, tokens.p.chip(4.0), &tokens, Role::Primary, 1.0);
                 let at = |x: f32, y: f32| tick_rect.min + vec2(x, y) * 14.0;
                 painter.add(Shape::line(
                     vec![at(0.27, 0.52), at(0.44, 0.69), at(0.75, 0.34)],
                     Stroke::new(1.6, p.on_primary),
                 ));
             } else {
-                painter.rect_stroke(tick_rect, 4.0, Stroke::new(1.0, p.text_muted), StrokeKind::Inside);
+                painter.rect_stroke(
+                    tick_rect,
+                    tokens.p.chip(4.0),
+                    Stroke::new(1.0, p.text_muted),
+                    StrokeKind::Inside,
+                );
             }
         } else if let Some(icon) = icon_galley {
             painter.galley(lead - icon.size() / 2.0, icon, p.text_muted);
@@ -162,6 +166,27 @@ pub fn check_item(ui: &mut Ui, text: &str, on: &mut bool) -> Response {
     response
 }
 
+/// A colour to pick, with a dot of it before its name.
+pub fn swatch_item(ui: &mut Ui, name: &str, hex: &str, on: bool) -> Response {
+    let tokens = Tokens::of(ui.ctx());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width().max(150.0), 28.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, tokens.rs(), tokens.p.bg_card_hover);
+    }
+    let dot = pos2(rect.min.x + 18.0, rect.center().y);
+    let colour = lum_theme::Rgb::parse(hex).map_or(tokens.p.primary, crate::theme::colour);
+    ui.painter().circle_filled(dot, 5.5, colour);
+    if on {
+        ui.painter().circle_stroke(dot, 8.0, Stroke::new(1.5, tokens.p.text_primary));
+    }
+    let font = tokens.font(13.0, Weight::Regular, false);
+    let at = pos2(rect.min.x + 34.0, rect.center().y);
+    ui.painter().text(at, egui::Align2::LEFT_CENTER, name, font, tokens.p.text_primary);
+    response
+}
+
 /// An entry that opens another menu beside it when the mouse rests on it (or Right / Enter is pressed), drawn
 /// like the other entries with a `›` on the right. Outside a menu it opens its menu on a click instead. Gives
 /// back what `content` returned, while it is open.
@@ -189,7 +214,7 @@ pub fn separator(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.y = 0.0;
     // as narrow as can be: the menu's other entries decide its width
     let (rect, _) = ui.allocate_at_least(vec2(16.0, 9.0), Sense::hover());
-    ui.painter().hline(rect.x_range().shrink(8.0), rect.center().y, Stroke::new(1.0, tokens.p.border));
+    ui.painter().hline(rect.x_range().shrink(8.0), rect.center().y, tokens.p.line());
 }
 
 /// A small muted heading inside a menu ("RECENT COLOURS").
@@ -197,7 +222,7 @@ pub fn heading(ui: &mut Ui, text: &str) {
     let tokens = Tokens::of(ui.ctx());
     ui.spacing_mut().item_spacing.y = 0.0;
     let galley =
-        ui.painter().layout_job(crate::text::caps(text).px(9.5).tone(crate::Tone::Muted).job(&tokens));
+        ui.painter().layout_job(crate::text::caps(text).px(10.5).tone(crate::Tone::Muted).job(&tokens));
     let (rect, _) =
         ui.allocate_at_least(vec2(galley.size().x + 24.0, galley.size().y + 10.0), Sense::hover());
     ui.painter().galley(

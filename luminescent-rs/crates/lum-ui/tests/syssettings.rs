@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use lum_core::Paths;
 use lum_core::events::EventBus;
 use lum_core::module::{LogNotifier, Module, ModuleCx};
@@ -292,4 +293,174 @@ fn every_character_the_side_bar_uses_is_in_the_fonts() {
     let font = tokens.font(13.0, lum_ui::fonts::Weight::Medium, false);
     let missing: String = text.chars().filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&font, *c))).collect();
     assert!(missing.is_empty(), "missing in the fonts: {missing}");
+}
+
+/// The owner's mouse: its DPI buttons step through four speeds.
+fn g502() -> lum_perf::settings::mouse::Mouse {
+    use lum_perf::settings::mouse::{Button, Mapping, Mouse, Profile, Slot};
+    let slot = |i: usize, dpi| Slot {
+        path: format!("/r{i}"),
+        dpi,
+        dpi_y: None,
+        active: i == 1,
+        disabled: false,
+        choices: (2..=512).map(|n| n * 50).collect(),
+    };
+    let button = |index, mapping| Button { path: format!("/b{index}"), index, mapping };
+    Mouse {
+        path: "/d".into(),
+        name: "Logitech G502 HERO".into(),
+        model: "usb:046d:c08b:0".into(),
+        profiles: vec![Profile {
+            path: "/p0".into(),
+            index: 0,
+            active: true,
+            disabled: false,
+            rate: 1000,
+            rates: vec![125, 250, 500, 1000],
+            slots: [800, 1600, 2400, 3200].into_iter().enumerate().map(|(i, dpi)| slot(i, dpi)).collect(),
+            buttons: vec![
+                button(0, Mapping::Button(1)),
+                button(7, Mapping::Special((1 << 30) + 9)),
+                button(8, Mapping::Special((1 << 30) + 10)),
+            ],
+        }],
+    }
+}
+
+fn mouse_page(found: lum_perf::settings::mouse::Found, render: bool) -> Harness<'static, State> {
+    let fake = fake();
+    let mut state = make(&fake, &[]);
+    state.module.set_mice(found);
+    state.module.open_page("mouse");
+    let mut h = harness_with(state, render);
+    wait_for(&mut h, "the options", |s| s.module.options().is_some());
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+#[test]
+fn the_mouse_card_says_what_the_mouse_does_and_how_to_get_ratbagd() {
+    use egui_kittest::kittest::Queryable;
+    use lum_perf::settings::mouse::{Found, INSTALL};
+    let h = mouse_page(Found::Mice(vec![g502()]), false);
+    h.get_by_label("Now 1600 DPI, and its buttons switch to other speeds.");
+    h.get_by_label("One speed only");
+    h.get_by_label("Apply");
+    let h = mouse_page(Found::Missing, false);
+    h.get_by_label(INSTALL);
+    h.get_by_label("Copy the command");
+}
+
+#[test]
+fn mouse_card_dark() {
+    use lum_perf::settings::mouse::Found;
+    let mut h = mouse_page(Found::Mice(vec![g502()]), cfg!(target_os = "linux"));
+    if cfg!(target_os = "linux") {
+        h.snapshot("syssettings_mouse_dark");
+    }
+}
+
+#[test]
+fn searching_goes_over_every_page_and_one_option_can_be_reset() {
+    let fake = fake();
+    let saved = json!({"hypr:decoration:rounding": 8, "hypr:input:sensitivity": 0.4});
+    let mut state = make(&fake, &[("syscontrol.saved", saved)]);
+    state.page = true;
+    let mut h = harness_with(state, cfg!(target_os = "linux"));
+    wait_for(&mut h, "the options", |s| s.module.options().is_some());
+    h.get_by_label("Search system settings").focus();
+    h.step();
+    h.get_by_label("Search system settings").type_text("ro");
+    h.step();
+    h.get_by_label("Search system settings").type_text("unded");
+    h.step();
+    h.step();
+    h.get_by_label("Reset Rounded corners");
+    assert!(h.query_by_label("Pointer speed").is_none());
+    if cfg!(target_os = "linux") {
+        let options = egui_kittest::SnapshotOptions::new().threshold(1.5).max_failed_pixels(400);
+        h.snapshot_options("syssettings_search_dark", &options);
+    }
+    h.state().services.take();
+    h.get_by_label("Reset Rounded corners").click();
+    h.step();
+    h.step();
+    let left = settings_sent(&h.state().services, "syscontrol.saved");
+    assert_eq!(left, [json!({"hypr:input:sensitivity": 0.4})], "only that one is forgotten");
+    wait_sent(&fake, "a reload", |c| c.contains("reload"));
+}
+
+#[cfg(unix)]
+#[test]
+fn hyprlands_animations_are_changed_kept_and_given_back() {
+    use egui_kittest::kittest::Queryable;
+    let fake = FakeHyprland::start();
+    fake.answer(|c| {
+        c.contains("animations").then(|| {
+            json!([
+                [{"name": "windows", "overridden": true, "enabled": true, "speed": 4.0, "bezier": "mine", "style": ""},
+                    {"name": "workspaces", "overridden": true, "enabled": true, "speed": 6.0, "bezier": "mine",
+                        "style": "slidefade 15%"},
+                    {"name": "global", "overridden": true, "enabled": true, "speed": 8.0, "bezier": "default",
+                        "style": ""}],
+                [{"name": "mine", "X0": 0.3, "Y0": 0.1, "X1": 0.2, "Y1": 1.0}],
+            ])
+            .to_string()
+        })
+    });
+    let mut state = make(&fake, &[]);
+    let clock = made_up_clock(&mut state.module);
+    state.module.open_page("motion");
+    let mut h = harness_with(state, cfg!(target_os = "linux"));
+    let started = Instant::now();
+    while h.query_by_label("First handle").is_none() {
+        assert!(started.elapsed() < Duration::from_secs(30), "the animations never came");
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    h.get_by_label("Going to another workspace").click();
+    h.run_steps(3);
+    if cfg!(target_os = "linux") {
+        h.snapshot("syssettings_animations_dark");
+    }
+    // pulling a handle: once it rests it goes to Hyprland and into the settings
+    let from = h.get_by_label("First handle").rect().center();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.hover_at(from);
+    h.event(button(from, true));
+    h.step();
+    for y in [-10.0, -40.0] {
+        h.hover_at(from + egui::vec2(0.0, y));
+        h.step();
+    }
+    h.event(button(from + egui::vec2(0.0, -40.0), false));
+    h.step();
+    assert!(fake.sent().iter().all(|c| !c.contains("hl.curve")), "not while it moves");
+    *clock.lock().unwrap() += Duration::from_secs(1);
+    h.step();
+    let sent = wait_sent(&fake, "the curve", |c| c.contains("hl.curve"));
+    assert!(sent.contains("leaf = \"workspaces\"") && sent.contains("style = \"slidefade 15%\""), "{sent}");
+    assert!(!sent.contains("windows"), "the others stay as the config has them: {sent}");
+    let saved = settings_sent(&h.state().services, "syscontrol.animations").pop().expect("kept");
+    let curve = saved["workspaces"]["curve"].as_array().unwrap();
+    assert!(curve[1].as_f64().unwrap() > 0.2 && curve[2] == 0.2, "{saved}");
+
+    // a reload of the config takes them away, and they are put back
+    fake.clear();
+    h.state_mut().module.desktop_event(&lum_platform::desktop::DesktopEvent::Reloaded);
+    wait_sent(&fake, "the curve again", |c| c.contains("hl.curve"));
+
+    fake.clear();
+    h.get_by_label("As your config has it").click();
+    h.run_steps(2);
+    wait_sent(&fake, "a reload", |c| c.trim() == "reload");
+    assert_eq!(settings_sent(&h.state().services, "syscontrol.animations"), [json!({})]);
 }

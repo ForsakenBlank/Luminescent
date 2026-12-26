@@ -18,6 +18,7 @@ crossbeam-channel.workspace = true
 eframe.workspace = true
 egui.workspace = true
 jiff.workspace = true
+lum-audio.workspace = true
 lum-automation.workspace = true
 lum-calc.workspace = true
 lum-core.workspace = true

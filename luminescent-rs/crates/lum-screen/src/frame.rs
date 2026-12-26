@@ -56,6 +56,25 @@ impl Frame {
         self.get(x, y).unwrap_or(Rgb::BLACK)
     }
 
+    /// The average of the `n` x `n` real pixels around a point in layout pixels (its own colour for 1).
+    pub fn average(&self, p: Point, ratio: f64, n: i64) -> Rgb {
+        if n <= 1 {
+            return self.at(p, ratio);
+        }
+        let (x, y) = ((f64::from(p.x) * ratio) as i64, (f64::from(p.y) * ratio) as i64);
+        let near = -(n / 2)..=n / 2;
+        let around = near.clone().flat_map(|dy| near.clone().map(move |dx| (dx, dy)));
+        let found: Vec<Rgb> = around.filter_map(|(dx, dy)| self.get(x + dx, y + dy)).collect();
+        if found.is_empty() {
+            return self.at(p, ratio);
+        }
+        let mean = |of: fn(&Rgb) -> u8| {
+            let sum: usize = found.iter().map(|c| usize::from(of(c))).sum();
+            ((sum + found.len() / 2) / found.len()) as u8
+        };
+        Rgb::new(mean(|c| c.r), mean(|c| c.g), mean(|c| c.b))
+    }
+
     /// A part of the frame in real pixels, cut to the frame's edges.
     pub fn crop(&self, area: IRect) -> Frame {
         let area = area.clipped(&IRect::new(0, 0, self.width as i32, self.height as i32));
@@ -68,6 +87,21 @@ impl Frame {
             rgba.extend_from_slice(&self.rgba[start..start + area.w as usize * 4]);
         }
         Frame { width: area.w as u32, height: area.h as u32, rgba }
+    }
+
+    /// Puts `part` into this picture with its corner at (`x`, `y`) in real pixels; what sticks out is left out.
+    pub fn paste(&mut self, part: &Frame, x: i32, y: i32) {
+        let to = IRect::new(x, y, part.width as i32, part.height as i32);
+        let on = to.clipped(&IRect::new(0, 0, self.width as i32, self.height as i32));
+        if on.is_empty() {
+            return;
+        }
+        for row in on.y..on.bottom() {
+            let from = ((row - y) as usize * part.width as usize + (on.x - x) as usize) * 4;
+            let into = (row as usize * self.width as usize + on.x as usize) * 4;
+            let bytes = on.w as usize * 4;
+            self.rgba[into..into + bytes].copy_from_slice(&part.rgba[from..from + bytes]);
+        }
     }
 
     /// The same picture as an `image` buffer (for scaling and saving).
@@ -114,6 +148,15 @@ mod tests {
     }
 
     #[test]
+    fn an_average_takes_the_pixels_around() {
+        let f = gradient(20, 10);
+        assert_eq!(f.average(Point::new(5, 5), 1.0, 1), Rgb::new(5, 5, 0));
+        assert_eq!(f.average(Point::new(5, 5), 1.0, 5), Rgb::new(5, 5, 0));
+        // only the ones there are in a corner: 0, 1, 0, 1
+        assert_eq!(f.average(Point::new(0, 0), 1.0, 3), Rgb::new(1, 1, 0));
+    }
+
+    #[test]
     fn crops_stay_inside_the_frame() {
         let f = gradient(20, 10);
         let c = f.crop(IRect::new(15, 5, 10, 10));
@@ -121,5 +164,8 @@ mod tests {
         assert_eq!(c.get(0, 0), Some(Rgb::new(15, 5, 0)));
         assert!(f.crop(IRect::new(30, 0, 5, 5)).is_empty());
         assert_eq!(Frame::new(2, 2, vec![0; 3]), None);
+        let mut f = f;
+        f.paste(&Frame::filled(4, 4, Rgb::new(9, 9, 9)), -2, 8);
+        assert_eq!((f.get(1, 9), f.get(2, 9)), (Some(Rgb::new(9, 9, 9)), Some(Rgb::new(2, 9, 0))));
     }
 }

@@ -2,12 +2,12 @@
 
 use egui::{Align, Color32, Frame, Id, Margin, Ui, vec2};
 use lum_platform::hotkeys::keys;
-use lum_theme::{Gradient, Rgb, Role, ThemeStore, palette};
+use lum_theme::{Gradient, Rgb, Role, ThemeStore, palette, readable};
 use serde_json::Value;
 
 use super::tools::{TOOLS, Tool};
 use super::{EditorOut, Page, ThemeEditor};
-use crate::picker::{ChipFill, Picked, chip, swatch};
+use crate::picker::{ChipFill, Picked, chip, swatch, swatch_following};
 use crate::text::{caps, hint, label};
 use crate::theme::{Tokens, Tone, alpha, colour};
 use crate::themes::Env;
@@ -66,10 +66,7 @@ pub(super) fn card<R>(ui: &mut Ui, title: &str, text: &str, add: impl FnOnce(&mu
 }
 
 pub(super) fn head(ui: &mut Ui, title: &str, text: &str) {
-    ui.add(label(title).px(18.0).semibold());
-    if !text.is_empty() {
-        ui.add(hint(text).px(12.0).wrap());
-    }
+    crate::widgets::page_header(ui, title, text, |_| {});
 }
 
 impl ThemeEditor {
@@ -90,10 +87,12 @@ impl ThemeEditor {
                     ui.spacing_mut().item_spacing.y = 12.0;
                     match self.page.clone() {
                         Page::General => self.general(ui, store, env, out),
-                        Page::Colours => self.colours(ui, store, picker, out),
+                        Page::Colours => self.colours(ui, store, picker, env, out),
                         Page::Applied => self.applied(ui, env, out),
+                        Page::Style => self.style_page(ui),
+                        Page::Bar => self.bar_page(ui, out),
                         Page::Desktop(key) => self.desktop_page(ui, key, store, picker, env, out),
-                        Page::Section(key) => self.section_page(ui, picker, &key),
+                        Page::Section(key) => self.section_page(ui, picker, env, &key),
                     }
                 });
             },
@@ -140,6 +139,7 @@ impl ThemeEditor {
                 changed = true;
                 self.key_changed(store, env);
             }
+            self.recording_seen |= self.recording;
             if self.recording {
                 self.record_key(ui, store, env, out, &mut changed);
             }
@@ -213,6 +213,15 @@ impl ThemeEditor {
         } else {
             (env.key_owner)(&combo).map_or_else(String::new, |owner| format!("Already used by {owner}"))
         };
+        if !self.key_warning.is_empty() {
+            let kept = self.t.hotkey();
+            let end = if kept.is_empty() {
+                "It will not be saved.".to_owned()
+            } else {
+                format!("It will not be saved: {} stays.", keys::pretty(kept, keys::Os::current()))
+            };
+            self.key_warning = format!("{}. {end}", self.key_warning.trim_end_matches('.'));
+        }
     }
 
     // ── Colours ────────────────────────────────────────────────────────────
@@ -222,14 +231,16 @@ impl ThemeEditor {
         ui: &mut Ui,
         store: &mut ThemeStore,
         picker: &mut crate::picker::ColourDialog,
+        env: &Env<'_>,
         out: &mut EditorOut,
     ) {
+        self.contrast = env.contrast;
         head(
             ui,
             "Colours",
             "Every colour of the theme. Any of them can be a gradient: open one and switch to Gradient. Modules, notifications and warnings use these unless you give them their own (left). Hover a colour to see it in the preview.",
         );
-        ui.add(caps("QUICK TOOLS").px(9.5).semibold().spacing(0.14).tone(Tone::Muted));
+        ui.add(caps("QUICK TOOLS").px(10.5).semibold().spacing(0.14).tone(Tone::Muted));
         self.tool_bar(ui, out);
         self.recent_card(ui);
         let favourites: Vec<Role> = store
@@ -257,6 +268,41 @@ impl ThemeEditor {
                 }
             });
         }
+        self.status_card(ui, picker);
+    }
+
+    /// The colours that mean something, for the whole theme.
+    fn status_card(&mut self, ui: &mut Ui, picker: &mut crate::picker::ColourDialog) {
+        let own = self.t.palette().status;
+        let usual = crate::theme::Palette::from(&lum_theme::Palette::dark());
+        let usual = [usual.danger, usual.warning, usual.ok];
+        let text = "Red, amber and green for what goes wrong and what goes well. Give the theme its own where one of them is too close to its accent.";
+        card(ui, "STATUS", text, |ui| {
+            for (i, (key, name, about)) in palette::STATUS.into_iter().enumerate() {
+                let target = format!("editor:status:{key}");
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let room = (ui.available_width() - 170.0 - 26.0 - 20.0).max(80.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(room);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(label(name).px(12.5));
+                        ui.add(hint(about).px(10.5).wrap());
+                    });
+                    let [r, g, b, _] = usual[i].to_array();
+                    let shown = Picked::Colour(own[i].unwrap_or(Rgb::new(r, g, b)));
+                    if swatch(ui, Some(&shown), "", 170.0, name).clicked() {
+                        self.pick_optional(picker, target, name, shown, own[i].is_some());
+                    }
+                    ui.add_enabled_ui(own[i].is_some(), |ui| {
+                        let back = IconButton::close().size(26.0).font_px(11.0).ghost();
+                        if ui.add(back.tooltip("Back to the usual colour")).clicked() {
+                            self.set_by_target(&format!("status:{key}"), None);
+                        }
+                    });
+                });
+            }
+        });
     }
 
     fn tool_bar(&mut self, ui: &mut Ui, out: &mut EditorOut) {
@@ -297,6 +343,9 @@ impl ThemeEditor {
         let (can_undo, can_redo) = (self.history.can_undo(), self.history.can_redo());
         let entries: Vec<(usize, lum_theme::history::Recent)> =
             self.recents.iter().cloned().enumerate().filter(|(_, r)| r.scope == scope).take(8).collect();
+        if entries.is_empty() {
+            return;
+        }
         card(ui, "RECENTLY CHANGED", "", |ui| {
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -317,13 +366,6 @@ impl ThemeEditor {
                     });
                 });
             });
-            if entries.is_empty() {
-                ui.add(
-                    hint("Nothing yet. Every change shows up here with a button to undo just that one.")
-                        .px(11.0)
-                        .wrap(),
-                );
-            }
             for (i, r) in &entries {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -391,6 +433,14 @@ impl ThemeEditor {
         let mut open: Option<Picked> = None;
         let mut gradient = false;
         let mut starred = None;
+        let mut fixed = None;
+        let reads = self.contrast.then(|| {
+            let palette = match scope {
+                Scope::Global => self.t.palette(),
+                Scope::Section(key) => self.t.palette().with_section(&self.section(key)),
+            };
+            readable::check(&palette, role).map(|check| (palette, check))
+        });
         let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             if let Some(on) = fav {
@@ -409,13 +459,41 @@ impl ThemeEditor {
             ui.vertical(|ui| {
                 ui.set_width(room);
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.add(label(role.label()).px(12.5));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add(label(role.label()).px(12.5));
+                    let Some((palette, check)) = reads.flatten() else { return };
+                    let number = format!("{:.1}", check.ratio);
+                    if check.reads() {
+                        let said = ui.add(crate::text::mono(number).px(10.5).tone(Tone::Help));
+                        tip(said, format!("It stands out {:.1} to 1 {}.", check.ratio, check.on));
+                        return;
+                    }
+                    let said = ui.add(crate::text::mono(format!("⚠ {number}")).px(10.5).tone(Tone::Danger));
+                    let text = format!(
+                        "Hard to read {}: {:.1} to 1, and {} is the least for this text.",
+                        check.on, check.ratio, check.least
+                    );
+                    tip(said, text);
+                    let fix = crate::text::Text::new("Fix").px(11.0).medium().tone(Tone::Accent);
+                    let fix = ui.add(fix.sense(egui::Sense::click()));
+                    if fix.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if tip(fix, "Makes it lighter or darker until it can be read").clicked() {
+                        fixed = Some(readable::fixed(&palette, role));
+                    }
+                });
                 let help = super::preview::role_help(role);
                 if !help.is_empty() {
                     ui.add(hint(help).px(10.5).wrap());
                 }
             });
-            if swatch(ui, value.as_ref(), if unset { "Theme" } else { "" }, 170.0, &title).clicked() {
+            let chip = match &value {
+                None if unset => swatch_following(ui, &self.global(role), "follows theme", 170.0, &title),
+                value => swatch(ui, value.as_ref(), "", 170.0, &title),
+            };
+            if chip.clicked() {
                 open = Some(value.clone().unwrap_or_else(|| self.global(role)));
             }
             let make = IconButton::new("◐").size(26.0).font_px(12.0).ghost().tooltip(
@@ -441,7 +519,11 @@ impl ThemeEditor {
             }
             let flashing = self.flash.is_some_and(|(r, _)| r == role);
             if flashing {
-                ui.painter().rect_filled(rect.expand2(vec2(4.0, 2.0)), 8.0, alpha(tokens.p.primary, 0.12));
+                ui.painter().rect_filled(
+                    rect.expand2(vec2(4.0, 2.0)),
+                    crate::theme::Tokens::of(ui.ctx()).p.chip(8.0),
+                    alpha(tokens.p.primary, 0.12),
+                );
             }
             if self.jump == Some(role) {
                 ui.scroll_to_rect(rect.expand(40.0), Some(Align::Center));
@@ -462,8 +544,11 @@ impl ThemeEditor {
         if clear {
             self.write(scope, role, None);
         }
+        if let Some(value) = fixed {
+            self.write(scope, role, Some(&super::values::picked_of(value)));
+        }
         if let Some(start) = open {
-            self.pick(picker, target, &title, start, true);
+            self.pick(picker, target, &title, start, true, value);
         }
         starred
     }
@@ -538,17 +623,20 @@ impl ThemeEditor {
 
     // ── a module, notifications or warnings ────────────────────────────────
 
-    fn section_page(&mut self, ui: &mut Ui, picker: &mut crate::picker::ColourDialog, key: &str) {
+    fn section_page(
+        &mut self,
+        ui: &mut Ui,
+        picker: &mut crate::picker::ColourDialog,
+        env: &Env<'_>,
+        key: &str,
+    ) {
+        self.contrast = env.contrast;
         let title = self.section_title(key);
         let about = super::EXTRA
             .iter()
             .find(|e| e.0 == key)
             .map_or_else(|| format!("Every window of {title}."), |e| e.3.to_owned());
-        head(
-            ui,
-            &title,
-            &format!("{about} Anything left on THEME follows the theme, so it changes with it."),
-        );
+        head(ui, &title, &format!("{about} A faint colour follows the theme, so it changes with it."));
         let scope = Scope::Section(key.to_owned());
         card(
             ui,
@@ -560,7 +648,17 @@ impl ThemeEditor {
                 let mut clear = false;
                 let mut generate = false;
                 ui.horizontal(|ui| {
-                    open = swatch(ui, accent.as_ref(), "Theme", 170.0, &format!("{title}: accent")).clicked();
+                    open = match &accent {
+                        None => swatch_following(
+                            ui,
+                            &self.global(Role::Primary),
+                            "follows theme",
+                            170.0,
+                            &format!("{title}: accent"),
+                        ),
+                        accent => swatch(ui, accent.as_ref(), "", 170.0, &format!("{title}: accent")),
+                    }
+                    .clicked();
                     clear = ui
                         .add(
                             IconButton::close()
@@ -587,6 +685,7 @@ impl ThemeEditor {
                         &format!("{title}: accent"),
                         start,
                         false,
+                        accent,
                     );
                 }
                 if clear {
@@ -603,6 +702,9 @@ impl ThemeEditor {
                     self.colour_row(ui, picker, *role, &scope, None, false);
                 }
             });
+        }
+        if key == "alerts" {
+            self.status_card(ui, picker);
         }
         card(ui, "SHAPE", "", |ui| {
             let current = self.section(key).radius;
@@ -672,7 +774,7 @@ fn missing(text: &str) -> bool {
 }
 
 /// A slider with its value next to it. Gives back whether it moved.
-fn slider_row(ui: &mut Ui, value: &mut f64, lo: f64, hi: f64, unit: &str, name: &str) -> bool {
+pub(super) fn slider_row(ui: &mut Ui, value: &mut f64, lo: f64, hi: f64, unit: &str, name: &str) -> bool {
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 70.0).max(100.0);
         let moved = ui.add(Slider::new(value, lo..=hi).step(1.0).width(width).name(name)).changed();

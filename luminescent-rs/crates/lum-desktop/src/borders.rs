@@ -47,6 +47,24 @@ pub struct Borders {
 }
 
 impl Borders {
+    /// What an earlier run remembered and could not put back.
+    pub fn remember(&self, before: &BTreeMap<String, String>) {
+        if let Ok(mut own) = self.before.lock() {
+            for name in OPTIONS {
+                if let Some(was) = before.get(name) {
+                    own.insert(name, was.clone());
+                }
+            }
+        }
+    }
+
+    pub fn remembered(&self) -> BTreeMap<String, String> {
+        let own = self.before.lock().map(|b| b.clone()).unwrap_or_default();
+        own.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
+    }
+}
+
+impl Borders {
     /// Hyprland reloaded its config, so the borders are the config's own again.
     pub fn forget(&self) {
         if let Ok(mut before) = self.before.lock() {

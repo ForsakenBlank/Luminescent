@@ -101,11 +101,13 @@ impl App {
 
     /// Every hotkey registered, with who owns it, for the Keybinds panel.
     fn hotkey_rows(&self) -> Vec<lum_ui::HotkeyRow> {
-        self.hotkeys
+        let mut rows: Vec<lum_ui::HotkeyRow> = self
+            .hotkeys
             .listing()
             .into_iter()
             .map(|l| {
-                let owner_title = match l.owner.as_str() {
+                let owner = hotkeys::in_use_of(&l.owner).unwrap_or(&l.owner);
+                let owner_title = match owner {
                     "launcher" => APP_NAME.to_owned(),
                     "dashboard" => "Dashboard".to_owned(),
                     "automation" => "Automation".to_owned(),
@@ -113,9 +115,36 @@ impl App {
                     lum_ui::MY_KEYS => "My keybinds".to_owned(),
                     other => self.host.title(other).unwrap_or(other).to_owned(),
                 };
-                lum_ui::HotkeyRow { combo: l.combo, owner: l.owner, label: l.label, owner_title }
+                lum_ui::HotkeyRow {
+                    combo: l.combo,
+                    owner: l.owner,
+                    label: l.label,
+                    owner_title,
+                    refused: String::new(),
+                }
             })
-            .collect()
+            .collect();
+        // your own ones that were refused: without them in the list there was no way to change or remove them
+        let refused = self.refused_keys.borrow();
+        for bind in self.host.running_refs().flat_map(|m| m.custom_binds()) {
+            let combo = hotkeys::normalize(&bind.combo);
+            let listed =
+                rows.iter().any(|r| r.owner == lum_ui::MY_KEYS && hotkeys::normalize(&r.combo) == combo);
+            if listed || combo.is_empty() {
+                continue;
+            }
+            let names =
+                [format!("your keybind {}", bind.name), hotkeys::pretty(&combo, hotkeys::Os::current())];
+            let why = refused.iter().rev().find(|(what, _)| names.contains(what)).map(|(_, why)| why.clone());
+            rows.push(lum_ui::HotkeyRow {
+                combo,
+                owner: lum_ui::MY_KEYS.to_owned(),
+                label: bind.name,
+                owner_title: "My keybinds".to_owned(),
+                refused: why.unwrap_or_else(|| "something else has these keys".to_owned()),
+            });
+        }
+        rows
     }
 
     /// Every running module's actions, as ("notes:new", "Notes: New note").
@@ -176,16 +205,42 @@ impl App {
         for request in self.services.take() {
             match request {
                 Request::HideOverlay => self.hide_overlay(),
+                Request::ClearScreen => {
+                    self.overlay.hide_at_once();
+                    self.palette.close();
+                    self.waker.wake();
+                }
                 Request::OpenSettings(section) => self.open_settings(&section),
                 Request::Notify { title, text, ms } => self.notifier.notify(&title, &text, ms),
                 Request::Toast { title, text, ms } => self.notifier.toast(&title, &text, ms),
+                Request::ToastWith { title, text, ms, actions } => {
+                    let actions: Vec<(&str, &str)> =
+                        actions.iter().map(|(w, a)| (w.as_str(), a.as_str())).collect();
+                    if actions.is_empty() {
+                        self.notifier.toast(&title, &text, ms);
+                    } else {
+                        self.notifier.offer(true, &title, &text, ms, &actions);
+                    }
+                }
                 Request::Emit { name, text } => self.emit(&name, &text),
                 Request::Usage { kind, key, label } => self.usage.record(&kind, &key, &label),
                 Request::Activity { kind, label, secs } => self.usage.activity(&kind, &label, secs, None),
                 Request::StatusChanged => self.refresh_tray(),
                 Request::TodoReminder(sync) => self.todo_reminder(&sync),
+                Request::OpenPage(page) => self.open_overlay(&page),
                 Request::ReminderEdit(edit) => self.edit_reminders(&edit),
                 Request::ApplyTheme(id) => self.apply_theme(&id),
+                Request::RunItem(id) => self.run_dashboard_item(&id, None),
+                Request::OpenNote(id) => {
+                    self.host.each_running("opening a note", |m| {
+                        m.show_note(&id);
+                    });
+                }
+                Request::StartTimer { ms, label } => {
+                    self.host.each_running("starting a timer", |m| {
+                        m.start_timer(ms, &label);
+                    });
+                }
                 Request::SystemNotice { title, text, ms } => {
                     lum_platform::notify::show(&title, &text, ms, None)
                 }
@@ -194,6 +249,39 @@ impl App {
                         self.hotkeys.release_modifiers();
                     }
                     self.hotkeys.send(&combo);
+                }
+                Request::Entries(reply) => reply.send(self.ring_entries()),
+                Request::RunEntry(entry) => self.run_ring_entry(&entry),
+                Request::Wallpaper { path, monitor } => self.put_wallpaper(path, monitor),
+                Request::WallpaperMonitors(reply) => {
+                    let walls = self.theme_desktop.as_ref().map(lum_desktop::ThemeDesktop::wallpapers);
+                    std::thread::spawn(move || {
+                        // the page is on screen: its next frame finds the answer
+                        reply.send(walls.is_some_and(|w| w.can_pick_monitor()));
+                    });
+                }
+                Request::ThemeWallpaper(path) => {
+                    let mut theme = self.themes.active().clone();
+                    theme.set("wallpaper", serde_json::json!(path));
+                    let text = format!("{} brings this wallpaper from now on.", theme.name());
+                    self.themes.update_theme(theme);
+                    self.theme_events();
+                    self.notifier.notify("Wallpapers", &text, 3000);
+                }
+                Request::ThemeFromPicture { name, roles, wallpaper } => {
+                    if let Some(id) = self.themes.from_colours(&name, &roles) {
+                        if let Some(mut theme) = self.themes.get(&id).cloned() {
+                            theme.set("wallpaper", serde_json::json!(wallpaper));
+                            self.themes.update_theme(theme);
+                        }
+                        self.apply_theme(&id);
+                        let text =
+                            format!("New theme \u{201c}{name}\u{201d} (Themes page to rename or change it).");
+                        self.notifier.notify("Wallpapers", &text, 3000);
+                    }
+                }
+                Request::KeepOption { key, value } => {
+                    self.host.each_running("keeping an option", |m| m.keep_option(&key, &value));
                 }
                 Request::SetSetting { key, value } => {
                     self.settings.set(&key, value);
@@ -209,7 +297,7 @@ impl App {
                         .dashboard
                         .tabs()
                         .iter()
-                        .filter(|t| t.id() != "tools" && t.kind() == "items")
+                        .filter(|t| !t.is_tools() && t.kind() == "items")
                         .map(|t| (t.id().to_owned(), t.title().to_owned()))
                         .collect();
                     reply.send(boxes);
@@ -224,6 +312,15 @@ impl App {
                     }
                 }
                 Request::SuspendKeys(on) => self.hotkeys.set_suspended(on),
+                Request::Level { key, title, text, level } => {
+                    self.notifier.progress(key, &title, &text, Some(level));
+                }
+                Request::Working { key, title, text, ms } => {
+                    self.notifier.keyed(key, &title, &text, None, ms);
+                }
+                Request::WorkDone(key) => self.notifier.finish(key),
+                Request::GameMode(on) => self.game_mode_changed(on),
+                Request::ToolKeys { owner, binds } => self.tool_keys(owner, binds),
                 Request::WatchRelease { owner, combo: Some(combo) } => {
                     self.release_watcher = Some(owner);
                     self.hotkeys.watch_release(Some(&combo));
@@ -247,11 +344,47 @@ impl App {
         }
     }
 
+    /// What can go on the quick ring: all of the palette but every single option of Settings, and your own keybinds.
+    fn ring_entries(&self) -> Vec<lum_ui::palette::Entry> {
+        let mut out = self.palette_entries();
+        out.retain(|e| !e.id.starts_with("set:") && e.kind != "window" && !e.id.starts_with("act:ring:"));
+        for bind in self.host.running_refs().flat_map(|m| m.custom_binds()) {
+            let hint = hotkeys::pretty(&bind.combo, hotkeys::Os::current());
+            out.push(lum_ui::palette::Entry::new(format!("key:{}", bind.id), &bind.name, hint, "key"));
+        }
+        out
+    }
+
+    fn run_ring_entry(&mut self, entry: &lum_ui::palette::Entry) {
+        match entry.id.strip_prefix("key:") {
+            Some(id) => {
+                self.host.each_running("running a keybind", |m| m.bind_pressed(id));
+            }
+            None => self.run_palette_entry(entry),
+        }
+    }
+
+    /// The keys a module has while it is in use. A refusal is nothing to interrupt anyone for: it comes back with every
+    /// use, and the tool works without them.
+    fn tool_keys(&mut self, owner: &str, binds: Vec<lum_ui::FixedBind>) {
+        let owner = hotkeys::in_use_owner(owner);
+        self.hotkeys.unregister_all(&owner);
+        for b in binds {
+            let options = hotkeys::Options { keep: true, ..hotkeys::Options::default() };
+            if let Err(e) = self.hotkeys.register(&owner, &b.combo, b.id, b.label, options) {
+                tracing::debug!("{owner}: {} not registered: {e}", b.combo);
+            }
+        }
+    }
+
     /// The Prompt Log's "Save to Dashboard…": the item goes into its box, or a new "Commands" box.
     fn dashboard_add(&mut self, tab: Option<String>, item: serde_json::Map<String, serde_json::Value>) {
         // adding saves the dashboard and the boxes draw from the store, so nothing else is needed
+        let before = self.dashboard.snapshot();
         let tab = tab.unwrap_or_else(|| self.dashboard.add_tab("Commands", 96, 136, "", ""));
         self.dashboard.add_item(&tab, item, -1);
+        let steps = self.settings.get_f64("dashboard.undo_steps").unwrap_or(50.0).max(0.0) as usize;
+        self.dashboard.record(before, "Added an item", None, steps);
     }
 
     /// The colour picker's "Use as the theme's accent".
@@ -294,7 +427,7 @@ impl App {
 
     /// A to-do item's due date changed: Reminders keeps its reminder in step. With Reminders off there is
     /// nobody to remind, which is said once, when a date that would have reminded is set.
-    fn todo_reminder(&mut self, sync: &lum_core::notes::TodoSync) {
+    pub(super) fn todo_reminder(&mut self, sync: &lum_core::notes::TodoSync) {
         let mut handled = false;
         self.host.each_running("setting a to-do reminder", |m| handled |= m.todo_reminder(sync));
         if !handled && matches!(sync, lum_core::notes::TodoSync::Set { .. }) {
@@ -306,17 +439,22 @@ impl App {
         }
     }
 
-    /// Lines for the tray's tooltip and the overlay's chips: running timers.
-    pub(crate) fn status_lines(&self) -> Vec<String> {
+    /// Lines for the tray's tooltip: running timers, unless Settings leaves them out of it.
+    pub(crate) fn tooltip_lines(&self) -> Vec<String> {
         if !self.settings.get_bool("ui.tray_timers", true) {
             return Vec::new();
         }
+        self.status_lines()
+    }
+
+    /// Running timers, for the overlay.
+    pub(crate) fn status_lines(&self) -> Vec<String> {
         self.host.running_refs().flat_map(|m| m.status_lines()).collect()
     }
 
     /// Makes the tooltip again every so often while there is something counting in it.
     pub(super) fn tooltip_deadline(&mut self) -> Option<Instant> {
-        if self.status_lines().is_empty() {
+        if self.tooltip_lines().is_empty() {
             self.tooltip_at = None;
             return None;
         }

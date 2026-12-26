@@ -64,8 +64,11 @@ fn harness_with(state: State, size: [f32; 2], render: bool) -> Harness<'static, 
                 dashboard_keys: &key_list,
                 module: &info,
                 themes: &|| vec![("light".to_owned(), "Light".to_owned())],
+                items: &|| vec![("i1".to_owned(), "Tools › Firefox".to_owned())],
+                notes: &|| vec![("n1".to_owned(), "Shopping".to_owned())],
                 version: "2.0.0-test",
                 today: "2026-11-27",
+                now: jiff::civil::date(2026, 11, 27).at(14, 30, 0, 0),
                 can_update: false,
             };
             // the overlay's panel is what paints behind the page
@@ -96,7 +99,23 @@ fn settle(h: &mut Harness<'_, State>) {
 }
 
 fn check<'a>(h: &'a Harness<'_, State>, label: &'a str) -> egui_kittest::Node<'a> {
-    h.get_by_role_and_label(egui::Role::CheckBox, label)
+    h.get_by_role_and_label(egui::Role::Switch, label)
+}
+
+/// Clicks a switch wherever on the page it is.
+fn flip(h: &mut Harness<'_, State>, label: &str) {
+    check(h, label).scroll_to_me();
+    settle(h);
+    check(h, label).click();
+    h.run();
+}
+
+/// Clicks the `n`th Record button of the page.
+fn record(h: &mut Harness<'_, State>, n: usize) {
+    h.get_all_by_label_contains("Record").nth(n).unwrap().scroll_to_me();
+    settle(h);
+    h.get_all_by_label_contains("Record").nth(n).unwrap().click();
+    h.run();
 }
 
 fn leak(json: &str) -> &'static Schema {
@@ -118,7 +137,8 @@ fn every_field_of_both_schema_dumps_gets_a_widget() {
             for field in &section.fields {
                 let full = format!("{}.{}", section.key, field.key);
                 let found = drawn.iter().find(|(key, _)| *key == full);
-                if field.kind == FieldType::Hidden {
+                // the list of the bar's pages is edited in Navigation bar, which these dumps do not have
+                if field.kind == FieldType::Hidden || full == "ui.nav_order" {
                     assert!(found.is_none(), "{dump}: {full} is hidden but was drawn");
                     continue;
                 }
@@ -200,8 +220,7 @@ fn saving_writes_what_the_python_app_would() {
     let before = h.state().settings.all().clone();
     settle(&mut h);
 
-    check(&h, "Show notifications").click();
-    h.run();
+    flip(&mut h, "Show notifications");
     h.get_by_label("Save & Apply").click();
     h.run();
     assert_eq!(saved(&h), Some(vec!["general".to_owned()]), "only the General section changed");
@@ -236,8 +255,7 @@ fn undo_puts_back_what_was_saved_and_reset_page_goes_to_the_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
     settle(&mut h);
-    check(&h, "Show notifications").click();
-    h.run();
+    flip(&mut h, "Show notifications");
     assert!(h.query_by_label("1 UNSAVED CHANGE").is_some());
     h.get_by_label("Undo changes").click();
     h.run();
@@ -245,11 +263,69 @@ fn undo_puts_back_what_was_saved_and_reset_page_goes_to_the_defaults() {
     assert!(h.state().settings.get_bool("general.tray_messages", false));
 
     h.state_mut().settings.set("general.tray_messages", serde_json::json!(false));
-    h.state_mut().ui.mark_stale();
+    h.state_mut().settings.save_quiet().unwrap();
     h.run();
     h.get_by_label("Reset page").click();
     h.run();
+    assert!(h.query_by_label("1 UNSAVED CHANGE").is_none(), "it asks first");
+    h.query_all_by_label("Reset page").last().unwrap().click();
+    h.run();
     assert!(h.query_by_label("1 UNSAVED CHANGE").is_some(), "the default differs from the stored value");
+}
+
+#[test]
+fn one_setting_goes_back_to_its_default_from_its_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    settle(&mut h);
+    flip(&mut h, "Show notifications");
+    let row = check(&h, "Show notifications").rect();
+    h.get_by_label("Reset Show notifications").click();
+    h.run();
+    assert!(h.query_by_label("ALL SAVED").is_some(), "its default is what was saved");
+    h.hover_at(row.center());
+    h.run();
+    assert!(h.query_by_label("Reset Show notifications").is_none(), "nothing to put back");
+}
+
+#[test]
+fn the_count_lists_the_changes_and_ctrl_s_saves_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    settle(&mut h);
+    flip(&mut h, "Show notifications");
+    h.get_by_label("1 UNSAVED CHANGE").click();
+    h.run();
+    h.get_by_label_contains("Show notifications:  on → off");
+    h.key_press(Key::Escape);
+    h.run();
+    h.key_press_modifiers(Modifiers::CTRL, Key::S);
+    h.run();
+    assert!(h.query_by_label("SAVED AND APPLIED").is_some());
+}
+
+#[test]
+fn a_search_lists_hits_of_every_section_and_enter_goes_to_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::CTRL, Key::F);
+    h.run();
+    // a choice's name, with its words the other way round
+    h.get_by_label("Search settings").type_text("right top");
+    h.run();
+    h.run();
+    let drawn: Vec<String> = h.state().ui.drawn().iter().map(|(k, _)| k.clone()).collect();
+    assert!(drawn.contains(&"general.toast_position".to_owned()), "{drawn:?}");
+    let sections: std::collections::HashSet<&str> =
+        drawn.iter().filter_map(|k| k.split_once('.')).map(|(s, _)| s).collect();
+    assert!(sections.len() > 1, "{sections:?}");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    h.get_by_label_contains("All results").click();
+    h.run();
+    assert!(h.query_by_label_contains("All results").is_none());
 }
 
 #[test]
@@ -277,6 +353,7 @@ fn only_matching_settings_hides_the_other_rows() {
     let mut h = harness(&dir, [1000.0, 700.0]);
     settle(&mut h);
     assert!(h.query_by_label("Notification style").is_some());
+    h.state_mut().settings.set("ui.settings_search_list", serde_json::json!(false));
     h.get_by_label("Only matching settings").click();
     h.run();
     h.get_by_label("Search settings").focus();
@@ -317,12 +394,11 @@ fn open(h: &mut Harness<'_, State>, key: &str) {
 fn recording_a_hotkey_warns_when_another_one_has_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
+    h.state_mut().settings.set("general.force_quit_hotkey", serde_json::json!("ctrl+u"));
+    h.state_mut().settings.save_quiet().unwrap();
     open(&mut h, "general");
-    // the settings hotkey is the second hotkey on the page: its Record button
-    let records: Vec<_> = h.get_all_by_label_contains("Record").collect();
-    assert!(records.len() >= 2);
-    records[1].click();
-    h.run();
+    // the settings hotkey is the third hotkey on the page: its Record button
+    record(&mut h, 2);
     assert_eq!(
         h.state().outs.iter().rev().find_map(|o| o.suspend_keys),
         Some(true),
@@ -349,9 +425,7 @@ fn a_key_a_dashboard_item_uses_is_a_clash_too() {
     state.others = vec![("ctrl+shift+k".to_owned(), "Dashboard → Apps → Firefox".to_owned())];
     let mut h = harness_with(state, [1000.0, 700.0], false);
     open(&mut h, "general");
-    let records: Vec<_> = h.get_all_by_label_contains("Record").collect();
-    records[1].click();
-    h.run();
+    record(&mut h, 2);
     press_combo(&mut h, Modifiers::CTRL | Modifiers::SHIFT, Key::K);
     h.run();
     assert!(h.query_by_label_contains("Also used by Dashboard → Apps → Firefox").is_some());
@@ -404,8 +478,7 @@ fn changes_not_saved_are_asked_about_before_a_profile_switch() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
     settle(&mut h);
-    check(&h, "Show notifications").click();
-    h.run();
+    flip(&mut h, "Show notifications");
     h.get_by_label("New profile").click();
     h.run();
     h.run();
@@ -446,7 +519,7 @@ fn a_module_that_is_off_offers_turn_it_on_and_one_that_runs_has_its_buttons() {
 #[test]
 fn the_notification_test_and_quit_buttons_ask_the_app() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(&dir, [1000.0, 3200.0]);
+    let mut h = harness(&dir, [1000.0, 5200.0]);
     open(&mut h, "general");
     h.get_by_label("Show a notification").click();
     h.run();
@@ -464,7 +537,7 @@ fn the_notification_test_and_quit_buttons_ask_the_app() {
 #[test]
 fn the_backup_buttons_ask_for_files() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(&dir, [1000.0, 3200.0]);
+    let mut h = harness(&dir, [1000.0, 5200.0]);
     open(&mut h, "general");
     h.get_by_label("Export backup…").click();
     h.run();
@@ -524,7 +597,7 @@ fn editing_a_reminder_changes_only_what_was_edited_and_keeps_the_rest() {
     let mut h = harness(&dir, [1100.0, 900.0]);
     open(&mut h, "reminders");
     let before = reminders_on_disk(&dir);
-    check(&h, "Enabled").click();
+    h.get_by_role_and_label(egui::Role::CheckBox, "Enabled").click();
     settle(&mut h);
     h.get_by_label("Save & Apply").click();
     h.run();
@@ -551,8 +624,10 @@ fn test_this_reminder_asks_the_app_to_fire_it() {
 #[test]
 fn the_page_switcher_list_keeps_dashboard_and_settings() {
     let dir = tempfile::tempdir().unwrap();
-    let mut h = harness(&dir, [1000.0, 3200.0]);
+    let mut h = harness(&dir, [1000.0, 5200.0]);
     open(&mut h, "ui");
+    assert!(h.query_by_label("Dashboard in the bar").is_none(), "the list moved to Navigation bar");
+    open(&mut h, "nav");
     assert!(h.query_by_label("Dashboard in the bar").is_some());
     h.get_by_label("Notes in the bar").click();
     h.run();
@@ -562,12 +637,51 @@ fn the_page_switcher_list_keeps_dashboard_and_settings() {
 }
 
 #[test]
+fn a_style_of_the_bar_fills_in_the_options_and_can_be_kept_and_shared() {
+    use lum_ui::overlay::nav::{NavStyle, preset, preset_of};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 5200.0]);
+    open(&mut h, "nav");
+    let style = |h: &Harness<'_, State>| {
+        let draft = h.state().ui.draft().unwrap();
+        NavStyle::read(|key| draft.value("nav", key).cloned())
+    };
+    assert_eq!(preset_of(&style(&h)), Some("classic"), "nobody's bar changes with the update");
+    h.get_by_label("Island").click();
+    h.run();
+    assert_eq!(Some(style(&h)), preset("island"));
+    check(&h, "Capitals").click();
+    h.run();
+    assert_eq!(preset_of(&style(&h)), None);
+    h.get_by_label("Save as my own style…").click();
+    h.run();
+    h.event(egui::Event::Text("Shouting".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let mine = style(&h);
+    h.get_by_label("Classic").click();
+    h.run();
+    h.get_by_label("Shouting").click();
+    h.run();
+    assert_eq!(style(&h), mine);
+
+    h.get_by_label("Paste style…").click();
+    h.run();
+    h.event(egui::Event::Text(preset("dock").unwrap().to_text()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(Some(style(&h)), preset("dock"));
+}
+
+#[test]
 fn it_draws_in_a_small_box() {
     for size in [[360.0, 220.0], [360.0, 640.0], [500.0, 300.0]] {
         let dir = tempfile::tempdir().unwrap();
         let mut h = harness(&dir, size);
         settle(&mut h);
-        for key in ["general", "ui", "dashboard", "doodle"] {
+        for key in ["general", "ui", "nav", "dashboard", "doodle"] {
             open(&mut h, key);
         }
         h.get_by_label("Save & Apply");
@@ -579,8 +693,7 @@ fn a_page_that_stops_recording_when_the_overlay_goes_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, [1000.0, 700.0]);
     open(&mut h, "general");
-    h.get_all_by_label_contains("Record").next().unwrap().click();
-    h.run();
+    record(&mut h, 0);
     assert!(h.state().ui.busy());
     assert!(h.state_mut().ui.on_hide(), "keys were paused and the app must resume them");
     assert!(!h.state().ui.busy());
@@ -734,4 +847,151 @@ fn merging_keeps_every_request() {
     assert_eq!(merged.export_to.as_deref(), Some(Path::new("a.zip")));
     assert_eq!(merged.skip_version.as_deref(), Some("v2.0.1"));
     assert_eq!(merged.run, vec!["notes:toggle".to_owned()]);
+}
+
+#[test]
+fn saving_keeps_what_was_stored_elsewhere_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    settle(&mut h);
+    flip(&mut h, "Show notifications");
+    // a module switched off from the tray and a reminder made in the palette, with an edit still on the page
+    let settings = &mut h.state_mut().settings;
+    settings.set("notes.enabled", serde_json::json!(false));
+    settings.set("reminders.items", serde_json::json!([{"id": "a", "title": "Tea"}]));
+    settings.save_quiet().unwrap();
+    h.run();
+    assert!(
+        h.query_by_label("1 UNSAVED CHANGE").is_some(),
+        "the edit is still there, and nothing else counts"
+    );
+    h.get_by_label("Save & Apply").click();
+    h.run();
+    assert_eq!(saved(&h), Some(vec!["general".to_owned()]));
+    let settings = &h.state().settings;
+    assert!(!settings.get_bool("general.tray_messages", true));
+    assert!(!settings.get_bool("notes.enabled", true), "it stays off");
+    assert_eq!(settings.get("reminders.items").unwrap()[0]["title"], "Tea");
+}
+
+#[test]
+fn an_edit_goes_into_the_profile_a_theme_switched_to_without_the_old_ones_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    let settings = &mut h.state_mut().settings;
+    let work = settings.create_profile("Work").unwrap();
+    settings.switch_profile(&work, false).unwrap();
+    settings.set("notes.font_size", serde_json::json!(20));
+    settings.save_quiet().unwrap();
+    settings.switch_profile("default", false).unwrap();
+    settings.set("notes.font_size", serde_json::json!(12));
+    settings.save_quiet().unwrap();
+    settle(&mut h);
+    open(&mut h, "calculator");
+    check(&h, "Enable Calculator").click();
+    h.run();
+    h.state_mut().settings.switch_profile(&work, false).unwrap();
+    h.run();
+    h.get_by_label("Save & Apply").click();
+    h.run();
+    let settings = &h.state().settings;
+    assert_eq!(settings.active_profile(), work);
+    assert_eq!(settings.get_i64("notes.font_size"), Some(20), "the new profile keeps its own");
+    assert!(!settings.get_bool("calculator.enabled", true), "and has the edit");
+}
+
+/// Another section while it records: nothing on screen could end it any more, and every hotkey stayed off.
+#[test]
+fn a_recording_ends_when_its_field_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    open(&mut h, "general");
+    record(&mut h, 2);
+    assert!(!h.state_mut().ui.recording_left(), "its field is there");
+    h.run();
+    h.get_by_label("Animations").click();
+    h.run();
+    h.state_mut().ui.recording_left();
+    h.run();
+    assert!(h.state_mut().ui.recording_left(), "and says so, for the keys to work again");
+    assert!(!h.state().ui.busy(), "it ended with the section");
+}
+
+#[test]
+fn a_search_across_sections_with_a_changed_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_with(state(dir.path(), Look::Dark, Schema::get()), [980.0, 620.0], true);
+    settle(&mut h);
+    flip(&mut h, "Show notifications");
+    h.get_by_label("Search settings").focus();
+    h.run();
+    h.get_by_label("Search settings").type_text("notifications show");
+    h.run();
+    h.run();
+    if cfg!(target_os = "linux") {
+        let options = egui_kittest::SnapshotOptions::new().threshold(1.5).max_failed_pixels(300);
+        h.snapshot_options("settings_search_dark", &options);
+    }
+}
+
+#[test]
+fn parts_fold_and_the_side_list_jumps_to_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    open(&mut h, "general");
+    let drawn = |h: &Harness<'_, State>| h.state().ui.drawn().iter().any(|(k, _)| k == "general.tray_scroll");
+    assert!(drawn(&h));
+    h.get_by_label("Go to Tray").click();
+    settle(&mut h);
+    let heading = h.get_by_role_and_label(egui::Role::Button, "Tray");
+    assert!(heading.rect().min.y > 40.0 && heading.rect().max.y < 200.0, "{:?}", heading.rect());
+    heading.click();
+    settle(&mut h);
+    assert!(!drawn(&h), "folded away");
+    h.get_by_label("Go to Tray").click();
+    settle(&mut h);
+    assert!(drawn(&h), "and it opens again when it is asked for");
+}
+
+#[test]
+fn a_look_is_shown_while_it_is_chosen_and_undo_puts_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    open(&mut h, "appearance");
+    assert!(h.state().settings.get_bool("appearance.theme_style", true));
+    flip(&mut h, "Let themes change shapes and motion");
+    assert!(!h.state().settings.get_bool("appearance.theme_style", true), "tried at once");
+    assert!(h.state().outs.iter().any(|o| o.restyle));
+    assert_eq!(h.state().settings.all()["appearance"]["theme_style"], true, "but not stored");
+    h.get_by_label("Undo changes").click();
+    h.run();
+    assert!(h.state().settings.get_bool("appearance.theme_style", false));
+}
+
+#[test]
+fn the_long_list_with_tick_boxes_is_still_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state(dir.path(), Look::Dark, Schema::get());
+    state.settings.set("ui.settings_style", serde_json::json!("list"));
+    state.settings.set("ui.settings_switches", serde_json::json!(false));
+    let mut h = harness_with(state, [1000.0, 700.0], cfg!(target_os = "linux"));
+    open(&mut h, "general");
+    h.get_by_role_and_label(egui::Role::CheckBox, "Show notifications");
+    assert!(h.query_by_label("Go to Tray").is_none());
+    if cfg!(target_os = "linux") {
+        // the folder at the top right has another name every time
+        let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(400);
+        h.snapshot_options("settings_as_a_list_dark", &options);
+    }
+}
+
+#[test]
+fn one_option_opened_from_somewhere_else_is_in_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, [1000.0, 700.0]);
+    settle(&mut h);
+    h.state_mut().ui.open_field("general", "tray_messages");
+    settle(&mut h);
+    let row = check(&h, "Show notifications").rect();
+    assert!(row.min.y > 60.0 && row.max.y < 640.0, "{row:?}");
 }

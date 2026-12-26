@@ -62,7 +62,7 @@ pub fn segment_meter(painter: &Painter, rect: Rect, db: Option<f64>, limit: f64)
 
 /// Labels spread edge to edge under a bar ("40 70 85 100").
 pub fn scale(painter: &Painter, rect: Rect, labels: &[&str], tokens: &Tokens) {
-    let font = tokens.font(9.5, Weight::Regular, true);
+    let font = tokens.font(10.5, Weight::Regular, true);
     let n = labels.len().max(2) - 1;
     for (i, label) in labels.iter().enumerate() {
         let x = rect.min.x + rect.width() * i as f32 / n as f32;
@@ -101,8 +101,8 @@ fn safe_map(db: f64, secs: f64, r: Rect) -> Pos2 {
 pub fn safe_time(painter: &Painter, rect: Rect, current: Option<f64>, limit: f64, tokens: &Tokens) {
     let p = &tokens.p;
     let r = Rect::from_min_max(rect.min + vec2(46.0, 8.0), rect.max - vec2(10.0, 22.0));
-    let font = tokens.font(9.5, Weight::Regular, true);
-    let grid = Stroke::new(1.0, p.border);
+    let font = tokens.font(10.5, Weight::Regular, true);
+    let grid = p.line();
     for (secs, label) in SAFE_GRID {
         let y = safe_map(SAFE_X0, secs, r).y;
         painter.hline(r.x_range(), y, grid);
@@ -215,15 +215,10 @@ pub fn today(
     let y = |db: f64| {
         r.max.y - ((db.clamp(TODAY_LO, TODAY_HI) - TODAY_LO) / (TODAY_HI - TODAY_LO)) as f32 * r.height()
     };
-    let font = tokens.font(9.0, Weight::Regular, true);
+    let font = tokens.font(10.5, Weight::Regular, true);
     for db in [40.0, 60.0, 80.0, 100.0] {
         let at = y(db);
-        painter.extend(Shape::dashed_line(
-            &[pos2(r.min.x, at), pos2(r.max.x, at)],
-            Stroke::new(1.0, p.border),
-            1.0,
-            2.0,
-        ));
+        painter.extend(Shape::dashed_line(&[pos2(r.min.x, at), pos2(r.max.x, at)], p.line(), 1.0, 2.0));
         painter.text(
             pos2(rect.min.x + TODAY_AXIS - 6.0, at),
             Align2::RIGHT_CENTER,
@@ -317,7 +312,7 @@ pub fn week_tip(day: &str, avg: Option<f64>, dose: f64) -> String {
     format!("{name}\n{:.0} % of the day's allowance{heard}", dose * 100.0)
 }
 
-/// The last seven days: a bar per day for the dose (the dashed line is 100 % of a day's allowance) with the
+/// The last days: a bar per day for the dose (the dashed line is 100 % of a day's allowance) with the
 /// average level over it.
 pub fn week(
     painter: &Painter,
@@ -328,7 +323,7 @@ pub fn week(
 ) {
     let p = &tokens.p;
     let r = week_plot(rect);
-    painter.hline(r.x_range(), r.max.y + 0.5, Stroke::new(1.0, p.border));
+    painter.hline(r.x_range(), r.max.y + 0.5, p.line());
     let top = (days.iter().map(|d| d.2).fold(1.0, f64::max) * 1.1).max(1.25);
     let y100 = r.max.y - (f64::from(r.height()) / top) as f32;
     painter.extend(Shape::dashed_line(
@@ -345,9 +340,11 @@ pub fn week(
         RED,
     );
     let n = days.len().max(1);
-    let gap = 8.0;
+    // a month of them has no room for a name and a number on each
+    let many = n > 14;
+    let gap = if many { 3.0 } else { 8.0 };
     let w = (r.width() - gap * (n - 1) as f32) / n as f32;
-    let font = tokens.font(9.0, Weight::Regular, true);
+    let font = tokens.font(10.5, Weight::Regular, true);
     for (i, (day, avg, dose)) in days.iter().enumerate() {
         let x = r.min.x + i as f32 * (w + gap);
         let mut h = 0.0;
@@ -364,9 +361,27 @@ pub fn week(
             painter.rect_filled(Rect::from_min_size(pos2(x, r.max.y - h), vec2(w, h)), 3.0, colour);
         }
         let label_colour = if hover == Some(i) { p.text_primary } else { p.text_muted };
-        let label = week_label(day, i + 1 == days.len());
-        painter.text(pos2(x + w / 2.0, r.max.y + 3.0), Align2::CENTER_TOP, label, font.clone(), label_colour);
-        if let Some(avg) = avg {
+        let back = days.len() - 1 - i;
+        if many && back.is_multiple_of(5) {
+            let label = day.rsplit('-').next().unwrap_or_default().trim_start_matches('0');
+            painter.text(
+                pos2(x + w / 2.0, r.max.y + 3.0),
+                Align2::CENTER_TOP,
+                label,
+                font.clone(),
+                label_colour,
+            );
+        } else if !many {
+            let label = week_label(day, back == 0);
+            painter.text(
+                pos2(x + w / 2.0, r.max.y + 3.0),
+                Align2::CENTER_TOP,
+                label,
+                font.clone(),
+                label_colour,
+            );
+        }
+        if let Some(avg) = avg.filter(|_| !many) {
             painter.text(
                 pos2(x + w / 2.0, r.max.y - h - 2.0),
                 Align2::CENTER_BOTTOM,

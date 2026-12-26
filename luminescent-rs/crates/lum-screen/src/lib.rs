@@ -9,6 +9,7 @@ pub mod frame;
 pub mod loupe;
 pub mod ocr;
 pub mod ruler;
+pub mod shot;
 pub mod snap;
 
 pub use frame::Frame;

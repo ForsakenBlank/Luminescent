@@ -173,6 +173,10 @@ pub struct OnDate;
 
 impl OnDate {
     fn target(date: &str, time: &str) -> Option<DateTime> {
+        // half typed, 2026-12-3 is a day as well
+        if date.trim().len() != "2026-12-30".len() {
+            return None;
+        }
         let (h, m) = hm(time).unwrap_or((0, 0));
         let day: jiff::civil::Date =
             jiff::fmt::strtime::parse("%Y-%m-%d", date.trim()).ok()?.to_date().ok()?;
@@ -212,6 +216,7 @@ impl NodeRuntime for OnDate {
 
     fn info(&self, _status: &Status, look: &Look<'_>) -> Status {
         let text = match OnDate::target(&look.raw_str("date"), &look.raw_str("time")) {
+            None if look.raw_str("date").contains('-') => "⚠ write the date like 2026-12-30".to_owned(),
             None => "⚠ pick a date".to_owned(),
             Some(t)
                 if look.state().get("fired").and_then(|v| v.as_str()) == Some(OnDate::iso(t).as_str()) =>
@@ -231,12 +236,26 @@ impl NodeRuntime for OnDate {
 pub struct EventTrigger;
 
 impl NodeRuntime for EventTrigger {
+    fn start(&mut self, cx: &mut Cx<'_>) {
+        // this event is only sent while someone watches the clipboard
+        if cx.raw_str("event") == "clipboard.changed" {
+            cx.watch(Watch::Clipboard);
+        }
+    }
+
     fn event(&mut self, name: &str, text: &str, cx: &mut Cx<'_>) {
         if name == cx.raw_str("event") && text.to_lowercase().contains(&cx.raw_str("filter").to_lowercase()) {
+            if cx.would_loop(name) {
+                cx.set_status(WOULD_LOOP, None);
+                return;
+            }
+            cx.set_status("", None);
             cx.fire("fire", text);
         }
     }
 }
+
+const WOULD_LOOP: &str = "⚠ Would loop: this workspace caused it";
 
 fn yes_no(b: bool) -> String {
     if b { "yes".into() } else { "no".into() }
@@ -361,6 +380,11 @@ impl NodeRuntime for ClipTrigger {
 
     fn reading(&mut self, readings: &Readings, cx: &mut Cx<'_>) {
         if let Some(text) = &readings.clipboard {
+            if cx.would_loop("clipboard.changed") {
+                cx.set_status(WOULD_LOOP, None);
+                return;
+            }
+            cx.set_status("", None);
             cx.fire("changed", text);
         }
     }

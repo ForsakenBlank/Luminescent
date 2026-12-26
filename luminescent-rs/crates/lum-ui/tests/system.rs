@@ -50,7 +50,7 @@ fn sample(i: usize) -> Sample {
     let cores: Vec<f64> = (0..16).map(|c| wave(0.3 + c as f64 * 0.07, 5.0, 70.0)).collect();
     let usage = cores.iter().sum::<f64>() / cores.len() as f64;
     Sample {
-        time: 1_800_000_000.0 + i as f64,
+        time: 4_000_000_000.0 + i as f64,
         dt: 1.0,
         cpu: Cpu {
             usage,
@@ -197,6 +197,7 @@ fn harness(state: State, size: [f32; 2], render: bool) -> Harness<'static, State
     builder.build_ui_state(
         |ui, state: &mut State| {
             if !state.ready {
+                lum_platform::apps::no_icons();
                 lum_ui::fonts::install(ui.ctx());
                 lum_ui::Motion::off().install(ui.ctx());
                 if state.light { Tokens::light() } else { Tokens::dark() }.install(ui.ctx());
@@ -381,7 +382,7 @@ fn hud_and_sysmon_dark() {
     feed(&mut h, 70);
     assert!(h.state().perf_module.hud_on());
     let texts = h.state().sysmon.texts();
-    assert!(texts[2].contains("GiB"), "{texts:?}");
+    assert!(texts[2].contains(" GB"), "{texts:?}");
     photograph(&mut h, "perf_hud_sysmon_dark");
 }
 
@@ -418,6 +419,7 @@ fn every_page_of_the_side_draws() {
 #[test]
 fn every_character_the_pages_draw_is_in_the_fonts() {
     let ctx = egui::Context::default();
+    lum_platform::apps::no_icons();
     lum_ui::fonts::install(&ctx);
     Tokens::dark().install(&ctx);
     lum_ui::headless_pass(&ctx, egui::RawInput::default(), |_| {});
@@ -467,7 +469,7 @@ fn boost_game_alerts_and_startup_draw() {
         h.state().perf_module.data()["rules"],
         serde_json::json!([{"match": "", "priority": "below", "cores": []}])
     );
-    click_label(&mut h, "▸  Startup apps");
+    click_label(&mut h, "▶  Startup apps");
     assert!(h.query_by_label("Refresh").is_some());
 }
 
@@ -578,6 +580,22 @@ fn rules_and_automatic_game_mode_act_on_new_processes() {
     h.state().perf.publish(s);
     h.step();
     assert!(!h.state().perf_module.game_on(), "and it stops when the game closes");
+
+    let playing = |h: &mut Harness<'static, State>, n: usize, on: bool| {
+        let mut s = sample(n);
+        let game = proc(4_000_000, "gamey", "/games/gamey", 90.0, 900, 50.0, 2000);
+        s.procs = Some(if on { vec![game] } else { Vec::new() });
+        h.state().perf.publish(s);
+        h.step();
+        h.state().perf_module.game_on()
+    };
+    assert!(playing(&mut h, 2, true));
+    h.state_mut().perf_module.bind_pressed("game");
+    h.step();
+    assert!(!h.state().perf_module.game_on(), "stopped by hand");
+    assert!(!playing(&mut h, 3, true), "and it stays off while that game runs");
+    assert!(!playing(&mut h, 4, false));
+    assert!(playing(&mut h, 5, true), "the next time the game is opened it starts again");
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -607,4 +625,173 @@ fn alerts_page_light() {
     feed(&mut h, 3);
     click_label(&mut h, "🔔  Alerts & rules");
     photograph(&mut h, "perf_alerts_light");
+}
+
+#[test]
+fn processes_from_the_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, None);
+    state.page = Some("performance");
+    let mut h = harness(state, [1280.0, 760.0], true);
+    h.step();
+    click_label(&mut h, "☰  Processes");
+    feed(&mut h, 3);
+    // the busiest is the game, then firefox, then the script
+    for _ in 0..2 {
+        h.key_press(egui::Key::ArrowDown);
+        h.step();
+    }
+    h.key_press(egui::Key::End);
+    h.step();
+    h.key_press(egui::Key::Home);
+    h.step();
+    photograph(&mut h, "perf_processes_selected_dark");
+    h.key_press(egui::Key::Delete);
+    h.step();
+    h.step();
+    assert!(h.query_by_label_contains("End game.exe?").is_some(), "Delete asks first");
+}
+
+#[test]
+fn ending_the_desktop_is_said_out_loud() {
+    use lum_ui::system::perf::processes::warning_for;
+    let of = |name: &str| warning_for(&[name.to_owned()]).unwrap_or_default().to_owned();
+    assert!(of("Hyprland").contains("logged out"));
+    assert!(of("quickshell").contains("bar"));
+    assert!(of("luminescent").contains("Luminescent itself"));
+    assert_eq!(of("firefox"), "");
+}
+
+#[test]
+fn performance_opens_where_it_was_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state =
+        make(dir.path(), false, Some(r#"{"last_page": "processes", "proc_sort": ["name", false]}"#));
+    state.page = Some("performance");
+    let mut h = harness(state, [1280.0, 760.0], false);
+    h.step();
+    feed(&mut h, 2);
+    let y = |h: &Harness<'_, State>, label: &str| h.get_by_label(label).rect().min.y;
+    assert!(y(&h, "Discord") < y(&h, "game.exe"), "the Processes page, by name");
+    click_label(&mut h, "CPU");
+    assert_eq!(h.state().perf_module.data()["proc_sort"], serde_json::json!(["cpu", true]));
+    click_label(&mut h, "▦  Overview");
+    assert_eq!(h.state().perf_module.data()["last_page"], "overview");
+}
+
+#[test]
+fn a_hud_in_a_row_with_graphs_is_back_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let hud = r##"{"hud": {"on": true, "layout": "row", "anchor": "tc", "y": 0, "graphs": true, "border": true,
+        "accent": "#3DBE96", "elements": ["cpu", "cpu_temp", "gpu", "gpu_temp", "ram"]}}"##;
+    let mut h = harness(make(dir.path(), false, Some(hud)), [900.0, 120.0], true);
+    h.step();
+    assert!(h.state().perf_module.hud_on(), "it was on");
+    feed(&mut h, 70);
+    photograph(&mut h, "perf_hud_row_dark");
+    h.state_mut().perf_module.bind_pressed("hud");
+    h.step();
+    assert_eq!(h.state().perf_module.data()["hud"]["on"], false);
+}
+
+#[test]
+fn the_system_monitor_page_is_a_grid_of_the_rows_you_chose() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, None);
+    let saved = r#"{"x": 1, "rows": ["cpu", "mem", "vram", "gpu_temp", "read", "down"], "history_secs": 300, "mine": 7}"#;
+    std::fs::write(dir.path().join("data/sysmon.json"), saved).unwrap();
+    let events = EventBus::new();
+    let mut cx =
+        ModuleCx { settings: &mut state.settings, events: &events, notifier: &LogNotifier, safe_mode: false };
+    state.sysmon.start(&mut cx).unwrap();
+    state.page = Some("sysmon");
+    let mut h = harness(state, [1180.0, 640.0], true);
+    h.step();
+    feed(&mut h, 200);
+    assert_eq!(h.state().sysmon.texts().len(), 6);
+    photograph(&mut h, "sysmon_page_dark");
+}
+
+#[test]
+fn the_mouse_reads_a_graph_and_a_header_moves_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make(dir.path(), false, None);
+    state.page = Some("performance");
+    let mut h = harness(state, [1280.0, 900.0], true);
+    h.step();
+    feed(&mut h, 90);
+    let first = |h: &Harness<'_, State>| h.get_by_role_and_label(egui::Role::Group, "PROCESSOR").rect();
+    let card = first(&h);
+    // the graph is in the lower half of the card
+    h.hover_at(egui::pos2(card.max.x - 60.0, card.min.y + 100.0));
+    h.step();
+    h.step();
+    photograph(&mut h, "perf_graph_value_dark");
+    let from = card.min + egui::vec2(60.0, 20.0);
+    let to = h.get_by_role_and_label(egui::Role::Group, "MEMORY").rect().center();
+    h.hover_at(from);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(button(from, true));
+    h.step();
+    for i in 1..=4 {
+        h.hover_at(from + (to - from) * (i as f32 / 4.0));
+        h.step();
+    }
+    h.event(button(to, false));
+    h.step();
+    h.step();
+    assert!(first(&h).min.x > card.max.x, "it went to the other side");
+}
+
+#[test]
+fn boost_profiles_are_kept_by_name_and_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = r#"{"boost_profiles": {"Night": {"power:profile": "power-saver"}}, "boost_last": "Night"}"#;
+    let mut state = make(dir.path(), false, Some(data));
+    state.page = Some("performance");
+    let mut h = harness(state, [1200.0, 760.0], false);
+    h.step();
+    feed(&mut h, 2);
+    click_label(&mut h, "⚡  Boost");
+    // only where this computer has any of these settings
+    for _ in 0..50 {
+        if h.query_by_label("Delete the profile Night").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.step();
+    }
+    if h.query_by_label("Delete the profile Night").is_none() {
+        return;
+    }
+    assert!(h.query_by_label("Quiet").is_some() && h.query_by_label("Gaming").is_some());
+    click_label(&mut h, "Delete the profile Night");
+    assert_eq!(h.state().perf_module.data()["boost_profiles"], serde_json::json!({}));
+    assert!(h.state().perf_module.data()["boost_last"].is_null());
+}
+
+#[test]
+fn an_option_changed_in_boost_is_known_to_system_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::custom(dir.path());
+    paths.create_dirs().unwrap();
+    let mut settings = Settings::load(&paths);
+    let services = Services::detached(paths.data.clone());
+    let mut system = lum_ui::system::settings::SystemModule::new(&services);
+    let events = EventBus::new();
+    let mut cx =
+        ModuleCx { settings: &mut settings, events: &events, notifier: &LogNotifier, safe_mode: true };
+    system.start(&mut cx).unwrap();
+    services.take();
+    system.keep_option("hypr:decoration:blur:enabled", &serde_json::json!(false));
+    let saved = services.take().into_iter().find_map(|r| match r {
+        lum_ui::Request::SetSetting { key, value } if key == "syscontrol.saved" => Some(value),
+        _ => None,
+    });
+    assert_eq!(saved, Some(serde_json::json!({"hypr:decoration:blur:enabled": false})));
 }

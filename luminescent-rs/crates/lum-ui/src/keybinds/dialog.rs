@@ -1,11 +1,15 @@
 //! The keys dialog (Python's `_KeysDialog`): a key combination or mouse button, and for a new Hyprland bind the
 //! command it runs, or for one of your own keybinds what it does, its name and "Works while other keys are held".
 
-use egui::{Align, Context, Id, Layout, PointerButton, Sense, Stroke, StrokeKind, Ui, vec2};
+use egui::text::{CCursor, CCursorRange};
+use egui::{
+    Align, Context, EventFilter, Id, Key, Layout, Modifiers, PointerButton, Sense, StrokeKind, Ui, vec2,
+};
 use lum_platform::hotkeys::{Os, keys, normalize, pretty};
 use serde_json::{Map, Value, json};
 
 use super::{DOES, OLD_VOLUME, SHORTCUTS};
+use crate::dashboard::icons::Icons;
 use crate::dialog::{self, Outcome};
 use crate::module::{Request, Services};
 use crate::paint;
@@ -96,6 +100,8 @@ struct Search {
     /// (label, value) pairs.
     choices: Vec<(String, String)>,
     open: bool,
+    /// The suggestion the arrows are on.
+    at: Option<usize>,
 }
 
 impl Search {
@@ -127,38 +133,88 @@ impl Search {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, id: Id, hint: &str, name: &str) {
+    /// The suggestions for what is typed: none when it is one of them already.
+    fn matches(&self) -> Vec<(String, String)> {
+        let query = self.text.trim().to_lowercase();
+        if !self.open || self.choices.iter().any(|(label, _)| label.trim().to_lowercase() == query) {
+            return Vec::new();
+        }
+        let found = self.choices.iter().filter(|(label, _)| label.to_lowercase().contains(&query));
+        found.take(SUGGESTIONS).cloned().collect()
+    }
+
+    /// What the keys did to the open list, before the text box and the dialog see them.
+    fn keys(&mut self, ui: &mut Ui, matches: &[(String, String)]) -> Option<String> {
+        // a program typed in full stays as typed: Enter saves the dialog then
+        let typed = self.at.is_none() && lum_platform::terminal::which(self.text.trim()).is_some();
+        let on_one = self.at.is_some();
+        let (step, enter, tab, escape) = ui.input_mut(|i| {
+            let mut pressed = |key| i.consume_key(Modifiers::NONE, key);
+            let step = i32::from(pressed(Key::ArrowDown)) - i32::from(pressed(Key::ArrowUp));
+            (step, !typed && pressed(Key::Enter), on_one && pressed(Key::Tab), pressed(Key::Escape))
+        });
+        if escape {
+            self.open = false;
+            return None;
+        }
+        if step != 0 {
+            let count = matches.len() as i32;
+            self.at = Some(match self.at {
+                None if step > 0 => 0,
+                None => matches.len() - 1,
+                Some(at) => (at as i32 + step).rem_euclid(count) as usize,
+            });
+        }
+        if enter || tab {
+            return matches.get(self.at.unwrap_or(0)).map(|(label, _)| label.clone());
+        }
+        None
+    }
+
+    fn show(&mut self, ui: &mut Ui, id: Id, hint: &str, name: &str, mut icons: Option<&mut Icons>) {
         let width = ui.available_width();
+        let mut chosen = None;
+        let offered = self.matches();
+        if !offered.is_empty() && ui.memory(|m| m.has_focus(id)) {
+            chosen = self.keys(ui, &offered);
+        }
         let response =
             ui.add(TextInput::new(&mut self.text).hint(hint).width(width).id(id).name(name.to_owned()));
         if response.changed() {
             self.open = true;
+            self.at = None;
         }
-        if !self.open {
+        let matches = self.matches();
+        if matches.is_empty() {
             return;
         }
-        let query = self.text.trim().to_lowercase();
-        let matches: Vec<&(String, String)> = self
-            .choices
-            .iter()
-            .filter(|(label, _)| label.to_lowercase().contains(&query))
-            .take(SUGGESTIONS)
-            .collect();
-        if matches.is_empty() || matches.iter().any(|(label, _)| label.trim().to_lowercase() == query) {
-            return;
+        if response.has_focus() {
+            // Tab and Esc are the list's while it is there
+            let filter =
+                EventFilter { tab: true, escape: true, horizontal_arrows: true, vertical_arrows: true };
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
         }
-        let mut chosen = None;
         let tokens = Tokens::of(ui.ctx());
         let font = tokens.font(12.5, crate::fonts::Weight::Regular, false);
         crate::widgets::list::list_frame(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for (label, _) in matches {
+            for (i, (label, value)) in matches.iter().enumerate() {
                 let (rect, row) = ui.allocate_exact_size(vec2(width - 12.0, 24.0), Sense::click());
-                row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, label));
-                if row.hovered() {
+                let on = self.at == Some(i);
+                row.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, on, label));
+                if on {
+                    paint::fill(ui.painter(), rect, tokens.rs(), &tokens, Role::PrimaryMuted, 1.0);
+                } else if row.hovered() {
                     paint::fill(ui.painter(), rect, tokens.rs(), &tokens, Role::BgCardHover, 1.0);
                 }
-                let at = rect.left_center() + vec2(8.0, 0.0);
+                let mut at = rect.left_center() + vec2(8.0, 0.0);
+                if let Some(icons) = icons.as_mut() {
+                    if let Some(icon) = icons.get(ui.ctx(), value) {
+                        let place = egui::Rect::from_center_size(at + vec2(8.0, 0.0), vec2(16.0, 16.0));
+                        egui::Image::new(icon).paint_at(ui, place);
+                    }
+                    at.x += 24.0;
+                }
                 ui.painter().text(at, egui::Align2::LEFT_CENTER, label, font.clone(), tokens.p.text_primary);
                 if row.clicked() {
                     chosen = Some(label.clone());
@@ -166,8 +222,12 @@ impl Search {
             }
         });
         if let Some(label) = chosen {
+            let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(label.chars().count()))));
+            state.store(ui.ctx(), id);
             self.text = label;
             self.open = false;
+            self.at = None;
         }
     }
 }
@@ -179,6 +239,7 @@ struct Mine {
     kinds: Vec<(&'static str, &'static str)>,
     kind: usize,
     app: Search,
+    icons: Icons,
     command: String,
     tool: Search,
     keys: KeyField,
@@ -186,6 +247,8 @@ struct Mine {
     shortcut: usize,
     name: String,
     always: bool,
+    /// Only while this app is in front (its window class), empty: always.
+    only: Search,
     apps_wanted: Option<String>,
 }
 
@@ -209,6 +272,7 @@ impl Mine {
             kinds,
             kind,
             app: Search::default(),
+            icons: Icons::default(),
             command: String::new(),
             tool: Search::default(),
             keys: KeyField::default(),
@@ -216,6 +280,7 @@ impl Mine {
             shortcut: 0,
             name: text("name"),
             always: entry.get("always").is_some_and(|v| v.as_bool().unwrap_or(false)),
+            only: Search { text: text("only"), ..Search::default() },
             apps_wanted: None,
         };
         let pick = |kind: &str| if does == kind { value.clone() } else { String::new() };
@@ -255,7 +320,10 @@ impl Mine {
 
     fn show_value(&mut self, ui: &mut Ui, id: Id, services: &Services) {
         match self.does() {
-            "app" => self.app.show(ui, id.with("app"), "Type to search your apps, or a program name", "App"),
+            "app" => {
+                let hint = "Type to search your apps, or a program name";
+                self.app.show(ui, id.with("app"), hint, "App", Some(&mut self.icons));
+            }
             "command" => {
                 let width = ui.available_width();
                 ui.add(
@@ -265,7 +333,7 @@ impl Mine {
                         .name("Command"),
                 );
             }
-            "tool" => self.tool.show(ui, id.with("tool"), "", "Tool"),
+            "tool" => self.tool.show(ui, id.with("tool"), "", "Tool", None),
             "keys" => self.keys.show(ui, id.with("keys"), "Keys to press", services),
             _ => {
                 let labels: Vec<&str> = self.shortcuts.iter().map(|(_, l)| *l).collect();
@@ -340,6 +408,30 @@ impl KeysDialog {
         }
     }
 
+    /// The apps of the windows that are open now, for "Only in".
+    pub fn set_classes(&mut self, classes: Vec<String>) {
+        if let Some(mine) = self.mine.as_mut() {
+            mine.only.choices = classes.into_iter().map(|c| (c.clone(), c)).collect();
+        }
+    }
+
+    /// What is wrong with the app that was typed, when it is neither one of the apps nor a program or a file.
+    pub fn unknown_app(&self) -> Option<String> {
+        let mine = self.mine.as_ref().filter(|m| m.does() == "app" && !m.app.choices.is_empty())?;
+        let value = mine.app.value();
+        let known = value.is_empty()
+            || mine.app.choices.iter().any(|(_, v)| *v == value)
+            || value.contains("://")
+            || std::path::Path::new(&lum_platform::runner::expand(&value)).exists()
+            || value.split_whitespace().next().is_some_and(|p| lum_platform::terminal::which(p).is_some());
+        (!known).then(|| {
+            format!(
+                "“{value}” is not one of your apps, and there is no program with that name. Pick one from the \
+                 list, or choose “Run a command”."
+            )
+        })
+    }
+
     /// The keys, as Luminescent writes them (`ctrl+alt+k`).
     pub fn combo(&self) -> String {
         self.keys.value()
@@ -377,6 +469,10 @@ impl KeysDialog {
         entry.insert("value".into(), json!(mine.value()));
         entry.insert("name".into(), json!(name));
         entry.insert("always".into(), json!(mine.always));
+        let only = mine.only.value();
+        if !only.is_empty() {
+            entry.insert("only".into(), json!(only));
+        }
         entry
     }
 
@@ -424,11 +520,15 @@ impl KeysDialog {
                             .name("Name"),
                     );
                 });
+                row(ui, "Only in", |ui| {
+                    let hint = "Every app. Or one of the open windows, by its class (firefox, steam_app_730)";
+                    mine.only.show(ui, id.with("only"), hint, "Only in app", None);
+                });
                 row(ui, "", |ui| {
                     tip(ui.add(Checkbox::new(&mut mine.always, ALWAYS)), ALWAYS_TIP);
                 });
             }
-            ui.add(Text::new(HINT).px(11.0).tone(Tone::Muted).wrap());
+            ui.add(Text::new(HINT).px(11.0).tone(Tone::Help).wrap());
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -468,12 +568,7 @@ impl KeysDialog {
         if ui.is_rect_visible(rect) {
             let role = if response.hovered() { Role::BgCardHover } else { Role::BgCard };
             paint::fill(ui.painter(), rect, tokens.rs(), tokens, role, 1.0);
-            ui.painter().rect_stroke(
-                rect,
-                tokens.rs(),
-                Stroke::new(1.0, tokens.p.border),
-                StrokeKind::Inside,
-            );
+            ui.painter().rect_stroke(rect, tokens.rs(), tokens.p.line(), StrokeKind::Inside);
             let font = tokens.font(12.0, crate::fonts::Weight::Regular, false);
             ui.painter().text(
                 rect.left_center() + vec2(10.0, 0.0),
@@ -577,5 +672,80 @@ mod mouse_tests {
         assert_eq!(mouse_combo(0x116, &[]).as_deref(), Some("mouse:278"));
         assert_eq!(mouse_combo(0x110, &[]), None, "a plain left click is a click on the pad");
         assert_eq!(mouse_combo(0x111, &["ctrl"]).as_deref(), Some("ctrl+mouse:273"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, RawInput};
+
+    fn key(key: Key) -> Event {
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+    }
+
+    /// Runs one pass with these events; gives back whether Enter and Esc were left for the dialog.
+    fn pass(ctx: &Context, search: &mut Search, events: Vec<Event>) -> (bool, bool) {
+        let mut left = (false, false);
+        let input = RawInput { events, ..RawInput::default() };
+        crate::headless_pass(ctx, input, |ui| {
+            Tokens::dark().install(ui.ctx());
+            let id = Id::unique("search");
+            ui.memory_mut(|m| m.request_focus(id));
+            search.show(ui, id, "", "App", None);
+            left = ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        });
+        left
+    }
+
+    fn apps() -> Search {
+        let list = ["Files", "Firefox", "Firewall settings"];
+        let choices = list.map(|n| (n.to_owned(), format!("/apps/{n}.desktop"))).to_vec();
+        Search { choices, ..Search::default() }
+    }
+
+    #[test]
+    fn the_app_list_is_used_from_the_keyboard() {
+        let ctx = Context::default();
+        let mut search = apps();
+        pass(&ctx, &mut search, Vec::new());
+        pass(&ctx, &mut search, vec![Event::Text("fire".into())]);
+        assert_eq!(search.matches().len(), 2);
+        pass(&ctx, &mut search, vec![key(Key::ArrowDown)]);
+        let left = pass(&ctx, &mut search, vec![key(Key::Enter)]);
+        assert_eq!(left, (false, false), "that Enter does not save the dialog");
+        assert_eq!((search.text.as_str(), search.value().as_str()), ("Firefox", "/apps/Firefox.desktop"));
+        assert!(search.matches().is_empty(), "the list is gone");
+        assert!(pass(&ctx, &mut search, vec![key(Key::Enter)]).0, "the next one does");
+    }
+
+    #[test]
+    fn esc_closes_the_list_and_enter_takes_the_first() {
+        let ctx = Context::default();
+        let mut search = apps();
+        pass(&ctx, &mut search, Vec::new());
+        pass(&ctx, &mut search, vec![Event::Text("fi".into())]);
+        assert!(!pass(&ctx, &mut search, vec![key(Key::Escape)]).1);
+        assert!(search.matches().is_empty());
+        assert_eq!(search.text, "fi", "what was typed stays");
+        pass(&ctx, &mut search, vec![Event::Text("l".into())]);
+        pass(&ctx, &mut search, vec![key(Key::Enter)]);
+        assert_eq!(search.text, "Files");
+    }
+
+    #[test]
+    fn an_app_that_is_not_there_is_named() {
+        let mut dialog = KeysDialog::new("New", "ctrl+k").mine(&Map::new(), &[]);
+        dialog.set_apps(vec![("Firefox".into(), "/apps/firefox.desktop".into())]);
+        let mut typed = |text: &str| {
+            dialog.mine.as_mut().expect("one of my keybinds").app.text = text.to_owned();
+            dialog.unknown_app()
+        };
+        assert!(typed("fire").is_some_and(|e| e.contains("fire")));
+        assert_eq!(typed("Firefox"), None);
+        assert_eq!(typed("https://example.com"), None);
+        if !cfg!(windows) {
+            assert_eq!(typed("sh -c true"), None);
+        }
     }
 }

@@ -205,6 +205,15 @@ fn ten_wrong_codes_stop_hosting() {
         statuses: Mutex::default(),
     });
     let host = Host::start_with_code(store, "test-pc", memory.clone(), 0, "123456".into()).unwrap();
+    // one that connects and says nothing, and one that announces half a gigabyte
+    let silent = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
+    let mut huge = TcpStream::connect(("127.0.0.1", host.port())).unwrap();
+    std::io::Write::write_all(&mut huge, b"ATLS\0\x1f\xff\xff\xff").unwrap();
+    let start = std::time::Instant::now();
+    let (kind, _) = wire::read_frame(&mut huge).unwrap();
+    assert_eq!(kind, ERROR);
+    assert!(start.elapsed() < Duration::from_secs(20), "the silent one held it up for {:?}", start.elapsed());
+    drop(silent);
     for _ in 0..10 {
         assert_eq!(call(host.port(), "654321", &json!({"action": "hello"})).unwrap_err(), "Wrong code");
     }
@@ -214,7 +223,10 @@ fn ten_wrong_codes_stop_hosting() {
         waited += 1;
     }
     assert!(!host.running());
-    assert!(memory.statuses.lock().unwrap().contains(&"Too many wrong codes, hosting stopped".to_owned()));
+    let statuses = memory.statuses.lock().unwrap().clone();
+    assert!(statuses.contains(&"Too many wrong codes, hosting stopped".to_owned()));
+    assert!(statuses.contains(&"Wrong code, 9 tries left".to_owned()));
+    assert!(statuses.contains(&"Wrong code, 1 try left".to_owned()));
     // and the port is free again
     assert!(TcpStream::connect(("127.0.0.1", host.port())).is_err());
 }

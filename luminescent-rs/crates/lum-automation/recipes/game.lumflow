@@ -1,0 +1,66 @@
+{
+  "name": "Game mode when a game starts",
+  "nodes": [
+    {
+      "id": "game",
+      "type": "process",
+      "x": -440,
+      "y": -120,
+      "title": "The game",
+      "fields": {
+        "name": "cs2"
+      }
+    },
+    {
+      "id": "on",
+      "type": "lum_action",
+      "x": -80,
+      "y": -160,
+      "title": "Game mode on",
+      "fields": {
+        "action": "performance:game"
+      }
+    },
+    {
+      "id": "off",
+      "type": "lum_action",
+      "x": -80,
+      "y": 40,
+      "title": "Game mode off",
+      "fields": {
+        "action": "performance:game"
+      }
+    },
+    {
+      "id": "n",
+      "type": "comment",
+      "x": 280,
+      "y": -160,
+      "fields": {
+        "text": "Write your game's program name on the left (Performance → Processes shows it). Game mode goes on when it starts and off when it closes.\n\nThe tool switches Game mode over, so leave it off before you start the game."
+      }
+    }
+  ],
+  "wires": [
+    {
+      "src": [
+        "game",
+        "out:started"
+      ],
+      "dst": [
+        "on",
+        "in:run"
+      ]
+    },
+    {
+      "src": [
+        "game",
+        "out:stopped"
+      ],
+      "dst": [
+        "off",
+        "in:run"
+      ]
+    }
+  ]
+}

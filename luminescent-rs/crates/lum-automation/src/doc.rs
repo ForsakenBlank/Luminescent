@@ -20,8 +20,9 @@ pub fn new_id() -> String {
 }
 
 /// Reads a saved file (`None` when there is none) and repairs it the way `_load` does: the first start gets
-/// the switched-off example, node types this version does not know and wires to missing nodes are dropped,
-/// and every field missing from a node gets its default.
+/// the switched-off example, wires to missing nodes are dropped, and every field missing from a node gets its
+/// default. Python dropped node types it did not know; here they stay, or opening a file from a newer version once
+/// would lose them.
 pub fn load(saved: Option<Value>) -> Value {
     let mut d = match saved {
         Some(Value::Object(d)) if d.get("workspaces").is_some_and(Value::is_array) => d,
@@ -70,7 +71,7 @@ fn repair_workspace(ws: &mut Map<String, Value>) {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|n| n.get("type").and_then(Value::as_str).and_then(spec::spec).is_some())
+        .filter(|n| n.get("type").is_some_and(Value::is_string))
         .cloned()
         .collect();
     ws.insert("nodes".into(), Value::Array(nodes));
@@ -106,9 +107,10 @@ fn repair_node(n: &mut Map<String, Value>) {
     set_default(n, "y", || json!(0));
     set_default(n, "title", || json!(""));
     set_default(n, "off", || json!(false));
-    let spec =
-        n.get("type").and_then(Value::as_str).and_then(spec::spec).expect("unknown types were dropped");
+    let spec = n.get("type").and_then(Value::as_str).and_then(spec::spec).unwrap_or(spec::unknown());
     let mut fields = spec.default_fields();
+    // left out rather than filled in, so the file stays one that older versions wrote
+    fields.retain(|key, _| spec.field(key).is_none_or(|f| f.old.is_none()));
     if let Some(Value::Object(saved)) = n.get("fields") {
         for (k, v) in saved {
             fields.insert(k.clone(), v.clone());
@@ -204,10 +206,43 @@ pub fn imported_workspace(file: &Value) -> Option<Value> {
     if !ws["nodes"].is_array() || !ws["wires"].is_array() {
         return None;
     }
-    let mut repaired = copy_workspace(&ws, &name);
-    repair_workspace(repaired.as_object_mut().expect("still an object"));
-    ws = repaired;
-    Some(ws)
+    // first, so the copy meets only nodes and wires that are whole
+    repair_workspace(ws.as_object_mut().expect("still an object"));
+    Some(copy_workspace(&ws, &name))
+}
+
+/// How many deleted workspaces can be brought back.
+const BIN: usize = 10;
+
+/// Keeps a deleted workspace in the document's `bin`, which older versions leave alone.
+pub fn throw_away(doc: &mut Value, ws: Value) {
+    let Some(doc) = doc.as_object_mut() else { return };
+    let bin = doc.entry("bin").or_insert_with(|| json!([]));
+    if !bin.is_array() {
+        *bin = json!([]);
+    }
+    if let Some(bin) = bin.as_array_mut() {
+        bin.push(ws);
+        let over = bin.len().saturating_sub(BIN);
+        bin.drain(..over);
+    }
+}
+
+/// A workspace's frames: titled areas that nodes sit in, `[{"id", "x", "y", "w", "h", "title", "colour"}]`. The key
+/// is only there when there are some, so a file without them stays as older versions wrote it.
+pub fn set_frames(ws: &mut Value, frames: &Value) {
+    let Some(ws) = ws.as_object_mut() else { return };
+    if frames.as_array().is_some_and(|f| !f.is_empty()) {
+        ws.insert("frames".into(), frames.clone());
+    } else {
+        ws.shift_remove("frames");
+    }
+}
+
+/// How many of a workspace's nodes this version does not know.
+pub fn unknown_nodes(ws: &Value) -> usize {
+    let nodes = ws["nodes"].as_array().into_iter().flatten();
+    nodes.filter(|n| spec::spec(str_of(n, "type")).is_none()).count()
 }
 
 pub fn workspaces(doc: &Value) -> &[Value] {
@@ -256,8 +291,11 @@ mod tests {
         let file = json!({"nodes": [{"id": "a", "type": "show"}, {"id": "b", "type": "gone"}], "wires": []});
         let ws = imported_workspace(&file).unwrap();
         assert_eq!(ws["name"], "Imported");
-        assert_eq!(ws["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(ws["nodes"].as_array().unwrap().len(), 2);
         assert_eq!(ws["nodes"][0]["title"], "");
+        assert_eq!((ws["nodes"][1]["type"].as_str(), unknown_nodes(&ws)), (Some("gone"), 1));
+        let broken = json!({"nodes": [1, {"no": "type"}, null], "wires": [2, {"src": 3}]});
+        assert_eq!(imported_workspace(&broken).unwrap()["nodes"], json!([]));
         assert!(imported_workspace(&json!({"nodes": "no"})).is_none());
     }
 }

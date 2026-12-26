@@ -19,14 +19,49 @@ on:
 
 permissions:
   contents: write
+  checks: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # before anything is built: a version that is out already would have its downloads replaced, and a release says what is
+  # new and comes from a commit whose checks passed
+  ready:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: This version is new and has its part of the changelog
+        run: |
+          v=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' luminescent-rs/Cargo.toml)
+          if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::v$v is released already; set the next version in luminescent-rs/Cargo.toml"; exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && git ls-remote --exit-code origin "refs/tags/v$v" >/dev/null; then
+            echo "::error::the tag v$v is there already; set the next version in luminescent-rs/Cargo.toml"; exit 1
+          fi
+          if ! awk -v h="## $v" '$0 == h {on=1; next} /^## / && on {exit} on' CHANGELOG.md | grep -q '[^[:space:]]'; then
+            echo "::error::CHANGELOG.md has nothing under \"## $v\""; exit 1
+          fi
+      - name: The rust checks passed for this commit
+        run: |
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" \
+            --jq '.check_runs[] | select(.app.slug == "github-actions") | select(.name | startswith("check (") or . == "deny")
+              | "\(.name): \(.conclusion // .status)"')
+          echo "${runs:-none}"
+          if [ -z "$runs" ]; then
+            echo "::error::rust.yml has not run for this commit; run it from the Actions tab first"; exit 1
+          fi
+          if echo "$runs" | grep -qv ': success$'; then
+            echo "::error::not every check of rust.yml passed for this commit"; exit 1
+          fi
+
   # the build list: Linux always, Windows unless Run workflow had "Build the Windows download too" off
   # (a tag push always builds both)
   targets:
+    needs: ready
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}

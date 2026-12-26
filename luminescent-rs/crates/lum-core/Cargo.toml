@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 jiff.workspace = true
 qrcode.workspace = true
+rqrr.workspace = true
 crossbeam-channel.workspace = true
 fastrand.workspace = true
 serde.workspace = true
@@ -20,7 +21,6 @@ uuid.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
-rqrr.workspace = true
 lum-fixtures.workspace = true
 tempfile.workspace = true
 

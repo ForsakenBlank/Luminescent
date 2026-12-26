@@ -16,9 +16,14 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
 enum Target {
-    Combo { combo: String, check_mods: Vec<String> },
+    Combo(String),
     HoldPress(String),
     HoldRelease(String),
+    /// Another modifier (or Tab) went down while this hold key is.
+    OnTop {
+        hold: String,
+        name: &'static str,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -37,12 +42,6 @@ enum Cmd {
     Unbind(Vec<String>),
     UnbindAll,
     Reinstall(Vec<(String, Bind)>),
-    /// The combo's modifiers must really be down (an `always` hotkey: `ignore_mods` drops them).
-    FireIfHeld {
-        combo: String,
-        mods: Vec<String>,
-        at: Instant,
-    },
     Watch(String),
     Unwatch(String),
     ResetWatches,
@@ -111,41 +110,61 @@ impl HyprKeys {
     }
 }
 
+/// What may go down while a lone modifier is held that means it is not held for itself: its name, its keys and the
+/// modifier it is.
+const ON_TOP: &[(&str, &[&str], Option<&str>)] = &[
+    ("ctrl", &["Control_L", "Control_R"], Some("CTRL")),
+    ("shift", &["Shift_L", "Shift_R"], Some("SHIFT")),
+    ("windows", &["Super_L", "Super_R"], Some("SUPER")),
+    ("alt", &["Alt_L", "Alt_R"], Some("ALT")),
+    ("tab", &["Tab"], None),
+];
+
 const fn opts(release: bool, non_consuming: bool, ignore_mods: bool) -> BindOptions {
-    BindOptions { release, non_consuming, ignore_mods }
+    BindOptions { release, non_consuming, ignore_mods, own_mods: 0 }
 }
+
+/// `keys` with these modifiers, and with each set of the other modifiers on top.
+fn with_any_mods(mods: &[&str], key: &str) -> Vec<String> {
+    let others: Vec<&str> = keys::HYPR_MODS.iter().copied().filter(|m| !mods.contains(m)).collect();
+    (0..1_usize << others.len())
+        .map(|set| {
+            let more = others.iter().enumerate().filter(|(i, _)| set & (1 << i) != 0).map(|(_, m)| *m);
+            mods.iter().copied().chain(more).chain([key]).collect::<Vec<_>>().join(" + ")
+        })
+        .collect()
+}
+
+/// How long after a config reload the binds that failed are tried once more.
+const REINSTALL_WAIT: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 1 });
 
 impl Backend for HyprKeys {
     fn add(&mut self, combo: &str, o: Options, check_clash: bool) {
         let mut keys_list = keys::to_hyprland(combo);
         let (mods, key) = keys::split(combo);
-        let mut check_mods = Vec::new();
-        if o.always && !mods.is_empty() {
-            // Hyprland's ignore_mods drops the combo's own modifiers too: check those by hand
-            let ks = keys::keysym(&key, keys::Os::Linux);
-            if !ks.is_empty() {
-                keys_list = vec![ks];
-            }
-            check_mods = mods;
-        }
         // a bare modifier (the cheat sheet on "alt") fires on release, or it would eat every Alt shortcut
         let bare_mod = keys::is_modifier(combo);
         // hotkeys also reach the focused app, as the Windows hook does, unless Settings says to keep them
-        let passes = bare_mod || o.non_consuming || o.always || super::pass_keys();
-        let options = opts(bare_mod, passes, o.always && !bare_mod);
+        let passes = bare_mod || o.non_consuming || o.always || (super::pass_keys() && !o.keep);
+        let hmods: Vec<&str> = mods.iter().filter_map(|m| keys::hypr_modifier(m)).collect();
+        let ks = keys::keysym(&key, keys::Os::Linux);
+        let mut options = opts(bare_mod, passes, o.always && !bare_mod && hmods.is_empty());
+        if o.always && !hmods.is_empty() && !ks.is_empty() {
+            // Hyprland's ignore_mods drops the combo's own modifiers too, and it can not always say whether a
+            // modifier is down: a plain F set off Ctrl+F. A bind for each set of modifiers matches exactly.
+            keys_list = with_any_mods(&hmods, &ks);
+            options.own_mods = keys::mask(&hmods);
+        }
         let binds: Vec<(String, Bind)> = keys_list
             .iter()
-            .map(|k| {
-                let target = Target::Combo { combo: combo.to_owned(), check_mods: check_mods.clone() };
-                self.new_bind(k.clone(), options, target)
-            })
+            .map(|k| self.new_bind(k.clone(), options, Target::Combo(combo.to_owned())))
             .collect();
         let clash = check_clash.then(|| (combo.to_owned(), keys_list));
         self.bind(binds, clash);
     }
 
     fn remove(&mut self, combo: &str) {
-        self.drop_where(|t| matches!(t, Target::Combo { combo: c, .. } if c == combo));
+        self.drop_where(|t| matches!(t, Target::Combo(c) if c == combo));
     }
 
     fn add_hold(&mut self, key: &str) {
@@ -167,11 +186,27 @@ impl Backend for HyprKeys {
                 }
             }
         }
+        // Hyprland can not say whether another modifier is down, so it tells when one goes down on top of this one, and
+        // Tab: Alt+Tab and Ctrl+Alt+… started drawing
+        if let Some(m) = keys::hypr_modifier(key) {
+            for (name, syms, other) in ON_TOP.iter().filter(|(_, _, other)| *other != Some(m)) {
+                for ks in *syms {
+                    // depending on timing the new one counts as held already
+                    let mods = [Some(m.to_owned()), other.map(|o| format!("{m} + {o}"))];
+                    for mods in mods.into_iter().flatten() {
+                        let target = Target::OnTop { hold: key.to_owned(), name };
+                        binds.push(self.new_bind(format!("{mods} + {ks}"), opts(false, true, false), target));
+                    }
+                }
+            }
+        }
         self.bind(binds, None);
     }
 
     fn remove_hold(&mut self, key: &str) {
-        self.drop_where(|t| matches!(t, Target::HoldPress(k) | Target::HoldRelease(k) if k == key));
+        self.drop_where(|t| {
+            matches!(t, Target::HoldPress(k) | Target::HoldRelease(k) | Target::OnTop { hold: k, .. } if k == key)
+        });
         self.held.retain(|k| k != key);
         let _ = self.tx.send(Cmd::Unwatch(key.to_owned()));
     }
@@ -205,7 +240,7 @@ impl Backend for HyprKeys {
             DesktopEvent::Bind { id, at } => {
                 let Some(bind) = self.binds.get(id) else { return };
                 match bind.target.clone() {
-                    Target::Combo { combo, check_mods } => {
+                    Target::Combo(combo) => {
                         let by = combo.rsplit('+').next().unwrap_or(&combo).to_owned();
                         for hold in &self.held {
                             self.signal(Signal::Interrupt {
@@ -214,11 +249,7 @@ impl Backend for HyprKeys {
                                 by_combo: Some(combo.clone()),
                             });
                         }
-                        if check_mods.is_empty() {
-                            self.signal(Signal::Pressed { combo, at: *at });
-                        } else {
-                            let _ = self.tx.send(Cmd::FireIfHeld { combo, mods: check_mods, at: *at });
-                        }
+                        self.signal(Signal::Pressed { combo, at: *at });
                     }
                     Target::HoldPress(key) => {
                         if !self.held.contains(&key) {
@@ -226,6 +257,9 @@ impl Backend for HyprKeys {
                         }
                         let _ = self.tx.send(Cmd::Watch(key.clone()));
                         self.signal(Signal::HoldDown { key });
+                    }
+                    Target::OnTop { hold, name } => {
+                        self.signal(Signal::Interrupt { hold, by: name.to_owned(), by_combo: None });
                     }
                     Target::HoldRelease(key) => {
                         self.held.retain(|k| *k != key);
@@ -310,8 +344,10 @@ impl Worker {
                             let _ = self.hypr.unbind(done);
                         }
                         let what = match &b.target {
-                            Target::Combo { combo, .. } => combo.clone(),
-                            Target::HoldPress(k) | Target::HoldRelease(k) => k.clone(),
+                            Target::Combo(combo) => combo.clone(),
+                            Target::HoldPress(k) | Target::HoldRelease(k) | Target::OnTop { hold: k, .. } => {
+                                k.clone()
+                            }
                         };
                         tracing::warn!("could not bind {what:?}: {e}");
                         self.signal(Signal::Refused { combo: what, reason: e });
@@ -328,13 +364,28 @@ impl Worker {
                 let _ = self.hypr.unbind_all();
             }
             Cmd::Reinstall(binds) => {
-                for (id, b) in binds {
-                    let _ = self.hypr.bind(&id, &b.keys, b.opts);
+                let bind = |b: &(String, Bind)| self.hypr.bind(&b.0, &b.1.keys, b.1.opts);
+                let mut failed: Vec<(String, Bind)> =
+                    binds.into_iter().filter(|b| bind(b).is_err()).collect();
+                if failed.is_empty() {
+                    return;
                 }
-            }
-            Cmd::FireIfHeld { combo, mods, at } => {
-                if mods.iter().all(|m| self.key_state(m) != Some(false)) {
-                    self.signal(Signal::Pressed { combo, at });
+                // Hyprland may still be busy with its config
+                std::thread::sleep(REINSTALL_WAIT);
+                let mut reason = String::new();
+                failed.retain(|b| bind(b).map_err(|e| reason = e).is_err());
+                let mut combos: Vec<String> = Vec::new();
+                for (_, b) in &failed {
+                    let (Target::Combo(what)
+                    | Target::HoldPress(what)
+                    | Target::HoldRelease(what)
+                    | Target::OnTop { hold: what, .. }) = &b.target;
+                    if !combos.contains(what) {
+                        combos.push(what.clone());
+                    }
+                }
+                if !combos.is_empty() {
+                    self.signal(Signal::NotBack { combos, reason });
                 }
             }
             Cmd::Watch(key) => {
@@ -375,7 +426,7 @@ impl Worker {
     /// True if every key in `combo` is held, False if one is not, None if Hyprland can not tell.
     fn key_state(&mut self, combo: &str) -> Option<bool> {
         let mut result = Some(true);
-        for part in keys::normalize(combo).split('+') {
+        for part in keys::parts(&keys::normalize(combo)) {
             let syms = keys::keysyms_of(part, keys::Os::Linux);
             let syms: Vec<&str> = syms.iter().map(String::as_str).collect();
             match self.hypr.key_down(&syms) {
@@ -422,10 +473,19 @@ impl Worker {
         let key = key.to_lowercase();
         let mask = i64::from(keys::mask(hmods));
         binds.iter().find_map(|b| {
-            let same_key = b.get("key").and_then(Value::as_str).unwrap_or("").to_lowercase() == key;
+            let code = b.get("keycode").and_then(Value::as_i64).unwrap_or(0);
+            // a bind on "code:10" has no key name, but it is the 1 key all the same
+            let named = b.get("key").and_then(Value::as_str).filter(|k| !k.is_empty());
+            let named = named.or_else(|| lum_hypr::hyprbinds::keysym_of_code(code)).unwrap_or("");
+            let same_key = named.to_lowercase() == key;
             let same_mods = b.get("modmask").and_then(Value::as_i64).unwrap_or(-1) == mask;
             let release = b.get("release").and_then(Value::as_bool).unwrap_or(false);
             (same_key && same_mods && !release).then(|| {
+                if b.get("description").and_then(Value::as_str) == Some(lum_hypr::lua::WORKSPACES_DESC) {
+                    return format!(
+                        "{keys} is already used by the workspace sets (System Settings, Workspaces)"
+                    );
+                }
                 let what = b.get("dispatcher").and_then(Value::as_str).unwrap_or("");
                 let mut text = format!("{keys} is already bound in your Hyprland config");
                 if !what.is_empty() {
@@ -524,6 +584,27 @@ mod tests {
     }
 
     #[test]
+    fn another_modifier_or_tab_on_top_of_a_hold_key_is_told() {
+        let fake = FakeHyprland::start();
+        let mut m = manager(&fake);
+        m.register_hold("doodle", "alt", true).expect("ok");
+        let on_top = |c: &String| c.contains("LUMRS.bind") && !c.contains("+ Alt_") && !c.contains("\"Alt_");
+        let end = Instant::now() + Duration::from_secs(3);
+        while fake.sent().iter().filter(|c| on_top(c)).count() < 13 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let binds: Vec<String> = fake.sent().into_iter().filter(on_top).collect();
+        assert_eq!(binds.len(), 13, "Ctrl, Shift and Super on both sides, each held already or not, and Tab");
+        assert!(binds.iter().any(|b| b.contains("\"ALT + CTRL + Control_L|0|1\"")), "{binds:?}");
+        m.desktop_event(&bind("k1"));
+        // the eight of Alt itself come first, then Ctrl
+        m.desktop_event(&bind("k9"));
+        m.desktop_event(&bind("k21"));
+        let told = |key: &str| HotkeyEvent::Interrupted { owner: "doodle".into(), key: key.into() };
+        assert_eq!(poll_until(&mut m, 3)[1..], [told("ctrl"), told("tab")]);
+    }
+
+    #[test]
     fn a_hold_key_is_four_binds_and_a_missed_release_is_caught() {
         let fake = FakeHyprland::start();
         // Hyprland says Alt is down at first (so "up" is trusted), then up
@@ -539,7 +620,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let binds: Vec<String> = fake.sent().into_iter().filter(|c| c.contains("LUMRS.bind")).collect();
-        assert_eq!(binds.len(), 8, "four for each Alt key");
+        let own = binds.iter().filter(|b| b.contains("Alt_L") || b.contains("Alt_R")).count();
+        assert_eq!(own, 8, "four for each Alt key");
         assert!(binds[1].contains("\"ALT + Alt_L|0|1\""));
         assert!(binds[2].contains("\"ALT + Alt_L|1|1\""));
         m.desktop_event(&bind("k1"));
@@ -554,6 +636,82 @@ mod tests {
             poll_until(&mut m, 1),
             [HotkeyEvent::HoldUp { owner: "doodle".into(), key: "alt".into() }]
         );
+    }
+
+    #[test]
+    fn a_hotkey_that_works_with_other_keys_held_still_needs_its_own_modifiers() {
+        let fake = FakeHyprland::start();
+        let mut m = manager(&fake);
+        let always = Options { always: true, ..Default::default() };
+        m.register("mine", "ctrl+f", "one", "", always).expect("ok");
+        m.register("mine", "shift+f", "two", "", always).expect("ok");
+        fake.wait_for(|c| c.contains("\"k16\"")).expect("eight binds each");
+        let binds: Vec<String> = fake.sent().into_iter().filter(|c| c.contains("LUMRS.bind(")).collect();
+        assert_eq!(binds.len(), 16);
+        assert!(
+            binds.iter().all(|b| !b.contains("ignore_mods") && !b.contains("(\"f|")),
+            "never the bare key"
+        );
+        assert!(
+            binds[..8].iter().all(|b| b.contains("CTRL")) && binds[8..].iter().all(|b| b.contains("SHIFT"))
+        );
+        let slots: std::collections::BTreeSet<&str> =
+            binds.iter().filter_map(|b| b.split('"').nth(1)).collect();
+        assert_eq!(slots.len(), 16, "where the two meet each has its own slot");
+        m.desktop_event(&bind("k3"));
+        m.desktop_event(&bind("k9"));
+        let ids: Vec<String> = poll_until(&mut m, 2)
+            .into_iter()
+            .filter_map(|e| if let HotkeyEvent::Fired { id, .. } = e { Some(id) } else { None })
+            .collect();
+        assert_eq!(ids, ["one", "two"]);
+    }
+
+    #[test]
+    fn your_bind_by_key_code_is_seen_as_the_digit_it_is() {
+        let fake = FakeHyprland::start();
+        fake.answer(|c| {
+            (c == "j/binds").then(|| {
+                r#"[{"key": "", "keycode": 10, "modmask": 72, "dispatcher": "workspace", "description": ""},
+                    {"key": "Left", "modmask": 68, "description": "Luminescent workspaces"}]"#
+                    .into()
+            })
+        });
+        let mut m = manager(&fake);
+        m.register("overlay", "super+alt+1", "a", "", Default::default()).expect("ok for now");
+        m.register("overlay", "super+ctrl+left", "b", "", Default::default()).expect("ok for now");
+        let reasons: Vec<String> = poll_until(&mut m, 2)
+            .into_iter()
+            .filter_map(|e| if let HotkeyEvent::Refused { reason, .. } = e { Some(reason) } else { None })
+            .collect();
+        assert_eq!(reasons.len(), 2, "{reasons:?}");
+        assert!(reasons[0].contains("already bound in your Hyprland config (workspace)"), "{reasons:?}");
+        assert!(reasons[1].contains("workspace sets"), "{reasons:?}");
+    }
+
+    #[test]
+    fn hotkeys_that_do_not_come_back_after_a_reload_are_told_once() {
+        let fake = FakeHyprland::start();
+        let mut m = manager(&fake);
+        m.register("overlay", "ctrl+k", "open", "", Default::default()).expect("ok");
+        m.register("overlay", "ctrl+j", "other", "", Default::default()).expect("ok");
+        fake.wait_for(|c| c.contains("\"k2\"")).expect("bound");
+        fake.answer(|c| match c {
+            c if c.contains("LUMRS.bind(") => Some("error: LUMRS config is broken".into()),
+            "repl return type(LUMRS)" => Some("table".into()),
+            _ => None,
+        });
+        fake.clear();
+        m.desktop_event(&DesktopEvent::Reloaded);
+        let got = poll_until(&mut m, 1);
+        assert!(
+            matches!(&got[..], [HotkeyEvent::NotBack { combos, reason }]
+                if combos.len() == 2 && reason.contains("broken")),
+            "{got:?}"
+        );
+        assert_eq!(m.owner_of("ctrl+k"), Some("overlay"), "they are tried again at the next reload");
+        let booted = fake.sent().iter().any(|c| c.starts_with("eval LUMRS = LUMRS or {}"));
+        assert!(!booted, "the table is there: a bootstrap would switch every other bind off");
     }
 
     #[test]

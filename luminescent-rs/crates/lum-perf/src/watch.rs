@@ -24,6 +24,8 @@ pub struct Alert {
 pub struct Alerts {
     over_since: HashMap<String, Instant>,
     alerted: HashMap<String, Instant>,
+    /// Drives that were told about and have not been emptied since.
+    full: HashSet<String>,
 }
 
 /// A JSON number as Python prints it: `30`, not `30.0`.
@@ -152,23 +154,25 @@ impl Alerts {
         }
         let r = &alerts["disk_full"];
         if on("disk_full") {
-            for d in s.disk.drives.iter() {
+            let skip = names(&r["skip"]);
+            for d in s.disk.drives.iter().filter(|d| !skip.contains(&d.mount)) {
+                let over = limit(r, "over", 95.0);
+                if d.percent < over - 2.0 {
+                    self.full.remove(&d.mount);
+                }
+                // once: a drive full of games stays full, and it was told every ten minutes
+                if d.percent < over || !self.full.insert(d.mount.clone()) {
+                    continue;
+                }
                 let key = format!("disk:{}", d.mount);
-                out.extend(self.alert(
-                    key,
-                    d.percent >= limit(r, "over", 95.0),
-                    0.0,
-                    now,
-                    "Drive nearly full",
-                    || {
-                        format!(
-                            "{} is {:.0} % full ({} free).",
-                            d.mount,
-                            d.percent,
-                            bytes(d.total.saturating_sub(d.used))
-                        )
-                    },
-                ));
+                out.extend(self.alert(key, true, 0.0, now, "Drive nearly full", || {
+                    format!(
+                        "{} is {:.0} % full ({} free).",
+                        d.mount,
+                        d.percent,
+                        bytes(d.total.saturating_sub(d.used))
+                    )
+                }));
             }
         }
         let r = &alerts["battery"];
@@ -385,6 +389,27 @@ mod tests {
         let mut off = alerts();
         off["on"] = json!(false);
         assert!(Alerts::default().check(&s, &off, false, at(1000)).is_empty());
+    }
+
+    #[test]
+    fn a_full_drive_is_told_once_until_it_was_emptied() {
+        let mut a = Alerts::default();
+        let t0 = Instant::now();
+        let mut look = |percent: f64, mins: u64, alerts: &Value| {
+            let mut s = Sample::default();
+            s.disk.drives = Arc::new(vec![Drive { mount: "/games".into(), percent, ..Drive::default() }]);
+            a.check(&s, alerts, false, t0 + Duration::from_secs(60 * mins)).len()
+        };
+        assert_eq!(look(97.0, 0, &alerts()), 1);
+        assert_eq!(look(97.0, 11, &alerts()), 0, "it is meant to be full");
+        assert_eq!(look(94.0, 30, &alerts()), 0);
+        assert_eq!(look(97.0, 31, &alerts()), 0, "a little less for a moment is not emptied");
+        assert_eq!(look(80.0, 60, &alerts()), 0);
+        assert_eq!(look(96.0, 90, &alerts()), 1);
+        assert_eq!(look(80.0, 100, &alerts()), 0);
+        let mut skip = alerts();
+        skip["disk_full"]["skip"] = json!(["/games"]);
+        assert_eq!(look(99.0, 200, &skip), 0);
     }
 
     #[test]

@@ -33,7 +33,7 @@ pub(super) fn role_help(role: Role) -> &'static str {
 fn height_of(page: &Page, w: f32) -> f32 {
     match page {
         Page::Colours => (w * 0.6).min(230.0) + 14.0 + 250.0,
-        Page::General | Page::Applied => (w * 0.6).min(260.0) + 16.0 + 250.0,
+        Page::General | Page::Applied | Page::Style | Page::Bar => (w * 0.6).min(260.0) + 16.0 + 250.0,
         Page::Desktop(_) => 0.0,
         Page::Section(key) if key == "toasts" => 168.0,
         Page::Section(key) if key == "alerts" => 170.0,
@@ -67,11 +67,34 @@ impl ThemeEditor {
                         let lit = self.hover.or(self.flash.map(|f| f.0));
                         paint_luminescent(&Canvas::new(&painter, &base), at, width, lit, &mut reg);
                     }
-                    Page::General | Page::Applied => {
-                        let canvas = Canvas::new(&painter, &base);
+                    Page::General | Page::Applied | Page::Style | Page::Bar => {
+                        let mut canvas = Canvas::new(&painter, &base);
+                        canvas.picture = self
+                            .pictures
+                            .get(ui.ctx(), &base.background_image)
+                            .map(|t| (t.id(), t.size_vec2()));
+                        let font = base.font_family.trim();
+                        if !font.is_empty() && font != crate::widgets::font_picker::DEFAULT {
+                            crate::widgets::font_picker::load_previews(ui.ctx(), &[font.to_owned()]);
+                            canvas.font = Some(font.to_owned());
+                        }
                         let h = (width * 0.6).min(260.0);
-                        paint_overlay(&canvas, Rect::from_min_size(at, vec2(width, h)), h / 112.0, &mut reg);
-                        let panel = Rect::from_min_size(at + vec2(0.0, h + 16.0), vec2(width, 250.0));
+                        let bar = crate::themes::previews::bar_of(&self.t);
+                        let area = Rect::from_min_size(at, vec2(width, h));
+                        paint_overlay(&canvas, area, h / 112.0, bar.as_ref(), &mut reg);
+                        let panel = Rect::from_min_size(at + vec2(0.0, h + 18.0), vec2(width, 234.0));
+                        // room for the glow, whether it is on or not, so the picture does not jump
+                        let panel = panel.shrink2(vec2(14.0, 0.0));
+                        if base.glow {
+                            crate::paint::glow_rings(
+                                &painter,
+                                panel,
+                                f32::from(base.radius),
+                                base.primary,
+                                0.3,
+                                14.0,
+                            );
+                        }
                         paint_panel(&canvas, panel, "A PANEL", &mut reg);
                     }
                     Page::Desktop(key) => {
@@ -83,8 +106,53 @@ impl ThemeEditor {
                 }
                 self.point_at_preview(ui, &response, &reg);
                 self.reg = reg;
+                if env.previews_all {
+                    self.rest_of_the_app(ui, width, env);
+                }
             },
         );
+    }
+
+    /// Under the picture of what is being edited: what else the theme changes, down to the end of the column.
+    fn rest_of_the_app(&self, ui: &mut Ui, width: f32, env: &Env<'_>) {
+        let base = self.ui_palette();
+        let desktop = matches!(self.page, Page::Desktop(_));
+        let of = |key: &str| matches!(&self.page, Page::Section(k) if k == key);
+        let plain =
+            matches!(self.page, Page::Colours | Page::General | Page::Applied | Page::Style | Page::Bar);
+        let overlay = (width * 0.6).min(260.0);
+        for (wanted, title, height) in [
+            (desktop || of("toasts") || of("alerts"), "OVERLAY", overlay),
+            (desktop, "PANEL", 234.0),
+            (plain || of("alerts"), "NOTIFICATION", 64.0),
+            (plain || of("toasts"), "WARNING", 170.0),
+        ] {
+            if !wanted {
+                continue;
+            }
+            ui.add_space(16.0);
+            ui.add(caps(title).px(10.5).semibold().spacing(0.14).tone(Tone::Muted));
+            ui.add_space(6.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            let painter = ui.painter().with_clip_rect(rect.expand(14.0).intersect(ui.clip_rect()));
+            let own = |key: &str| Palette::from(&self.palette().with_section(&self.section(key)));
+            let mut unused = Reg::default();
+            match title {
+                "OVERLAY" => {
+                    let bar = crate::themes::previews::bar_of(&self.t);
+                    let canvas = Canvas::new(&painter, &base);
+                    paint_overlay(&canvas, rect, height / 112.0, bar.as_ref(), &mut unused);
+                }
+                "PANEL" => paint_panel(&Canvas::new(&painter, &base), rect, "A PANEL", &mut unused),
+                "NOTIFICATION" => {
+                    let text = "Notes copied to the clipboard.";
+                    let palette = own("toasts");
+                    let canvas = Canvas::new(&painter, &palette);
+                    paint_toast(&canvas, rect, "Luminescent", text, env.toast_style.as_str());
+                }
+                _ => paint_alert(&Canvas::new(&painter, &own("alerts")), rect),
+            }
+        }
     }
 
     fn paint_section(
@@ -119,7 +187,7 @@ impl ThemeEditor {
                     pos2(at.x, y + 8.0),
                     Align2::LEFT_CENTER,
                     "THE REST OF THE APP",
-                    tokens.font(9.5, Weight::SemiBold, true),
+                    tokens.font(10.5, Weight::SemiBold, true),
                     base.text_muted,
                 );
                 let h = (w * 0.45).min(170.0);
@@ -128,6 +196,7 @@ impl ThemeEditor {
                     &rest,
                     Rect::from_min_size(pos2(at.x, y + 22.0), vec2(w, h)),
                     h / 112.0,
+                    crate::themes::previews::bar_of(&self.t).as_ref(),
                     &mut unused,
                 );
             }

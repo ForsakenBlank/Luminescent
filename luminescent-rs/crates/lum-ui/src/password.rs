@@ -9,7 +9,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::dialog::{self, Outcome};
 use crate::text::{Text, label};
-use crate::theme::{DANGER, Tone};
+use crate::theme::Tone;
 use crate::widgets::{Button, Checkbox, TextInput};
 
 pub type Secret = Zeroizing<String>;
@@ -126,7 +126,8 @@ impl PasswordDialog {
     pub fn show_here(&mut self, ctx: &Context) -> Answer {
         let mut pressed = None;
         let busy = self.busy.clone();
-        let (ids, fresh) = ((self.box_id(1), self.box_id(2)), self.fresh);
+        // once: asked every frame, the first box took the keys back from "Confirm"
+        let (ids, fresh) = ((self.box_id(1), self.box_id(2)), std::mem::take(&mut self.fresh));
         let (prompt, confirm, forgot) = (self.prompt.clone(), self.confirm, self.forgot);
         let (password, again, show, error) =
             (&mut self.password, &mut self.again, &mut self.show, &self.error);
@@ -159,7 +160,7 @@ impl PasswordDialog {
             });
             match &busy {
                 Some(text) => ui.add(Text::new(text.as_str()).px(11.0).tone(Tone::Secondary)),
-                None => ui.add(Text::new(error.as_str()).px(11.0).colour(DANGER)),
+                None => ui.add(Text::new(error.as_str()).px(11.0).tone(Tone::Danger)),
             };
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(busy.is_none(), |ui| {
@@ -264,10 +265,21 @@ impl RecoveryKeyDialog {
                 );
             }
             ui.horizontal(|ui| {
-                if ui.add(Button::new("Copy")).clicked()
-                    && let Err(e) = lum_platform::clipboard::set_text(key)
-                {
-                    tracing::warn!("could not copy the recovery key: {e}");
+                let copied = Id::unique("lum-recovery-copied");
+                let now = ui.input(|i| i.time);
+                let left = ui.data(|d| d.get_temp::<f64>(copied)).map_or(0.0, |at| at + 2.0 - now);
+                if left > 0.0 {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+                }
+                if ui.add(Button::new(if left > 0.0 { "Copied" } else { "Copy" })).clicked() {
+                    ui.data_mut(|d| d.insert_temp(copied, now));
+                    // the clipboard can wait on whoever owns it, so not on this thread
+                    let text = Zeroizing::new(key.to_owned());
+                    std::thread::spawn(move || {
+                        if let Err(e) = lum_platform::clipboard::set_text(&text) {
+                            tracing::warn!("could not copy the recovery key: {e}");
+                        }
+                    });
                 }
                 if ui.add(Button::new("Save to file…")).clicked() {
                     let text = Zeroizing::new(recovery_file_text(key));
@@ -390,5 +402,30 @@ mod tests {
     #[test]
     fn the_recovery_file_reads_like_pythons() {
         assert_eq!(recovery_file_text("AB12-CD34"), "GHOST VAULT RECOVERY KEY\nAB12-CD34\n");
+    }
+
+    #[test]
+    fn the_second_box_can_be_typed_in_inside_another_window() {
+        let ctx = Context::default();
+        crate::setup(&ctx, crate::theme::Tokens::dark());
+        let mut dialog = PasswordDialog::new("Change password", "New password:").confirm();
+        let run = |dialog: &mut PasswordDialog, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut answer = Answer::Open;
+            let _ = crate::headless_pass(&ctx, input, |ui| answer = dialog.show_here(ui.ctx()));
+            answer
+        };
+        let text = |t: &str| vec![egui::Event::Text(t.to_owned())];
+        run(&mut dialog, Vec::new());
+        run(&mut dialog, text("pw"));
+        ctx.memory_mut(|m| m.request_focus(dialog.box_id(2)));
+        run(&mut dialog, Vec::new());
+        run(&mut dialog, text("p"));
+        run(&mut dialog, text("w"));
+        assert_eq!((dialog.password.as_str(), dialog.again.as_str()), ("pw", "pw"));
     }
 }

@@ -30,8 +30,9 @@ impl Choices {
     }
 }
 
-/// Switches to the fastest settings. Gives back what it changed (for `game_saved`) and the apps it closed.
-pub fn start(c: &Choices) -> (Value, Vec<String>) {
+/// Switches to the fastest settings. Gives back what it changed (for `game_saved`): keep that before going on with
+/// [`finish`], which can wait for a password.
+pub fn start(c: &Choices) -> Value {
     let mut power = Value::Null;
     let mut hypr = Map::new();
     let mut win = Map::new();
@@ -71,6 +72,11 @@ pub fn start(c: &Choices) -> (Value, Vec<String>) {
     if c.dnd && cfg!(not(windows)) {
         dnd = set_dnd(true).is_ok();
     }
+    json!({"power": power, "hypr": hypr, "win": win, "dnd": dnd})
+}
+
+/// The part that needs nothing put back: closes the apps on the list (their names come back) and frees memory.
+pub fn finish(c: &Choices) -> Vec<String> {
     let closed = if c.close.is_empty() { Vec::new() } else { close(&c.close) };
     if c.free_memory
         && cfg!(not(windows))
@@ -78,7 +84,7 @@ pub fn start(c: &Choices) -> (Value, Vec<String>) {
     {
         tracing::info!("game mode: free memory: {e}");
     }
-    (json!({"power": power, "hypr": hypr, "win": win, "dnd": dnd}), closed)
+    closed
 }
 
 /// Asks the apps on the close list to quit, like clicking ✕. Their names, for the notification.
@@ -163,7 +169,8 @@ mod tests {
         );
         restore(&json!({"power": null, "hypr": {}, "win": {}, "dnd": false}));
         restore(&Value::Null);
-        let (saved, closed) = start(&Choices::default());
+        let saved = start(&Choices::default());
+        let closed = finish(&Choices::default());
         assert_eq!(saved, json!({"power": null, "hypr": {}, "win": {}, "dnd": false}));
         assert!(closed.is_empty());
     }

@@ -5,7 +5,7 @@ use egui::{Frame, Margin, Response, Shape, Stroke, StrokeKind, TextEdit, Ui, Wid
 
 use crate::fonts::Weight;
 use crate::paint;
-use crate::theme::{DANGER, Role, Tokens};
+use crate::theme::{Role, Tokens};
 
 /// Paints the well behind a text edit once we know whether it has the focus.
 fn frame_behind(ui: &mut Ui, edit: impl FnOnce(&mut Ui) -> Response, invalid: bool) -> Response {
@@ -13,7 +13,7 @@ fn frame_behind(ui: &mut Ui, edit: impl FnOnce(&mut Ui) -> Response, invalid: bo
     let background = ui.painter().add(Shape::Noop);
     let response = edit(ui);
     let border = if invalid {
-        DANGER
+        tokens.p.danger
     } else if response.has_focus() {
         tokens.p.primary
     } else {
@@ -34,9 +34,23 @@ pub struct TextInput<'a> {
     invalid: bool,
     mono: bool,
     password: bool,
+    search: bool,
     width: Option<f32>,
     id: Option<egui::Id>,
     name: Option<String>,
+}
+
+/// Esc empties a search box that has something in it, instead of closing the window or the overlay around it.
+fn escape_clears(ui: &Ui, text: &mut String) -> bool {
+    let reachable = ui.memory(|m| m.allows_interaction(ui.layer_id())) && !egui::Popup::is_any_open(ui.ctx());
+    if text.is_empty() || !reachable {
+        return false;
+    }
+    let escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if escape {
+        text.clear();
+    }
+    escape
 }
 
 impl<'a> TextInput<'a> {
@@ -47,6 +61,7 @@ impl<'a> TextInput<'a> {
             invalid: false,
             mono: false,
             password: false,
+            search: false,
             width: None,
             id: None,
             name: None,
@@ -54,6 +69,12 @@ impl<'a> TextInput<'a> {
     }
 
     /// Grey text shown while it is empty.
+    /// A search box: Esc empties it first, and only the next Esc goes to what is around it.
+    pub fn search(mut self) -> TextInput<'a> {
+        self.search = true;
+        self
+    }
+
     pub fn hint(mut self, hint: impl Into<String>) -> TextInput<'a> {
         self.hint = hint.into();
         self
@@ -106,16 +127,18 @@ impl Widget for TextInput<'_> {
         let width = self.width.unwrap_or_else(|| ui.available_width());
         let invalid = self.invalid;
         let name = self.name.clone().or_else(|| (!self.hint.is_empty()).then(|| self.hint.clone()));
-        let response = frame_behind(
+        let cleared = self.search && escape_clears(ui, self.text);
+        let above = ((tokens.control_h(30.0) - tokens.fs(13.0) * 1.3) / 2.0).round().max(0.0) as i8;
+        let mut response = frame_behind(
             ui,
             |ui| {
                 let mut edit = TextEdit::singleline(self.text)
-                    .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 7)))
+                    .frame(Frame::NONE.inner_margin(Margin::symmetric(12, above)))
                     .font(font)
                     .text_color(colour)
                     .password(self.password)
                     .desired_width(width)
-                    .min_size(egui::vec2(0.0, 30.0));
+                    .min_size(egui::vec2(0.0, tokens.control_h(30.0)));
                 if !self.hint.is_empty() {
                     edit = edit.hint_text(self.hint);
                 }
@@ -126,6 +149,9 @@ impl Widget for TextInput<'_> {
             },
             invalid,
         );
+        if cleared {
+            response.mark_changed();
+        }
         match name {
             Some(name) => response.accessible_name(name),
             None => response,
@@ -142,11 +168,12 @@ pub struct TextArea<'a> {
     height: f32,
     mono: bool,
     name: Option<String>,
+    id: Option<egui::Id>,
 }
 
 impl<'a> TextArea<'a> {
     pub fn new(text: &'a mut String) -> TextArea<'a> {
-        TextArea { text, hint: String::new(), rows: 4, height: 0.0, mono: false, name: None }
+        TextArea { text, hint: String::new(), rows: 4, height: 0.0, mono: false, name: None, id: None }
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> TextArea<'a> {
@@ -175,6 +202,12 @@ impl<'a> TextArea<'a> {
         self.name = Some(name.into());
         self
     }
+
+    /// An id that stays when what is drawn before it changes, so it keeps the cursor.
+    pub fn id(mut self, id: egui::Id) -> TextArea<'a> {
+        self.id = Some(id);
+        self
+    }
 }
 
 impl Widget for TextArea<'_> {
@@ -199,6 +232,9 @@ impl Widget for TextArea<'_> {
                     .min_size(egui::vec2(0.0, self.height));
                 if !self.hint.is_empty() {
                     edit = edit.hint_text(self.hint);
+                }
+                if let Some(id) = self.id {
+                    edit = edit.id(id);
                 }
                 ui.add(edit)
             },

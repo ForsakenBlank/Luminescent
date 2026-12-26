@@ -54,6 +54,8 @@ pub enum Act {
 pub struct Status {
     pub on: bool,
     pub auto: bool,
+    /// Stopped by hand while a game that starts it is still running.
+    pub held: bool,
 }
 
 fn choices() -> Vec<(&'static str, &'static str)> {
@@ -117,6 +119,8 @@ pub fn page(
             }
             sub.push_str(if status.on {
                 "Stop it to put everything back."
+            } else if status.held {
+                "Stopped by you. It starts by itself again the next time the game is opened."
             } else {
                 "It can also be switched with a key: Settings → Performance."
             });
@@ -157,7 +161,7 @@ fn name_list(
         hint(ui, help);
         let frame = egui::Frame::new()
             .fill(tokens.p.bg_frame)
-            .stroke(egui::Stroke::new(1.0, tokens.p.border))
+            .stroke(tokens.p.line())
             .corner_radius(tokens.rs())
             .inner_margin(4);
         frame.show(ui, |ui| {
@@ -198,7 +202,7 @@ fn name_list(
             });
         });
         ui.horizontal(|ui| {
-            let add = ui.add(Button::new("+ Running app ▾"));
+            let add = ui.add(Button::new("+ Running app").menu());
             match apps {
                 Some(apps) if !apps.is_empty() => {
                     egui::Popup::menu(&add).show(|ui| {
@@ -219,6 +223,10 @@ fn name_list(
                     if add.clicked() {
                         acts.push(Act::NeedApps);
                     }
+                    egui::Popup::menu(&add).show(|ui| {
+                        ui.set_min_width(220.0);
+                        hint(ui, "Reading the running apps…");
+                    });
                 }
             }
             if ui.add(Button::new("Type a name…")).clicked() {

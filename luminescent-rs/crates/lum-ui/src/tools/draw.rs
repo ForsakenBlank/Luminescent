@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, Galley, Rect, Stroke, StrokeKind, Ui};
+use egui::{Color32, Galley, Rect, StrokeKind, Ui};
 
 use crate::fonts::Weight;
 use crate::theme::Tokens;
@@ -60,7 +60,7 @@ pub fn caps(ui: &Ui, text: &str, px: f32, colour: Color32) -> Arc<Galley> {
 /// A card: the theme's card colour, its hairline and its corner radius.
 pub fn card(ui: &Ui, rect: Rect, tokens: &Tokens) {
     ui.painter().rect_filled(rect, tokens.r(), tokens.p.bg_card);
-    ui.painter().rect_stroke(rect, tokens.r(), Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, tokens.r(), tokens.p.line(), StrokeKind::Inside);
 }
 
 /// `#rgb` or `#rrggbb` as a colour.

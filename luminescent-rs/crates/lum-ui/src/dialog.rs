@@ -6,15 +6,15 @@
 
 use egui::text::{CCursor, CCursorRange};
 use egui::{
-    Align, Context, Event, Frame, Id, Key, Layout, Modal, Modifiers, Rect, ScrollArea, Shape, Stroke,
-    StrokeKind, Ui, UiBuilder, vec2,
+    Align, Context, Event, Frame, Id, Key, Layout, Modal, Modifiers, Rect, ScrollArea, Shape, StrokeKind, Ui,
+    UiBuilder, vec2,
 };
 
 use crate::anim::{self, Ease, Kind};
 use crate::fonts::Weight;
 use crate::paint;
 use crate::text::{Text, caps};
-use crate::theme::{DANGER, Role, Tokens, alpha};
+use crate::theme::{Role, Tokens, alpha};
 use crate::widgets::Combo;
 use crate::widgets::button::{Button, IconButton, Variant};
 use crate::widgets::input::TextInput;
@@ -78,6 +78,11 @@ pub fn enter_saves(ctx: &Context) -> bool {
     if !Tokens::of(ctx).enter_saves {
         return false;
     }
+    let focused = ctx.memory(|m| m.focused());
+    if focused.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_none()) {
+        // a button reached with Tab: Enter presses that one
+        return false;
+    }
     let multiline = multiline_focused(ctx);
     ctx.input_mut(|i| {
         let fresh = i
@@ -127,7 +132,7 @@ pub fn rounded<R>(
             if ui.put(close_rect, IconButton::close().tooltip("Close (Esc)")).clicked() {
                 close = true;
             }
-            ui.painter().hline(header.x_range(), header.max.y - 0.5, Stroke::new(1.0, tokens.p.border));
+            ui.painter().hline(header.x_range(), header.max.y - 0.5, tokens.p.line());
             // the body, 16 px in from the sides, 14 from the header, 16 from the bottom. Its height is bounded
             // by the screen: a row laid out right to left centres itself in it
             let bottom_limit = ui.ctx().content_rect().max.y.max(header.max.y + 100.0);
@@ -157,10 +162,11 @@ pub fn rounded<R>(
                         Role::BgBase,
                         crate::glass::alpha(ui.ctx(), "dialogs", 1.0),
                     ),
-                    Shape::rect_stroke(frame, radius, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside),
+                    Shape::rect_stroke(frame, radius, tokens.p.line(), StrokeKind::Inside),
                 ]),
             );
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
+            // used up: what is behind the dialog (the overlay, a panel) would close on the same press
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 close = true;
             }
             inner
@@ -194,6 +200,8 @@ pub struct AskDialog {
     choice: Option<(Vec<String>, usize)>,
     /// The picker of `ask_datetime`.
     when: Option<WhenState>,
+    also: Option<String>,
+    markdown: bool,
     focused: bool,
 }
 
@@ -208,6 +216,8 @@ impl AskDialog {
             input: None,
             choice: None,
             when: None,
+            also: None,
+            markdown: false,
             focused: false,
         }
     }
@@ -284,6 +294,11 @@ impl AskDialog {
         self.choice.as_ref().and_then(|(options, at)| options.get(*at)).map_or("", String::as_str)
     }
 
+    /// The number of the entry picked in the drop-down.
+    pub fn chosen_at(&self) -> Option<usize> {
+        self.choice.as_ref().map(|(_, at)| *at)
+    }
+
     /// The moment picked in an `ask_datetime` dialog.
     pub fn when(&self) -> Option<jiff::civil::DateTime> {
         self.when.as_ref().map(WhenState::value)
@@ -294,6 +309,34 @@ impl AskDialog {
         text.clone_into(&mut self.text);
     }
 
+    /// The same box with another question in it: what is typed in it stays.
+    pub fn replace(&mut self, new: AskDialog) {
+        let typed = self.input.take().filter(|_| new.input.is_some());
+        let (id, focused) = (self.id, self.focused);
+        *self = AskDialog { id, focused, ..new };
+        if typed.is_some() {
+            self.input = typed;
+        }
+    }
+
+    /// A drop-down under the text box as well, with its entry number `at` picked.
+    pub fn with_choice(mut self, options: &[&str], at: usize) -> AskDialog {
+        let options: Vec<String> = options.iter().map(|o| (*o).to_owned()).collect();
+        self.choice = Some((options, at));
+        self
+    }
+
+    /// The message is Markdown: headings, bold and lists.
+    pub fn markdown(mut self) -> AskDialog {
+        self.markdown = true;
+        self
+    }
+
+    /// One more button on the left that closes the box with its own label as the answer; `None` takes it away.
+    pub fn set_also(&mut self, label: Option<&str>) {
+        self.also = label.map(str::to_owned);
+    }
+
     /// What is typed in an `ask_text` dialog.
     pub fn text(&self) -> &str {
         self.input.as_deref().unwrap_or("")
@@ -301,7 +344,8 @@ impl AskDialog {
 
     pub fn show(&mut self, ctx: &Context) -> Outcome {
         let tokens = Tokens::of(ctx);
-        let width = if self.text.chars().count() < 400 { 460.0 } else { 600.0 };
+        let short = self.text.chars().count() < 400 && !self.markdown;
+        let width = if short { 460.0 } else { 600.0 };
         let room = ctx.content_rect().height() * 0.55;
         let mut outcome = Outcome::Open;
         let (_, closed) = rounded(ctx, self.id, &self.title.clone(), width, |ui| {
@@ -309,7 +353,7 @@ impl AskDialog {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 if let Some(glyph) = self.icon.glyph() {
                     let colour = if matches!(self.icon, Icon::Warning | Icon::Critical) {
-                        DANGER
+                        tokens.p.danger
                     } else {
                         tokens.p.primary
                     };
@@ -325,6 +369,18 @@ impl AskDialog {
                 }
                 // long text scrolls instead of being cut off
                 ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+                    if self.markdown {
+                        // this area stands beside the icon, in a row
+                        let clicked = ui
+                            .vertical(|ui| crate::tools::notes::markdown::show(ui, &self.text, 13.5, false))
+                            .inner;
+                        if let Some(url) = clicked.link
+                            && let Err(e) = lum_platform::runner::open_path(&url)
+                        {
+                            tracing::warn!("could not open {url}: {e}");
+                        }
+                        return;
+                    }
                     ui.add(
                         egui::Label::new(Text::new(&self.text).px(13.5).job(&tokens)).wrap().selectable(true),
                     );
@@ -354,6 +410,11 @@ impl AskDialog {
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                if let Some(also) = &self.also
+                    && ui.add(Button::ghost(also)).clicked()
+                {
+                    outcome = Outcome::Accepted(also.clone());
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     for button in self.buttons.iter().rev() {

@@ -22,6 +22,30 @@ pub struct Picker {
     search: String,
     current: usize,
     fresh: bool,
+    /// The types added last, newest first.
+    recent: Vec<String>,
+}
+
+/// How many of the types added last are listed on top.
+pub const RECENT: usize = 5;
+
+/// Nodes under a heading in its colour.
+type Group = (String, egui::Color32, Vec<&'static NodeSpec>);
+
+/// How well a node answers the search, best first; `None` when it does not.
+fn rank(t: &NodeSpec, q: &str) -> Option<u8> {
+    let title = t.title.to_lowercase();
+    if title.starts_with(q) {
+        Some(0)
+    } else if title.split(|c: char| !c.is_alphanumeric()).any(|word| word.starts_with(q)) {
+        Some(1)
+    } else if title.contains(q) {
+        Some(2)
+    } else if t.id.contains(q) {
+        Some(3)
+    } else {
+        t.help.to_lowercase().contains(q).then_some(4)
+    }
 }
 
 pub enum Picked {
@@ -42,8 +66,9 @@ fn help_line(help: &str) -> String {
 }
 
 impl Picker {
-    pub fn new(at: Pos2, scene: Pos2, link: Option<(String, String)>) -> Picker {
-        Picker { at, scene, link, search: String::new(), current: 0, fresh: true }
+    pub fn new(at: Pos2, scene: Pos2, link: Option<(String, String)>, recent: &[String]) -> Picker {
+        let recent = recent.to_vec();
+        Picker { at, scene, link, search: String::new(), current: 0, fresh: true, recent }
     }
 
     fn fits(&self, t: &NodeSpec) -> bool {
@@ -53,28 +78,35 @@ impl Picker {
         }
     }
 
-    /// The types it lists, by category, as the Python list orders them.
-    fn listed(&self) -> Vec<(&'static spec::Category, Vec<&'static NodeSpec>)> {
+    /// The types it lists: by category with the ones used last on top, or while searching one list with the best
+    /// match first, which is what Enter adds.
+    fn listed(&self, tokens: &Tokens) -> Vec<Group> {
         let q = self.search.trim().to_lowercase();
         let specs = spec::specs();
-        specs
-            .categories
-            .iter()
-            .filter_map(|cat| {
-                let types: Vec<&NodeSpec> = specs
-                    .nodes
-                    .iter()
-                    .filter(|t| t.category == cat.id && self.fits(t))
-                    .filter(|t| {
-                        q.is_empty()
-                            || t.title.to_lowercase().contains(&q)
-                            || t.help.to_lowercase().contains(&q)
-                            || t.id.contains(&q)
-                    })
-                    .collect();
-                (!types.is_empty()).then_some((cat, types))
-            })
-            .collect()
+        let fitting = || specs.nodes.iter().filter(|t| self.fits(t));
+        if !q.is_empty() {
+            let mut found: Vec<(u8, &NodeSpec)> = fitting().filter_map(|t| Some((rank(t, &q)?, t))).collect();
+            found.sort_by_key(|(rank, _)| *rank);
+            let found: Vec<&NodeSpec> = found.into_iter().map(|(_, t)| t).collect();
+            return if found.is_empty() {
+                Vec::new()
+            } else {
+                vec![("Best match first".to_owned(), tokens.p.text_muted, found)]
+            };
+        }
+        let mut groups = Vec::new();
+        let recent: Vec<&NodeSpec> =
+            self.recent.iter().filter_map(|id| fitting().find(|t| t.id == *id)).take(RECENT).collect();
+        if !recent.is_empty() {
+            groups.push(("Used last".to_owned(), tokens.p.text_muted, recent));
+        }
+        for cat in &specs.categories {
+            let types: Vec<&NodeSpec> = fitting().filter(|t| t.category == cat.id).collect();
+            if !types.is_empty() {
+                groups.push((cat.label.clone(), category_colour(&cat.id), types));
+            }
+        }
+        groups
     }
 
     pub fn show(&mut self, ctx: &Context, screen: Rect) -> Picked {
@@ -86,8 +118,8 @@ impl Picker {
             self.at.x.min(screen.max.x - size.x).max(screen.min.x),
             self.at.y.min(screen.max.y - size.y).max(screen.min.y),
         );
-        let listed = self.listed();
-        let count: usize = listed.iter().map(|(_, t)| t.len()).sum();
+        let listed = self.listed(&tokens);
+        let count: usize = listed.iter().map(|(_, _, t)| t.len()).sum();
         let (up, down, enter, escape) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
@@ -108,7 +140,7 @@ impl Picker {
         self.current = self.current.min(count.saturating_sub(1));
         let mut picked = None;
         if enter && count > 0 {
-            picked = listed.iter().flat_map(|(_, t)| t.iter()).nth(self.current).map(|t| t.id.clone());
+            picked = listed.iter().flat_map(|(_, _, t)| t.iter()).nth(self.current).map(|t| t.id.clone());
         }
         let area = egui::Area::new(egui::Id::unique("automation-picker"))
             .order(egui::Order::Foreground)
@@ -133,16 +165,18 @@ impl Picker {
                     ui.add_space(8.0);
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         let mut index = 0;
-                        for (cat, types) in &listed {
-                            let colour = category_colour(&cat.id);
+                        if listed.is_empty() {
+                            ui.add(crate::text::hint("No node matches."));
+                        }
+                        for (heading, colour, types) in &listed {
                             ui.label(
-                                egui::RichText::new(cat.label.to_uppercase())
+                                egui::RichText::new(heading.to_uppercase())
                                     .font(tokens.font(11.0, Weight::SemiBold, true))
-                                    .color(colour),
+                                    .color(*colour),
                             );
                             for t in types {
                                 let current = index == self.current;
-                                let row = row(ui, &tokens, t, colour, current);
+                                let row = row(ui, &tokens, t, category_colour(&t.category), current);
                                 if current && (up || down) {
                                     row.scroll_to_me(None);
                                 }
@@ -198,4 +232,24 @@ fn row(ui: &mut Ui, tokens: &Tokens, t: &NodeSpec, colour: egui::Color32, curren
         }
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_best_match_is_the_one_enter_adds() {
+        let tokens = Tokens::dark();
+        let mut picker = Picker::new(Pos2::ZERO, Pos2::ZERO, None, &["notify".into(), "gone".into()]);
+        let recent = picker.listed(&tokens);
+        assert_eq!(recent[0].0, "Used last");
+        assert_eq!(recent[0].2.len(), 1, "a type that is not there any more is left out");
+        picker.search = "timer".into();
+        let found = picker.listed(&tokens);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].2[0].title.to_lowercase().contains("timer"), "{}", found[0].2[0].title);
+        picker.search = "zzz".into();
+        assert!(picker.listed(&tokens).is_empty());
+    }
 }

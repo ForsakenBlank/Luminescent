@@ -23,8 +23,8 @@ use crate::anim::{self, Ease, Kind};
 use crate::fonts::Weight;
 use crate::paint;
 use crate::text::Text;
-use crate::theme::{DANGER, Gradient, GradientKind, Role, Tokens, WARNING, alpha};
-use crate::widgets::IconButton;
+use crate::theme::{Gradient, GradientKind, Role, Tokens, alpha};
+use crate::widgets::{Button, IconButton};
 use crate::window::{Keyboard, Layer, LayerSpec, Screen};
 
 /// A card's layer where it is a layer of the desktop (D83): with the bars, under full-screen apps, as a window of
@@ -34,14 +34,15 @@ pub const LAYER: Layer = Layer::Top;
 /// What a card asks of the layer-shell host: a small surface where its window would be, the mouse on all of it
 /// (hover keeps it up, and it has buttons), never the keys.
 pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
-    // above the overlay while it covers the bars, or the card would be hidden under it
-    let layer = if crate::overlay::covering() { Layer::Overlay } else { LAYER };
+    let layer = crate::overlay::above_it(LAYER);
     LayerSpec::at(screen, rect, layer).keyboard(Keyboard::None).input(crate::window::Input::Whole)
 }
 
 const GAP: f32 = 10.0;
 const MARGIN: f32 = 16.0;
 const COLLAPSED_LINES: usize = 6;
+/// The room of a card's buttons under its text.
+const BUTTONS: f32 = 38.0;
 
 pub const STYLES: &[(&str, &str)] = &[
     ("glow", "A soft glow of the accent"),
@@ -94,6 +95,15 @@ impl Look {
         Look::from_values(settings.all())
     }
 
+    /// With the card style a theme brings.
+    #[must_use]
+    pub fn in_style(mut self, theme: &lum_theme::style::Style) -> Look {
+        if STYLES.iter().any(|(k, _)| *k == theme.toast_style) {
+            self.style.clone_from(&theme.toast_style);
+        }
+        self
+    }
+
     /// The look for these values, saved or not (the Settings page's "Show a notification" tries unsaved ones).
     pub fn from_values(values: &Map<String, Value>) -> Look {
         let get = |key: &str| values.get("general").and_then(|s| s.get(key));
@@ -134,10 +144,10 @@ pub fn level_of(title: &str) -> Level {
 }
 
 impl Level {
-    fn colour(self) -> Option<Color32> {
+    fn colour(self, tokens: &Tokens) -> Option<Color32> {
         match self {
-            Level::Error => Some(DANGER),
-            Level::Warning => Some(WARNING),
+            Level::Error => Some(tokens.p.danger),
+            Level::Warning => Some(tokens.p.warning),
             Level::Info => None,
         }
     }
@@ -189,12 +199,15 @@ pub fn paint_card(
         }
         _ => {}
     }
-    let edge = if style == "outline" { Stroke::new(1.5, accent) } else { Stroke::new(1.0, tokens.p.border) };
+    let edge = if style == "outline" { Stroke::new(1.5, accent) } else { tokens.p.line() };
     painter.rect_stroke(shape, rad, edge, StrokeKind::Inside);
 }
 
 struct Card {
     serial: u64,
+    /// Set for a card that is written over (progress), and how far along it is.
+    key: String,
+    progress: Option<f32>,
     title: String,
     message: String,
     level: Level,
@@ -205,6 +218,8 @@ struct Card {
     expanded: bool,
     closing: bool,
     copied: bool,
+    /// Buttons under the text: their words, and what each asks of the app.
+    actions: Vec<(String, String)>,
     /// Its height on the last frame, for stacking.
     height: f32,
 }
@@ -214,6 +229,8 @@ struct Card {
 pub struct ToastOut {
     /// Put this on the clipboard (a right-click on a card).
     pub copy: Option<String>,
+    /// A card's button was clicked: what it asks for.
+    pub action: Option<String>,
 }
 
 #[derive(Default)]
@@ -259,6 +276,8 @@ impl Toasts {
         let ms = (f64::from(ms) * f64::from(look.time)).max(1500.0) + words.saturating_sub(12) as f64 * 70.0;
         self.cards.push(Card {
             serial: self.serial,
+            key: String::new(),
+            progress: None,
             title: title.to_owned(),
             message: message.chars().take(6000).collect(),
             level: level_of(title),
@@ -267,16 +286,66 @@ impl Toasts {
             expanded: false,
             closing: false,
             copied: false,
+            actions: Vec::new(),
             height: 46.0,
         });
+    }
+
+    /// A card with up to three buttons, which stays up long enough to reach one.
+    pub fn push_with(
+        &mut self,
+        title: &str,
+        message: &str,
+        ms: u32,
+        actions: &[(String, String)],
+        look: &Look,
+    ) {
+        self.push(title, message, if actions.is_empty() { ms } else { ms.max(8000) }, look);
+        if let Some(card) = self.cards.last_mut() {
+            card.actions = actions.iter().take(3).cloned().collect();
+        }
+    }
+
+    /// Writes over the card with this `key`, or adds it. `progress` (0 to 1) draws a bar along its foot.
+    pub fn upsert(
+        &mut self,
+        key: &str,
+        title: &str,
+        message: &str,
+        progress: Option<f32>,
+        ms: u32,
+        look: &Look,
+    ) {
+        if !self.cards.iter().any(|c| c.key == key && !c.closing) {
+            self.push(title, message, ms, look);
+        }
+        let at = self.cards.iter().position(|c| c.key == key && !c.closing);
+        // the one just added is the last
+        let at = at.unwrap_or(self.cards.len().saturating_sub(1));
+        let Some(card) = self.cards.get_mut(at) else { return };
+        key.clone_into(&mut card.key);
+        title.clone_into(&mut card.title);
+        message.clone_into(&mut card.message);
+        card.level = level_of(title);
+        card.progress = progress;
+        // it stays as long as something comes
+        card.until = None;
+    }
+
+    /// Fades the card with this `key` out, if it is still up.
+    pub fn finish(&mut self, key: &str) {
+        for card in self.cards.iter_mut().filter(|c| !key.is_empty() && c.key == key) {
+            card.closing = true;
+        }
     }
 
     pub fn clear(&mut self) {
         self.cards.clear();
     }
 
-    /// Draws the cards over `screen` (the primary screen's free area) for this frame.
-    pub fn show(&mut self, ctx: &Context, look: &Look, screen: Rect) -> ToastOut {
+    /// Draws the cards over `screen` (the primary screen's free area) for this frame. The stack starts clear of
+    /// `keep`, the overlay's buttons and bar.
+    pub fn show(&mut self, ctx: &Context, look: &Look, screen: Rect, keep: &[Rect]) -> ToastOut {
         let mut out = ToastOut::default();
         if self.cards.is_empty() {
             return out;
@@ -284,11 +353,19 @@ impl Toasts {
         let base = Tokens::of(ctx);
         let tokens = base.for_section("toasts").unwrap_or_else(|| (*base).clone());
         let now = ctx.input(|i| i.time);
-        let places = self.places(look, screen);
+        let places = self.places(look, screen, keep);
         let mut gone = Vec::new();
         let mut next_wake: Option<f64> = None;
         for (index, at) in places.into_iter().enumerate() {
             let card = &mut self.cards[index];
+            let Some(at) = at else {
+                // no room for it now: it waits, and its time with it
+                if card.closing {
+                    gone.push(card.serial);
+                }
+                card.until = None;
+                continue;
+            };
             if card.until.is_none() && !card.closing {
                 card.until = Some(now + card.life);
             }
@@ -348,7 +425,8 @@ impl Toasts {
                     .with_active(false)
                     .with_position(at)
                     .with_inner_size(size);
-                let id = ViewportId::from_hash_of(("lum-toast", card.serial));
+                // a card that was up when the overlay opened would be under it
+                let id = ViewportId::from_hash_of(("lum-toast", card.serial, crate::window::overlay_made()));
                 let layered = crate::window::layer_with(ctx, id, || {
                     let glass = crate::glass::on(ctx, "notifications");
                     crate::window::layer_screen(at)
@@ -376,6 +454,10 @@ impl Toasts {
             if drawn.expand {
                 card.expanded = true;
             }
+            if let Some(action) = drawn.action.and_then(|i| card.actions.get(i)) {
+                out.action = Some(action.1.clone());
+                card.closing = true;
+            }
             if drawn.copy {
                 card.copied = true;
                 out.copy = Some(format!("{}\n{}", card.title, card.message).trim().to_owned());
@@ -394,25 +476,41 @@ impl Toasts {
         out
     }
 
-    /// Where each card goes, newest nearest the edge, from the sizes of the last frame.
-    fn places(&self, look: &Look, g: Rect) -> Vec<Pos2> {
+    /// Where each card goes, newest nearest the edge, from the sizes of the last frame. `None` for the ones the
+    /// screen has no room for; the newest always has a place.
+    fn places(&self, look: &Look, g: Rect, keep: &[Rect]) -> Vec<Option<Pos2>> {
         let bottom = look.position.starts_with('b');
+        let x = if look.position.ends_with('l') {
+            g.min.x + MARGIN
+        } else if look.position.ends_with('c') {
+            (g.center().x - look.width / 2.0).floor()
+        } else {
+            g.max.x - look.width - MARGIN
+        };
         let mut y = if bottom { g.max.y - MARGIN } else { g.min.y + MARGIN };
-        let mut places = vec![Pos2::ZERO; self.cards.len()];
+        let column = egui::Rangef::new(x, x + look.width);
+        for r in keep.iter().filter(|r| r.is_positive() && column.intersects(r.x_range())) {
+            // only what is at the edge the stack starts from, not a bar down the side of the screen
+            let near = g.height() * 0.2;
+            if bottom && r.min.y > g.max.y - near {
+                y = y.min(r.min.y - GAP);
+            } else if !bottom && r.max.y < g.min.y + near {
+                y = y.max(r.max.y + GAP);
+            }
+        }
+        let mut places = vec![None; self.cards.len()];
         for (i, card) in self.cards.iter().enumerate().rev() {
-            let x = if look.position.ends_with('l') {
-                g.min.x + MARGIN
-            } else if look.position.ends_with('c') {
-                (g.center().x - look.width / 2.0).floor()
-            } else {
-                g.max.x - look.width - MARGIN
-            };
+            let newest = i + 1 == self.cards.len();
+            let fits = if bottom { y - card.height >= g.min.y } else { y + card.height <= g.max.y };
+            if !newest && !fits {
+                break;
+            }
             if bottom {
                 y -= card.height;
-                places[i] = pos2(x, y);
+                places[i] = Some(pos2(x, y));
                 y -= GAP;
             } else {
-                places[i] = pos2(x, y);
+                places[i] = Some(pos2(x, y));
                 y += card.height + GAP;
             }
         }
@@ -427,6 +525,8 @@ struct Drawn {
     close: bool,
     expand: bool,
     copy: bool,
+    /// The button that was clicked.
+    action: Option<usize>,
 }
 
 fn lay_out(ui: &Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f32) -> Laid {
@@ -434,7 +534,8 @@ fn lay_out(ui: &Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f32) ->
     let icon = if look.icon { 30.0 } else { 0.0 };
     let width = look.width - 16.0 - 12.0 - icon - 12.0 - 20.0;
     let painter = ui.painter();
-    let mut job = Text::new(&card.title).px(13.0 * s).semibold().job(tokens);
+    let named = if look.icon { crate::text::without_sign(&card.title) } else { &card.title };
+    let mut job = Text::new(named).px(13.0 * s).semibold().job(tokens);
     job.wrap.max_width = width;
     let title = painter.layout_job(job);
     let (mut message, mut more) = (None, None);
@@ -483,7 +584,10 @@ fn lay_out(ui: &Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f32) ->
     if let Some(m) = &more {
         h += 3.0 + m.size().y;
     }
-    h += 13.0;
+    if !card.actions.is_empty() {
+        h += BUTTONS;
+    }
+    h += if card.progress.is_some() { 20.0 } else { 13.0 };
     Laid { title, message, more, size: vec2(look.width, h.min(screen_h * 0.9).max(46.0)) }
 }
 
@@ -491,7 +595,7 @@ fn draw_card(ui: &mut Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f
     let laid = lay_out(ui, card, tokens, look, screen_h);
     let rect = Rect::from_min_size(ui.max_rect().min, laid.size);
     ui.multiply_opacity(fade);
-    let accent = card.level.colour().unwrap_or(tokens.p.primary);
+    let accent = card.level.colour(tokens).unwrap_or(tokens.p.primary);
     paint_card(ui.painter(), rect, tokens, &look.style, accent, look.opacity);
     let response = ui.interact(rect, base_id().with(("hit", card.serial)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Alert, true, &card.title));
@@ -524,6 +628,12 @@ fn draw_card(ui: &mut Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f
         painter.galley(pos2(x, y), m.clone(), tokens.p.text_secondary);
         y += m.size().y;
     }
+    if let Some(progress) = card.progress {
+        let bar = Rect::from_min_max(pos2(x, rect.max.y - 10.0), pos2(rect.max.x - 16.0, rect.max.y - 7.0));
+        painter.rect_filled(bar, 1.5, tokens.p.border);
+        let done = Rect::from_min_size(bar.min, vec2(bar.width() * progress.clamp(0.0, 1.0), bar.height()));
+        paint::fill(painter, done, 1.5, tokens, Role::Primary, 1.0);
+    }
     let mut expand = false;
     if let Some(m) = laid.more {
         y += 3.0;
@@ -531,6 +641,22 @@ fn draw_card(ui: &mut Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f
         expand = !card.copied;
     }
     let mut drawn = Drawn { height: laid.size.y, hovered, ..Drawn::default() };
+    if !card.actions.is_empty() {
+        let row = Rect::from_min_size(pos2(x - 2.0, y + 8.0), vec2(rect.max.x - x - 10.0, BUTTONS - 8.0));
+        let mut row = ui.new_child(
+            UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        row.spacing_mut().item_spacing.x = 6.0;
+        for (i, (words, _)) in card.actions.iter().enumerate() {
+            let button = if i == 0 { Button::new(words) } else { Button::ghost(words) };
+            if row.add(button).clicked() {
+                drawn.action = Some(i);
+            }
+        }
+        if drawn.action.is_some() {
+            return drawn;
+        }
+    }
     // ✕ only while the mouse is on the card; the text keeps its width either way
     if hovered {
         let close = Rect::from_min_size(pos2(rect.max.x - 12.0 - 20.0, top), vec2(20.0, 20.0));
@@ -554,6 +680,23 @@ fn draw_card(ui: &mut Ui, card: &Card, tokens: &Tokens, look: &Look, screen_h: f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_is_one_card_that_counts_up() {
+        let look = Look::default();
+        let mut toasts = Toasts::default();
+        toasts.push("Notes", "copied", 3000, &look);
+        for i in 0..10 {
+            toasts.upsert("update", "Updating", &format!("{i}0 %"), Some(i as f32 / 10.0), 3000, &look);
+        }
+        assert_eq!(toasts.len(), 2);
+        assert_eq!(toasts.cards[1].message, "90 %");
+        toasts.cards[1].closing = true;
+        toasts.upsert("update", "Updating", "100 %", Some(1.0), 3000, &look);
+        assert_eq!(toasts.len(), 3, "one that is on its way out is not brought back");
+        toasts.finish("update");
+        assert_eq!(toasts.cards.iter().map(|c| c.closing).collect::<Vec<_>>(), [false, true, true]);
+    }
 
     #[test]
     fn a_card_as_a_layer_sits_where_its_window_would() {
@@ -598,11 +741,37 @@ mod tests {
         toasts.push("old", "", 4000, &look);
         toasts.push("new", "", 4000, &look);
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0));
-        let places = toasts.places(&look, screen);
-        assert_eq!(places[1], pos2(1920.0 - 360.0 - 16.0, 16.0));
-        assert_eq!(places[0].y, 16.0 + 46.0 + 10.0);
+        let places = toasts.places(&look, screen, &[]);
+        assert_eq!(places[1], Some(pos2(1920.0 - 360.0 - 16.0, 16.0)));
+        assert_eq!(places[0].map(|p| p.y), Some(16.0 + 46.0 + 10.0));
         let bottom = Look { position: "bl".into(), ..Look::default() };
-        let places = toasts.places(&bottom, screen);
-        assert_eq!(places[1], pos2(16.0, 1080.0 - 16.0 - 46.0));
+        let places = toasts.places(&bottom, screen, &[]);
+        assert_eq!(places[1], Some(pos2(16.0, 1080.0 - 16.0 - 46.0)));
+    }
+
+    #[test]
+    fn cards_keep_clear_of_the_overlays_buttons_and_wait_when_there_is_no_room() {
+        let look = Look::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+        let mut toasts = Toasts::default();
+        for n in 0..4 {
+            toasts.push(&format!("card {n}"), "", 3000, &look);
+        }
+        let buttons = Rect::from_min_max(pos2(1700.0, 26.0), pos2(1892.0, 62.0));
+        // a bar down the right side is no reason to start below it
+        let side_bar = Rect::from_min_max(pos2(1860.0, 200.0), pos2(1920.0, 900.0));
+        let places = toasts.places(&look, screen, &[buttons, side_bar]);
+        assert_eq!(places[3], Some(pos2(1544.0, 72.0)));
+        let left = Look { position: "tl".into(), ..Look::default() };
+        assert_eq!(toasts.places(&left, screen, &[buttons])[3], Some(pos2(16.0, 16.0)), "nothing there");
+
+        for card in &mut toasts.cards {
+            card.height = 450.0;
+        }
+        let places = toasts.places(&look, screen, &[]);
+        assert!(places[3].is_some() && places[2].is_some());
+        assert_eq!((places[1], places[0]), (None, None), "they would be past the edge");
+        toasts.cards[3].height = 2000.0;
+        assert!(toasts.places(&look, screen, &[])[3].is_some(), "the newest always shows");
     }
 }

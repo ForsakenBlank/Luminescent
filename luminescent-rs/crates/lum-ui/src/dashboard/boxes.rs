@@ -5,18 +5,19 @@ use egui::{
     pos2, vec2,
 };
 use lum_core::dashboard::{
-    DashboardStore, GRID, HEAD_ROW_H, HEADER_H, ItemView, PAGE_MIN, ROW_H, SEP_ROW_H, TabView, badge_for,
-    snap_to,
+    DashboardStore, GRID, HEADER_H, ItemView, PAGE_MIN, ROW_H, TabView, badge_for, snap_to,
 };
 use lum_platform::hotkeys::{self, Os};
-use lum_platform::runner::{self, Kind};
+use lum_platform::runner::Kind;
 use lum_theme::Role;
 use serde_json::json;
 
+use super::look::{Header, Look, View, index_at, places};
 use super::{Act, BoxDrag, Cx, DashboardUi, Drawn, Origin, RowDrag, SubPage, base_id};
 use crate::anim::{self, Ease, Kind as Anim};
 use crate::fonts::Weight;
 use crate::overlay::PageFrame;
+use crate::overlay::nav::Side;
 use crate::paint;
 use crate::text::caps;
 use crate::theme::{Tokens, Tone, alpha, mix};
@@ -55,13 +56,12 @@ fn target_kind(kind: Kind) -> &'static str {
     }
 }
 
-fn row_height(item: &ItemView<'_>) -> f32 {
-    match item.kind() {
-        "separator" => SEP_ROW_H as f32,
-        "heading" => HEAD_ROW_H as f32,
-        _ => ROW_H as f32,
-    }
+pub(super) fn row_id(item: &str) -> egui::Id {
+    base_id().with(("row", item))
 }
+
+/// The smallest a widget can be made.
+const WIDGET_MIN: (i64, i64) = (120, 56);
 
 impl DashboardUi {
     pub(super) fn draw_box(
@@ -73,11 +73,34 @@ impl DashboardUi {
         id: &str,
     ) {
         let Some(tab) = store.tab(id) else { return };
+        let opacity = ui.opacity();
+        ui.set_opacity(opacity * self.fade_in(ui.ctx(), id, cx.slot.screen));
         match tab.kind() {
-            "page" => self.page_box(ui, store, cx, sub, tab),
+            "page" | "widget" => self.page_box(ui, store, cx, sub, tab),
             "picture" => self.picture_box(ui, store, cx, tab),
             _ => self.tab_box(ui, store, cx, tab),
         }
+        ui.set_opacity(opacity);
+    }
+
+    /// How far a box that is new here has faded in: one that was just made, or was sent to another screen. The ones
+    /// that are there when the overlay opens, and those a drag carries over, do not fade.
+    fn fade_in(&mut self, ctx: &egui::Context, id: &str, screen: &str) -> f32 {
+        let motion = anim::Motion::of(ctx);
+        let now = ctx.input(|i| i.time);
+        let before = self.known.insert(id.to_owned(), screen.to_owned());
+        let came = self.frames > 1 && before.as_deref() != Some(screen) && !self.drag_pos.contains_key(id);
+        if came && motion.on(Anim::Boxes) {
+            self.appeared.insert(id.to_owned(), now);
+        }
+        let Some(since) = self.appeared.get(id) else { return 1.0 };
+        let t = ((now - since) as f32 / motion.secs(220.0)).clamp(0.0, 1.0);
+        if t >= 1.0 {
+            self.appeared.remove(id);
+            return 1.0;
+        }
+        ctx.request_repaint();
+        1.0 - (1.0 - t).powi(3)
     }
 
     /// Where a box is now on this screen: its saved place, or where a drag has it, plus the glide of a tidy up.
@@ -104,41 +127,44 @@ impl DashboardUi {
     }
 
     /// The width a box has now (a resize in progress shows at once).
-    fn width_of(&self, tab: &TabView<'_>, cx: &Cx<'_>, x: i64) -> i64 {
+    fn width_of(&self, tab: &TabView<'_>, cx: &Cx<'_>) -> i64 {
         match &self.resize {
-            Some(r) if r.id == tab.id() => self.resized(tab, r, cx, x).0,
+            Some(r) if r.id == tab.id() => self.resized(tab, r, cx).0,
             _ => tab.w(),
         }
     }
 
-    fn resized(&self, tab: &TabView<'_>, r: &Resize, cx: &Cx<'_>, x: i64) -> (i64, i64) {
+    fn resized(&self, tab: &TabView<'_>, r: &Resize, cx: &Cx<'_>) -> (i64, i64) {
         let canvas = cx.slot.canvas;
+        // from where it is drawn: a place saved on a larger screen can be past the edge of this one
+        let (x, y) = Self::clamp(canvas, tab.x(), tab.y(), r.w0);
         let grid = cx.env.snap;
         let (w, h) = (
             snap_to(r.w0 as f64 + f64::from(r.total.x), grid),
             snap_to(r.h0 as f64 + f64::from(r.total.y), grid),
         );
         let room_w = canvas.width() as i64 - x;
-        let y = tab.y();
         let w = match tab.kind() {
             "page" => w.min(room_w).max(PAGE_MIN.0),
+            "widget" => w.min(room_w).max(WIDGET_MIN.0),
             "picture" => w.min(room_w).max(80),
-            _ => w.clamp(184, 720).min(room_w),
+            _ => w.min(room_w).clamp(184, 720),
         };
         let bar =
             if tab.kind() == "page" || (tab.kind() == "picture" && tab.title_bar()) { HEADER_H } else { 0 };
         let room_h = canvas.height() as i64 - y - bar;
         let h = match tab.kind() {
             "page" => h.min(room_h).max(PAGE_MIN.1),
+            "widget" => h.min(room_h).max(WIDGET_MIN.1),
             "picture" => h.min(room_h).max(60),
             _ => tab.h(),
         };
         (w, h)
     }
 
-    fn height_of(&self, tab: &TabView<'_>, cx: &Cx<'_>, x: i64) -> i64 {
+    fn height_of(&self, tab: &TabView<'_>, cx: &Cx<'_>) -> i64 {
         match &self.resize {
-            Some(r) if r.id == tab.id() => self.resized(tab, r, cx, x).1,
+            Some(r) if r.id == tab.id() => self.resized(tab, r, cx).1,
             _ => tab.h(),
         }
     }
@@ -147,6 +173,7 @@ impl DashboardUi {
     fn bottom_limit(&self, cx: &Cx<'_>, x: f32, w: f32, y: f32) -> f32 {
         let mut bottom = cx.slot.canvas.height() - GRID as f32;
         if cx.host
+            && self.dock_side == Some(Side::Bottom)
             && let Some(d) = self.dock
             && x < d.right()
             && x + w > d.left()
@@ -162,17 +189,18 @@ impl DashboardUi {
     fn tab_box(&mut self, ui: &mut Ui, store: &DashboardStore, cx: &mut Cx<'_>, tab: TabView<'_>) {
         let tokens = cx.tokens.clone();
         let id = tab.id().to_owned();
-        let w = self.width_of(&tab, cx, tab.x()) as f32;
+        let w = self.width_of(&tab, cx) as f32;
         let origin = self.box_origin(ui, cx, &tab, w as i64);
         let rel = origin - cx.slot.canvas.min;
         let hits = !cx.q.is_empty() && tab.items().any(|i| i.runnable() && i.search_text().contains(&cx.q));
         let folded = tab.collapsed() && !hits;
+        let look = Look::of(&tab, &cx.env.look, &tokens);
         let body: f32 = if tab.item_count() == 0 {
             ROW_H as f32 + 26.0
         } else {
-            tab.items().map(|i| row_height(&i)).sum::<f32>() + 2.0 * PAD + 1.0
+            places(tab.items(), &look.base, w - 2.0 * PAD).1 + 2.0 * PAD + 1.0
         };
-        let closed = HEADER_H as f32 + 2.0;
+        let closed = look.head_h() + 2.0;
         let room = (self.bottom_limit(cx, rel.x, w, rel.y) - rel.y).max((HEADER_H + ROW_H + 12) as f32);
         let open = (closed + body).min(room);
         let fold = anim::value(
@@ -186,10 +214,10 @@ impl DashboardUi {
         let h = closed + (open - closed) * fold;
         let rect = Rect::from_min_size(origin, vec2(w, h));
         self.record(ui, cx, &id, rect, true, tab.collapsed());
-        self.box_frame(ui, &tokens, rect, &id);
-        let header = Rect::from_min_size(rect.min, vec2(w, HEADER_H as f32));
-        let count = format!("{:02}", tab.runnable_count());
-        let head = self.header(ui, cx, &tab, header, tab.title(), Some(&count), true, folded, &[]);
+        self.box_frame(ui, &tokens, rect, &id, &look);
+        let header = Rect::from_min_size(rect.min, vec2(w, look.head_h()));
+        let count = look.base.counts.then(|| format!("{:02}", tab.runnable_count()));
+        let head = self.header(ui, cx, &tab, header, tab.title(), count.as_deref(), true, folded, &[]);
         head.resp.context_menu(|ui| self.tab_menu(ui, store, cx, &tab));
         if fold > 0.02 {
             let body_rect =
@@ -200,17 +228,30 @@ impl DashboardUi {
         self.file_hover(ui, cx, rect);
     }
 
-    fn box_frame(&self, ui: &Ui, tokens: &Tokens, rect: Rect, id: &str) {
+    fn box_frame(&self, ui: &Ui, tokens: &Tokens, rect: Rect, id: &str, look: &Look) {
         let selected = self.is_selected(id);
         let active = self.drag.as_ref().is_some_and(|d| d.boxes.iter().any(|b| b.id == id));
         let radius = tokens.r() + 2.0;
-        paint::fill(ui.painter(), rect, radius, tokens, Role::BgCard, 1.0);
+        let solid = look.base.solid;
+        if solid > 0.0 {
+            paint::fill(ui.painter(), rect, radius, tokens, Role::BgCard, solid);
+        }
+        // only the top one of two that overlap: the last one drawn there on the frame before
+        let under = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
+        let hovered = tokens.hover
+            && under
+                .is_some_and(|p| self.drawn.iter().rfind(|d| d.rect.contains(p)).is_some_and(|d| d.id == id));
         let border = if selected {
             tokens.p.primary
         } else if active {
-            mix(tokens.p.border, tokens.p.primary, 0.6)
+            mix(tokens.p.border, look.accent, 0.6)
+        } else if hovered && look.accent == tokens.p.primary {
+            tokens.hover_border(0.5)
+        } else if hovered {
+            mix(tokens.p.border, look.accent, 0.5)
         } else {
-            tokens.p.border
+            // a clear box has no edge either
+            tokens.p.border.gamma_multiply((solid * 2.0).min(1.0))
         };
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, border), StrokeKind::Inside);
     }
@@ -234,32 +275,55 @@ impl DashboardUi {
         let id = tab.id();
         let resp = ui.interact(rect, base_id().with(("head", id)), Sense::click_and_drag());
         let radius = tokens.r() + 2.0;
-        let strip = egui::epaint::RectShape::filled(
-            rect.shrink(1.0),
-            egui::CornerRadius { nw: radius as u8, ne: radius as u8, sw: 0, se: 0 },
-            alpha(tokens.p.bg_header, if folded { 0.0 } else { 0.6 }),
-        );
-        ui.painter().add(strip);
-        let painter = ui.painter();
-        if !folded {
-            painter.hline(rect.x_range().shrink(1.0), rect.max.y + 0.5, Stroke::new(1.0, tokens.p.border));
+        let look = Look::of(tab, &cx.env.look, &tokens);
+        let style = look.base.header;
+        if style == Header::None {
+            if resp.hovered() || resp.dragged() {
+                let grip = Rect::from_center_size(rect.center(), vec2(28.0, 3.0));
+                ui.painter().rect_filled(grip, 1.5, tokens.p.text_muted);
+            }
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+            crate::widgets::focus::inner_ring(ui, &resp, rect.shrink(2.0), tokens.rs(), &tokens);
+            self.header_input(ui, cx, tab, &resp, rect);
+            return HeaderOut { resp, clicked: vec![false; buttons.len()] };
         }
-        painter.rect_filled(
-            Rect::from_center_size(pos2(rect.min.x + 12.5, rect.center().y), vec2(3.0, 12.0)),
-            1.5,
-            tokens.p.primary,
-        );
+        let filled = style == Header::Filled;
+        let behind = match style {
+            Header::Filled => look.accent,
+            Header::Bar if !folded => alpha(tokens.p.bg_header, 0.6 * look.base.solid),
+            _ => Color32::TRANSPARENT,
+        };
+        let below = if filled && folded { radius as u8 } else { 0 };
+        let corners = egui::CornerRadius { nw: radius as u8, ne: radius as u8, sw: below, se: below };
+        ui.painter().add(egui::epaint::RectShape::filled(rect.shrink(1.0), corners, behind));
+        let ink = if filled { crate::theme::readable_on(look.accent) } else { tokens.p.text_primary };
+        let quiet = if filled { alpha(ink, 0.75) } else { tokens.p.text_muted };
+        let painter = ui.painter();
+        if style == Header::Bar && !folded {
+            painter.hline(rect.x_range().shrink(1.0), rect.max.y + 0.5, tokens.p.line());
+        }
+        let mut left = rect.min.x + 24.0;
+        if let Some(icon) = look.icon {
+            let at = Rect::from_center_size(pos2(rect.min.x + 17.0, rect.center().y), vec2(15.0, 15.0));
+            icon.paint_line(painter, at, if filled { ink } else { look.accent });
+            left += 8.0;
+        } else if filled {
+            left = rect.min.x + 12.0;
+        } else {
+            painter.rect_filled(
+                Rect::from_center_size(pos2(rect.min.x + 12.5, rect.center().y), vec2(3.0, 12.0)),
+                1.5,
+                look.accent,
+            );
+        }
         // the right end: chevron, buttons, count
         let mut right = rect.max.x - 9.0;
         if chevron {
             let glyph = if folded { "▸" } else { "▾" };
-            let galley = painter.layout_no_wrap(
-                glyph.into(),
-                tokens.font(10.0, Weight::Regular, false),
-                tokens.p.text_muted,
-            );
+            let galley =
+                painter.layout_no_wrap(glyph.into(), tokens.font(10.0, Weight::Regular, false), quiet);
             right -= galley.size().x;
-            painter.galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, tokens.p.text_muted);
+            painter.galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, quiet);
             right -= 9.0;
         }
         let mut clicked = vec![false; buttons.len()];
@@ -271,31 +335,21 @@ impl DashboardUi {
             right -= 28.0;
         }
         if let Some(count) = count {
-            let galley = ui.painter().layout_no_wrap(
-                count.into(),
-                tokens.font(10.0, Weight::Medium, true),
-                tokens.p.text_muted,
-            );
+            let galley =
+                ui.painter().layout_no_wrap(count.into(), tokens.font(10.0, Weight::Medium, true), quiet);
             right -= galley.size().x;
-            ui.painter().galley(
-                pos2(right, rect.center().y - galley.size().y / 2.0),
-                galley,
-                tokens.p.text_muted,
-            );
+            ui.painter().galley(pos2(right, rect.center().y - galley.size().y / 2.0), galley, quiet);
             right -= 9.0;
         }
-        let max = (right - (rect.min.x + 24.0)).max(10.0);
-        let mut job = caps(title).px(11.0).spacing(0.14).job(&tokens);
+        let max = (right - left).max(10.0);
+        let mut job = caps(title).px(11.0).spacing(0.14).colour(ink).job(&tokens);
         job.wrap.max_width = max;
         job.wrap.max_rows = 1;
         job.wrap.break_anywhere = true;
         job.wrap.overflow_character = Some('…');
         let galley = ui.painter().layout_job(job);
-        ui.painter().galley(
-            pos2(rect.min.x + 24.0, rect.center().y - galley.size().y / 2.0),
-            galley,
-            tokens.p.text_primary,
-        );
+        ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, ink);
+        crate::widgets::focus::inner_ring(ui, &resp, rect.shrink(2.0), tokens.rs(), &tokens);
         self.header_input(ui, cx, tab, &resp, rect);
         HeaderOut { resp, clicked }
     }
@@ -340,6 +394,7 @@ impl DashboardUi {
             if !self.is_selected(&id) {
                 self.selected.clear();
             }
+            self.out.hint_used = true;
             self.start_drag(ui, cx, tab, rect);
         }
     }
@@ -521,7 +576,8 @@ impl DashboardUi {
         let mut child = ui.new_child(UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
         child.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        let mut mids: Vec<f32> = Vec::new();
+        let mut rows: Vec<Rect> = Vec::new();
+        let look = Look::of(tab, &cx.env.look, &tokens);
         let tab_id = tab.id().to_owned();
         egui::ScrollArea::vertical().id_salt(("dash-body", &tab_id)).auto_shrink([false, false]).show(
             &mut child,
@@ -530,38 +586,52 @@ impl DashboardUi {
                 if tab.item_count() == 0 {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(body.width(), ROW_H as f32 + 18.0), Sense::hover());
-                    let text = "Right-click the header → Add item,\nor drop files here";
+                    // a layer of the desktop is given no files, and it covers the file manager
+                    let drops = !crate::window::layers_on(ui.ctx());
+                    let text = if drops {
+                        "Right-click the header → Add item,\nor drop files here"
+                    } else {
+                        "Right-click the header → Add item"
+                    };
                     let galley = ui.painter().layout(
                         text.into(),
                         tokens.font(12.0, Weight::Regular, false),
                         tokens.p.text_muted,
                         rect.width(),
                     );
-                    ui.painter().galley(
-                        pos2(
-                            rect.center().x - galley.size().x / 2.0,
-                            rect.center().y - galley.size().y / 2.0,
-                        ),
-                        galley,
-                        tokens.p.text_muted,
+                    let up = if drops { 0.0 } else { 14.0 };
+                    let at = pos2(
+                        rect.center().x - galley.size().x / 2.0,
+                        rect.center().y - galley.size().y / 2.0 - up,
                     );
+                    ui.painter().galley(at, galley, tokens.p.text_muted);
+                    if !drops && !cx.locked {
+                        let button =
+                            Rect::from_center_size(rect.center() + vec2(0.0, 12.0), vec2(96.0, 24.0));
+                        let add = crate::widgets::Button::ghost("Add files…");
+                        if ui.put(button, add).clicked() {
+                            self.acts.push(Act::AddFiles(tab.id().to_owned()));
+                        }
+                    }
                 }
-                for item in tab.items() {
-                    let h = row_height(&item);
-                    let (rect, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width() - 2.0 * PAD, h), Sense::hover());
-                    let rect = rect.translate(vec2(PAD, 0.0));
-                    mids.push(rect.center().y);
-                    self.row(ui, store, cx, tab, &item, rect);
+                let width = ui.available_width() - 2.0 * PAD;
+                let (at, height) = places(tab.items(), &look.base, width);
+                let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+                let from = area.min.to_vec2() + vec2(PAD, 0.0);
+                for (item, at) in tab.items().zip(at) {
+                    let rect = at.translate(from);
+                    rows.push(rect);
+                    self.row(ui, store, cx, tab, &item, rect, &look);
                 }
             },
         );
-        self.drop_line(ui, cx, tab, body, &mids);
+        self.drop_line(ui, cx, tab, body, &rows);
         if let Some(d) = self.drawn_now.iter_mut().rev().find(|d| d.id == tab_id) {
-            d.rows = mids.iter().map(|y| y + cx.slot.to_desktop.y).collect();
+            d.rows = rows.iter().map(|r| r.translate(cx.slot.to_desktop)).collect();
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn row(
         &mut self,
         ui: &mut Ui,
@@ -570,16 +640,17 @@ impl DashboardUi {
         tab: &TabView<'_>,
         item: &ItemView<'_>,
         rect: Rect,
+        look: &Look,
     ) {
         let tokens = cx.tokens.clone();
         let kind = item.kind();
-        let resp = ui.interact(rect, base_id().with(("row", item.id())), Sense::click_and_drag());
+        let resp = ui.interact(rect, row_id(item.id()), Sense::click_and_drag());
         if kind != "separator" {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, item.name()));
         }
         let painter = ui.painter_at(rect.expand2(vec2(PAD, 0.0)));
         if kind == "separator" {
-            painter.hline(rect.x_range().shrink(8.0), rect.center().y, Stroke::new(1.0, tokens.p.border));
+            painter.hline(rect.x_range().shrink(8.0), rect.center().y, tokens.p.line());
             tip(resp.clone(), "Separator · drag to move · right-click to delete");
             self.row_input(ui, store, cx, tab, item, &resp);
             return;
@@ -600,8 +671,29 @@ impl DashboardUi {
         }
         if hit {
             painter.rect_filled(rect, tokens.rs(), alpha(tokens.p.primary, 0.22));
+            if cx.pick.as_deref() == Some(item.id()) {
+                painter.rect_stroke(
+                    rect,
+                    tokens.rs(),
+                    Stroke::new(1.5, tokens.p.primary),
+                    StrokeKind::Inside,
+                );
+            }
         } else if resp.hovered() && !dim {
             painter.rect_filled(rect, tokens.rs(), tokens.p.bg_card_hover);
+        }
+        crate::widgets::focus::inner_ring(ui, &resp, rect, tokens.rs(), &tokens);
+        if resp.gained_focus() {
+            resp.scroll_to_me(None);
+        }
+        if look.base.view != View::List {
+            self.tile(ui, cx, item, rect, look, fade);
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            tip(resp.clone(), self.row_tip(store, cx, item));
+            self.row_input(ui, store, cx, tab, item, &resp);
+            return;
         }
         // the icon, or the type badge, in a 30 px column
         let column = Rect::from_min_size(pos2(rect.min.x + 8.0, rect.center().y - 9.0), vec2(30.0, 18.0));
@@ -614,11 +706,16 @@ impl DashboardUi {
             Image::from_texture((tex, vec2(18.0, 18.0)))
                 .tint(Color32::WHITE.gamma_multiply(fade))
                 .paint_at(ui, at);
-        } else {
+        } else if look.base.badges {
             let badge =
-                badge_for(kind, item.action(), target_kind(runner::kind_of(item.path())), item.path());
+                badge_for(kind, item.action(), target_kind(self.icons.facts(item.path()).kind), item.path());
             let b = Rect::from_center_size(column.center(), vec2(30.0, 17.0));
-            painter.rect_stroke(b, 4.0, Stroke::new(1.0, alpha(tokens.p.border, fade)), StrokeKind::Inside);
+            painter.rect_stroke(
+                b,
+                crate::theme::Tokens::of(ui.ctx()).p.chip(4.0),
+                Stroke::new(1.0, alpha(tokens.p.border, fade)),
+                StrokeKind::Inside,
+            );
             let galley = painter.layout_job(
                 crate::text::Text::new(badge)
                     .px(8.5)
@@ -634,7 +731,7 @@ impl DashboardUi {
         }
         // the right end: hotkey, running dot, ROOT
         let mut right = rect.max.x - 8.0;
-        if !item.hotkey().is_empty() {
+        if !item.hotkey().is_empty() && look.base.hotkeys {
             let text = hotkeys::pretty(item.hotkey(), Os::current());
             let galley = painter.layout_no_wrap(
                 text,
@@ -651,19 +748,22 @@ impl DashboardUi {
             right -= 17.0;
         }
         if item.admin() {
-            let galley = painter.layout_no_wrap(
-                "ROOT".into(),
-                tokens.font(8.5, Weight::SemiBold, true),
-                alpha(tokens.p.text_primary, fade),
+            let red = alpha(tokens.tone(Tone::Danger), fade);
+            let galley = painter.layout_no_wrap("ROOT".into(), tokens.font(8.5, Weight::SemiBold, true), red);
+            let pill = Rect::from_min_size(
+                pos2(right - galley.size().x - 10.0, rect.center().y - 8.0),
+                vec2(galley.size().x + 10.0, 16.0),
             );
-            right -= galley.size().x;
-            painter.galley(
-                pos2(right, rect.center().y - galley.size().y / 2.0),
-                galley,
-                tokens.tone(Tone::Danger),
+            painter.rect_stroke(
+                pill,
+                crate::theme::Tokens::of(ui.ctx()).p.chip(4.0),
+                Stroke::new(1.0, alpha(red, 0.6 * fade)),
+                StrokeKind::Inside,
             );
-            right -= 10.0;
+            painter.galley(pill.center() - galley.size() / 2.0 + vec2(0.0, 0.5), galley, red);
+            right = pill.min.x - 8.0;
         }
+        let left = if icon.is_some() || look.base.badges { column.max.x + 10.0 } else { rect.min.x + 10.0 };
         let name = if item.name().is_empty() { "(unnamed)" } else { item.name() };
         let mut job = egui::text::LayoutJob::single_section(
             name.to_owned(),
@@ -673,26 +773,79 @@ impl DashboardUi {
                 ..Default::default()
             },
         );
-        job.wrap.max_width = (right - (column.max.x + 10.0)).max(10.0);
+        job.wrap.max_width = (right - left).max(10.0);
         job.wrap.max_rows = 1;
         job.wrap.break_anywhere = true;
         job.wrap.overflow_character = Some('…');
         let galley = painter.layout_job(job);
-        painter.galley(
-            pos2(column.max.x + 10.0, rect.center().y - galley.size().y / 2.0),
-            galley,
-            tokens.p.text_primary,
-        );
+        painter.galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, tokens.p.text_primary);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let tooltip = self.row_tip(store, item);
+        let tooltip = self.row_tip(store, cx, item);
         tip(resp.clone(), tooltip);
         self.row_input(ui, store, cx, tab, item, &resp);
     }
 
-    fn row_tip(&self, store: &DashboardStore, item: &ItemView<'_>) -> String {
-        let mut text = if item.kind() == "group" {
+    /// An item as a small icon with its name under it, or as a wide tile with the name beside the icon.
+    fn tile(&mut self, ui: &Ui, cx: &Cx<'_>, item: &ItemView<'_>, rect: Rect, look: &Look, fade: f32) {
+        let tokens = &cx.tokens;
+        let wide = look.base.view == View::Tiles;
+        let painter = ui.painter_at(rect);
+        if wide {
+            painter.rect_filled(rect, tokens.rs(), alpha(tokens.p.bg_frame, 0.7 * fade));
+        }
+        let side = if wide { 30.0 } else { 32.0 };
+        let at = if wide {
+            Rect::from_center_size(pos2(rect.min.x + 26.0, rect.center().y), Vec2::splat(side))
+        } else {
+            Rect::from_center_size(pos2(rect.center().x, rect.min.y + 26.0), Vec2::splat(side))
+        };
+        let plain = !item.path().is_empty() && item.action().is_empty() && item.kind() != "group";
+        let icon = (cx.env.show_icons && plain)
+            .then(|| self.icons.get(ui.ctx(), item.path()).map(egui::TextureHandle::id))
+            .flatten();
+        if let Some(texture) = icon {
+            Image::from_texture((texture, at.size()))
+                .tint(Color32::WHITE.gamma_multiply(fade))
+                .paint_at(ui, at);
+        } else {
+            // the first letter on the box's colour, as phones do it
+            painter.rect_filled(at, tokens.p.chip(8.0), alpha(look.accent, 0.18 * fade));
+            let first = item.name().chars().find(|c| c.is_alphanumeric()).unwrap_or('?').to_uppercase();
+            let font = tokens.font(15.0, Weight::SemiBold, false);
+            let colour = alpha(look.accent, fade);
+            painter.text(at.center(), egui::Align2::CENTER_CENTER, first.to_string(), font, colour);
+        }
+        if (cx.env.is_running)(item.id()) {
+            painter.circle_filled(at.right_top() + vec2(1.0, 0.0), 4.0, RUNNING);
+        }
+        let name = if item.name().is_empty() { "(unnamed)" } else { item.name() };
+        let (left, width) = if wide {
+            (at.max.x + 9.0, rect.max.x - at.max.x - 15.0)
+        } else {
+            (rect.min.x + 3.0, rect.width() - 6.0)
+        };
+        let px = if wide { 12.5 } else { 11.0 };
+        let mut job = egui::text::LayoutJob::simple(
+            name.to_owned(),
+            tokens.font(px, Weight::Regular, false),
+            alpha(tokens.p.text_primary, fade),
+            width.max(10.0),
+        );
+        job.wrap.max_rows = if wide { 2 } else { 1 };
+        job.wrap.break_anywhere = !wide;
+        let galley = painter.layout_job(job);
+        let place = if wide {
+            pos2(left, rect.center().y - galley.size().y / 2.0)
+        } else {
+            pos2(rect.center().x - galley.size().x / 2.0, at.max.y + 7.0)
+        };
+        painter.galley(place, galley, tokens.p.text_primary);
+    }
+
+    fn row_tip(&self, store: &DashboardStore, cx: &Cx<'_>, item: &ItemView<'_>) -> String {
+        let about = if item.kind() == "group" {
             let members: Vec<String> = item
                 .group()
                 .iter()
@@ -716,8 +869,14 @@ impl DashboardUi {
             }
             tip
         };
-        text.push_str("\nDouble-click to run · drag to move · right-click for options");
-        text
+        // the name first: a long one is cut off in its row
+        let mut lines: Vec<String> = Vec::new();
+        lines.extend(Some(item.name().to_owned()).filter(|n| !n.is_empty() && *n != about));
+        lines.extend((cx.env.run_stats)(item.id()));
+        lines.extend(Some(about).filter(|a| !a.is_empty()));
+        let click = if cx.env.single_click { "Click" } else { "Double-click" };
+        lines.push(format!("{click} to run · drag to move · right-click for options"));
+        lines.join("\n")
     }
 
     fn row_input(
@@ -729,7 +888,17 @@ impl DashboardUi {
         item: &ItemView<'_>,
         resp: &egui::Response,
     ) {
-        if resp.double_clicked() && item.runnable() {
+        // Enter and Space press the row that has the focus; a click of the mouse runs it only when wanted
+        let by_key = resp.has_focus()
+            && resp.clicked()
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+        let plain = ui.input(|i| i.modifiers.is_none());
+        let by_mouse = if cx.env.single_click {
+            resp.clicked() && !resp.double_clicked() && plain
+        } else {
+            resp.double_clicked()
+        };
+        if (by_key || by_mouse) && item.runnable() {
             self.acts.push(Act::Run(item.id().to_owned(), None));
             self.out.hide_overlay = true;
         }
@@ -743,7 +912,25 @@ impl DashboardUi {
         if self.row_drag.as_ref().is_some_and(|d| d.id == item.id()) {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
-        resp.context_menu(|ui| {
+        self.out.hint_used |= resp.secondary_clicked();
+        let asked = resp.has_focus()
+            && ui.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+                    || i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+            });
+        let mut popup = egui::Popup::context_menu(resp);
+        if asked {
+            self.key_menu = Some(item.id().to_owned());
+            popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
+        }
+        if self.key_menu.as_deref() == Some(item.id()) {
+            if asked || popup.is_open() {
+                popup = popup.at_position(resp.rect.left_bottom() + vec2(24.0, 0.0));
+            } else {
+                self.key_menu = None;
+            }
+        }
+        popup.show(|ui| {
             let mut acts = Vec::new();
             self.item_menu(ui, store, cx, tab, item, &mut acts);
             self.acts.extend(acts);
@@ -751,20 +938,23 @@ impl DashboardUi {
     }
 
     /// A line where a dragged row would land, in the box under the mouse.
-    fn drop_line(&mut self, ui: &mut Ui, cx: &Cx<'_>, tab: &TabView<'_>, body: Rect, mids: &[f32]) {
+    fn drop_line(&mut self, ui: &mut Ui, cx: &Cx<'_>, tab: &TabView<'_>, body: Rect, rows: &[Rect]) {
         let Some(pointer) = self.pointer else { return };
         if self.row_drag.is_none() || !body.translate(cx.slot.to_desktop).contains(pointer) || tab.collapsed()
         {
             return;
         }
-        let y = pointer.y - cx.slot.to_desktop.y;
-        let index = mids.iter().filter(|m| **m <= y).count();
+        let index = index_at(rows, pointer - cx.slot.to_desktop);
         let tokens = &cx.tokens;
-        let heights: Vec<f32> = tab.items().map(|i| row_height(&i)).collect();
-        let line_y = match index {
-            0 => mids.first().map_or(body.min.y + 6.0, |m| m - heights[0] / 2.0),
-            n => mids.get(n - 1).map_or(body.min.y + 6.0, |m| m + heights[n - 1] / 2.0),
-        };
+        let near = rows.get(index.saturating_sub(1)).copied();
+        if let Some(near) = near.filter(|r| r.width() < body.width() * 0.75) {
+            // between two tiles
+            let x = if index == 0 { near.min.x } else { near.max.x + 1.0 };
+            let line = Rect::from_min_max(pos2(x, near.min.y), pos2(x + 2.0, near.max.y));
+            ui.painter().rect_filled(line, 1.0, tokens.p.primary);
+            return;
+        }
+        let line_y = near.map_or(body.min.y + 6.0, |r| if index == 0 { r.min.y } else { r.max.y });
         ui.painter().rect_filled(
             Rect::from_min_size(pos2(body.min.x + 8.0, line_y - 1.0), vec2(body.width() - 16.0, 2.0)),
             1.0,
@@ -803,11 +993,8 @@ impl DashboardUi {
         else {
             return;
         };
-        let index = if target.collapsed {
-            -1
-        } else {
-            target.rows.iter().filter(|m| **m <= at.y + cx.slot.to_desktop.y).count() as i64
-        };
+        let index =
+            if target.collapsed { -1 } else { index_at(&target.rows, at + cx.slot.to_desktop) as i64 };
         self.acts.push(Act::AddPaths { tab: target.id, paths: files, index });
     }
 
@@ -838,18 +1025,22 @@ impl DashboardUi {
         else {
             return;
         };
-        let index = if target.collapsed {
-            -1
-        } else {
-            target.rows.iter().filter(|m| **m <= pointer.y).count() as i64
-        };
+        let index = if target.collapsed { -1 } else { index_at(&target.rows, pointer) as i64 };
         self.acts.push(Act::MoveItem { id: drag.id, to_tab: target.id, delta: 0, index });
     }
 
     // ── resize edges ──────────────────────────────────────────────────────
 
     fn grips(&mut self, ui: &mut Ui, cx: &Cx<'_>, tab: &TabView<'_>, rect: Rect, edges: &[Edge]) {
+        if cx.locked {
+            return;
+        }
         let folded = tab.collapsed();
+        let bar = match tab.kind() {
+            "page" | "widget" => Look::of(tab, &cx.env.look, &cx.tokens).head_h() as i64 + 2,
+            "picture" if tab.title_bar() => HEADER_H,
+            _ => 0,
+        };
         for edge in edges {
             if *edge != Edge::Right && folded {
                 continue;
@@ -874,11 +1065,12 @@ impl DashboardUi {
                     Edge::Corner => CursorIcon::ResizeNwSe,
                 });
             }
-            if resp.drag_started() && !cx.locked {
+            if resp.drag_started() {
                 self.resize = Some(Resize {
                     id: tab.id().to_owned(),
                     w0: rect.width() as i64,
-                    h0: tab.h(),
+                    // as tall as it is drawn: cut short by the toolbar, the first part of a drag did nothing
+                    h0: if folded { tab.h() } else { tab.h().min(rect.height() as i64 - bar) },
                     total: Vec2::ZERO,
                 });
             }
@@ -898,7 +1090,7 @@ impl DashboardUi {
                 && let Some(r) = self.resize.take()
                 && r.id == tab.id()
             {
-                let (w, h) = self.resized(tab, &r, cx, tab.x());
+                let (w, h) = self.resized(tab, &r, cx);
                 let mut changes = vec![("w", json!(w))];
                 if tab.kind() != "items" {
                     changes.push(("h", json!(h)));
@@ -920,12 +1112,15 @@ impl DashboardUi {
     ) {
         let tokens = cx.tokens.clone();
         let id = tab.id().to_owned();
-        let w = self.width_of(&tab, cx, tab.x()) as f32;
+        let w = self.width_of(&tab, cx) as f32;
         let origin = self.box_origin(ui, cx, &tab, w as i64);
         let rel = origin - cx.slot.canvas.min;
-        let closed = HEADER_H as f32 + 2.0;
-        let room = (self.bottom_limit(cx, rel.x, w, rel.y) - rel.y).max((HEADER_H + PAGE_MIN.1) as f32);
-        let open = (closed + self.height_of(&tab, cx, tab.x()) as f32).min(room);
+        let look = Look::of(&tab, &cx.env.look, &tokens);
+        let is_widget = tab.kind() == "widget";
+        let closed = look.head_h() + 2.0;
+        let least = if is_widget { WIDGET_MIN.1 } else { PAGE_MIN.1 };
+        let room = (self.bottom_limit(cx, rel.x, w, rel.y) - rel.y).max((HEADER_H + least) as f32);
+        let open = (closed + self.height_of(&tab, cx) as f32).min(room);
         let fold = anim::value(
             ui.ctx(),
             base_id().with(("fold", &id)),
@@ -936,33 +1131,32 @@ impl DashboardUi {
         );
         let rect = Rect::from_min_size(origin, vec2(w, closed + (open - closed) * fold));
         self.record(ui, cx, &id, rect, false, tab.collapsed());
-        self.box_frame(ui, &tokens, rect, &id);
-        let header = Rect::from_min_size(rect.min, vec2(w, HEADER_H as f32));
-        let name = crate::overlay::pages::title(tab.page()).unwrap_or(tab.page());
+        self.box_frame(ui, &tokens, rect, &id, &look);
+        let header = Rect::from_min_size(rect.min, vec2(w, look.head_h()));
+        let name = if is_widget {
+            super::widget::name_of(tab.widget())
+        } else {
+            crate::overlay::pages::title(tab.page()).unwrap_or(tab.page())
+        };
         let title = if tab.title().is_empty() { name } else { tab.title() };
-        let head = self.header(
-            ui,
-            cx,
-            &tab,
-            header,
-            title,
-            None,
-            true,
-            tab.collapsed(),
-            &[("↗", "Open it as the full page"), ("✕", "Take it off the dashboard")],
-        );
-        if head.clicked[0] {
+        let buttons: &[(&str, &str)] = if is_widget {
+            &[("✕", "Take it off the dashboard")]
+        } else {
+            &[("↗", "Open it as the full page"), ("✕", "Take it off the dashboard")]
+        };
+        let head = self.header(ui, cx, &tab, header, title, None, true, tab.collapsed(), buttons);
+        if !is_widget && head.clicked[0] {
             self.out.open_page = Some(tab.page().to_owned());
         }
-        if head.clicked[1] {
+        if head.clicked[buttons.len() - 1] {
             self.acts.push(Act::Remove(vec![id.clone()]));
         }
         head.resp.context_menu(|ui| self.tab_menu(ui, store, cx, &tab));
         if fold > 0.02 {
             let body =
-                Rect::from_min_max(pos2(rect.min.x, rect.min.y + HEADER_H as f32), rect.max - vec2(1.0, 1.0));
+                Rect::from_min_max(pos2(rect.min.x, rect.min.y + look.head_h()), rect.max - vec2(1.0, 1.0));
             let mut child =
-                ui.new_child(UiBuilder::new().max_rect(body).layout(Layout::top_down(Align::Min)));
+                ui.new_child(crate::panel::named_space().max_rect(body).layout(Layout::top_down(Align::Min)));
             child.set_clip_rect(body.intersect(ui.clip_rect()));
             if cx.env.safe_mode {
                 child.add(
@@ -972,6 +1166,8 @@ impl DashboardUi {
                     .px(12.0)
                     .tone(Tone::Muted),
                 );
+            } else if is_widget {
+                self.widget(&mut child, cx, sub, &tab, body);
             } else {
                 let frame: PageFrame = sub(&mut child, tab.page(), body.translate(cx.slot.to_desktop));
                 if frame.busy {
@@ -987,10 +1183,10 @@ impl DashboardUi {
     fn picture_box(&mut self, ui: &mut Ui, store: &DashboardStore, cx: &mut Cx<'_>, tab: TabView<'_>) {
         let tokens = cx.tokens.clone();
         let id = tab.id().to_owned();
-        let w = self.width_of(&tab, cx, tab.x()).max(80) as f32;
+        let w = self.width_of(&tab, cx).max(80) as f32;
         let origin = self.box_origin(ui, cx, &tab, w as i64);
         let bar = if tab.title_bar() { HEADER_H as f32 } else { 0.0 };
-        let h = (self.height_of(&tab, cx, tab.x()) as f32).max(60.0) + bar;
+        let h = (self.height_of(&tab, cx) as f32).max(60.0) + bar;
         let rect = Rect::from_min_size(origin, vec2(w, h));
         self.record(ui, cx, &id, rect, false, false);
         let frame = tab.frame();
@@ -1003,13 +1199,10 @@ impl DashboardUi {
         if selected {
             ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, tokens.p.primary), StrokeKind::Inside);
         } else if frame == "panel" {
-            ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, radius, tokens.p.line(), StrokeKind::Inside);
         } else if frame == "border" {
-            let stroke = if tab.border_accent() {
-                Stroke::new(2.0, tokens.p.primary)
-            } else {
-                Stroke::new(1.0, tokens.p.border)
-            };
+            let stroke =
+                if tab.border_accent() { Stroke::new(2.0, tokens.p.primary) } else { tokens.p.line() };
             ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
         }
         let area = Rect::from_min_max(rect.min + vec2(0.0, bar), rect.max);
@@ -1053,7 +1246,7 @@ impl DashboardUi {
             if path.to_lowercase().ends_with(".gif") { self.gifs.frame(&ctx, &path, speed) } else { None };
         let texture = playing.or_else(|| self.pictures().get(&ctx, &path).map(|t| (t.id(), t.size_vec2())));
         let Some((tex, size)) = texture else {
-            let text = if path.is_empty() || !std::path::Path::new(&path).is_file() {
+            let text = if path.is_empty() || !self.icons.facts(&path).exists {
                 "Right-click → Choose a picture…"
             } else {
                 ""

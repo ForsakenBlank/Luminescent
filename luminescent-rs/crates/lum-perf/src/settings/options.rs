@@ -209,10 +209,22 @@ pub fn hypr_set(desk: &Desk, path: &str, value: &Val) -> Result<(), String> {
     hypr.set_option(path, &json)
 }
 
-/// Every option of [`HYPR_OPTIONS`] this Hyprland has.
+/// Whether one of the mice Hyprland lists is a touchpad. The options are there on every computer.
+fn has_touchpad(devices: &serde_json::Value) -> bool {
+    let mice = devices["mice"].as_array().into_iter().flatten();
+    mice.filter_map(|m| m["name"].as_str()).any(|name| {
+        let name = name.to_lowercase();
+        ["touchpad", "trackpad"].iter().any(|word| name.contains(word))
+    })
+}
+
+/// Every option of [`HYPR_OPTIONS`] this Hyprland has, without the touchpad's where there is none.
 pub fn hyprland(desk: &Desk) -> Vec<Tweak> {
+    let devices = desk.hypr.as_ref().filter(|_| !desk.unused).and_then(|h| h.query("devices"));
+    let no_touchpad = devices.is_some_and(|d| d["mice"].is_array() && !has_touchpad(&d));
     HYPR_OPTIONS
         .iter()
+        .filter(|o| !(no_touchpad && o.0 == "touchpad"))
         .filter_map(|(group, path, label, kind, help, suffix)| {
             // not in this Hyprland: left out
             let now = hypr_read(desk, path)?;
@@ -515,6 +527,34 @@ pub fn gtk_appearance() -> Vec<Tweak> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_option_has_a_heading_and_every_preset_is_made_of_options() {
+        for (group, path, ..) in HYPR_OPTIONS {
+            let heading = crate::settings::desktop::subheading(&format!("hypr:{path}"));
+            assert_eq!(
+                crate::settings::desktop::SUBHEADINGS.contains(&heading),
+                *group == "desktop",
+                "{path}"
+            );
+        }
+        for (name, _, values) in crate::settings::desktop::PRESETS {
+            for (path, value) in values {
+                let kind = HYPR_OPTIONS.iter().find(|o| o.1 == *path).map(|o| &o.3);
+                assert!(kind.is_some(), "{name}: {path}");
+                let value: serde_json::Value = serde_json::from_str(value).expect("JSON");
+                assert_eq!(matches!(kind, Some(K::Bool)), value.is_boolean(), "{name}: {path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_touchpad_is_known_by_its_name() {
+        let with = |name: &str| serde_json::json!({"mice": [{"name": "logitech-g502-1"}, {"name": name}]});
+        assert!(has_touchpad(&with("dell0a78:00-27c6:0f60-touchpad")));
+        assert!(has_touchpad(&with("Apple Magic Trackpad")));
+        assert!(!has_touchpad(&with("power-button")));
+    }
 
     #[test]
     fn gsettings_values() {

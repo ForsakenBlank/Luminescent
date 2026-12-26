@@ -21,10 +21,12 @@ pub struct Surface {
 impl Surface {
     /// `#lumCard`: a card-coloured box with a border, leaning towards the accent when hovered.
     pub fn card(tokens: &Tokens) -> Surface {
+        use lum_theme::style::Card;
+        let card = tokens.p.style.card;
         Surface {
-            fill: Some(Role::BgCard),
+            fill: (card != Card::Flat).then_some(Role::BgCard),
             fill_alpha: 1.0,
-            border: Some(tokens.p.border),
+            border: (card != Card::Filled).then_some(tokens.p.border),
             hover_border: tokens.hover.then(|| tokens.hover_border(0.45)),
             radius: tokens.rb(),
             margin: Margin::same(12),
@@ -93,7 +95,7 @@ pub fn section_header(ui: &mut Ui, title: &str) -> Response {
             ui.add(caps(title).px(10.0).spacing(0.14).tone(Tone::Muted));
             let room = ui.available_rect_before_wrap();
             let y = ui.min_rect().center().y;
-            ui.painter().hline(room.x_range(), y, Stroke::new(1.0, tokens.p.border));
+            ui.painter().hline(room.x_range(), y, tokens.p.line());
         })
         .response;
     ui.add_space(6.0);
@@ -101,6 +103,18 @@ pub fn section_header(ui: &mut Ui, title: &str) -> Response {
 }
 
 /// A 1 px line in the border colour across the available width (`rule()`).
+/// A label (or a readout) in a column of its own width, left-aligned. `add_sized` centres it, and the labels of a
+/// form then all started somewhere else.
+pub fn label_column(ui: &mut Ui, width: f32, label: impl egui::Widget) -> Response {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(width, 22.0), layout, |ui| {
+        ui.set_min_width(width);
+        ui.set_max_width(width);
+        ui.add(label)
+    })
+    .inner
+}
+
 pub fn rule(ui: &mut Ui) -> Response {
     let tokens = Tokens::of(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());

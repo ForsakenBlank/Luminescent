@@ -34,8 +34,14 @@ const CARD_HEIGHT: f32 = 8.0 + PREVIEW_HEIGHT + 10.0 + 20.0 + 8.0 + 2.0;
 pub enum FileJob {
     Import,
     Export(String),
+    /// Every theme of this folder, into a folder on the disk.
+    ExportFolder(String),
+    /// The picture a new theme is made from.
+    FromPicture,
     /// A picture or wallpaper for one of the editor's path boxes.
     Browse(String),
+    ImportLook,
+    ExportLook(String),
 }
 
 /// A file dialog the page wants the app to open.
@@ -64,6 +70,8 @@ pub struct PageCx<'a> {
     pub near: Rect,
     /// The settings profile's name for its id (for a card's tooltip).
     pub profile_name: &'a dyn Fn(&str) -> String,
+    /// A card can be dropped between two others.
+    pub reorder: bool,
 }
 
 #[derive(Debug)]
@@ -75,7 +83,17 @@ enum Ask {
     RenameFolder(String),
     FromColour(Rgb),
     UseImported(String),
+    Reset(String),
     Message,
+}
+
+/// What a thread did with a `.lumtheme` file.
+#[derive(Debug)]
+enum FileDone {
+    Exported(Result<PathBuf, String>),
+    /// How many themes, and where they went.
+    ExportedAll(Result<(usize, PathBuf), String>),
+    Imported(Result<Box<Theme>, String>),
 }
 
 enum Act {
@@ -86,6 +104,10 @@ enum Act {
     Export(String),
     Swap(String, String),
     MoveTo(String, String),
+    /// A theme into a folder, before another one or at the end.
+    Place(String, String, Option<String>),
+    ExportFolder(Folder),
+    FromPicture,
     Reset(String),
     Delete(String),
     Toggle(Group),
@@ -109,9 +131,27 @@ pub struct ThemesPage {
     dialog: Option<(Ask, AskDialog)>,
     group_drag: Option<GroupDrag>,
     pub pictures: Pictures,
+    search: String,
     /// The name typed for a folder, until its colour is picked.
     folder_name: String,
+    done: Done,
+    working: usize,
+    ctx: Option<egui::Context>,
 }
+
+/// Where the threads that read and write theme files report.
+#[derive(Debug)]
+struct Done(std::sync::mpsc::Sender<FileDone>, std::sync::mpsc::Receiver<FileDone>);
+
+impl Default for Done {
+    fn default() -> Done {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Done(tx, rx)
+    }
+}
+
+/// The answer that leaves everything but the colours, the font and the corners alone.
+const RESET_COLOURS: &str = "Reset the colours";
 
 fn dialog_id() -> Id {
     Id::unique("themes-page-dialog")
@@ -122,11 +162,13 @@ impl ThemesPage {
         ThemesPage::default()
     }
 
-    /// Draws the page into `ui`.
-    pub fn ui(&mut self, ui: &mut Ui, cx: &mut PageCx<'_>) -> PageOut {
+    /// Draws the page into `ui`, with what `top` draws above the themes.
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut PageCx<'_>, top: impl FnOnce(&mut Ui, &str)) -> PageOut {
         let tokens = Tokens::of(ui.ctx());
         let mut out = PageOut::default();
         let mut acts: Vec<Act> = Vec::new();
+        self.ctx = Some(ui.ctx().clone());
+        self.files_done(cx, &mut out);
         self.toolbar(ui, cx, &mut acts);
         egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("themes-page-scroll").show(
             ui,
@@ -134,6 +176,10 @@ impl ThemesPage {
                 egui::Frame::NONE
                     .inner_margin(egui::Margin { left: 24, right: 24, top: 4, bottom: 24 })
                     .show(ui, |ui| {
+                        if self.search.trim().is_empty() {
+                            let name = cx.store.active().name().to_owned();
+                            top(ui, &name);
+                        }
                         self.groups(ui, cx, &tokens, &mut acts);
                     });
             },
@@ -145,12 +191,14 @@ impl ThemesPage {
 
     fn toolbar(&mut self, ui: &mut Ui, cx: &PageCx<'_>, acts: &mut Vec<Act>) {
         ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 52.0),
+            vec2(ui.available_width(), 64.0),
             Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.add_space(24.0);
                 ui.spacing_mut().item_spacing.x = 12.0;
-                ui.add(Text::new("Themes").px(15.0).semibold());
+                if !crate::panel::is_named(ui) {
+                    ui.add(crate::widgets::page_title("Themes"));
+                }
                 let active = cx.store.active().name().to_uppercase();
                 ui.add(
                     Text::new(format!("ACTIVE: {active}"))
@@ -180,9 +228,23 @@ impl ThemesPage {
                     {
                         acts.push(Act::FromColour);
                     }
+                    let picture = ui.add(Button::ghost("From a picture…"));
+                    if widgets::tip(picture, "A new theme with the colours of a picture").clicked() {
+                        acts.push(Act::FromPicture);
+                    }
                     let import = ui.add(Button::ghost("Import…"));
                     if widgets::tip(import, "Add a theme someone shared (.lumtheme)").clicked() {
                         acts.push(Act::Import);
+                    }
+                    let room = ui.available_width() - 12.0;
+                    if room > 110.0 {
+                        ui.add(
+                            widgets::TextInput::new(&mut self.search)
+                                .search()
+                                .hint("Find a theme…")
+                                .width(room.min(190.0))
+                                .name("Find a theme"),
+                        );
                     }
                 });
             },
@@ -190,7 +252,22 @@ impl ThemesPage {
     }
 
     fn groups(&mut self, ui: &mut Ui, cx: &mut PageCx<'_>, tokens: &Tokens, acts: &mut Vec<Act>) {
-        let groups = cx.store.groups();
+        let mut groups = cx.store.groups();
+        let q = self.search.trim().to_lowercase();
+        if !q.is_empty() {
+            let named = |id: &String| cx.store.get(id).is_some_and(|t| t.name().to_lowercase().contains(&q));
+            for group in &mut groups {
+                group.themes.retain(named);
+            }
+            groups.retain(|g| !g.themes.is_empty());
+            if groups.is_empty() {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.add(crate::text::hint(format!("No theme is called “{}”.", self.search.trim())));
+                });
+                return;
+            }
+        }
         let width = ui.available_width() - 10.0;
         let columns = (((width + GAP) / (170.0 + GAP)).floor() as usize).clamp(1, MAX_COLUMNS);
         let card_w = (((width - GAP * (columns - 1) as f32) / columns as f32).floor()).max(150.0);
@@ -199,7 +276,7 @@ impl ThemesPage {
         let mut header_centres: Vec<(String, f32)> = Vec::new();
         let dragging_theme = egui::DragAndDrop::payload::<String>(ui.ctx());
         for (index, group) in groups.iter().enumerate() {
-            let collapsed = cx.store.group_collapsed(group);
+            let collapsed = q.is_empty() && cx.store.group_collapsed(group);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 14.0;
                 let header = self.header(
@@ -243,13 +320,19 @@ impl ThemesPage {
                         &cx.store.folders(),
                     );
                 }
+                if let Some(id) = dragging_theme.as_deref() {
+                    self.drop_among(ui, area, (columns, card_w), group, id, (cx.reorder, tokens), acts);
+                }
                 let rect = cell(area, themes.len(), columns, card_w);
                 if add_card(ui, rect, tokens).clicked() {
                     acts.push(Act::NewTheme(folder_id));
                 }
             });
         }
-        self.finish_group_drag(ui, &groups, &header_centres, tokens, acts);
+        if q.is_empty() {
+            // with some of them hidden a place among them means nothing
+            self.finish_group_drag(ui, &groups, &header_centres, tokens, acts);
+        }
         if let Some(id) = egui::DragAndDrop::payload::<String>(ui.ctx())
             && let Some(p) = ui.ctx().pointer_latest_pos()
             && let Some(t) = cx.store.get(&id)
@@ -266,6 +349,53 @@ impl ThemesPage {
             painter.rect_stroke(rect, tokens.rs(), Stroke::new(1.0, tokens.p.primary), StrokeKind::Inside);
             painter.galley(rect.min + vec2(10.0, 6.0), galley, tokens.p.text_primary);
         }
+    }
+
+    /// A card in the hand over a group's cards: a line where it would go, or the whole group lit up when the order is
+    /// not changed by hand. Letting go puts it there.
+    #[allow(clippy::too_many_arguments)]
+    fn drop_among(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        (columns, card_w): (usize, f32),
+        group: &Group,
+        id: &str,
+        (reorder, tokens): (bool, &Tokens),
+        acts: &mut Vec<Act>,
+    ) {
+        let reach = area.expand(GAP / 2.0);
+        let Some(p) =
+            ui.ctx().pointer_latest_pos().filter(|p| reach.contains(*p) && ui.clip_rect().contains(*p))
+        else {
+            return;
+        };
+        let slot = slot_at(area, p, columns, card_w, group.themes.len());
+        if reorder {
+            let after_row = slot > 0 && slot.is_multiple_of(columns) && slot == group.themes.len();
+            let next = cell(area, if after_row { slot - 1 } else { slot }, columns, card_w);
+            let x = if after_row { next.max.x + GAP / 2.0 } else { next.min.x - GAP / 2.0 };
+            ui.painter().vline(x, next.y_range(), Stroke::new(3.0, tokens.p.primary));
+        } else {
+            ui.painter().rect_filled(reach, tokens.r(), alpha_of(tokens.p.primary, 0.08));
+        }
+        if !ui.input(|i| i.pointer.any_released()) {
+            return;
+        }
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        let folder = group.folder.as_ref().map(|f| f.id.clone()).unwrap_or_default();
+        if !reorder {
+            if !group.themes.iter().any(|t| t == id) {
+                acts.push(Act::MoveTo(id.to_owned(), folder));
+            }
+            return;
+        }
+        let here = group.themes.iter().position(|t| t == id);
+        // before itself or before the one after it is where it is
+        if here.is_some_and(|i| slot == i || slot == i + 1) {
+            return;
+        }
+        acts.push(Act::Place(id.to_owned(), folder, group.themes.get(slot).cloned()));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -360,6 +490,9 @@ impl ThemesPage {
                 }
             });
             if let Some(f) = &group.folder {
+                if menu::item(ui, "Export its themes…").clicked() {
+                    acts.push(Act::ExportFolder(f.clone()));
+                }
                 menu::separator(ui);
                 if menu::danger(ui, "Delete folder (keeps its themes)").clicked() {
                     acts.push(Act::DeleteFolder(f.id.clone()));
@@ -432,9 +565,10 @@ impl ThemesPage {
         let painter = ui.painter();
         let role = if response.hovered() { Role::BgCardHover } else { Role::BgCard };
         paint::fill(painter, rect, radius, tokens, role, 1.0);
-        let border = if active { Stroke::new(2.0, p.primary) } else { Stroke::new(1.0, p.border) };
+        let border = if active { Stroke::new(2.0, p.primary) } else { p.line() };
         painter.rect_stroke(rect, radius, border, StrokeKind::Inside);
 
+        widgets::focus::ring(ui, &response, rect, radius, tokens);
         let inner = rect.shrink(9.0);
         let picture = Rect::from_min_size(inner.min, vec2(inner.width(), PREVIEW_HEIGHT));
         self.picture(ui, picture, t);
@@ -454,7 +588,7 @@ impl ThemesPage {
         painter.galley(pos2(row.min.x, row.center().y - galley.size().y / 2.0), galley, p.text_primary);
         if active {
             let badge = Rect::from_center_size(pos2(row.max.x - 9.0, row.center().y), vec2(18.0, 18.0));
-            paint::fill(painter, badge, 9.0, tokens, Role::Primary, 1.0);
+            paint::fill(painter, badge, tokens.p.pill(9.0), tokens, Role::Primary, 1.0);
             painter.text(
                 badge.center(),
                 Align2::CENTER_CENTER,
@@ -523,7 +657,9 @@ impl ThemesPage {
                     }
                 }
             });
-            if t.builtin_flag() && menu::item(ui, "Reset to the original colours").clicked() {
+            if matches!(id.as_str(), "dark" | "light")
+                && menu::item(ui, "Reset to the original colours").clicked()
+            {
                 acts.push(Act::Reset(id.clone()));
             }
             menu::separator(ui);
@@ -542,9 +678,6 @@ impl ThemesPage {
         let palette = Palette::from(&t.palette());
         let radius = crate::themes::previews::card_radius(palette.radius);
         for path in [t.icon(), t.background_image()] {
-            if path.is_empty() || !std::path::Path::new(path).is_file() {
-                continue;
-            }
             let ctx = ui.ctx().clone();
             if let Some(texture) = self.pictures.get(&ctx, path) {
                 let painter = ui.painter().with_clip_rect(area);
@@ -564,7 +697,8 @@ impl ThemesPage {
         }
         let canvas = Canvas::new(ui.painter(), &palette);
         let mut reg = Reg::default();
-        paint_overlay(&canvas, area, PREVIEW_HEIGHT / 112.0, &mut reg);
+        let bar = crate::themes::previews::bar_of(t);
+        paint_overlay(&canvas, area, PREVIEW_HEIGHT / 112.0, bar.as_ref(), &mut reg);
     }
 
     // ── doing things ───────────────────────────────────────────────────────
@@ -589,9 +723,7 @@ impl ThemesPage {
                 }
                 Act::Export(id) => {
                     let name = cx.store.get(&id).map(|t| t.name().to_owned()).unwrap_or_default();
-                    let safe: String = name.chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
-                    let safe =
-                        if safe.trim().is_empty() { "theme".to_owned() } else { safe.trim().to_owned() };
+                    let safe = file_name_of(&name);
                     let request = Request::new("Export theme")
                         .folder(Some(lum_core::paths::user_home()))
                         .file_name(&format!("{safe}.lumtheme"))
@@ -600,7 +732,35 @@ impl ThemesPage {
                 }
                 Act::Swap(a, b) => cx.store.swap_themes(&a, &b),
                 Act::MoveTo(id, folder) => cx.store.move_to_folder(&id, &folder),
-                Act::Reset(id) => cx.store.reset_builtin(&id),
+                Act::Place(id, folder, before) => cx.store.place_theme(&id, &folder, before.as_deref()),
+                Act::ExportFolder(f) => {
+                    let request = Request::new(&format!("Where to put the themes of {}", f.name))
+                        .folder(Some(lum_core::paths::user_home()));
+                    out.files.push(FileAsk { job: FileJob::ExportFolder(f.id), save: false, request });
+                }
+                Act::FromPicture => {
+                    let request = Request::new("Choose a picture")
+                        .folder(Some(lum_core::paths::user_home()))
+                        .filter("Pictures", &["png", "jpg", "jpeg", "webp", "bmp", "gif"]);
+                    out.files.push(FileAsk { job: FileJob::FromPicture, save: false, request });
+                }
+                Act::Reset(id) => {
+                    let name = cx.store.get(&id).map(|t| t.name().to_owned()).unwrap_or_default();
+                    let text = format!(
+                        "Put {name}'s colours, font and corners back to how they came?\n\nEverything also takes away \
+                         its hotkey, wallpaper, pictures, settings profile and what it changes on the desktop."
+                    );
+                    self.ask(
+                        Ask::Reset(id),
+                        AskDialog::choose(
+                            dialog_id(),
+                            "Reset theme",
+                            &text,
+                            &[RESET_COLOURS, "Reset everything"],
+                            "Cancel",
+                        ),
+                    );
+                }
                 Act::Delete(id) => {
                     let name = cx.store.get(&id).map(|t| t.name().to_owned()).unwrap_or_default();
                     self.ask(
@@ -704,6 +864,7 @@ impl ThemesPage {
             }
             Ask::Rename(id) => cx.store.rename(&id, &text),
             Ask::Delete(id) => cx.store.delete(&id),
+            Ask::Reset(id) => cx.store.reset_builtin(&id, answer != RESET_COLOURS),
             Ask::NewFolder if !text.is_empty() => {
                 self.folder_name = text;
                 let start = Rgb::from_u32(0x7B6CF6);
@@ -755,37 +916,76 @@ impl ThemesPage {
     }
 
     /// A file dialog the page asked for came back.
-    pub fn file_chosen(
-        &mut self,
-        job: &FileJob,
-        path: Option<PathBuf>,
-        cx: &mut PageCx<'_>,
-        out: &mut PageOut,
-    ) {
+    pub fn file_chosen(&mut self, job: &FileJob, path: Option<PathBuf>, cx: &mut PageCx<'_>) {
         let Some(path) = path else { return };
         match job {
-            FileJob::Import => match cx.store.import_file(&path) {
-                Ok(t) => {
-                    let text = format!("Added \"{}\". Use it now?", t.name());
-                    self.ask(
-                        Ask::UseImported(t.id().to_owned()),
-                        AskDialog::choose(dialog_id(), "Import theme", &text, &["Use it"], "Not now"),
-                    );
-                }
-                Err(e) => self.message("Import theme", &e.to_string()),
-            },
+            FileJob::Import => {
+                let importer = cx.store.importer();
+                self.work(move || {
+                    FileDone::Imported(importer.read(&path).map(Box::new).map_err(|e| e.to_string()))
+                });
+            }
             FileJob::Export(id) => {
                 let path = if path.extension().is_some_and(|e| e == "lumtheme") {
                     path
                 } else {
                     path.with_extension("lumtheme")
                 };
-                match cx.store.export(id, &path) {
-                    Ok(()) => out.notify.push(("Themes".to_owned(), format!("Saved {}", path.display()))),
-                    Err(e) => self.message("Export theme", &e.to_string()),
-                }
+                let Some(theme) = cx.store.get(id).cloned() else { return };
+                self.work(move || {
+                    let done = lum_theme::store::export_theme(&theme, &path);
+                    FileDone::Exported(done.map(|()| path).map_err(|e| e.to_string()))
+                });
             }
-            FileJob::Browse(_) => {}
+            FileJob::ExportFolder(folder) => {
+                let themes: Vec<Theme> =
+                    cx.store.themes().iter().filter(|t| t.folder() == folder).cloned().collect();
+                self.work(move || FileDone::ExportedAll(export_all(&themes, &path).map(|n| (n, path))));
+            }
+            FileJob::Browse(_) | FileJob::FromPicture | FileJob::ImportLook | FileJob::ExportLook(_) => {}
+        }
+    }
+
+    /// Pictures of 20 MB are read, packed and written: not in a frame.
+    fn work(&mut self, job: impl FnOnce() -> FileDone + Send + 'static) {
+        self.working += 1;
+        let (done, ctx) = (self.done.0.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let _ = done.send(job());
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// A theme file is being read or written.
+    pub fn is_working(&self) -> bool {
+        self.working > 0
+    }
+
+    pub fn files_done(&mut self, cx: &mut PageCx<'_>, out: &mut PageOut) {
+        while let Ok(done) = self.done.1.try_recv() {
+            self.working -= 1;
+            match done {
+                FileDone::Exported(Ok(path)) => {
+                    out.notify.push(("Themes".to_owned(), format!("Saved {}", path.display())));
+                }
+                FileDone::Exported(Err(e)) => self.message("Export theme", &e),
+                FileDone::ExportedAll(Ok((n, path))) => {
+                    let text = format!("{n} theme{} in {}", if n == 1 { "" } else { "s" }, path.display());
+                    out.notify.push(("Themes".to_owned(), text));
+                }
+                FileDone::ExportedAll(Err(e)) => self.message("Export themes", &e),
+                FileDone::Imported(Ok(t)) => {
+                    let text = format!("Added \"{}\". Use it now?", t.name());
+                    self.ask(
+                        Ask::UseImported(t.id().to_owned()),
+                        AskDialog::choose(dialog_id(), "Import theme", &text, &["Use it"], "Not now"),
+                    );
+                    cx.store.add(*t);
+                }
+                FileDone::Imported(Err(e)) => self.message("Import theme", &e),
+            }
         }
     }
 
@@ -798,6 +998,33 @@ impl ThemesPage {
 struct HeaderOut {
     rect: Rect,
     dropped: Option<String>,
+}
+
+pub(super) fn file_name_of(name: &str) -> String {
+    let safe: String = name.chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
+    if safe.trim().is_empty() { "theme".to_owned() } else { safe.trim().to_owned() }
+}
+
+/// One `.lumtheme` file each; no file that is there already is written over.
+fn export_all(themes: &[Theme], into: &std::path::Path) -> Result<usize, String> {
+    for theme in themes {
+        let name = file_name_of(theme.name());
+        let mut path = into.join(format!("{name}.lumtheme"));
+        let mut n = 2;
+        while path.exists() {
+            path = into.join(format!("{name} {n}.lumtheme"));
+            n += 1;
+        }
+        lum_theme::store::export_theme(theme, &path).map_err(|e| e.to_string())?;
+    }
+    Ok(themes.len())
+}
+
+/// Which gap between `count` cards the pointer is nearest to: 0 is before the first one.
+fn slot_at(area: Rect, p: egui::Pos2, columns: usize, card_w: f32, count: usize) -> usize {
+    let row = ((p.y - area.min.y) / (CARD_HEIGHT + GAP)).floor().max(0.0) as usize;
+    let col = ((p.x - area.min.x) / (card_w + GAP)).round().max(0.0) as usize;
+    (row * columns + col.min(columns)).min(count)
 }
 
 fn cell(area: Rect, i: usize, columns: usize, card_w: f32) -> Rect {
@@ -842,4 +1069,29 @@ fn add_card(ui: &mut Ui, rect: Rect, tokens: &Tokens) -> Response {
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "New theme"));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_goes_into_the_gap_nearest_to_the_pointer() {
+        let area = Rect::from_min_size(pos2(100.0, 100.0), vec2(3.0 * 200.0, 2.0 * CARD_HEIGHT));
+        let slot = |x: f32, y: f32| slot_at(area, pos2(x, y), 3, 184.0, 5);
+        assert_eq!([slot(110.0, 120.0), slot(280.0, 120.0), slot(320.0, 120.0)], [0, 1, 1]);
+        assert_eq!(slot(690.0, 120.0), 3, "after the last one of a row");
+        assert_eq!(slot(110.0, 120.0 + CARD_HEIGHT + GAP), 3);
+        assert_eq!(slot(690.0, 120.0 + CARD_HEIGHT + GAP), 5, "never past the last card");
+    }
+
+    #[test]
+    fn a_folder_is_exported_as_one_file_each() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let themes = [Theme::builtin("a", "Night/Day"), Theme::builtin("b", "Night/Day")];
+        assert_eq!(export_all(&themes, dir.path()), Ok(2));
+        assert!(
+            dir.path().join("NightDay.lumtheme").exists() && dir.path().join("NightDay 2.lumtheme").exists()
+        );
+    }
 }

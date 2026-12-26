@@ -149,6 +149,7 @@ impl Surface {
             changed = true;
         }
         self.spec.aside = spec.aside;
+        self.spec.room = spec.room;
         if self.spec.input != spec.input || zoomed {
             self.spec.input = spec.input.clone();
             self.set_input(compositor);

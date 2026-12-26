@@ -2,12 +2,12 @@
 //! windows are).
 
 use egui::{Id, Ui};
-use lum_desktop::caelestia::look::{self, EXTRAS, MirrorState, OPTIONS};
+use lum_desktop::caelestia::look::{self, EXTRAS, MirrorState, OPTIONS, PRESETS};
 use serde_json::{Value, json};
 
 use super::super::pages::{card, head};
 use super::super::{Ask, EditorOut, ThemeEditor};
-use super::{Kind, note, put, set_row};
+use super::{Current, Kind, note, put, set_row};
 use crate::dialog::AskDialog;
 use crate::text::{hint, label};
 use crate::theme::Tone;
@@ -36,7 +36,7 @@ impl ThemeEditor {
         head(
             ui,
             "Caelestia look",
-            "How the Caelestia shell looks with this theme, besides its colours. Tick a setting to have the theme set it; whatever is left unticked stays as it is, or goes back to what it was before another theme changed it.",
+            "How the Caelestia shell looks with this theme, besides its colours. Change a setting, or pin it, to have the theme set it; whatever is faint stays as it is, or goes back to what it was before another theme changed it.",
         );
         let Some(now) = env.now else {
             ui.add(hint("Reading Caelestia's settings…").px(12.0));
@@ -51,13 +51,27 @@ impl ThemeEditor {
             );
             return;
         }
+        card(ui, "QUICK START", "", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for preset in PRESETS {
+                    if tip(ui.add(Button::new(preset.name)), preset.about).clicked() {
+                        let values = preset.values();
+                        self.edit_part(&["caelestia", "shell"], |d| d.extend(values));
+                    }
+                }
+            });
+            note(ui, "Sets a few of the settings below. The others stay as they are.");
+        });
         let shell = self.part(&["caelestia", "shell"]);
         for group in OPTIONS {
             let mut changes: Vec<(&str, Value)> = Vec::new();
             card(ui, group.title, "", |ui| {
                 for row in group.rows {
                     let field = format!("caelestia/shell/{}", row.key);
-                    let current = look::lookup(&now.shell, row.key);
+                    let set = look::lookup(&now.shell, row.key);
+                    let default = look::default_of(row.key).filter(|_| set.is_none());
+                    // a key that is not in shell.json was shown (and, once ticked, set) as the least it can be
+                    let current = Current { value: set.or(default.as_ref()), is_default: set.is_none() };
                     if let Some(v) = set_row(
                         ui,
                         row.label,
@@ -204,7 +218,7 @@ impl ThemeEditor {
         card(
             ui,
             "LUMINESCENT'S OWN WINDOWS",
-            "Glass blurs what is behind a window and lets it show through. Unticked settings use the default for every theme.",
+            "Glass blurs what is behind a window and lets it show through. Faint settings use the default for every theme.",
             |ui| {
                 if let Some(v) = set_row(
                     ui,

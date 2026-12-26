@@ -23,6 +23,8 @@ pub const START_PANELS: &[(&str, &str)] = &[
 pub const TRAY_ITEMS: &[(&str, &str)] = &[
     ("open", "Open Luminescent"),
     ("palette", "Command palette"),
+    ("pages", "Pages of the overlay"),
+    ("themes", "Themes"),
     ("dashboard", "Dashboard items"),
     ("automation", "Automation (pause, buttons, workspaces)"),
     ("modules", "Modules submenu"),
@@ -32,6 +34,7 @@ pub const TRAY_ITEMS: &[(&str, &str)] = &[
     ("reset", "Reset stuck keys"),
     ("settings", "Settings"),
     ("log", "Open log file"),
+    ("updates", "Check for updates"),
     ("restart", "Restart"),
     ("quit", "Quit"),
 ];
@@ -48,8 +51,55 @@ pub fn is_edited(section: &Section, field: &Field) -> bool {
 pub fn has_editor(section: &str, field: &str) -> bool {
     matches!(
         (section, field),
-        ("ui", "nav_order") | ("general", "start_panels" | "tray_items") | ("reminders", "items")
+        ("ui", "nav_order")
+            | ("nav", "start" | "end")
+            | ("general", "start_panels" | "tray_items")
+            | ("reminders", "items")
     )
+}
+
+/// Options that only change how Luminescent looks, so trying one before Save & Apply does no harm. What the
+/// desktop or a module does with an option is not one of them.
+pub fn is_look(full: &str) -> bool {
+    const LOOKS: &[&str] = &[
+        "ui.text_scale",
+        "ui.overlay_dim",
+        "ui.overlay_dim_apart",
+        "ui.overlay_dim_other",
+        "ui.chrome_backing",
+        "ui.focus_ring",
+        "ui.page_size",
+        "ui.page_place",
+        "ui.backdrop_pattern",
+        "ui.backdrop_halo",
+        "ui.backdrop_tint",
+        "ui.backdrop_vignette",
+        "ui.clock_24h",
+        "ui.clock_seconds",
+        "ui.show_clock",
+        "ui.show_status",
+        "ui.settings_style",
+        "ui.settings_switches",
+        "dashboard.box_look",
+        "dashboard.density",
+        "dashboard.header_style",
+        "dashboard.box_opacity",
+        "dashboard.show_badges",
+        "dashboard.show_hotkeys",
+        "dashboard.show_counts",
+        "appearance.contrast",
+        "appearance.icons",
+        "appearance.icon_weight",
+        "appearance.density",
+        "appearance.button_shape",
+        "appearance.border_style",
+        "appearance.shadow",
+        "appearance.theme_style",
+        "appearance.sidebar_width",
+        "appearance.sidebar_collapsed",
+        "appearance.sidebar_marker",
+    ];
+    LOOKS.contains(&full) || full.starts_with("animations.")
 }
 
 /// What a field is drawn as.
@@ -66,6 +116,7 @@ pub enum Control {
     Choice,
     NavOrder,
     CheckList,
+    BarStyles,
     Backup,
     Quit,
     Updates,
@@ -88,7 +139,9 @@ pub fn control_of(section: &str, field: &Field) -> Option<Control> {
         FieldType::Choice => Control::Choice,
         FieldType::Hidden => return None,
         FieldType::Custom | FieldType::Widget => match (section, field.key.as_str()) {
-            ("ui", "nav_order") => Control::NavOrder,
+            ("ui", "nav_order") | ("nav", "pages") => Control::NavOrder,
+            ("nav", "style") => Control::BarStyles,
+            ("nav", "start" | "end") => Control::CheckList,
             ("general", "start_panels" | "tray_items") => Control::CheckList,
             ("general", "backup") => Control::Backup,
             ("general", "quit") => Control::Quit,
@@ -100,9 +153,10 @@ pub fn control_of(section: &str, field: &Field) -> Option<Control> {
     })
 }
 
-/// A field that is listed on the page (everything but the hidden ones).
+/// A field that is listed on the page (everything but the hidden ones). The list of the bar's pages is kept with the
+/// overlay's options, where it always was, and is edited in Navigation bar.
 pub fn is_shown(field: &Field) -> bool {
-    field.kind != FieldType::Hidden
+    field.kind != FieldType::Hidden && field.key != "nav_order"
 }
 
 /// The values on the page. `data` has the same shape as settings.json; only sections that were built (shown
@@ -133,6 +187,23 @@ impl Draft {
             if self.built[i] {
                 self.normalise_section(i);
             }
+        }
+    }
+
+    /// The saved values changed behind the page (a module stored something, a theme picked another profile): what the
+    /// person has not touched follows, and only their own edits stay.
+    pub fn rebase(&mut self, saved: &Map<String, Value>) {
+        let mut edits = Vec::new();
+        for (section, _) in self.schema.sections.iter().zip(&self.built).filter(|(_, b)| **b) {
+            for field in section.fields.iter().filter(|f| is_edited(section, f) && self.differs(section, f)) {
+                if let Some(value) = self.value(&section.key, &field.key) {
+                    edits.push((&section.key, &field.key, value.clone()));
+                }
+            }
+        }
+        self.reload(saved);
+        for (section, key, value) in edits {
+            put(&mut self.data, section, key, value);
         }
     }
 
@@ -187,20 +258,44 @@ impl Draft {
         at(&self.data) != at(&self.loaded)
     }
 
+    /// Edited here and not saved yet.
+    pub fn is_changed(&self, section: &Section, field: &Field) -> bool {
+        is_edited(section, field) && self.differs(section, field)
+    }
+
+    /// The settings that differ from what the page started from, with their section's number.
+    pub fn changes(&self) -> Vec<(usize, &'static Field)> {
+        let sections = self.schema.sections.iter().enumerate().filter(|(i, _)| self.built[*i]);
+        let fields = sections.flat_map(|(i, s)| s.fields.iter().map(move |f| (i, s, f)));
+        fields.filter(|(_, s, f)| self.is_changed(s, f)).map(|(i, _, f)| (i, f)).collect()
+    }
+
     /// How many settings on the page differ from what it started from.
     pub fn changed_count(&self) -> usize {
-        let sections = self.schema.sections.iter().enumerate().filter(|(i, _)| self.built[*i]);
-        let fields = sections.flat_map(|(_, s)| s.fields.iter().map(move |f| (s, f)));
-        fields.filter(|(s, f)| is_edited(s, f) && self.differs(s, f)).count()
+        self.changes().len()
+    }
+
+    /// What a field held when the page took the settings over.
+    pub fn before(&self, section: &str, key: &str) -> Option<&Value> {
+        self.loaded.get(section)?.get(key)
+    }
+
+    /// The field's default when it holds something else now. Lists with their own editor have none.
+    pub fn other_default(
+        &self,
+        section: &Section,
+        field: &Field,
+        defaults: &Map<String, Value>,
+    ) -> Option<Value> {
+        if !is_edited(section, field) || field.kind == FieldType::Custom {
+            return None;
+        }
+        let default = normalise(section, field, defaults.get(&section.key)?.get(&field.key)?);
+        (self.value(&section.key, &field.key)? != &default).then_some(default)
     }
 
     pub fn is_dirty(&self) -> bool {
         self.changed_count() > 0
-    }
-
-    /// What was just saved is what the page starts from now.
-    pub fn mark_saved(&mut self) {
-        self.loaded = self.data.clone();
     }
 
     /// Puts a section's fields back to their defaults (Reset page). Lists with their own editor stay as they
@@ -229,13 +324,18 @@ impl Draft {
         fields.any(|(s, f)| f.restart && is_edited(s, f) && self.differs(s, f))
     }
 
-    /// What would be stored: the saved settings with this page's values over them. Settings the page does not
-    /// show (the pinned sections, the layout of the overlay's bar) keep what the app stored meanwhile.
+    /// What would be stored: the saved settings with the person's edits over them. Everything else keeps what the app
+    /// stored meanwhile: writing the whole page put back a module switched off from the tray, and lost a reminder
+    /// made in the palette.
     pub fn collect(&self, saved: &Map<String, Value>) -> Map<String, Value> {
         let mut out = saved.clone();
         for section in self.schema.sections.iter().zip(&self.built).filter(|(_, b)| **b).map(|(s, _)| s) {
             for field in section.fields.iter().filter(|f| is_edited(section, f)) {
-                if let Some(value) = self.value(&section.key, &field.key) {
+                let Some(value) = self.value(&section.key, &field.key) else { continue };
+                let stored = out.get(&section.key).and_then(|s| s.get(&field.key));
+                // the same value written another way ("super+m" for "windows+m") becomes the usual way
+                let same = stored.is_none_or(|v| normalise(section, field, v) == *value);
+                if same || self.differs(section, field) {
                     put(&mut out, &section.key, &field.key, value.clone());
                 }
             }
@@ -356,6 +456,7 @@ fn strings(value: &Value) -> Vec<String> {
 fn normalise_list(section: &str, field: &str, value: &Value) -> Value {
     let list = match (section, field) {
         ("ui", "nav_order") => NavState::from_value(&strings(value)).value(),
+        ("nav", "start" | "end") => ticked(super::nav::EXTRAS, &strings(value)),
         ("general", "start_panels") => ticked(START_PANELS, &strings(value)),
         ("general", "tray_items") => ticked(TRAY_ITEMS, &strings(value)),
         _ => return value.clone(),
@@ -415,14 +516,28 @@ impl NavState {
     }
 }
 
-/// Searching: a setting matches when what you typed is in its name or its help text (`_field_hit`). `query`
-/// is already trimmed and lower case.
-pub fn field_hit(field: &Field, query: &str) -> bool {
-    format!("{} {}", field.label, field.help).to_lowercase().contains(query)
+/// Searching: a setting matches when every word typed is in its name, its help, one of its choices or its key. A
+/// word can also be the section's name, but not all of them. `query` is already trimmed and lower case.
+pub fn field_hit(section: &Section, field: &Field, query: &str) -> bool {
+    let mut own = format!("{} {} {} ", field.label, field.help, field.key.replace('_', " ")).to_lowercase();
+    for (_, choice) in &field.choices {
+        own.push_str(&choice.to_lowercase());
+        own.push(' ');
+    }
+    let title = section.title.to_lowercase();
+    let mut found = false;
+    for word in query.split_whitespace() {
+        if own.contains(word) {
+            found = true;
+        } else if !title.contains(word) {
+            return false;
+        }
+    }
+    found
 }
 
 pub fn section_hits(section: &Section, query: &str) -> usize {
-    section.fields.iter().filter(|f| is_shown(f) && field_hit(f, query)).count()
+    section.fields.iter().filter(|f| is_shown(f) && field_hit(section, f, query)).count()
 }
 
 /// The sidebar hides a section the search does not touch. Without "Only matching settings" a match in the
@@ -434,12 +549,30 @@ pub fn section_hidden(section: &Section, query: &str, only_matching: bool) -> bo
     if only_matching {
         return true;
     }
-    !format!("{} {}", section.title, section.description).to_lowercase().contains(query)
+    let own = format!("{} {}", section.title, section.description).to_lowercase();
+    !query.split_whitespace().all(|word| own.contains(word))
 }
 
 /// How many settings the sidebar counts for a section: the ones with something to show.
 pub fn field_count(section: &Section) -> usize {
-    section.fields.iter().filter(|f| !matches!(f.kind, FieldType::Widget | FieldType::Hidden)).count()
+    section.fields.iter().filter(|f| is_shown(f) && f.kind != FieldType::Widget).count()
+}
+
+/// A field's value in words, for the list of changes and the reset button's tip.
+pub fn in_words(field: &Field, value: &Value) -> String {
+    let text = match field.kind {
+        FieldType::Bool => if truthy(value) { "on" } else { "off" }.to_owned(),
+        FieldType::Opacity => format!("{:.0} %", value.as_f64().unwrap_or(0.0) * 100.0),
+        FieldType::Choice => field
+            .choices
+            .iter()
+            .find(|(v, _)| same_choice(v, value))
+            .map_or_else(|| text_of(value), |(_, label)| label.clone()),
+        FieldType::Hotkey => lum_platform::hotkeys::pretty(&text_of(value), Os::current()),
+        FieldType::Custom => return "changed".to_owned(),
+        _ => text_of(value),
+    };
+    if text.is_empty() { "nothing".to_owned() } else { text }
 }
 
 fn enabled(data: &Map<String, Value>, section: &str) -> bool {
@@ -587,8 +720,12 @@ mod tests {
         assert!(section_hits(section, "tray") > 0);
         let field = section.field("run_at_startup").expect("run_at_startup");
         // each system's help text says how it is done there
-        assert!(field_hit(field, if cfg!(windows) { "registry" } else { "autostart" }));
-        assert!(!field_hit(field, "zzzz"));
+        assert!(field_hit(section, field, if cfg!(windows) { "registry" } else { "autostart" }));
+        assert!(!field_hit(section, field, "zzzz"));
+        // in any order, in the choices as well, and one of the words can be the section
+        let place = section.field("toast_position").expect("toast_position");
+        assert!(field_hit(section, place, "right top") && field_hit(section, place, "general centre"));
+        assert!(!field_hit(section, place, "general"), "the section's name alone is not a hit in every row");
         assert!(section_hidden(section, "zzzz", false));
         // a match in the section's own name keeps it unless only matching settings are wanted
         assert!(!section_hidden(section, "launcher-wide", false));
@@ -605,7 +742,8 @@ mod tests {
         draft.set("notes", "enabled", json!(false));
         assert_eq!(draft.changed_count(), 1, "notes was never shown, so it has no widgets to change");
         assert_eq!(draft.edited_sections(), ["general"]);
-        draft.mark_saved();
+        let stored = draft.collect(&saved);
+        draft.reload(&stored);
         assert!(!draft.is_dirty());
     }
 
@@ -613,6 +751,7 @@ mod tests {
     fn a_hotkey_used_twice_is_found_unless_its_module_is_off() {
         let saved = schema().defaults(&lum_core::settings::DefaultPlaces::placeholders());
         let mut data = saved.clone();
+        put(&mut data, "general", "force_quit_hotkey", json!("ctrl+u"));
         put(&mut data, "general", "settings_hotkey", json!("ctrl+u"));
         let problems = conflicts(schema(), &data, &[]);
         assert!(problems.iter().any(|p| p.contains("Ctrl+U is used by both")), "{problems:?}");

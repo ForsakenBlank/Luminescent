@@ -14,9 +14,11 @@ pub mod fonts;
 pub mod gallery;
 pub mod gif;
 pub mod glass;
+pub mod icon_font;
 pub mod keybinds;
 pub mod metadata;
 pub mod module;
+pub mod notices;
 pub mod overlay;
 pub mod paint;
 pub mod palette;
@@ -33,13 +35,14 @@ pub mod themes;
 pub mod toast;
 pub mod tools;
 pub mod vault;
+pub mod wallpapers;
 pub mod widgets;
 pub mod window;
 
 pub use anim::Motion;
 pub use module::{
-    Bind, CaelestiaAsk, CustomBind, FixedBind, HoldEvent, HotkeyRow, Inbox, MY_KEYS, Request, Services, UiCx,
-    UiModule,
+    Bind, CaelestiaAsk, Choices, CustomBind, FixedBind, HoldEvent, HotkeyRow, Inbox, MY_KEYS, Request,
+    Services, UiCx, UiModule,
 };
 pub use theme::{Palette, Tokens, Tone};
 

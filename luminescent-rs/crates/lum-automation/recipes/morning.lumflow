@@ -1,0 +1,125 @@
+{
+  "name": "Morning set-up",
+  "nodes": [
+    {
+      "id": "at",
+      "type": "at_time",
+      "x": -620,
+      "y": -160,
+      "title": "Weekdays at 9",
+      "fields": {
+        "time": "09:00",
+        "days": "weekdays"
+      }
+    },
+    {
+      "id": "btn",
+      "type": "manual",
+      "x": -620,
+      "y": 40,
+      "fields": {
+        "label": "Morning set-up"
+      }
+    },
+    {
+      "id": "seq",
+      "type": "sequence",
+      "x": -280,
+      "y": -160,
+      "fields": {}
+    },
+    {
+      "id": "web",
+      "type": "open",
+      "x": 60,
+      "y": -300,
+      "title": "The browser",
+      "fields": {
+        "target": "https://calendar.google.com",
+        "args": ""
+      }
+    },
+    {
+      "id": "vol",
+      "type": "volume",
+      "x": 60,
+      "y": -80,
+      "fields": {
+        "mode": "set",
+        "amount": 40
+      }
+    },
+    {
+      "id": "hi",
+      "type": "notify",
+      "x": 60,
+      "y": 180,
+      "fields": {
+        "title": "Good morning",
+        "message": "It is {time}. Everything is ready.",
+        "style": "card"
+      }
+    },
+    {
+      "id": "n",
+      "type": "comment",
+      "x": 400,
+      "y": -160,
+      "fields": {
+        "text": "Runs on weekdays at 9, or when you press ▶ on the button (it is in the command palette and the tray too). Swap the page for the apps you start your day with, and add more steps to the fourth output."
+      }
+    }
+  ],
+  "wires": [
+    {
+      "src": [
+        "at",
+        "out:fire"
+      ],
+      "dst": [
+        "seq",
+        "in:in"
+      ]
+    },
+    {
+      "src": [
+        "btn",
+        "out:fire"
+      ],
+      "dst": [
+        "seq",
+        "in:in"
+      ]
+    },
+    {
+      "src": [
+        "seq",
+        "out:first"
+      ],
+      "dst": [
+        "web",
+        "in:run"
+      ]
+    },
+    {
+      "src": [
+        "seq",
+        "out:second"
+      ],
+      "dst": [
+        "vol",
+        "in:run"
+      ]
+    },
+    {
+      "src": [
+        "seq",
+        "out:third"
+      ],
+      "dst": [
+        "hi",
+        "in:run"
+      ]
+    }
+  ]
+}

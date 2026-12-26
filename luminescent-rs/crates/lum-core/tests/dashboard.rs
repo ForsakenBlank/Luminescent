@@ -223,3 +223,135 @@ fn a_picture_box_keeps_its_own_gif_speed_and_the_python_keys() {
     assert_eq!(tab["from_a_newer_app"], json!([1, 2]), "keys it does not know stay");
     assert_eq!(tab["path"], "/x/cat.gif");
 }
+
+#[test]
+fn every_dashboard_has_its_own_tools_box() {
+    let json = r#"{"layout": 2, "active": "a", "boards": [
+        {"id": "a", "name": "One", "tabs": [{"id": "tools", "title": "Tools", "x": 16, "y": 16, "items": []}]},
+        {"id": "b", "name": "Two", "tabs": [{"id": "tools", "title": "Tools", "x": 500, "y": 16, "items": []}]}]}"#;
+    // a file from before: both boxes have the same id
+    let (_dir, mut store) = store_with(json);
+    let boxes = |store: &DashboardStore, board: &str| -> Vec<String> {
+        store.board(board).unwrap().tabs().map(|t| t.id().to_owned()).collect()
+    };
+    let (one, two) = (boxes(&store, "a"), boxes(&store, "b"));
+    assert_eq!(one, ["tools"]);
+    assert_ne!(one, two);
+    assert!(store.board("b").unwrap().has_tools(), "it is still the Tools box");
+    store.rename_tab(&two[0], "Second");
+    assert_eq!(store.tab("tools").unwrap().title(), "Tools", "the first one is left alone");
+
+    let copy = store.add_board("Copy", "a", false, &[]);
+    assert_ne!(boxes(&store, &copy), one);
+    assert!(store.board(&copy).unwrap().has_tools());
+    let empty = store.add_board("Empty", "", true, &[]);
+    store.restore_tools(&[], 0, 0, &empty, "");
+    assert_ne!(boxes(&store, &empty), one);
+    store.restore_tools(&[], 0, 0, &empty, "");
+    assert_eq!(boxes(&store, &empty).len(), 1, "only one each");
+}
+
+fn group(store: &DashboardStore, item: &str) -> Vec<String> {
+    store
+        .find_item(item)
+        .map(|(_, i)| i.group().iter().map(|g| (*g).to_owned()).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn sorting_leaves_headings_and_separators_where_they_are() {
+    let (_dir, mut store) = store_with(
+        r#"{"layout": 3, "active": "m", "boards": [{"id": "m", "name": "M", "tabs": [{"id": "t", "title": "T", "items": [
+            {"id": "1", "name": "pear"}, {"id": "2", "name": "Apple"}, {"id": "3", "kind": "heading", "name": "Work"},
+            {"id": "4", "name": "zed"}, {"id": "5", "name": "code"}, {"id": "6", "kind": "separator"},
+            {"id": "7", "name": "b"}, {"id": "8", "name": "a"}]}]}]}"#,
+    );
+    store.sort_tab("t");
+    assert_eq!(names(&store, "t"), ["Apple", "pear", "Work", "code", "zed", "", "a", "b"]);
+}
+
+#[test]
+fn a_copied_boards_group_runs_the_copies_and_loses_what_is_deleted() {
+    let (_dir, mut store) = store_with(
+        r#"{"layout": 3, "active": "m", "boards": [{"id": "m", "name": "M", "tabs": [
+            {"id": "t", "title": "T", "items": [{"id": "a", "name": "A"}, {"id": "g", "kind": "group", "name": "G", "group": ["a", "b"]}]},
+            {"id": "u", "title": "U", "items": [{"id": "b", "name": "B"}]}]}]}"#,
+    );
+    let copy = store.add_board("Copy", "m", false, &[]);
+    let board = store.board(&copy).expect("the copy");
+    let own: Vec<String> =
+        board.tabs().flat_map(|t| t.items().map(|i| i.id().to_owned()).collect::<Vec<_>>()).collect();
+    let copied = group(&store, &own[1]);
+    assert_eq!(copied, [own[0].clone(), own[2].clone()], "its own A and B");
+    assert_eq!(group(&store, "g"), ["a", "b"]);
+    store.delete_tabs(&["u".to_owned()]);
+    assert_eq!(group(&store, "g"), ["a"]);
+    store.delete_board("m");
+    assert_eq!(group(&store, &own[1]), copied, "the copy needs nothing of the first one");
+}
+
+const WITH_A_GROUP: &str = r#"{"layout": 3, "active": "m", "boards": [{"id": "m", "name": "M", "tabs": [
+    {"id": "t", "title": "T", "x": 10, "items": [{"id": "a", "name": "A", "hotkey": "ctrl+1"},
+        {"id": "g", "kind": "group", "name": "G", "group": ["a", "b"]}]},
+    {"id": "u", "title": "U", "items": [{"id": "b", "name": "B", "hotkey": "ctrl+2"}]}]}]}"#;
+
+#[test]
+fn changes_can_be_undone_and_done_again() {
+    let (_dir, mut store) = store_with(WITH_A_GROUP);
+    let change =
+        |store: &mut DashboardStore, label: &str, kind: Option<&str>, f: &dyn Fn(&mut DashboardStore)| {
+            let before = store.snapshot();
+            f(store);
+            store.record(before, label, kind.map(str::to_owned), 3)
+        };
+    assert!(change(&mut store, "Deleted U", None, &|s| s.delete_tabs(&["u".to_owned()])));
+    assert_eq!(group(&store, "g"), ["a"]);
+    store.set_geometry("t", &[("collapsed", json!(true))]);
+    assert_eq!(store.undo(), Some("Deleted U".to_owned()));
+    assert_eq!(
+        (names(&store, "u"), group(&store, "g")),
+        (vec!["B".to_owned()], vec!["a".into(), "b".into()])
+    );
+    assert!(store.tab("t").expect("there").collapsed(), "folding is not a change to undo");
+    assert_eq!(store.redo(), Some("Deleted U".to_owned()));
+    assert!(store.tab("u").is_none());
+
+    assert!(!change(&mut store, "Nothing", None, &|_| {}), "nothing happened");
+    assert!(!change(&mut store, "Folded", None, &|s| s.set_geometry("t", &[("collapsed", json!(false))])));
+    for x in [11, 12, 13] {
+        change(&mut store, "Moved T", Some("move:t"), &|s| s.set_geometry("t", &[("x", json!(x))]));
+    }
+    assert_eq!(store.undo_label(), Some("Moved T"));
+    store.undo();
+    assert_eq!(store.tab("t").expect("there").x(), 10, "three steps of an arrow key are one");
+    for name in ["1", "2", "3", "4"] {
+        change(&mut store, name, None, &|s| s.rename_tab("t", name));
+    }
+    assert_eq!(store.redo_label(), None, "a new change ends what could be done again");
+    let undone: Vec<String> = std::iter::from_fn(|| store.undo()).collect();
+    assert_eq!(undone, ["4", "3", "2"], "no more than was asked for");
+}
+
+#[test]
+fn a_dashboard_goes_into_a_file_and_comes_back_as_a_new_one() {
+    let (_dir, mut store) = store_with(WITH_A_GROUP);
+    let text = store.export_board("m").expect("a file");
+    assert_eq!(store.import_board(&text, &|combo| combo == "ctrl+1"), Ok("M".to_owned()));
+    let board = store.active_board();
+    assert_ne!(board.id(), "m");
+    let own: Vec<(String, String)> = board
+        .tabs()
+        .flat_map(|t| t.items().map(|i| (i.id().to_owned(), i.hotkey().to_owned())).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(own.iter().map(|(_, h)| h.as_str()).collect::<Vec<_>>(), ["", "", "ctrl+2"]);
+    assert_eq!(group(&store, &own[1].0), [own[0].0.clone(), own[2].0.clone()], "it runs its own items");
+    assert_eq!(group(&store, "g"), ["a", "b"], "the first one is as it was");
+    let script =
+        r#"{"lumdash": 1, "tabs": [{"kind": "widget", "widget": "script", "script": {"command": "rm x"}}]}"#;
+    store.import_board(script, &|_| false).expect("a board");
+    let asks = store.active_board().tabs().all(|t| t.0["script"]["ask"] == true);
+    assert!(asks, "somebody else's script does not run by itself");
+    for wrong in ["", "[]", "{\"tabs\": []}", "{\"lumdash\": 1}"] {
+        assert!(store.import_board(wrong, &|_| false).is_err(), "{wrong:?}");
+    }
+}

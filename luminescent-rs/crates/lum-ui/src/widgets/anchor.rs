@@ -1,6 +1,6 @@
 //! The 9-way anchor bar from edit mode (`AnchorBar`) and where each anchor puts a box on a screen.
 
-use egui::{Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Pos2, Rect, Response, Sense, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use crate::fonts::Weight;
 use crate::paint;
@@ -90,7 +90,7 @@ pub fn anchor_bar(ui: &mut Ui, hint: &str) -> Option<Anchor> {
         background,
         egui::Shape::Vec(vec![
             paint::fill_shape(ui.ctx(), rect, 8.0, &tokens, Role::BgBase, 1.0),
-            egui::Shape::rect_stroke(rect, 8.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside),
+            egui::Shape::rect_stroke(rect, tokens.p.chip(8.0), tokens.p.line(), StrokeKind::Inside),
         ]),
     );
     chosen
@@ -103,7 +103,7 @@ fn anchor_button(ui: &mut Ui, tokens: &Tokens, anchor: Anchor) -> Response {
         let painter = ui.painter();
         let role = if response.hovered() { Role::BgCardHover } else { Role::BgCard };
         paint::fill(painter, rect, tokens.rs(), tokens, role, 1.0);
-        painter.rect_stroke(rect, tokens.rs(), Stroke::new(1.0, p.border), StrokeKind::Inside);
+        painter.rect_stroke(rect, tokens.rs(), p.line(), StrokeKind::Inside);
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,

@@ -4,14 +4,14 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use egui::{Align, Layout, Ui};
+use egui::{Align, Layout, Sense, Ui, vec2};
 use lum_core::version;
 use lum_update::Release;
 
 use super::{Ask, Env, SettingsUi, dialog_id};
 use crate::dialog::AskDialog;
 use crate::text::{hint, label, mono};
-use crate::theme::Tone;
+use crate::theme::{Tokens, Tone};
 use crate::tools::notes::markdown;
 use crate::widgets::{Button, layout};
 
@@ -46,6 +46,9 @@ pub struct UpdatesView {
     more: bool,
     /// "Getting v2.0.0…" after a button was pressed.
     getting: Option<String>,
+    step: Option<lum_update::Step>,
+    /// Why the last install did not work.
+    failed: String,
     /// When the list was asked for, so a lost answer does not leave the page waiting for ever.
     asked_at: Option<Instant>,
     /// When the list last came back.
@@ -113,6 +116,7 @@ impl SettingsUi {
         });
         let status = match (&self.updates.getting, &self.updates.releases) {
             (Some(tag), _) => format!("Getting {tag}… Luminescent restarts by itself when it is ready."),
+            (None, _) if !self.updates.failed.is_empty() => self.updates.failed.clone(),
             (None, Releases::Asking) => "Asking GitHub…".to_owned(),
             (None, Releases::Failed(e)) if e.starts_with("GitHub did not answer") => e.clone(),
             (None, Releases::Failed(e)) => format!("Could not reach GitHub: {e}"),
@@ -134,6 +138,18 @@ impl SettingsUi {
         };
         if !status.is_empty() {
             ui.add(hint(status).px(12.0).wrap());
+        }
+        if let (Some(_), Some(step)) = (&self.updates.getting, &self.updates.step) {
+            let tokens = Tokens::of(ui.ctx());
+            ui.add(hint(&step.text).px(12.0));
+            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 5.0), Sense::hover());
+            crate::system::graph::meter(
+                ui.painter(),
+                bar,
+                f64::from(step.done.unwrap_or(0.0)),
+                tokens.p.primary,
+                &tokens,
+            );
         }
         ui.horizontal(|ui| {
             if let Some(at) = self.updates.fetched_at {
@@ -180,14 +196,14 @@ impl SettingsUi {
                 ui.add(mono(&release.tag).px(13.0).semibold());
                 ui.add(label(&release.date).px(11.0).tone(Tone::Muted));
                 if newest {
-                    ui.add(mono("NEWEST").px(9.5).semibold().spacing(0.12).tone(Tone::Accent));
+                    ui.add(mono("NEWEST").px(10.5).semibold().spacing(0.12).tone(Tone::Accent));
                 }
                 if installed {
-                    ui.add(mono("INSTALLED").px(9.5).semibold().spacing(0.12).tone(Tone::Accent));
+                    ui.add(mono("INSTALLED").px(10.5).semibold().spacing(0.12).tone(Tone::Accent));
                 }
                 let skipped = version::same(&release.tag, &self.updates.skipped);
                 if skipped {
-                    ui.add(mono("SKIPPED").px(9.5).semibold().spacing(0.12).tone(Tone::Muted));
+                    ui.add(mono("SKIPPED").px(10.5).semibold().spacing(0.12).tone(Tone::Muted));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add(button).clicked() {
@@ -232,7 +248,7 @@ impl SettingsUi {
         let long = notes.chars().count() > NOTES_FOLD;
         let shown = if long && !full { fold_notes(notes) } else { notes.to_owned() };
         ui.scope(|ui| {
-            if let Some(url) = markdown::show(ui, &shown, 12.0) {
+            if let Some(url) = markdown::show(ui, &shown, 12.0, false).link {
                 open_link(&url);
             }
         });
@@ -260,12 +276,25 @@ impl SettingsUi {
 
     pub(super) fn install(&mut self, release: Release) {
         self.updates.getting = Some(release.tag.clone());
+        self.updates.step = None;
+        self.updates.failed.clear();
         self.out.install = Some(InstallAsk { release });
+    }
+
+    /// How far the download is.
+    pub fn install_step(&mut self, step: lum_update::Step) {
+        self.updates.step = Some(step);
     }
 
     /// An install did not happen after all (it failed, or this copy can not update itself).
     pub fn install_ended(&mut self) {
         self.updates.getting = None;
+    }
+
+    /// The same with the reason, which stays on the page.
+    pub fn install_failed(&mut self, why: &str) {
+        self.updates.getting = None;
+        self.updates.failed = format!("The update failed: {why}");
     }
 }
 

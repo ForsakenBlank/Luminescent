@@ -23,12 +23,15 @@ const DRIVES_EVERY: f64 = 30.0;
 #[cfg(target_os = "linux")]
 const CARDS_EVERY: f64 = 60.0;
 
+/// The network counters when Luminescent first looked. A sampler comes and goes with what is on screen, and "since
+/// Luminescent started" began again with each one.
+static NET_START: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+
 pub struct Sampler {
     os: Os,
     clock: Instant,
     last: Option<f64>,
     net: Option<(u64, u64)>,
-    net_start: Option<(u64, u64)>,
     drives: Arc<Vec<Drive>>,
     drives_at: Option<f64>,
     sensors: Arc<Vec<Sensor>>,
@@ -55,7 +58,6 @@ impl Sampler {
             clock: Instant::now(),
             last: None,
             net: None,
-            net_start: None,
             drives: Arc::default(),
             drives_at: None,
             sensors: Arc::default(),
@@ -137,7 +139,7 @@ impl Sampler {
 
     fn network(&mut self, dt: f64) -> Net {
         let Some(now) = self.os.net_bytes() else { return Net::default() };
-        let start = *self.net_start.get_or_insert(now);
+        let start = *NET_START.get_or_init(|| now);
         let (down, up) = match self.net {
             Some(old) if dt > 0.0 => {
                 (now.0.saturating_sub(old.0) as f64 / dt, now.1.saturating_sub(old.1) as f64 / dt)

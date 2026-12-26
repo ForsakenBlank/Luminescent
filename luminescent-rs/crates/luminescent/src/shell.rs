@@ -145,7 +145,7 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
                         let core = app.borrow();
                         lum_ui::setup(&cc.egui_ctx, core.tokens());
                         lum_ui::glass::install(&cc.egui_ctx, core.glass());
-                        lum_ui::Motion::from_settings(&core.settings).install(&cc.egui_ctx);
+                        core.motion(&core.tokens()).install(&cc.egui_ctx);
                         lum_ui::window::install_placer(&cc.egui_ctx, core.desktop.placer());
                     }
                     let gpu = Gpu::of(cc);
@@ -154,7 +154,11 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
                     core.mode = format!("hidden main window, {} on {}", renderer.name(), gpu.describe());
                     core.software_renderer = gpu.software;
                     core.waker.set(&cc.egui_ctx);
-                    crate::watchdog::start(core.paths.crash_log());
+                    crate::watchdog::start(
+                        core.paths.crash_log(),
+                        core.paths.data_file("hung.json"),
+                        core.safe_mode,
+                    );
                     drop(core);
                     let layers = Layers::new(cc, renderer);
                     Ok(Box::new(Shell { app, layers }))
@@ -175,6 +179,8 @@ pub fn run(app: App, renderer: Renderer) -> (App, u8) {
             app.mode = "no windows (the renderer failed)".to_owned();
             app.run_headless();
         }
+        // logging out ends the connection from the other side: nothing failed
+        Err(e) if session_ended() => tracing::info!("the desktop session has ended ({e})"),
         Err(e) => {
             tracing::error!("the window system failed: {e}");
             app.exit_code = app.exit_code.max(1);
@@ -194,12 +200,17 @@ impl eframe::App for Shell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let mut app = self.app.borrow_mut();
         app.passes.logic.fetch_add(1, Ordering::Relaxed);
+        // messages, hotkeys and the tray are handled here: a hang in one of them looks the same from outside
+        let _watched = crate::watchdog::pass(app.overlay.current());
         let next = app.poll();
         // a theme switch: every window draws with the new tokens from this pass on
         if let Some(tokens) = app.take_restyle() {
-            tokens.install(ctx);
+            app.motion(&tokens).install(ctx);
+            tokens.change_to(ctx);
             lum_ui::glass::install(ctx, app.glass());
             ctx.request_repaint();
+        } else {
+            lum_ui::Tokens::fade(ctx);
         }
         // The main window is hidden but is still a window to the desktop, so a "close window" from a bind, a
         // window list or a dock reached it and ended the whole app. Only our own Quit closes it.
@@ -224,6 +235,8 @@ impl eframe::App for Shell {
         for (code, logo) in eframe::external::take_raw_buttons() {
             lum_ui::window::note_raw_button(code, logo);
         }
+        #[cfg(target_os = "linux")]
+        lum_ui::window::note_logo_on_window(eframe::external::logo_held());
         self.layers.sync(ctx, app.layer_surfaces);
         app.layers_up = lum_ui::window::layers_on(ctx);
         self.layers.begin_pass(ctx);
@@ -239,4 +252,19 @@ impl eframe::App for Shell {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
     }
+}
+
+/// Nobody listens on the Wayland socket this session was using any more.
+#[cfg(target_os = "linux")]
+fn session_ended() -> bool {
+    let Some(name) = std::env::var_os("WAYLAND_DISPLAY").filter(|n| !n.is_empty()) else { return false };
+    // a name is in the runtime folder, a whole path stays what it is
+    let socket =
+        std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_default().join(name);
+    std::os::unix::net::UnixStream::connect(socket).is_err()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn session_ended() -> bool {
+    false
 }

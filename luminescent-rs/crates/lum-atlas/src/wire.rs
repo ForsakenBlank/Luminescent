@@ -76,6 +76,11 @@ fn read_exact(from: &mut impl Read, buf: &mut [u8]) -> Result<(), SyncError> {
 }
 
 pub fn read_frame(from: &mut impl Read) -> Result<(u8, Vec<u8>), SyncError> {
+    read_frame_within(from, MAX_FRAME)
+}
+
+/// [`read_frame`] with a limit of its own.
+pub fn read_frame_within(from: &mut impl Read, most: usize) -> Result<(u8, Vec<u8>), SyncError> {
     let mut head = [0u8; 9];
     read_exact(from, &mut head)?;
     if &head[..4] != MAGIC {
@@ -83,7 +88,7 @@ pub fn read_frame(from: &mut impl Read) -> Result<(u8, Vec<u8>), SyncError> {
     }
     let length = i32::from_be_bytes([head[5], head[6], head[7], head[8]]);
     let length = usize::try_from(length).map_err(|_| SyncError::new("Too big"))?;
-    if length > MAX_FRAME {
+    if length > most {
         return Err(SyncError::new("Too big"));
     }
     // grown as it arrives, so a made-up length can not make us reserve half a gigabyte up front

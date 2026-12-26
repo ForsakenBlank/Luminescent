@@ -26,11 +26,26 @@ pub enum Tool {
     Ellipse,
     Arrow,
     Text,
+    /// Numbers that count up with every click.
+    Step,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 7] =
-        [Tool::Pen, Tool::Highlighter, Tool::Line, Tool::Rect, Tool::Ellipse, Tool::Arrow, Tool::Text];
+    pub const ALL: [Tool; 8] = [
+        Tool::Pen,
+        Tool::Highlighter,
+        Tool::Line,
+        Tool::Rect,
+        Tool::Ellipse,
+        Tool::Arrow,
+        Tool::Text,
+        Tool::Step,
+    ];
+
+    /// The key that picks it while drawing is on. 8 has been Fill shapes from the start.
+    pub fn number(self) -> usize {
+        Tool::ALL.iter().position(|t| *t == self).map_or(0, |i| if i < 7 { i + 1 } else { i + 2 })
+    }
 
     pub fn id(self) -> &'static str {
         match self {
@@ -41,6 +56,7 @@ impl Tool {
             Tool::Ellipse => "ellipse",
             Tool::Arrow => "arrow",
             Tool::Text => "text",
+            Tool::Step => "step",
         }
     }
 
@@ -53,6 +69,7 @@ impl Tool {
             Tool::Ellipse => "○",
             Tool::Arrow => "→",
             Tool::Text => "T",
+            Tool::Step => "①",
         }
     }
 
@@ -65,6 +82,7 @@ impl Tool {
             Tool::Ellipse => "Circle / ellipse",
             Tool::Arrow => "Arrow",
             Tool::Text => "Text",
+            Tool::Step => "Numbered steps",
         }
     }
 
@@ -119,6 +137,23 @@ pub struct Settings {
     pub remember_tool: bool,
     pub last_tool: Option<Tool>,
     pub last_fill: bool,
+    /// Where the tools show: on the screen with the mouse (`mouse`), on every one (`all`), or on the monitor of that name.
+    pub strip_on: String,
+    pub strip_edge: strip::Edge,
+    /// The tools, the cursor and the tint stay out of Copy screen + drawing.
+    pub copy_clean: bool,
+    /// Number keys pick the tool while drawing is on.
+    pub tool_keys: bool,
+    /// Esc takes the blackboard away when nothing is being drawn.
+    pub esc_closes_blackboard: bool,
+    /// The colours the dot on the strip offers.
+    pub swatches: Vec<Rgb>,
+    pub remember_colour: bool,
+    pub filled_arrows: bool,
+    pub step_start: u32,
+    /// Copies hold only the screen with the mouse.
+    pub copy_one_screen: bool,
+    pub copy_folder: String,
 }
 
 impl Default for Settings {
@@ -169,6 +204,21 @@ impl Settings {
             remember_tool: b("remember_tool", true),
             last_tool: Tool::from_id(&s("last_tool", "pen")),
             last_fill: b("last_fill", false),
+            strip_on: s("strip_on", "mouse"),
+            strip_edge: strip::Edge::from_setting(&s("strip_position", "top")),
+            copy_clean: b("copy_clean", true),
+            tool_keys: b("tool_keys", true),
+            esc_closes_blackboard: b("esc_closes_blackboard", true),
+            swatches: section
+                .get("swatches")
+                .and_then(Value::as_array)
+                .map(|l| l.iter().filter_map(|c| Rgb::parse(c.as_str()?)).take(12).collect())
+                .unwrap_or_default(),
+            remember_colour: b("remember_colour", true),
+            filled_arrows: s("arrow_head", "open") == "filled",
+            step_start: n("step_start", 1, 0, 99) as u32,
+            copy_one_screen: s("copy_what", "all") == "mouse_screen",
+            copy_folder: s("copy_folder", "~/Pictures/Luminescent"),
         }
     }
 
@@ -258,6 +308,15 @@ impl History {
         let step = self.undone.pop()?;
         self.steps.push_back(step.clone());
         Some(step)
+    }
+
+    /// The screens have other numbers now: `to` has the new one of each, `None` for one that is gone.
+    pub fn renumber(&mut self, to: &[Option<usize>]) {
+        let moved = |step: &Vec<usize>| -> Vec<usize> {
+            step.iter().filter_map(|&i| to.get(i).copied().flatten()).collect()
+        };
+        self.steps = self.steps.iter().map(moved).filter(|s| !s.is_empty()).collect();
+        self.undone = self.undone.iter().map(moved).filter(|s| !s.is_empty()).collect();
     }
 
     pub fn len(&self) -> usize {

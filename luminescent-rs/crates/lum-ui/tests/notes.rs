@@ -193,6 +193,23 @@ fn page_dark() {
 }
 
 #[test]
+fn a_search_that_finds_nothing_can_be_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, true, SAVED), [920.0, 560.0], false);
+    h.run();
+    let label = "Search notes (#tag for a tag)";
+    h.get_by_role_and_label(egui::Role::TextInput, label).focus();
+    h.run();
+    h.get_by_role_and_label(egui::Role::TextInput, label).type_text("zebra");
+    h.run();
+    h.get_by_label_contains("No notes match");
+    h.get_all_by_label("Clear").last().expect("the button under the words").click();
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains("No notes match").is_none());
+}
+
+#[test]
 fn page_light() {
     let dir = tempfile::tempdir().unwrap();
     photograph(&mut harness(make(dir.path(), true, true, SAVED), [920.0, 560.0], true), "notes_page_light");
@@ -272,6 +289,45 @@ fn ticking_a_task_and_clearing_the_done_ones_changes_the_file() {
     let texts: Vec<&str> = items.as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap()).collect();
     assert_eq!(texts.len(), 1, "milk and bread were done");
     assert!(texts[0].starts_with("a rather long task"));
+}
+
+#[test]
+fn cleared_tasks_come_back_with_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, false, &with_open("1")), [420.0, 640.0], false);
+    h.run();
+    let before = h.query_all_by_role(egui::Role::CheckBox).count();
+    h.get_by_label("Clear done").click();
+    h.run();
+    let after = h.query_all_by_role(egui::Role::CheckBox).count();
+    assert!(after < before, "{after} of {before}");
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!(h.query_all_by_role(egui::Role::CheckBox).count(), before);
+    assert!(h.query_by_label("Undo").is_none());
+}
+
+#[test]
+fn one_dialog_makes_a_note_of_either_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, false, SAVED), [900.0, 700.0], false);
+    h.run();
+    h.get_by_label("New note").click();
+    h.run();
+    h.event(egui::Event::Text("Groceries".into()));
+    h.run();
+    h.get_by_label("Text note").click();
+    h.run();
+    h.key_press(egui::Key::ArrowDown);
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_label("OK").click();
+    h.run();
+    finish(h);
+    let notes = saved(dir.path());
+    let made = notes["notes"].as_array().unwrap().iter().find(|n| n["name"] == "Groceries").unwrap().clone();
+    assert_eq!(made["type"], "todo");
 }
 
 #[test]
@@ -364,4 +420,95 @@ fn an_unreadable_file_is_kept_and_notes_starts_with_the_first_note() {
     assert!(h.query_by_label("Note My First Note").is_some());
     assert!(dir.path().join("data/notes.json.bad").exists());
     finish(h);
+}
+
+#[test]
+fn a_quick_line_goes_into_the_chosen_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_with(dir.path(), false, false, SAVED, false);
+    state.module.bind_pressed("quick_add");
+    let mut h = harness(state, TALL, false);
+    h.run();
+    h.event(egui::Event::Text("buy milk".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let first = |h: &Harness<'_, State>| h.state().module.palette_live("note: and eggs");
+    let rows = first(&h);
+    assert_eq!(rows[0].label, "Add to My First Note: and eggs");
+    assert!(h.state().module.palette_live("notebook").is_empty());
+    let services = h.state().services.clone();
+    assert!(h.state_mut().module.run_palette(&rows[0].id, &services));
+    finish(h);
+    let text = saved(dir.path())["notes"][0]["content"].as_str().unwrap().to_owned();
+    assert!(text.ends_with("\nbuy milk\nand eggs"), "{text}");
+}
+
+#[test]
+fn a_list_goes_on_a_word_is_found_and_a_button_marks_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, true, SAVED), [920.0, 560.0], cfg!(target_os = "linux"));
+    h.run();
+    let editor = |h: &mut Harness<'_, State>| {
+        h.get_by_role(egui::Role::MultilineTextInput).focus();
+        h.run();
+    };
+    editor(&mut h);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::F);
+    h.run();
+    h.get_by_role_and_label(egui::Role::TextInput, "Find in this note").type_text("re");
+    h.run();
+    assert!(h.query_by_label_contains("1 of ").is_some());
+    photograph(&mut h, "notes_writing_dark");
+    h.get_by_label("Close").click();
+    h.run();
+    editor(&mut h);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::End);
+    h.run();
+    h.event(egui::Event::Text("\n- milk".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.event(egui::Event::Text("bread".into()));
+    h.run();
+    h.get_by_label("Tasks").click();
+    h.run();
+    finish(h);
+    let written = saved(dir.path())["notes"][0]["content"].as_str().unwrap().to_owned();
+    assert!(written.ends_with("- milk\n- [ ] bread"), "{written:?}");
+}
+
+#[test]
+fn notes_are_sorted_as_the_setting_says_and_dragged_by_hand_on_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, true, SAVED), [920.0, 560.0], false);
+    h.run();
+    let top = |h: &Harness<'_, State>, name: &str| h.get_by_label(name).rect().min.y;
+    assert!(top(&h, "Note Shopping") < top(&h, "Note Holiday"));
+    h.state_mut().settings.set("notes.sort", json!("name"));
+    h.run();
+    assert!(top(&h, "Note Holiday") < top(&h, "Note Shopping"));
+    h.state_mut().settings.set("notes.sort", json!("manual"));
+    h.run();
+    let (from, to) = (h.get_by_label("Note Holiday").rect().center(), h.get_by_label("Note Shopping").rect());
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.hover_at(from);
+    h.event(button(from, true));
+    h.run();
+    let to = to.center_top();
+    for i in 1..=4 {
+        h.hover_at(from + (to - from) * (i as f32 / 4.0));
+        h.run();
+    }
+    h.event(button(to, false));
+    h.run();
+    h.run();
+    assert!(top(&h, "Note Holiday") < top(&h, "Note Shopping"));
+    finish(h);
+    assert_eq!(saved(dir.path())["notes"][1]["name"], "Holiday");
 }

@@ -16,14 +16,15 @@
 //! theme["gif_speed"]            0 to 4
 //! ```
 
-use egui::{Align, Layout, Ui};
+use egui::{Align, Layout, Ui, vec2};
 use serde_json::{Map, Value, json};
 
 use super::ThemeEditor;
+use crate::text::Text;
 use crate::text::label;
 use crate::theme::Tone;
 use crate::themes::page::{FileAsk, FileJob};
-use crate::widgets::{Checkbox, Slider, SpinBox, TextInput, tip};
+use crate::widgets::{Combo, IconButton, IconShape, Slider, SpinBox, Switch, TextInput, tip};
 
 mod borders;
 mod cael;
@@ -58,6 +59,9 @@ pub(super) fn sub<'a>(m: &'a Map<String, Value>, path: &[&str]) -> Option<&'a Ma
 
 /// Empty groups out of a theme before it is saved, so a theme that sets nothing carries nothing (`tidy`).
 pub fn tidy(t: &mut Map<String, Value>) {
+    if t.get("status").is_some_and(is_empty) {
+        t.shift_remove("status");
+    }
     if let Some(c) = t.get_mut("caelestia").and_then(Value::as_object_mut) {
         for k in ["shell", "extras", "colours"] {
             if c.get(k).is_some_and(is_empty) {
@@ -134,6 +138,7 @@ pub(super) enum Kind {
     },
     Font,
     Image,
+    Choice(&'static [(&'static str, &'static str)]),
 }
 
 impl From<lum_desktop::caelestia::look::Kind> for Kind {
@@ -145,6 +150,7 @@ impl From<lum_desktop::caelestia::look::Kind> for Kind {
             K::Int { lo, hi } => Kind::Int { lo, hi },
             K::Font => Kind::Font,
             K::Image => Kind::Image,
+            K::Choice(words) => Kind::Choice(words),
         }
     }
 }
@@ -153,43 +159,75 @@ fn number(v: Option<&Value>) -> Option<f64> {
     v.and_then(|v| v.as_f64().or_else(|| v.as_bool().map(f64::from)))
 }
 
-/// One optional setting: tick it to have the theme set it, then pick the value. Unticked it shows what is there
-/// now, greyed out. Gives back the new value when it changed, `Null` when it was unticked. An image's Browse…
-/// goes into `asks` as the file job `desktop:<field>`.
+/// What a row the theme leaves alone shows: what is set now, or what is used while nothing is.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Current<'a> {
+    pub value: Option<&'a Value>,
+    pub is_default: bool,
+}
+
+impl<'a> From<Option<&'a Value>> for Current<'a> {
+    fn from(value: Option<&'a Value>) -> Current<'a> {
+        Current { value, is_default: false }
+    }
+}
+
+/// One optional setting. While the theme leaves it alone the control is faint and shows what is there now; using
+/// it, or the pin, has the theme set it, and ↺ lets go of it again. Gives back the new value when it changed,
+/// `Null` when the theme lets go. An image's Browse… goes into `asks` as the file job `desktop:<field>`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn set_row(
+pub(super) fn set_row<'c>(
     ui: &mut Ui,
     text: &str,
     kind: Kind,
     value: Option<&Value>,
-    current: Option<&Value>,
+    current: impl Into<Current<'c>>,
     hint: &str,
     field: &str,
     asks: &mut Vec<FileAsk>,
 ) -> Option<Value> {
-    let mut on = value.is_some_and(|v| !v.is_null());
-    let shown = if on { value } else { current };
+    let current: Current<'c> = current.into();
+    let set = value.is_some_and(|v| !v.is_null());
+    let shown = if set { value } else { current.value };
     let mut out: Option<Value> = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let control_width = match kind {
-            Kind::Bool => 70.0,
+            Kind::Bool => 40.0,
             Kind::Real { .. } | Kind::Percent { .. } => 230.0,
             Kind::Int { .. } => 110.0,
-            Kind::Font => 230.0,
-            Kind::Image => (ui.available_width() * 0.55).clamp(200.0, 360.0),
+            Kind::Font => 240.0,
+            Kind::Choice(_) => 160.0,
+            Kind::Image => (ui.available_width() * 0.5).clamp(180.0, 340.0),
         };
-        let room = (ui.available_width() - control_width - 10.0).max(120.0);
-        ui.scope(|ui| {
+        let room = (ui.available_width() - control_width - 48.0).max(110.0);
+        ui.allocate_ui_with_layout(vec2(room, 28.0), Layout::left_to_right(Align::Center), |ui| {
             ui.set_width(room);
-            let response = ui.add(Checkbox::new(&mut on, text));
-            let response = if hint.is_empty() { response } else { tip(response, hint) };
-            if response.changed() {
-                out = Some(if on { start_value(kind, shown) } else { Value::Null });
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let tone = if set { Tone::Primary } else { Tone::Secondary };
+            let words = Text::new(text).px(13.0).tone(tone).sense(egui::Sense::hover());
+            let response = ui.add(words);
+            if !hint.is_empty() {
+                tip(response, hint);
+            }
+            if !set && ui.available_width() > 50.0 {
+                let says = if current.is_default { "default" } else { "as it is" };
+                ui.add(crate::text::hint(says).px(10.5));
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_enabled_ui(on, |ui| {
+            let (icon, about) = if set {
+                (IconShape::Undo, format!("Let the theme leave “{text}” alone"))
+            } else {
+                (IconShape::Pin, format!("Have the theme set “{text}” to what it is now"))
+            };
+            if ui.add(IconButton::shape(icon).size(24.0).ghost().tooltip(about)).clicked() {
+                out = Some(if set { Value::Null } else { start_value(kind, shown) });
+            }
+            ui.scope(|ui| {
+                if !set {
+                    ui.multiply_opacity(0.55);
+                }
                 if let Some(v) = control(ui, text, kind, shown, field, asks) {
                     out = Some(v);
                 }
@@ -199,13 +237,17 @@ pub(super) fn set_row(
     out
 }
 
-/// What ticking a row sets: what is there now, kept in range.
+/// What pinning a row sets: what is there now, kept in range.
 fn start_value(kind: Kind, shown: Option<&Value>) -> Value {
     match kind {
         Kind::Bool => json!(shown.and_then(Value::as_bool).unwrap_or(false)),
         Kind::Real { lo, hi, .. } => json!(round3(number(shown).unwrap_or(lo).clamp(lo, hi))),
         Kind::Percent { lo } => json!(round3(number(shown).unwrap_or(1.0).clamp(lo, 1.0))),
         Kind::Int { lo, hi } => json!((number(shown).unwrap_or(lo as f64) as i64).clamp(lo, hi)),
+        Kind::Choice(words) => {
+            let known = shown.and_then(Value::as_str).filter(|s| words.iter().any(|(w, _)| w == s));
+            json!(known.or(words.first().map(|(w, _)| *w)).unwrap_or_default())
+        }
         Kind::Font | Kind::Image => match shown.and_then(Value::as_str).filter(|s| !s.is_empty()) {
             Some(s) => json!(s),
             // an empty picture or font is no setting at all, so the row stays ticked with a blank to fill
@@ -229,7 +271,7 @@ fn control(
     match kind {
         Kind::Bool => {
             let mut v = shown.and_then(Value::as_bool).unwrap_or(false);
-            ui.add(Checkbox::new(&mut v, "On").name(name)).changed().then(|| json!(v))
+            ui.add(Switch::new(&mut v, "").name(name)).changed().then(|| json!(v))
         }
         Kind::Real { lo, hi, step } => {
             let mut v = number(shown).unwrap_or(lo).clamp(lo, hi);
@@ -260,6 +302,14 @@ fn control(
                     .name(name);
             let changed = picker.show(ui).changed();
             changed.then(|| json!(text.trim()))
+        }
+        Kind::Choice(words) => {
+            let now = shown.and_then(Value::as_str).unwrap_or_default();
+            let mut index = words.iter().position(|(w, _)| *w == now).unwrap_or(0);
+            let labels: Vec<&str> = words.iter().map(|(_, label)| *label).collect();
+            let combo = Combo::new(egui::Id::unique(("lum-cael-choice", field)), &mut index, &labels);
+            let changed = ui.add(combo.width(160.0)).changed();
+            changed.then(|| json!(words[index].0))
         }
         Kind::Image => {
             let mut text = shown.and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -301,7 +351,7 @@ pub(super) fn note(ui: &mut Ui, text: &str) {
 
 pub(super) fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
-    ui.add(crate::text::caps(text).px(9.5).semibold().spacing(0.14).tone(Tone::Muted));
+    ui.add(crate::text::caps(text).px(10.5).semibold().spacing(0.14).tone(Tone::Muted));
 }
 
 pub(super) fn row_label(ui: &mut Ui, text: &str) {

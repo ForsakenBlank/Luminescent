@@ -50,9 +50,7 @@ fn unique() -> String {
 
 /// Closes every running copy of a program. `true` when one was there to close.
 pub fn close_program(name: &str, force: bool) -> bool {
-    let mut cmd = imp::close_command(name, force);
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    cmd.status().is_ok_and(|s| s.success())
+    imp::close_program(name, force)
 }
 
 /// The focused window's app (its class, or its program on Windows) and title.
@@ -139,17 +137,33 @@ mod imp {
         } else {
             format!("{}{}", if stop { "set -e\n" } else { "" }, lines.join("\n"))
         };
-        let command = format!("{} {{script}}; echo $? > {}", quote(&exe), quote(&marker.to_string_lossy()));
+        // Closing the window, or Ctrl+C in it, ends this shell as well unless it listens: then nothing would say that
+        // the command is over. Without its script nobody waits for the answer any more.
+        let command = format!(
+            "trap : HUP INT TERM; {} {{script}}; code=$?; [ -e {{script}} ] && echo $code > {}",
+            quote(&exe),
+            quote(&marker.to_string_lossy())
+        );
         (body, ".sh", command)
     }
 
-    pub fn close_command(name: &str, force: bool) -> Command {
-        let mut cmd = Command::new("pkill");
-        if force {
-            cmd.arg("-9");
+    /// Every copy of it, found by its own name or its program file's: the system keeps only 15 letters of the first.
+    /// `pkill` knew no more than those, and took the name for a pattern.
+    #[cfg(target_os = "linux")]
+    pub fn close_program(name: &str, force: bool) -> bool {
+        let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+        let mut closed = false;
+        for pid in crate::system::pids_of(name) {
+            // SAFETY: a signal to one process of our own; the system refuses the ones that are not.
+            closed |= unsafe { libc::kill(pid, signal) } == 0;
         }
-        cmd.args(["-x", name]);
-        cmd
+        closed
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn close_program(name: &str, force: bool) -> bool {
+        let args: &[&str] = if force { &["-9", "-x", name] } else { &["-x", name] };
+        output("pkill", args).is_some()
     }
 
     pub fn focused_window() -> Option<(String, String)> {
@@ -319,14 +333,15 @@ mod imp {
             None
         };
         let Some((program, args)) = tool else { return Ok(false) };
-        Command::new(program)
+        // until the last letter is out: what comes after the text must not land in the middle of it
+        let typed = Command::new(program)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-            .map(|_| true)
-            .map_err(|e| e.to_string())
+            .status()
+            .map_err(|e| e.to_string())?;
+        if typed.success() { Ok(true) } else { Err(format!("{program} could not type")) }
     }
 }
 
@@ -373,7 +388,7 @@ mod imp {
         (format!("@echo off\n{}", body.join("\n")), ".cmd", command)
     }
 
-    pub fn close_command(name: &str, force: bool) -> Command {
+    pub fn close_program(name: &str, force: bool) -> bool {
         let exe = if name.to_lowercase().ends_with(".exe") { name.to_owned() } else { format!("{name}.exe") };
         let mut cmd = Command::new("taskkill");
         cmd.args(["/IM", &exe]);
@@ -381,7 +396,8 @@ mod imp {
             cmd.arg("/F");
         }
         cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.status().is_ok_and(|s| s.success())
     }
 
     pub fn focused_window() -> Option<(String, String)> {
@@ -501,5 +517,42 @@ mod imp {
             std::thread::sleep(Duration::from_millis(5));
         }
         Ok(true)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::os::unix::process::CommandExt;
+
+    use super::*;
+
+    #[test]
+    fn a_closed_window_still_says_the_command_ended() {
+        let dir = tempfile::tempdir().expect("temp");
+        let (script, marker) = (dir.path().join("s.sh"), dir.path().join("m.code"));
+        let start = |lines: &[&str]| {
+            let lines: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+            let (body, _, command) = imp::terminal_script(&lines, "sh", false, &marker);
+            std::fs::write(&script, body).expect("written");
+            let command = command.replace("{script}", &script.to_string_lossy());
+            Command::new("sh").arg("-c").arg(command).process_group(0).spawn().expect("started")
+        };
+        let ready = dir.path().join("ready");
+        let mut shell = start(&[&format!("touch {}", ready.display()), "sleep 100"]);
+        while !ready.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // SAFETY: a signal to the group started above, as the terminal sends it to its window's.
+        unsafe { libc::kill(-(shell.id() as i32), libc::SIGHUP) };
+        shell.wait().expect("ended");
+        assert_eq!(std::fs::read_to_string(&marker).expect("written").trim(), "129");
+        std::fs::remove_file(&marker).expect("removed");
+
+        let script = script.to_string_lossy().into_owned();
+        start(&["exit 3"]).wait().expect("ended");
+        assert_eq!(std::fs::read_to_string(&marker).expect("written").trim(), "3");
+        std::fs::remove_file(&marker).expect("removed");
+        start(&[&format!("rm {script}")]).wait().expect("ended");
+        assert!(!marker.exists(), "nobody waits for it any more");
     }
 }

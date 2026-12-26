@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Rect, Ui, pos2, vec2};
 use jiff::ZonedDateTime;
-use lum_calc::{Base, Book, Options, Rates, evaluate, fmt};
+use lum_calc::{Base, Book, Options, Rates};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_core::settings::Settings;
@@ -24,6 +24,8 @@ use view::{Env, Event, View, base_button};
 
 pub use view::PIN_COLOURS;
 
+/// How often a conversion may look whether the rates are a day old.
+const LOOK_AGAIN: Duration = Duration::from_secs(600);
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 const DEFAULT_SIZE: (f32, f32) = (296.0, 440.0);
 
@@ -31,6 +33,8 @@ const DEFAULT_SIZE: (f32, f32) = (296.0, 440.0);
 enum Cmd {
     Toggle,
     Rates(Rates),
+    /// "Update currency rates" was clicked: the day they are from now, or none when it did not work.
+    Updated(Option<String>),
 }
 
 #[derive(Debug)]
@@ -52,6 +56,8 @@ pub struct CalculatorModule {
     page_view: View,
     dialog: Option<(DialogWindow, Ask)>,
     save_due: Option<Instant>,
+    /// When the rates were last looked at, so an app that runs for a week does not convert with week-old ones.
+    rates_looked: Option<Instant>,
     /// The pass the page was last drawn in, to notice it coming back and put the cursor in the box.
     page_pass: u64,
 }
@@ -68,6 +74,7 @@ fn options(settings: &Settings) -> Options {
         thousands: settings.get_bool("calculator.thousands", true),
         degrees: settings.get_str("calculator.angle").unwrap_or("deg") == "deg",
         currency: settings.get_bool("calculator.currency", true),
+        implicit: settings.get_bool("calculator.implicit_multiply", true),
         history_limit: settings.get_i64("calculator.history_limit").unwrap_or(200).max(0) as usize,
     }
 }
@@ -91,6 +98,7 @@ impl CalculatorModule {
             page_view: View::new("page", true),
             dialog: None,
             save_due: None,
+            rates_looked: None,
             page_pass: 0,
         }
     }
@@ -142,6 +150,13 @@ impl CalculatorModule {
             match cmd {
                 Cmd::Toggle => self.toggle(),
                 Cmd::Rates(rates) => self.rates = rates,
+                Cmd::Updated(day) => {
+                    let text = match day {
+                        Some(day) => format!("Currency rates updated (from {day})."),
+                        None => "Could not update the currency rates. Is the internet there?".to_owned(),
+                    };
+                    self.services.send(Request::Toast { title: "Calculator".into(), text, ms: 4000 });
+                }
             }
         }
     }
@@ -151,11 +166,16 @@ impl CalculatorModule {
         let path = self.services.data_file("currency.json");
         let spawned = std::thread::Builder::new().name("currency".into()).spawn(move || {
             std::thread::sleep(wait);
-            match lum_calc::refresh_rates(&path, force) {
+            let (rates, fresh) = lum_calc::refresh_rates(&path, force);
+            let day = rates.as_ref().filter(|_| fresh).map(|r| r.date().to_owned());
+            match rates {
                 Some(rates) if force => inbox.push(Cmd::Rates(rates)),
                 // the update after a start: nobody asked, so it does not wake the windows for it
                 Some(rates) => inbox.push_quietly(Cmd::Rates(rates)),
                 None => {}
+            }
+            if force {
+                inbox.push(Cmd::Updated(day));
             }
         });
         if let Err(e) = spawned {
@@ -246,7 +266,17 @@ impl CalculatorModule {
         }
     }
 
+    /// Fetches the rates when a currency was converted and the ones here are over a day old.
+    fn keep_rates(&mut self) {
+        let converted = self.panel_view.take_converted() | self.page_view.take_converted();
+        if converted && self.rates_looked.is_none_or(|at| at.elapsed() >= LOOK_AGAIN) {
+            self.rates_looked = Some(Instant::now());
+            self.fetch_rates(false, Duration::ZERO);
+        }
+    }
+
     fn after(&mut self, ctx: &egui::Context) {
+        self.keep_rates();
         let Some(book) = self.book.as_mut() else { return };
         if book.is_dirty() && self.save_due.is_none() {
             self.save_due = Some(Instant::now() + SAVE_AFTER);
@@ -433,14 +463,9 @@ impl UiModule for CalculatorModule {
             vec2(width, height),
         );
         ui.painter().rect_filled(card, tokens.r(), tokens.p.bg_base);
-        ui.painter().rect_stroke(
-            card,
-            tokens.r(),
-            egui::Stroke::new(1.0, tokens.p.border),
-            egui::StrokeKind::Inside,
-        );
+        ui.painter().rect_stroke(card, tokens.r(), tokens.p.line(), egui::StrokeKind::Inside);
         let (today, now) = Self::env_today();
-        let env = Env { rates: self.rates.map(), today, now };
+        let env = Env { rates: &self.rates, today, now };
         let events = self.page_view.show(ui, card, book, &env);
         for event in events {
             self.handle(event, true);
@@ -465,17 +490,19 @@ impl UiModule for CalculatorModule {
             .collect()
     }
 
-    /// A sum typed into the palette shows its answer, as long as it has a digit and an operator in it.
+    /// A sum, a conversion or a date sum typed into the palette shows its answer, as the calculator would.
     fn palette_live(&self, text: &str) -> Vec<Entry> {
         let t = text.trim();
-        let operator = t.chars().skip(1).any(|c| "+-*/^%()".contains(c));
-        if t.is_empty() || !t.chars().any(|c| c.is_ascii_digit()) || !operator {
+        // a name or a number by itself is something that is looked for
+        let operator = t.chars().skip(1).any(|c| "+-*/^%()×÷−".contains(c));
+        let several = t.contains(char::is_whitespace);
+        if !t.chars().any(|c| c.is_ascii_digit()) || !(operator || several) {
             return Vec::new();
         }
         let Some(book) = &self.book else { return Vec::new() };
-        let Ok(value) = evaluate(t, &book.scope()) else { return Vec::new() };
-        let shown = fmt(&value, 10, true, Base::Dec);
-        vec![Entry::new(format!("calc:sum:{t}"), format!("= {shown}"), format!("{t} · Enter copies"), "calc")]
+        let Ok(answer) = book.compute(t, self.rates.map(), Self::env_today().0) else { return Vec::new() };
+        let label = format!("= {}", answer.result);
+        vec![Entry::new(format!("calc:sum:{t}"), label, format!("{t} · Enter copies"), "calc")]
     }
 
     fn run_palette(&mut self, id: &str, services: &Services) -> bool {
@@ -487,15 +514,16 @@ impl UiModule for CalculatorModule {
                 crate::tools::clip::copy(result);
             }
         } else if let Some(sum) = rest.strip_prefix("sum:")
-            && let Ok(value) = evaluate(sum, &book.scope())
+            && let (today, now) = Self::env_today()
+            && let Ok(answer) = book.compute(sum, self.rates.map(), today)
         {
-            let shown = fmt(&value, 10, true, Base::Dec);
-            crate::tools::clip::copy(shown.replace(',', ""));
-            let (_, now) = Self::env_today();
-            book.add_history(sum, Some(&value), "", now);
+            // a number goes without the signs between its thousands, a date as it stands
+            let plain = answer.value.as_ref().map(|v| book.plain_number(v));
+            crate::tools::clip::copy(plain.unwrap_or_else(|| answer.result.clone()));
+            book.add_history(&answer.expr, answer.value.as_ref(), &answer.result, now);
             services.send(Request::Notify {
                 title: "Calculator".into(),
-                text: format!("{sum} = {shown}  (copied)"),
+                text: format!("{sum} = {}  (copied)", answer.result),
                 ms: 2500,
             });
         }
@@ -507,7 +535,7 @@ impl CalculatorModule {
     fn draw_panel(&mut self, ctx: &egui::Context) {
         let Some(book) = self.book.as_mut() else { return };
         let (today, now) = Self::env_today();
-        let env = Env { rates: self.rates.map(), today, now };
+        let env = Env { rates: &self.rates, today, now };
         let (base, currency, rates_date) = (book.base(), book.options.currency, self.rates.date().to_owned());
         let mut head = HeaderAct::default();
         let mut events = Vec::new();

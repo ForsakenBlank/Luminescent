@@ -5,7 +5,9 @@
 
 pub mod doc;
 pub mod engine;
+pub mod history;
 mod nodes;
+pub mod recipes;
 mod runner;
 pub mod spec;
 pub mod text;
@@ -17,4 +19,4 @@ pub use engine::{
 };
 pub use runner::{Automation, Handle};
 pub use text::MAX_TEXT;
-pub use work::{Job, JobHandle, JobMsg, Level, Readings, Watch};
+pub use work::{Job, JobHandle, JobMsg, Level, Playing, Readings, Watch};

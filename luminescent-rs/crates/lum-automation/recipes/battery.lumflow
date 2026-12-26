@@ -1,0 +1,52 @@
+{
+  "name": "Low battery warning",
+  "nodes": [
+    {
+      "id": "low",
+      "type": "threshold",
+      "x": -440,
+      "y": -120,
+      "title": "Battery under 20 %",
+      "fields": {
+        "metric": "battery",
+        "op": "below",
+        "value": 20,
+        "for_s": 10
+      }
+    },
+    {
+      "id": "warn",
+      "type": "alert",
+      "x": -80,
+      "y": -120,
+      "fields": {
+        "title": "Battery low",
+        "text": "Only {input} % left. Plug it in.",
+        "level": "danger",
+        "seconds": 20,
+        "sound": "chime"
+      }
+    },
+    {
+      "id": "n",
+      "type": "comment",
+      "x": 280,
+      "y": -120,
+      "fields": {
+        "text": "A big warning when the battery goes under 20 %. Change the number on the left. On a PC without a battery it never fires."
+      }
+    }
+  ],
+  "wires": [
+    {
+      "src": [
+        "low",
+        "out:crossed"
+      ],
+      "dst": [
+        "warn",
+        "in:run"
+      ]
+    }
+  ]
+}

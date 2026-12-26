@@ -31,10 +31,19 @@ const SYSTEM_QS: &str = "/etc/xdg/quickshell/caelestia";
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Bool,
-    Real { lo: f64, hi: f64, step: f64 },
-    Int { lo: i64, hi: i64 },
+    Real {
+        lo: f64,
+        hi: f64,
+        step: f64,
+    },
+    Int {
+        lo: i64,
+        hi: i64,
+    },
     Font,
     Image,
+    /// One of these words, each with what it is called.
+    Choice(&'static [(&'static str, &'static str)]),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +88,35 @@ pub const OPTIONS: &[Group] = &[
             row("appearance.font.scale", "Text size", real(0.7, 1.6, 0.05)),
             row("border.thickness", "Screen border thickness", Kind::Int { lo: 0, hi: 40 }),
             row("border.rounding", "Screen border rounding", Kind::Int { lo: 0, hi: 80 }),
+            row("border.smoothing", "How softly panels grow out of the border", Kind::Int { lo: 0, hi: 60 }),
+        ],
+    },
+    Group {
+        title: "BAR",
+        rows: &[
+            row("bar.position", "Where it is", Kind::Choice(EDGES)),
+            row("bar.persistent", "Always there (off: only while it is needed)", Kind::Bool),
+            row("bar.showOnHover", "Comes out when the mouse is at its edge", Kind::Bool),
+            row("bar.clock.showDate", "Date in the clock", Kind::Bool),
+            row("bar.clock.showSeconds", "Seconds in the clock", Kind::Bool),
+            row("bar.clock.background", "Clock on a background", Kind::Bool),
+            row("bar.tray.compact", "Tray icons folded away", Kind::Bool),
+            row("bar.tray.background", "Tray on a background", Kind::Bool),
+            row("bar.tray.recolour", "Tray icons in the theme's colours", Kind::Bool),
+            row("bar.workspaces.showWindows", "Icons of the windows on each workspace", Kind::Bool),
+            row("bar.workspaces.occupiedBg", "Workspaces with windows on a background", Kind::Bool),
+            row("bar.workspaces.activeTrail", "The active workspace leaves a trail", Kind::Bool),
+        ],
+    },
+    Group {
+        title: "MOVEMENT",
+        rows: &[
+            row(
+                "appearance.anim.durations.scale",
+                "How long animations take (higher is slower)",
+                real(0.2, 3.0, 0.1),
+            ),
+            row("appearance.deformScale", "How much panels stretch as they move", real(0.0, 3.0, 0.1)),
         ],
     },
     Group {
@@ -134,12 +172,106 @@ pub const OPTIONS: &[Group] = &[
             row("background.desktopClock.enabled", "Clock on the desktop", Kind::Bool),
             row("background.desktopClock.scale", "Its size", real(0.5, 3.0, 0.1)),
             row("background.visualiser.enabled", "Audio visualiser on the desktop", Kind::Bool),
+            row("background.visualiser.blur", "Blur behind the visualiser", Kind::Bool),
+            row("background.visualiser.rounding", "Rounding of its bars", real(0.0, 3.0, 0.1)),
+            row("background.visualiser.spacing", "Room between its bars", real(0.0, 5.0, 0.1)),
         ],
+    },
+];
+
+const EDGES: &[(&str, &str)] =
+    &[("left", "On the left"), ("top", "At the top"), ("right", "On the right"), ("bottom", "At the bottom")];
+
+/// A few settings that go together: name, what it does, and the values as JSON.
+pub struct Preset {
+    pub name: &'static str,
+    pub about: &'static str,
+    values: &'static [(&'static str, &'static str)],
+}
+
+impl Preset {
+    pub fn values(&self) -> Map<String, Value> {
+        self.values
+            .iter()
+            .filter_map(|(k, v)| Some(((*k).to_owned(), serde_json::from_str(v).ok()?)))
+            .collect()
+    }
+}
+
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        name: "Compact",
+        about: "Small gaps, a thin border and a bar with only what is needed",
+        values: &[
+            ("appearance.spacing.scale", "0.8"),
+            ("appearance.padding.scale", "0.8"),
+            ("border.thickness", "6"),
+            ("border.rounding", "18"),
+            ("bar.clock.showDate", "false"),
+            ("bar.clock.showSeconds", "false"),
+            ("bar.tray.compact", "true"),
+            ("bar.workspaces.showWindows", "false"),
+        ],
+    },
+    Preset {
+        name: "Airy",
+        about: "Room around everything and rounder corners",
+        values: &[
+            ("appearance.spacing.scale", "1.2"),
+            ("appearance.padding.scale", "1.2"),
+            ("appearance.rounding.scale", "1.2"),
+            ("border.thickness", "14"),
+            ("border.rounding", "34"),
+            ("border.smoothing", "28"),
+            ("bar.clock.showDate", "true"),
+        ],
+    },
+    Preset {
+        name: "Hidden bar",
+        about: "The bar comes out when the mouse is at its edge, and windows get its room",
+        values: &[("bar.persistent", "false"), ("bar.showOnHover", "true"), ("border.thickness", "4")],
     },
 ];
 
 pub fn kind_of(key: &str) -> Option<Kind> {
     OPTIONS.iter().flat_map(|g| g.rows).find(|r| r.key == key).map(|r| r.kind)
+}
+
+/// What Caelestia uses for a key that is not in shell.json, from its own source (plugin/src/Caelestia/Config, 2.5).
+/// `None` where that is not a number or a switch that can be shown (a picture inside the shell, no font of its own).
+pub fn default_of(key: &str) -> Option<Value> {
+    Some(match key {
+        "appearance.transparency.base" => json!(0.85),
+        "appearance.transparency.layers" => json!(0.4),
+        "appearance.rounding.scale"
+        | "appearance.spacing.scale"
+        | "appearance.padding.scale"
+        | "appearance.font.scale"
+        | "appearance.anim.durations.scale"
+        | "appearance.deformScale"
+        | "background.visualiser.rounding"
+        | "background.visualiser.spacing"
+        | "background.desktopClock.scale" => json!(1.0),
+        "border.smoothing" => json!(20),
+        "bar.position" => json!("left"),
+        "border.thickness" => json!(10),
+        "border.rounding" => json!(25),
+        "appearance.font.clock" => json!("Rubik"),
+        "general.mediaGifSpeedAdjustment" => json!(300.0),
+        "general.sessionGifSpeed" => json!(0.7),
+        "bar.persistent"
+        | "bar.showOnHover"
+        | "bar.workspaces.showWindows"
+        | "bar.workspaces.activeTrail"
+        | "lock.recolourLogo"
+        | "dashboard.showMedia"
+        | "dashboard.showPerformance"
+        | "dashboard.showWeather" => {
+            json!(true)
+        }
+        _ if kind_of(key) == Some(Kind::Bool) => json!(false),
+        _ => return None,
+    })
 }
 
 /// The extras that need the patched files: key, label, kind (`image` or `blur`).
@@ -218,6 +350,11 @@ fn drop_key(d: &mut Map<String, Value>, key: &str) {
     }
 }
 
+/// Puts one dotted key into it, or takes it out (`null`).
+pub fn put(d: &mut Map<String, Value>, key: &str, value: &Value) {
+    if value.is_null() { drop_key(d, key) } else { set(d, key, value.clone()) }
+}
+
 /// Only keys Luminescent knows, with values of the right type.
 pub fn clean(values: Option<&Value>) -> Map<String, Value> {
     let mut out = Map::new();
@@ -235,6 +372,9 @@ pub fn clean(values: Option<&Value>) -> Map<String, Value> {
             }
             (Some(Kind::Font | Kind::Image), Value::String(s)) if !s.trim().is_empty() => {
                 out.insert(k.clone(), json!(s.trim()));
+            }
+            (Some(Kind::Choice(words)), Value::String(s)) if words.iter().any(|(w, _)| w == s) => {
+                out.insert(k.clone(), v.clone());
             }
             _ => {}
         }
@@ -351,23 +491,71 @@ impl Look {
         }
     }
 
+    /// The font of Caelestia's texts, when shell.json names one.
+    pub fn font(&self) -> Option<String> {
+        let shell = Value::Object(self.read_shell());
+        // its older versions kept it somewhere else
+        let places = ["/appearance/font/body/family", "/appearance/font/family/sans"];
+        let name = places.iter().find_map(|at| shell.pointer(at)?.as_str().map(str::trim))?;
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    /// shell.json to change it. One that can not be read is an error: taken for an empty one, it was written over with
+    /// nothing but our own keys.
+    fn shell_to_change(&self) -> Result<Map<String, Value>, String> {
+        let path = shell_json(&self.places);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err("Caelestia's shell.json was not found.".to_owned());
+            }
+            Err(e) => return Err(format!("Could not read Caelestia's shell.json: {e}")),
+        };
+        if text.trim().is_empty() {
+            return Ok(Map::new());
+        }
+        match serde_json::from_str(&text) {
+            Ok(Value::Object(d)) => Ok(d),
+            Ok(_) => Err(lum_hypr::workspaces::NOT_JSON.to_owned()),
+            Err(e) => Err(format!("{} (line {})", lum_hypr::workspaces::NOT_JSON, e.line())),
+        }
+    }
+
     /// Puts `changes` (dotted key to value, `null` takes the key out) into shell.json.
     pub fn write_shell(&self, changes: &Map<String, Value>) -> Result<(), String> {
         if changes.is_empty() {
             return Ok(());
         }
-        let path = shell_json(&self.places);
-        let mut d = self.read_shell();
-        if d.is_empty() && !path.is_file() {
-            return Err("Caelestia's shell.json was not found.".to_owned());
-        }
+        let mut d = self.shell_to_change()?;
         for (k, v) in changes {
-            if v.is_null() { drop_key(&mut d, k) } else { set(&mut d, k, v.clone()) }
+            put(&mut d, k, v);
         }
+        self.write_back(d, true)
+    }
+
+    fn write_back(&self, d: Map<String, Value>, copy_first: bool) -> Result<(), String> {
+        let path = shell_json(&self.places);
         let text = pyjson::to_string(&Value::Object(d), Style::indented(4)) + "\n";
-        backup(&self.places, &path)
-            .and_then(|_| replace_file(&path, &text))
+        let copied = if copy_first { backup(&self.places, &path).map(|_| ()) } else { Ok(()) };
+        copied
+            .and_then(|()| replace_file(&path, &text))
             .map_err(|e| format!("Could not write shell.json: {e}"))
+    }
+
+    /// The same for a page where one change follows another: only the `first` one keeps a copy, and a shell.json that
+    /// is not there is made.
+    pub fn change_shell(&self, changes: &Map<String, Value>, first: bool) -> Result<(), String> {
+        let path = shell_json(&self.places);
+        let there = path.exists();
+        let mut d = if there { self.shell_to_change()? } else { Map::new() };
+        for (k, v) in changes {
+            put(&mut d, k, v);
+        }
+        if !there {
+            fs::create_dir_all(config_dir(&self.places))
+                .map_err(|e| format!("Could not make Caelestia's folder: {e}"))?;
+        }
+        self.write_back(d, first && there)
     }
 
     fn state_file(&self) -> PathBuf {
@@ -486,9 +674,10 @@ impl Look {
         }
         self.fill(tmp, "", patched, &dirs)?;
         let note = format!(
-            "Made by Luminescent (Caelestia extras). Links to {} plus a patched copy of:\n{}\nDelete this folder (or turn the extras off in Luminescent) to run Caelestia as installed.\n",
+            "Made by Luminescent (Caelestia extras). Links to {} plus a patched copy of:\n{}\nDelete this folder (or turn the extras off in Luminescent) to run Caelestia as installed.\n{}\n",
             self.system_qs.display(),
-            patched.iter().map(|(r, _)| *r).collect::<Vec<_>>().join("\n")
+            patched.iter().map(|(r, _)| *r).collect::<Vec<_>>().join("\n"),
+            self.made_from()
         );
         fs::write(tmp.join(MARK), note)?;
         let mirror = self.mirror();
@@ -536,30 +725,43 @@ impl Look {
             .map_err(|e| format!("Could not remove {}: {e}", self.mirror().display()))
     }
 
-    /// True when Caelestia was updated since the mirror was built (a file was added or removed up top, or a
-    /// patched file changed), so it should be built again.
-    pub fn mirror_outdated(&self) -> bool {
-        if self.mirror_state() != MirrorState::On {
-            return false;
-        }
-        let stamp = |p: PathBuf| fs::metadata(p).and_then(|m| m.modified());
-        let Ok(mark) = stamp(self.mirror().join(MARK)) else { return true };
+    /// A line that names the system files the mirror was made from: what is in the files we patch, and every name in
+    /// the folders the mirror has as real ones. Not their times: a package keeps the time it was built at, which can
+    /// be before the mirror was made although it was installed after.
+    fn made_from(&self) -> String {
+        // FNV-1a: the same in every build, which the standard hasher does not promise
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |bytes: &[u8]| {
+            for b in bytes.iter().chain(&[0]) {
+                hash = (hash ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
         for (_, rel, _) in PATCHED {
-            if stamp(self.system_qs.join(rel)).is_ok_and(|t| t > mark) {
-                return true;
+            add(rel.as_bytes());
+            add(&fs::read(self.system_qs.join(rel)).unwrap_or_default());
+            dirs.extend(Path::new(rel).ancestors().skip(1).map(Path::to_path_buf));
+        }
+        for dir in dirs {
+            let mut names: Vec<_> = fs::read_dir(self.system_qs.join(&dir))
+                .into_iter()
+                .flatten()
+                .filter_map(|e| Some(e.ok()?.file_name()))
+                .collect();
+            names.sort();
+            for name in names {
+                add(dir.join(name).to_string_lossy().as_bytes());
             }
         }
-        let names = |dir: &Path, skip: &str| -> Option<Vec<String>> {
-            let mut v: Vec<String> = fs::read_dir(dir)
-                .ok()?
-                .filter_map(Result::ok)
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n != skip)
-                .collect();
-            v.sort();
-            Some(v)
-        };
-        names(&self.system_qs, "") != names(&self.mirror(), MARK)
+        format!("Made from {hash:016x}")
+    }
+
+    /// True when Caelestia was updated since the mirror was built (a file was added or removed beside the patched
+    /// ones, or a patched one changed), so it should be built again.
+    pub fn mirror_outdated(&self) -> bool {
+        self.mirror_state() == MirrorState::On
+            && fs::read_to_string(self.mirror().join(MARK))
+                .map_or(true, |note| !note.lines().any(|l| l == self.made_from()))
     }
 
     /// Every running Caelestia shell: quickshell instances whose config is a caelestia folder.
@@ -687,6 +889,17 @@ mod tests {
         let (changes, kept) = plan_shell(&now, &obj(json!({"lock.hideNotifs": true})), &before);
         assert_eq!(Value::Object(changes), json!({"appearance.rounding.scale": 1.0}));
         assert_eq!(Value::Object(kept), json!({"lock.hideNotifs": null}));
+    }
+
+    #[test]
+    fn a_bar_goes_only_where_there_is_an_edge_and_presets_are_made_of_known_keys() {
+        assert_eq!(clean(Some(&json!({"bar.position": "top"}))), obj(json!({"bar.position": "top"})));
+        assert!(clean(Some(&json!({"bar.position": "middle"}))).is_empty());
+        for preset in PRESETS {
+            let values = preset.values();
+            assert_eq!(values.len(), preset.values.len(), "{}", preset.name);
+            assert_eq!(clean(Some(&Value::Object(values.clone()))), values, "{}", preset.name);
+        }
     }
 
     #[test]

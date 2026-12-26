@@ -1,11 +1,9 @@
 //! The profile bar, the sidebar (with search and pinned sections) and the bar at the bottom.
 
-use egui::{
-    Align, Event, Id, Layout, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
-};
+use egui::{Align, Event, Id, Layout, Rect, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use lum_core::settings::Settings;
 
-use super::fields::marked_job;
+use super::fields::{fold_key, shown_in};
 use super::model::{self, field_count, section_hits};
 use super::{Ask, Env, Next, Saved, SettingsUi, dialog_id, short_path};
 use crate::dialog::AskDialog;
@@ -13,16 +11,17 @@ use crate::fonts::Weight;
 use crate::paint;
 use crate::text::{Text, caps};
 use crate::theme::{Role, Tokens, Tone};
-use crate::widgets::{Button, Checkbox, Combo, TextInput, Variant, key_cap};
+use crate::widgets::sidebar::{Row, SideBar};
+use crate::widgets::{Button, Checkbox, Combo, IconButton, IconShape, TextInput, Variant, key_cap};
 
-fn search_id() -> Id {
+pub(super) fn search_id() -> Id {
     super::base_id().with("search")
 }
 
 impl SettingsUi {
     pub(super) fn profile_bar(&mut self, ui: &mut Ui, rect: Rect, settings: &mut Settings, tokens: &Tokens) {
         paint::fill(ui.painter(), rect, edge(ui, rect, tokens), tokens, Role::BgHeader, 1.0);
-        ui.painter().hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, tokens.p.border));
+        ui.painter().hline(rect.x_range(), rect.max.y - 0.5, tokens.p.line());
         let inner = rect.shrink2(vec2(if rect.width() < 640.0 { 12.0 } else { 20.0 }, 0.0));
         let mut child =
             ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
@@ -133,12 +132,24 @@ impl SettingsUi {
 
     pub(super) fn sidebar(&mut self, ui: &mut Ui, rect: Rect, settings: &mut Settings, tokens: &Tokens) {
         paint::fill(ui.painter(), rect, edge(ui, rect, tokens), tokens, Role::BgFrame, 1.0);
-        ui.painter().vline(rect.max.x - 0.5, rect.y_range(), Stroke::new(1.0, tokens.p.border));
+        ui.painter().vline(rect.max.x - 0.5, rect.y_range(), tokens.p.line());
         let inner = Rect::from_min_max(rect.min + vec2(10.0, 14.0), rect.max - vec2(11.0, 14.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         let ui = &mut child;
-        self.search_box(ui, settings, tokens);
+        if ui.available_width() > 60.0 {
+            self.search_box(ui, settings, tokens);
+        } else {
+            let find = ui.vertical_centered(|ui| {
+                ui.add(IconButton::shape(IconShape::Search).ghost().tooltip("Search"))
+            });
+            egui::Popup::menu(&find.inner)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_width(240.0);
+                    self.search_box(ui, settings, tokens);
+                });
+        }
         ui.add_space(10.0);
         ui.spacing_mut().item_spacing.y = 2.0;
         let height = ui.available_height();
@@ -146,7 +157,7 @@ impl SettingsUi {
             .id_salt("settings-sidebar")
             .max_height(height)
             .auto_shrink([false, false])
-            .show(ui, |ui| self.section_list(ui, settings, tokens));
+            .show(ui, |ui| self.section_list(ui, settings));
     }
 
     fn search_box(&mut self, ui: &mut Ui, settings: &mut Settings, tokens: &Tokens) {
@@ -157,8 +168,12 @@ impl SettingsUi {
             ui.memory_mut(|m| m.request_focus(search_id()));
         }
         let width = ui.available_width();
-        let input = TextInput::new(&mut self.query).hint("Search settings").id(search_id()).width(width);
+        let input =
+            TextInput::new(&mut self.query).search().hint("Search settings").id(search_id()).width(width);
         let response = ui.add(input.name("Search settings"));
+        if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.go_to_first();
+        }
         if self.query.is_empty() {
             let cap = key_cap(ui, pos2(response.rect.max.x - 28.0, response.rect.center().y - 10.0), "/");
             let _ = cap;
@@ -173,7 +188,7 @@ impl SettingsUi {
         let _ = tokens;
     }
 
-    fn section_list(&mut self, ui: &mut Ui, settings: &mut Settings, tokens: &Tokens) {
+    fn section_list(&mut self, ui: &mut Ui, settings: &mut Settings) {
         let q = self.query.trim().to_lowercase();
         let only = Self::only_matching(settings);
         let pins = self.pinned(settings);
@@ -188,16 +203,22 @@ impl SettingsUi {
             rest.sort_by_key(|&i| group_of(&schema.sections[i].key));
         }
         order.extend(rest);
+        let listing = self.lists_results(settings);
+        let changed: Vec<usize> = match &self.draft {
+            Some(draft) if self.change_marks => draft.changes().into_iter().map(|(i, _)| i).collect(),
+            _ => Vec::new(),
+        };
+        let mut bar = SideBar::begin(ui, super::base_id().with("sections"));
         let mut group = None;
         let mut chose = None;
         let mut pin_change: Option<(String, bool)> = None;
         for (place, &i) in order.iter().enumerate() {
             if place == 0 && pinned_count > 0 {
-                heading(ui, "★  PINNED");
+                bar.heading(ui, "★  PINNED");
             }
             if place == pinned_count && pinned_count > 0 && !grouped {
                 ui.add_space(6.0);
-                heading(ui, "ALL SETTINGS");
+                bar.heading(ui, "ALL SETTINGS");
             }
             let section = &schema.sections[i];
             if model::section_hidden(section, &q, only) {
@@ -209,28 +230,43 @@ impl SettingsUi {
                     if place > 0 {
                         ui.add_space(6.0);
                     }
-                    heading(ui, GROUPS[here]);
+                    bar.heading(ui, GROUPS[here]);
                 }
             }
             let hits = (!q.is_empty()).then(|| section_hits(section, &q));
-            let entry = Entry {
-                title: &section.title,
-                total: field_count(section),
-                hits,
-                selected: i == self.current,
-                pinned: place < pinned_count,
+            let entry = Row {
+                label: &section.title,
+                icon: Some(IconShape::of_section(&section.key)),
+                selected: i == self.current && !listing,
+                badge: match hits {
+                    None => field_count(section).to_string(),
+                    Some(0) => String::new(),
+                    Some(n) => format!("{n} found"),
+                },
+                dot: changed.contains(&i),
+                pinned: Some(place < pinned_count),
                 query: &q,
             };
-            let (clicked, pin) = side_entry(ui, tokens, &entry);
-            if clicked {
+            let hit = bar.row(ui, &entry);
+            if entry.selected && self.look.cards && q.is_empty() {
+                for group in section.groups.iter().filter(|g| shown_in(section, g)) {
+                    if bar.part(ui, &group.title) {
+                        self.folded.remove(&fold_key(section, &group.title));
+                        self.jump_to = Some(group.title.clone());
+                    }
+                }
+            }
+            if hit.chosen {
                 chose = Some(i);
             }
-            if let Some(on) = pin {
+            if let Some(on) = hit.pin {
                 pin_change = Some((section.key.clone(), on));
             }
         }
+        bar.end(ui);
         if let Some(i) = chose {
             self.select(i);
+            self.in_section = true;
         }
         if let Some((key, on)) = pin_change {
             self.pin(settings, &key, on);
@@ -246,7 +282,7 @@ impl SettingsUi {
         tokens: &Tokens,
     ) {
         paint::fill(ui.painter(), rect, edge(ui, rect, tokens), tokens, Role::BgFrame, 1.0);
-        ui.painter().hline(rect.x_range(), rect.max.y - 0.5, Stroke::new(1.0, tokens.p.border));
+        ui.painter().hline(rect.x_range(), rect.max.y - 0.5, tokens.p.line());
         let inner = rect.shrink2(vec2(12.0, 8.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -260,8 +296,12 @@ impl SettingsUi {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let half = ((ui.available_width() - 8.0) * 0.45).max(100.0);
-            let input = TextInput::new(&mut self.query).hint("Search settings").id(search_id()).width(half);
-            ui.add(input.name("Search settings"));
+            let input =
+                TextInput::new(&mut self.query).search().hint("Search settings").id(search_id()).width(half);
+            let search = ui.add(input.name("Search settings"));
+            if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.go_to_first();
+            }
             let titles: Vec<String> = visible.iter().map(|i| schema.sections[*i].title.clone()).collect();
             let mut at = visible.iter().position(|i| *i == self.current).unwrap_or(0);
             let combo = Combo::new(super::base_id().with("section-pick"), &mut at, &titles)
@@ -270,6 +310,7 @@ impl SettingsUi {
                 && let Some(i) = visible.get(at)
             {
                 self.select(*i);
+                self.in_section = true;
             }
         });
         if inner.height() > 62.0 {
@@ -291,15 +332,17 @@ impl SettingsUi {
         compact: bool,
     ) {
         paint::fill(ui.painter(), rect, edge(ui, rect, tokens), tokens, Role::BgHeader, 1.0);
-        ui.painter().hline(rect.x_range(), rect.min.y + 0.5, Stroke::new(1.0, tokens.p.border));
+        ui.painter().hline(rect.x_range(), rect.min.y + 0.5, tokens.p.line());
         let inner = rect.shrink2(vec2(if compact { 12.0 } else { 20.0 }, 0.0));
         let (mut save, mut undo, mut reset) = (false, false, false);
         let mut right =
             ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::right_to_left(Align::Center)));
         right.spacing_mut().item_spacing.x = 10.0;
-        save |= right.add(Button::primary("Save & Apply")).clicked();
+        let dirty = self.dirty_count() > 0;
+        save |= right.add_enabled(dirty, Button::primary("Save & Apply")).on_hover_text("Ctrl+S").clicked();
         save |= std::mem::take(&mut self.reminders.save);
-        let undo_response = right.add(Button::new("Undo changes").variant(Variant::Outline));
+        let undo_button = Button::new("Undo changes").variant(Variant::Outline);
+        let undo_response = right.add_enabled(dirty, undo_button);
         undo |= undo_response.clicked();
         let mut left =
             ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
@@ -315,7 +358,7 @@ impl SettingsUi {
             self.undo_changes(settings);
         }
         if reset {
-            self.reset_section(settings);
+            self.ask_reset();
         }
     }
 
@@ -349,8 +392,50 @@ impl SettingsUi {
         }
         ui.painter().galley(pos2(x, y - galley.size().y / 2.0), galley, tokens.p.text_muted);
         let rect = Rect::from_min_size(pos2(x, y - 8.0), vec2(width, 16.0));
-        let response = ui.interact(rect, super::base_id().with("status"), Sense::hover());
-        response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &text));
+        let sense = if n > 0 { Sense::click() } else { Sense::hover() };
+        let response = ui.interact(rect, super::base_id().with("status"), sense);
+        let role = if n > 0 { egui::Role::Button } else { egui::Role::Label };
+        response.widget_info(|| WidgetInfo::labeled(role, true, &text));
+        if n > 0 {
+            let response = response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Shows what was changed");
+            egui::Popup::menu(&response).show(|ui| self.changes_menu(ui));
+        }
+    }
+
+    /// Every change that is not saved yet; a click goes to it.
+    fn changes_menu(&mut self, ui: &mut Ui) {
+        let Some(draft) = &self.draft else { return };
+        let mut go = None;
+        ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            for (i, field) in draft.changes() {
+                let section = &self.schema.sections[i];
+                let words = |value: Option<&serde_json::Value>| {
+                    let mut words = value.map(|v| model::in_words(field, v)).unwrap_or_default();
+                    if words.chars().count() > 32 {
+                        words = words.chars().take(31).chain(['…']).collect();
+                    }
+                    words
+                };
+                let (old, new) =
+                    (draft.before(&section.key, &field.key), draft.value(&section.key, &field.key));
+                let change = if old.is_some_and(|v| v.is_array()) {
+                    "changed".to_owned()
+                } else {
+                    format!("{} → {}", words(old), words(new))
+                };
+                let row = format!("{} › {}:  {change}", section.title, field.label);
+                if crate::widgets::menu::item(ui, &row).clicked() {
+                    go = Some((i, super::full_key(section, field)));
+                }
+            }
+        });
+        if let Some((i, field)) = go {
+            self.query.clear();
+            self.query_seen.clear();
+            self.go_to(i, field);
+        }
     }
 }
 
@@ -364,100 +449,11 @@ const GROUPS: [&str; 4] = ["LUMINESCENT", "PAGES", "TOOLS", "SYSTEM"];
 /// The heading a section goes under; one this does not know is a tool.
 fn group_of(section: &str) -> usize {
     match section {
-        "general" | "ui" | "animations" | "appearance" => 0,
+        "general" | "ui" | "nav" | "animations" | "appearance" => 0,
         "dashboard" | "automation" | "snippets" => 1,
         "keybinds" | "sysmon" | "syscontrol" | "performance" | "atlas_sync" | "caelestia" => 3,
         _ => 2,
     }
-}
-
-fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.add(caps(text).px(9.5).spacing(0.14).tone(Tone::Muted));
-    });
-    ui.add_space(4.0);
-}
-
-struct Entry<'a> {
-    title: &'a str,
-    total: usize,
-    hits: Option<usize>,
-    selected: bool,
-    pinned: bool,
-    query: &'a str,
-}
-
-/// One section in the sidebar: its name, how many settings it has (or how many the search found) and a star
-/// that shows on hover, or always once the section is pinned. Gives back whether it was clicked and whether the
-/// star was.
-fn side_entry(ui: &mut Ui, tokens: &Tokens, entry: &Entry<'_>) -> (bool, Option<bool>) {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-    let hovered = ui.rect_contains_pointer(rect);
-    let star_rect = Rect::from_center_size(pos2(rect.max.x - 15.0, rect.center().y), vec2(22.0, 22.0));
-    let show_star = hovered || entry.pinned;
-    let star = ui.interact(
-        star_rect,
-        response.id.with("star"),
-        if show_star { Sense::click() } else { Sense::hover() },
-    );
-    let p = &tokens.p;
-    if ui.is_rect_visible(rect) {
-        let radius = tokens.rs();
-        if entry.selected {
-            paint::fill(ui.painter(), rect, radius, tokens, Role::PrimaryMuted, 1.0);
-        } else if hovered {
-            paint::fill(ui.painter(), rect, radius, tokens, Role::BgCardHover, 1.0);
-        }
-        let count = match entry.hits {
-            None => entry.total.to_string(),
-            Some(0) => String::new(),
-            Some(n) => format!("{n} found"),
-        };
-        let right_edge = if show_star { star_rect.min.x - 2.0 } else { rect.max.x - 12.0 };
-        let mut name_right = right_edge;
-        if !count.is_empty() {
-            let font = tokens.font(10.0, Weight::Regular, true);
-            let galley = ui.painter().layout_no_wrap(count, font, p.text_muted);
-            name_right = right_edge - galley.size().x - 8.0;
-            ui.painter().galley(
-                pos2(right_edge - galley.size().x, rect.center().y - galley.size().y / 2.0),
-                galley,
-                p.text_muted,
-            );
-        }
-        let tone = if entry.selected { Tone::Primary } else { Tone::Secondary };
-        let format = Text::new(entry.title).medium().tone(tone).format(tokens);
-        let mut job = marked_job(format, entry.title, entry.query, tokens);
-        job.wrap.max_width = (name_right - rect.min.x - 12.0).max(20.0);
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
-        let galley = ui.painter().layout_job(job);
-        ui.painter().galley(
-            pos2(rect.min.x + 12.0, rect.center().y - galley.size().y / 2.0),
-            galley,
-            p.text_secondary,
-        );
-        if show_star {
-            let glyph = if entry.pinned { "★" } else { "☆" };
-            let colour = if entry.pinned || star.hovered() { p.primary } else { p.text_muted };
-            let font = tokens.font(14.0, Weight::Regular, false);
-            ui.painter().text(star_rect.center(), egui::Align2::CENTER_CENTER, glyph, font, colour);
-        }
-    }
-    if hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let (title, selected) = (entry.title.to_owned(), entry.selected);
-    response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, selected, &title));
-    let pin_label = format!("{} {}", if entry.pinned { "Unpin" } else { "Pin" }, entry.title);
-    star.widget_info(|| WidgetInfo::labeled(egui::Role::Button, show_star, &pin_label));
-    let star_clicked = show_star && star.clicked();
-    if star_clicked {
-        return (false, Some(!entry.pinned));
-    }
-    (response.clicked() && !star.hovered(), None)
 }
 
 /// The corners of a bar that sit on the page's corners, rounded like the overlay's panel around the page.

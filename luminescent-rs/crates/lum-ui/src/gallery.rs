@@ -293,7 +293,7 @@ impl Gallery {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 18.0;
             ui.add(caps("Mono caps label"));
-            ui.add(caps("Edit").px(9.5).spacing(0.12).tone(Tone::Accent));
+            ui.add(caps("Edit").px(10.5).spacing(0.12).tone(Tone::Accent));
             ui.add(mono("ctrl+shift+space").tone(Tone::Secondary));
             ui.add(Text::new("Page title").px(15.0).semibold());
             ui.add(hint("A hint under a control"));
@@ -338,6 +338,13 @@ impl Gallery {
             ui.add(IconButton::new("↻").ghost().tooltip("Refresh"));
             let tip = ui.add(Button::new("Hover me").variant(Variant::Outline));
             widgets::tip(tip, "Tooltips use the small type of QToolTip.");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add(Button::new("Menu").menu());
+            ui.add(Button::ghost("Ghost menu").menu());
+            widgets::SplitButton::new("Split", "How it is split").show(ui);
+            widgets::SplitButton::new("Split ghost", "How it is split").variant(Variant::Ghost).show(ui);
+            widgets::SplitButton::new("Split primary", "How it is split").variant(Variant::Primary).show(ui);
         });
     }
 
@@ -470,6 +477,17 @@ impl Gallery {
             });
         });
         ui.add_space(8.0);
+        ui.allocate_ui(vec2(420.0, 230.0), |ui| {
+            let asked = widgets::EmptyState::new(widgets::IconShape::Notes, "No notes yet")
+                .text("They are saved as you type, and are on the dashboard as well.")
+                .button(Button::primary("New note"))
+                .button(Button::ghost("New list"))
+                .show(ui);
+            if let Some(i) = asked {
+                self.last_answer = format!("empty state: button {i}");
+            }
+            ui.allocate_space(ui.available_size());
+        });
         ui.horizontal(|ui| {
             if let Some(anchor) = widgets::anchor_bar(ui, "Snap to") {
                 self.anchor = Some(anchor);
@@ -549,6 +567,29 @@ impl Gallery {
                 self.dim = true;
             }
         });
+    }
+}
+
+/// Every icon at three sizes as a button or a row paints it, and once as it stands in a label.
+pub fn icon_sheet(ui: &mut Ui) {
+    use crate::widgets::icons::ALL;
+    let tokens = Tokens::of(ui.ctx());
+    ui.painter().rect_filled(ui.max_rect(), 0.0, tokens.p.bg_base);
+    let origin = ui.max_rect().min + vec2(12.0, 12.0);
+    let cell = vec2(196.0, 38.0);
+    let columns = ((ui.max_rect().width() - 24.0) / cell.x).floor().max(1.0) as usize;
+    for (i, icon) in ALL.iter().enumerate() {
+        let at = origin + vec2((i % columns) as f32, (i / columns) as f32) * cell;
+        let mut x = at.x;
+        for side in [14.0, 18.0, 24.0] {
+            let rect = Rect::from_min_size(pos2(x, at.y + (cell.y - side) / 2.0), vec2(side, side));
+            icon.paint_line(ui.painter(), rect, tokens.p.text_primary);
+            x += side + 8.0;
+        }
+        let name = format!("{}  {icon:?}", icon.code());
+        let font = tokens.font(13.0, crate::fonts::Weight::Regular, false);
+        let colour = tokens.p.text_secondary;
+        ui.painter().text(pos2(x + 4.0, at.y + cell.y / 2.0), egui::Align2::LEFT_CENTER, name, font, colour);
     }
 }
 

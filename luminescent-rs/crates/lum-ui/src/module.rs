@@ -25,11 +25,20 @@ pub struct UiCx<'a> {
     pub settings: &'a Settings,
     pub tokens: Arc<Tokens>,
     pub motion: Arc<Motion>,
+    pub choices: Choices<'a>,
+}
+
+/// What a reminder can switch to, run or open: ids and names. Only filled in where the page of Reminders is drawn.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Choices<'a> {
+    pub themes: &'a [(String, String)],
+    pub items: &'a [(String, String)],
+    pub notes: &'a [(String, String)],
 }
 
 impl<'a> UiCx<'a> {
     pub fn new(ctx: &'a egui::Context, settings: &'a Settings) -> UiCx<'a> {
-        UiCx { ctx, settings, tokens: Tokens::of(ctx), motion: Motion::of(ctx) }
+        UiCx { ctx, settings, tokens: Tokens::of(ctx), motion: Motion::of(ctx), choices: Choices::default() }
     }
 }
 
@@ -46,7 +55,11 @@ pub struct Bind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     HideOverlay,
+    /// The overlay and the palette go at once: a tool is about to take a picture of the screen.
+    ClearScreen,
     OpenSettings(String),
+    /// A page of the overlay.
+    OpenPage(String),
     Notify {
         title: String,
         text: String,
@@ -58,10 +71,33 @@ pub enum Request {
         text: String,
         ms: u32,
     },
+    /// The same with up to three buttons, each its words and an action to run (`timer:silence`).
+    ToastWith {
+        title: String,
+        text: String,
+        ms: u32,
+        actions: Vec<(String, String)>,
+    },
     Emit {
         name: String,
         text: String,
     },
+    /// A card that is written over by the next one with the same key, with a bar (0 to 1): the brightness while its
+    /// keys are pressed.
+    Level {
+        key: &'static str,
+        title: String,
+        text: String,
+        level: f32,
+    },
+    /// A card that says something is being done, until [`Request::WorkDone`] with the same key or for `ms` at most.
+    Working {
+        key: &'static str,
+        title: String,
+        text: String,
+        ms: u32,
+    },
+    WorkDone(&'static str),
     /// Counts in the usage file ("tools", a key and what to call it).
     Usage {
         kind: String,
@@ -82,6 +118,15 @@ pub enum Request {
     ReminderEdit(lum_calc::reminder::Edit),
     /// Switch to the theme with this id (a reminder that changes the theme at a set time).
     ApplyTheme(String),
+    /// Runs a dashboard item, as if it was double-clicked.
+    RunItem(String),
+    /// The Notes panel on that note.
+    OpenNote(String),
+    /// A timer that runs straight away.
+    StartTimer {
+        ms: f64,
+        label: String,
+    },
     /// A desktop notification and nothing else: no card of ours, whatever the notification style is.
     SystemNotice {
         title: String,
@@ -93,6 +138,31 @@ pub enum Request {
     SendKeys {
         combo: String,
         release_modifiers: bool,
+    },
+    /// Everything the command palette has, and your own keybinds, for the quick ring.
+    Entries(Reply<Vec<crate::palette::Entry>>),
+    /// Does what such an entry does.
+    RunEntry(Box<crate::palette::Entry>),
+    /// Puts a wallpaper on the desktop, on one monitor only when there is a name.
+    Wallpaper {
+        path: String,
+        monitor: Option<String>,
+    },
+    /// Whether one monitor can have a wallpaper of its own.
+    WallpaperMonitors(Reply<bool>),
+    /// The active theme brings this wallpaper from now on.
+    ThemeWallpaper(String),
+    /// A theme in these colours (`primary`, `bg`, `text`) that brings this wallpaper, switched to.
+    ThemeFromPicture {
+        name: String,
+        roles: serde_json::Map<String, serde_json::Value>,
+        wallpaper: String,
+    },
+    /// One of Hyprland's options was changed somewhere else than in System Settings, which puts its own back after a
+    /// config reload: it has to know the new value.
+    KeepOption {
+        key: String,
+        value: serde_json::Value,
     },
     /// Store a setting quietly, as the Settings page would (the folder picked on the Clipboard page).
     SetSetting {
@@ -123,6 +193,14 @@ pub enum Request {
     RunAction(String),
     /// Ignore every hotkey while a new one is being recorded, so the keys reach the recorder.
     SuspendKeys(bool),
+    /// Game mode went on or off (`general.pause_hotkeys_in_game`).
+    GameMode(bool),
+    /// Keys this module has only while it is in use (Doodle's tools while you draw), in place of the ones it had. A key
+    /// something else has is left out without a word.
+    ToolKeys {
+        owner: &'static str,
+        binds: Vec<FixedBind>,
+    },
     /// Tell this module ([`UiModule::keys_released`]) when every key of this combo is let go; `None` stops.
     /// One combo at a time for the whole app, shared with the cheat sheet.
     WatchRelease {
@@ -145,6 +223,8 @@ pub enum CaelestiaAsk {
     Glass,
     /// Colours edited on the Colours page go into scheme.json.
     Colours(Vec<(String, String)>),
+    /// More of them right after others (the live preview): no second backup.
+    MoreColours(Vec<(String, String)>),
     /// The extras (pictures for the lyrics and the lock screen) on or off; Caelestia restarts once.
     Extras(bool),
     LockScreen,
@@ -165,6 +245,8 @@ pub struct ThemeNotes {
     pub active_name: String,
     /// The active theme's own `glass` key.
     pub glass: serde_json::Map<String, serde_json::Value>,
+    /// The keys of shell.json the active theme sets.
+    pub shell: Vec<String>,
     pub themes: Vec<(String, String)>,
 }
 
@@ -176,6 +258,8 @@ pub struct HotkeyRow {
     pub owner: String,
     pub label: String,
     pub owner_title: String,
+    /// Why it does not work, for one of your own keybinds that could not be registered.
+    pub refused: String,
 }
 
 /// The owner Luminescent registers your own keybinds under (Keybinds → My keybinds).
@@ -311,6 +395,18 @@ impl Services {
         self.data_dir.join(name)
     }
 
+    /// Puts `text` on the clipboard, on a thread, and says so under `title`.
+    pub fn copy(&self, title: &str, text: String) {
+        let (services, title) = (self.clone(), title.to_owned());
+        std::thread::spawn(move || {
+            let text = match lum_platform::clipboard::set_text(&text) {
+                Ok(()) => format!("Copied: {text}"),
+                Err(e) => format!("Could not copy: {e}"),
+            };
+            services.send(Request::Notify { title, text, ms: 2500 });
+        });
+    }
+
     pub fn wake(&self) {
         (self.wake)();
     }
@@ -423,6 +519,11 @@ pub trait UiModule: Module {
         PageFrame::default()
     }
 
+    /// Draws one of the dashboard's small boxes into `rect`: "media", "note". `false` when it is not this module's.
+    fn widget(&mut self, _ui: &mut egui::Ui, _rect: egui::Rect, _kind: &str, _cx: &mut UiCx<'_>) -> bool {
+        false
+    }
+
     /// A page that panicked is started again from scratch.
     fn reset_page(&mut self) {}
 
@@ -443,7 +544,7 @@ pub trait UiModule: Module {
     }
 
     /// Lines for the overlay's line boxes of `kind` (`media`: "Now playing"), each an icon and a line.
-    fn overlay_lines(&self, _kind: &str) -> Vec<(String, String)> {
+    fn overlay_lines(&self, _ctx: &egui::Context, _kind: &str) -> Vec<(String, String)> {
         Vec::new()
     }
 
@@ -464,6 +565,19 @@ pub trait UiModule: Module {
 
     /// Reminders only: sets or drops the reminder of a to-do item. `false` when this module is not Reminders.
     fn todo_reminder(&mut self, _sync: &lum_core::notes::TodoSync) -> bool {
+        false
+    }
+
+    /// Every due date that is still ahead, for when Reminders is switched on after they were set.
+    fn due_todos(&self) -> Vec<lum_core::notes::TodoSync> {
+        Vec::new()
+    }
+
+    /// System Settings only: remembers this option of Hyprland's, to put back after a reload.
+    fn keep_option(&mut self, _key: &str, _value: &serde_json::Value) {}
+
+    /// Reminders only: its page is about to open to make a new one for this day.
+    fn new_reminder_on(&mut self, _day: jiff::civil::Date) -> bool {
         false
     }
 

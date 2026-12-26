@@ -2,9 +2,11 @@
 //! processes), searchable, sortable by any column, the busy cells tinted, and a right-click menu to end them,
 //! change their priority or cores, or remember them for rules and Game mode.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
-use egui::{Align, Align2, Layout, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Align, Align2, Key, Layout, Modifiers, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use lum_perf::format::{bytes, human_rate};
 use lum_perf::{Priority, Proc, Sample};
 use serde_json::Value;
@@ -14,7 +16,7 @@ use super::data;
 use crate::fonts::Weight;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone, alpha};
-use crate::widgets::{Button, Checkbox, TextInput, menu};
+use crate::widgets::{Button, Checkbox, EmptyState, IconShape, TextInput, menu};
 
 /// Key, heading and width of every column; the name column takes what is left.
 pub const COLUMNS: &[(&str, &str, f32)] = &[
@@ -36,7 +38,11 @@ const ROW: f32 = 26.0;
 /// What the person asked for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
-    End { pids: Vec<u32>, names: Vec<String>, force: bool },
+    End {
+        pids: Vec<u32>,
+        names: Vec<String>,
+        force: bool,
+    },
     Priority(Vec<(u32, String)>, Priority),
     Cores(Vec<(u32, String)>, Vec<usize>),
     Rule(String, Priority),
@@ -44,6 +50,10 @@ pub enum Act {
     Reveal(String),
     Copy(String),
     Columns(Vec<String>),
+    /// Sorted by this column, downwards or not.
+    Sort(String, bool),
+    /// A column was dragged to this width.
+    Width(String, f32),
     Group(bool),
 }
 
@@ -61,6 +71,22 @@ pub struct State {
     expanded: HashSet<String>,
     selected: HashSet<String>,
     cores: Option<CoresDialog>,
+    shown: Option<Shown>,
+    /// Columns being dragged wider, until they are let go.
+    widths: HashMap<String, f32>,
+    /// The row the arrows go on from, and one they moved to that has to come into view.
+    at: Option<String>,
+    reveal: bool,
+    /// How far the list is scrolled and how high it is.
+    scrolled: (f32, f32),
+}
+
+/// The table as it was made last, and what it was made from.
+#[derive(Debug, Clone)]
+struct Shown {
+    key: u64,
+    rows: Arc<Vec<Line>>,
+    summary: String,
 }
 
 impl Default for State {
@@ -72,11 +98,59 @@ impl Default for State {
             expanded: HashSet::new(),
             selected: HashSet::new(),
             cores: None,
+            shown: None,
+            widths: HashMap::new(),
+            at: None,
+            reveal: false,
+            scrolled: (0.0, 0.0),
         }
     }
 }
 
+impl State {
+    /// Sorted as it was left (`proc_sort`).
+    pub fn sorted_as(saved: &Value) -> State {
+        let mut state = State::default();
+        if let (Some(key), Some(down)) = (saved[0].as_str(), saved[1].as_bool())
+            && COLUMNS.iter().any(|c| c.0 == key)
+        {
+            state.sort = (key.to_owned(), down);
+        }
+        state
+    }
+
+    /// The arrows move the selection, with Shift they add to it.
+    fn arrows(&mut self, ui: &Ui, rows: &[Line]) {
+        let steps = [(Key::ArrowDown, 1), (Key::ArrowUp, -1), (Key::PageDown, 12), (Key::PageUp, -12)];
+        let (step, more) = ui.input_mut(|i| {
+            let more = i.modifiers.shift;
+            let mods = if more { Modifiers::SHIFT } else { Modifiers::NONE };
+            let step: isize = steps.iter().filter(|(k, _)| i.consume_key(mods, *k)).map(|(_, n)| n).sum();
+            let ends = i32::from(i.consume_key(mods, Key::End)) - i32::from(i.consume_key(mods, Key::Home));
+            (step + ends as isize * rows.len() as isize, more)
+        });
+        if step == 0 || rows.is_empty() {
+            return;
+        }
+        let here = |key: &str| rows.iter().position(|l| l.key == key);
+        let from = self.at.as_deref().and_then(here).or_else(|| self.selected.iter().find_map(|k| here(k)));
+        let to = match from {
+            Some(i) => i.saturating_add_signed(step).min(rows.len() - 1),
+            None if step > 0 => 0,
+            None => rows.len() - 1,
+        };
+        let key = rows[to].key.clone();
+        if !more {
+            self.selected.clear();
+        }
+        self.selected.insert(key.clone());
+        self.at = Some(key);
+        self.reveal = true;
+    }
+}
+
 /// A row as it is shown: a group, a process inside an open group, or a lone process.
+#[derive(Debug)]
 struct Line {
     key: String,
     depth: u8,
@@ -255,20 +329,38 @@ pub fn page(
     let all = sample.and_then(|s| s.procs.as_ref()).unwrap_or(&empty);
     let query = state.search.trim().to_lowercase();
     let mine = state.mine.then(me);
-    let procs: Vec<&Proc> = all.iter().filter(|p| visible(p, &query, mine.as_deref())).collect();
-    let inner = Rect::from_min_max(rect.min + vec2(16.0, 12.0), rect.max - vec2(16.0, 12.0));
+    // made again for a new sample or another view, not for every move of the mouse
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    sample.map(|s| (s.time.to_bits(), all.len())).hash(&mut hasher);
+    (&query, &mine, group, per_core, &state.sort).hash(&mut hasher);
+    let mut open: Vec<&String> = state.expanded.iter().collect();
+    open.sort();
+    open.hash(&mut hasher);
+    let key = hasher.finish();
+    let kept = state.shown.as_ref().filter(|shown| shown.key == key).cloned();
+    let Shown { rows, summary, .. } = kept.unwrap_or_else(|| {
+        let procs: Vec<&Proc> = all.iter().filter(|p| visible(p, &query, mine.as_deref())).collect();
+        let total_cpu: f64 = procs.iter().map(|p| proc_cpu(p, per_core, logical)).sum();
+        let summary = format!(
+            "  {} processes  ·  CPU {total_cpu:.0} %  ·  RAM {}  ·  VRAM {}",
+            procs.len(),
+            bytes(procs.iter().map(|p| p.mem).sum()),
+            bytes(procs.iter().map(|p| p.vram).sum()),
+        );
+        let rows = Arc::new(lines(&procs, state, group, per_core, logical));
+        let made = Shown { key, rows, summary };
+        state.shown = Some(made.clone());
+        made
+    });
+    let inner = Rect::from_min_max(rect.min + vec2(24.0, 16.0), rect.max - vec2(24.0, 12.0));
     let mut ui = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
     ui.spacing_mut().item_spacing.y = 8.0;
-    let total_cpu: f64 = procs.iter().map(|p| proc_cpu(p, per_core, logical)).sum();
-    let summary = format!(
-        "  {} processes  ·  CPU {total_cpu:.0} %  ·  RAM {}  ·  VRAM {}",
-        procs.len(),
-        bytes(procs.iter().map(|p| p.mem).sum()),
-        bytes(procs.iter().map(|p| p.vram).sum()),
-    );
     ui.horizontal(|ui| {
-        ui.add(Text::new("Processes").px(18.0).semibold());
-        ui.add(Text::new(summary).px(11.0).mono().tone(Tone::Muted));
+        ui.set_min_height(crate::widgets::header::ROW);
+        ui.add(crate::widgets::page_title("Processes"));
+        if sample.is_some_and(|s| s.procs.is_some()) {
+            ui.add(Text::new(summary).px(11.0).mono().tone(Tone::Muted));
+        }
     });
     let selected_pids = |state: &State, lines: &[Line]| -> Vec<(u32, String)> {
         let mut seen = HashSet::new();
@@ -279,18 +371,28 @@ pub fn page(
             .filter(|(p, _)| seen.insert(*p))
             .collect()
     };
-    let rows = lines(&procs, state, group, per_core, logical);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let w = (ui.available_width() - 360.0).max(160.0);
-        ui.add(TextInput::new(&mut state.search).hint("Search apps, scripts, PIDs, command lines…").width(w));
-        let mut grouped = group;
-        if ui.add(Checkbox::new(&mut grouped, "Group by app")).changed() {
-            acts.push(Act::Group(grouped));
-        }
-        ui.add(Checkbox::new(&mut state.mine, "Only mine"))
+    let narrow = inner.width() < 640.0;
+    let mut grouped = group;
+    let mut boxes = |ui: &mut Ui, mine: &mut bool| {
+        ui.add(Checkbox::new(mine, "Only mine"))
             .on_hover_text("Hide processes that belong to the system and other users");
-        let cols = ui.add(Button::new("Columns ▾"));
+        ui.add(Checkbox::new(&mut grouped, "Group by app"));
+    };
+    if narrow {
+        ui.horizontal(|ui| boxes(ui, &mut state.mine));
+    }
+    let row = vec2(inner.width(), 32.0);
+    // from the right, so the search box takes exactly what is left
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let any = !state.selected.is_empty();
+        let end_task = ui.add_enabled_ui(any, |ui| ui.add(Button::danger("End task"))).inner;
+        let end_task = crate::widgets::tip(
+            end_task,
+            "Ends the selected apps (Delete). Shift+Delete forces them to quit.",
+        );
+        let end_task = end_task.on_disabled_hover_text("Select an app first").clicked();
+        let cols = ui.add(Button::new("Columns").menu());
         egui::Popup::menu(&cols).show(|ui| {
             for (key, title, _) in &COLUMNS[1..] {
                 let mut on = shown.iter().any(|s| s == key);
@@ -303,60 +405,165 @@ pub fn page(
                 }
             }
         });
-        if ui.add(Button::danger("End task")).clicked() {
+        if !narrow {
+            boxes(ui, &mut state.mine);
+        }
+        let w = ui.available_width().max(160.0);
+        let search = ui.add(
+            TextInput::new(&mut state.search)
+                .search()
+                .hint("Search apps, scripts, PIDs, command lines…")
+                .width(w)
+                .name("Search apps"),
+        );
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            search.request_focus();
+        }
+        if ui.ctx().memory(|m| m.focused().is_none_or(|id| id == search.id)) {
+            state.arrows(ui, &rows);
+        }
+        // in the search box Delete is the box's
+        if ui.ctx().memory(|m| m.focused().is_none()) {
+            let force = ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Delete));
+            let soft = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete));
+            let sel = selected_pids(state, &rows);
+            if (force || soft) && !sel.is_empty() {
+                acts.push(end(&sel, force));
+            }
+        }
+        if end_task {
             let sel = selected_pids(state, &rows);
             if !sel.is_empty() {
                 acts.push(end(&sel, false));
             }
         }
     });
-    let cols: Vec<(&str, &str, f32)> =
-        COLUMNS.iter().copied().filter(|(k, _, _)| *k == "name" || shown.iter().any(|s| s == k)).collect();
-    let fixed: f32 = cols[1..].iter().map(|c| c.2).sum();
-    let table = ui.available_rect_before_wrap();
-    let name_w = (table.width() - fixed).max(160.0);
-    let widths: Vec<f32> = cols.iter().map(|c| if c.0 == "name" { name_w } else { c.2 }).collect();
-    let head = Rect::from_min_size(table.min, vec2(table.width(), 24.0));
-    let mut x = head.left();
-    for ((key, title, _), w) in cols.iter().zip(&widths) {
-        let cell = Rect::from_min_size(pos2(x, head.top()), vec2(*w, head.height()));
-        let r = ui.interact(cell, ui.scope_id().with(("proc-head", *key)), Sense::click());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *title));
-        let arrow = if state.sort.0 == *key { if state.sort.1 { " ▾" } else { " ▴" } } else { "" };
-        let colour = if r.hovered() { tokens.p.text_primary } else { tokens.p.text_secondary };
-        ui.painter().text(
-            cell.left_center() + vec2(6.0, 0.0),
-            Align2::LEFT_CENTER,
-            format!("{title}{arrow}"),
-            tokens.font(11.5, Weight::Medium, false),
-            colour,
-        );
-        if r.clicked() {
-            state.sort = if state.sort.0 == *key {
-                (key.to_string(), !state.sort.1)
-            } else {
-                (key.to_string(), NUMERIC.contains(key))
-            };
-        }
-        x += w;
+    if grouped != group {
+        acts.push(Act::Group(grouped));
     }
-    ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, tokens.p.border));
-    let body = Rect::from_min_max(
-        pos2(table.left(), head.bottom() + 2.0),
-        pos2(table.right(), table.bottom() - 22.0),
-    );
-    let total_mem = sample.map_or(1.0, |s| s.mem.total.max(1) as f64);
-    let vram_total =
-        sample.and_then(|s| s.gpus.iter().filter_map(|g| g.vram_total).max()).unwrap_or(0).max(1) as f64;
-    let mut list = ui.new_child(UiBuilder::new().max_rect(body));
+    let own_width = |key: &str, usual: f32| {
+        let saved = data["proc_widths"][key].as_f64().map(|w| w as f32);
+        state.widths.get(key).copied().or(saved).unwrap_or(usual).clamp(44.0, 900.0)
+    };
+    let cols: Vec<(&str, &str, f32)> = COLUMNS
+        .iter()
+        .copied()
+        .filter(|(k, _, _)| *k == "name" || shown.iter().any(|s| s == k))
+        .map(|(k, title, w)| (k, title, own_width(k, w)))
+        .collect();
+    let fixed: f32 = cols[1..].iter().map(|c| c.2).sum();
+    // the page's own edges, however wide the row above came out
+    let room = Rect::from_min_max(pos2(inner.left(), ui.cursor().min.y), inner.max);
+    // what is selected is written out under the list
+    let one = {
+        let mut lines = rows.iter().filter(|l| state.selected.contains(&l.key));
+        lines.next().filter(|_| state.selected.len() == 1)
+    };
+    let foot_h = if one.is_some() { 38.0 } else { 20.0 };
+    let list_room = Rect::from_min_max(room.min, room.max - vec2(0.0, foot_h));
+    let name_w = (room.width() - fixed).max(200.0);
+    let wide = name_w + fixed;
     let mut toggled = None;
     let mut clicked: Option<(String, bool)> = None;
     let mut menu_act = None;
-    egui::ScrollArea::vertical().id_salt("perf-procs").auto_shrink([false, false]).show_rows(
-        &mut list,
-        ROW,
-        rows.len(),
-        |ui, range| {
+    let mut across = ui.new_child(UiBuilder::new().max_rect(list_room));
+    let sideways = egui::ScrollArea::horizontal()
+        .id_salt("perf-procs-across")
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(if wide > room.width() + 0.5 {
+            egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+        } else {
+            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+        });
+    sideways.show(&mut across, |ui| {
+        let (table, _) =
+            ui.allocate_exact_size(vec2(wide.max(room.width()), room.height() - foot_h), Sense::hover());
+        let widths: Vec<f32> = cols.iter().map(|c| if c.0 == "name" { name_w } else { c.2 }).collect();
+        let head = Rect::from_min_size(table.min, vec2(table.width(), 24.0));
+        let mut x = head.left();
+        for ((key, title, _), w) in cols.iter().zip(&widths) {
+            let cell = Rect::from_min_size(pos2(x, head.top()), vec2(*w, head.height()));
+            let r = ui.interact(cell, ui.scope_id().with(("proc-head", *key)), Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *title));
+            let arrow = if state.sort.0 == *key { if state.sort.1 { " ▾" } else { " ▴" } } else { "" };
+            let colour = if r.hovered() { tokens.p.text_primary } else { tokens.p.text_secondary };
+            ui.painter().text(
+                cell.left_center() + vec2(6.0, 0.0),
+                Align2::LEFT_CENTER,
+                format!("{title}{arrow}"),
+                tokens.font(11.5, Weight::Medium, false),
+                colour,
+            );
+            if *key != "name" {
+                // the edge between two columns: drag it to make this one wider
+                let edge = Rect::from_center_size(cell.left_center(), vec2(7.0, cell.height()));
+                let grip = ui.interact(edge, ui.scope_id().with(("proc-edge", *key)), Sense::drag());
+                if grip.hovered() || grip.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                    ui.painter().vline(
+                        edge.center().x,
+                        head.y_range().shrink(4.0),
+                        Stroke::new(1.0, tokens.p.primary),
+                    );
+                }
+                if grip.dragged() {
+                    state.widths.insert((*key).to_owned(), (*w - grip.drag_delta().x).clamp(44.0, 900.0));
+                }
+                if grip.drag_stopped()
+                    && let Some(w) = state.widths.remove(*key)
+                {
+                    acts.push(Act::Width((*key).to_owned(), w));
+                }
+            }
+            if r.clicked() {
+                state.sort = if state.sort.0 == *key {
+                    (key.to_string(), !state.sort.1)
+                } else {
+                    (key.to_string(), NUMERIC.contains(key))
+                };
+                acts.push(Act::Sort(state.sort.0.clone(), state.sort.1));
+            }
+            x += w;
+        }
+        ui.painter().line_segment([head.left_bottom(), head.right_bottom()], tokens.p.line());
+        let body = Rect::from_min_max(
+            pos2(table.left(), head.bottom() + 2.0),
+            pos2(table.right(), table.bottom() - 4.0),
+        );
+        let total_mem = sample.map_or(1.0, |s| s.mem.total.max(1) as f64);
+        let vram_total =
+            sample.and_then(|s| s.gpus.iter().filter_map(|g| g.vram_total).max()).unwrap_or(0).max(1) as f64;
+        let mut list = ui.new_child(UiBuilder::new().max_rect(body));
+        if rows.is_empty() {
+            // the table can be wider than what is in sight
+            let seen = body.intersect(ui.clip_rect());
+            let mut room = ui.new_child(UiBuilder::new().max_rect(seen));
+            if sample.is_none_or(|s| s.procs.is_none()) {
+                EmptyState::new(IconShape::Gauge, "Reading running apps…").show(&mut room);
+            } else if query.is_empty() {
+                EmptyState::new(IconShape::Gauge, "Nothing to show").show(&mut room);
+            } else {
+                let title = format!("Nothing matches “{}”", state.search.trim());
+                let clear = EmptyState::new(IconShape::Search, title).button(Button::new("Clear"));
+                if clear.show(&mut room).is_some() {
+                    state.search.clear();
+                }
+            }
+            return;
+        }
+        let mut scroll = egui::ScrollArea::vertical().id_salt("perf-procs").auto_shrink([false, false]);
+        if std::mem::take(&mut state.reveal)
+            && let Some(i) = rows.iter().position(|l| Some(&l.key) == state.at.as_ref())
+        {
+            let (top, high) = state.scrolled;
+            let row = i as f32 * ROW;
+            if row < top {
+                scroll = scroll.vertical_scroll_offset(row);
+            } else if row + ROW > top + high {
+                scroll = scroll.vertical_scroll_offset(row + ROW - high);
+            }
+        }
+        let shown = scroll.show_rows(&mut list, ROW, rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for line in &rows[range] {
                 let (rect, _) = ui.allocate_exact_size(vec2(table.width(), ROW), Sense::hover());
@@ -364,9 +571,17 @@ pub fn page(
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, line.app.name()));
                 let selected = state.selected.contains(&line.key);
                 if selected {
-                    ui.painter().rect_filled(rect, 4.0, alpha(tokens.p.primary, 0.28));
+                    ui.painter().rect_filled(
+                        rect,
+                        crate::theme::Tokens::of(ui.ctx()).p.chip(4.0),
+                        alpha(tokens.p.primary, 0.28),
+                    );
                 } else if r.hovered() {
-                    ui.painter().rect_filled(rect, 4.0, tokens.p.bg_card_hover);
+                    ui.painter().rect_filled(
+                        rect,
+                        crate::theme::Tokens::of(ui.ctx()).p.chip(4.0),
+                        tokens.p.bg_card_hover,
+                    );
                 }
                 let mut x = rect.left();
                 for ((key, _, _), w) in cols.iter().zip(&widths) {
@@ -458,13 +673,15 @@ pub fn page(
                     }
                 });
             }
-        },
-    );
+        });
+        state.scrolled = (shown.state.clamped_offset().y, shown.inner_rect.height());
+    });
     if let Some(key) = toggled {
         if !state.expanded.remove(&key) {
             state.expanded.insert(key);
         }
     } else if let Some((key, add)) = clicked {
+        state.at = Some(key.clone());
         if add {
             if !state.selected.remove(&key) {
                 state.selected.insert(key);
@@ -488,14 +705,19 @@ pub fn page(
             acts.push(a);
         }
     }
-    let foot = Rect::from_min_max(pos2(table.left(), table.bottom() - 18.0), table.max);
-    ui.painter().text(
-        foot.left_center(),
-        Align2::LEFT_CENTER,
-        "Right-click an app to end it, change its priority or the cores it may use.",
-        tokens.font(12.0, Weight::Regular, false),
-        tokens.p.text_muted,
-    );
+    let foot = Rect::from_min_max(pos2(room.left(), room.bottom() - foot_h + 2.0), room.max);
+    match one {
+        None => {
+            ui.painter().text(
+                foot.left_center(),
+                Align2::LEFT_CENTER,
+                "Right-click an app to end it, change its priority or the cores it may use.",
+                tokens.font(12.0, Weight::Regular, false),
+                tokens.p.text_muted,
+            );
+        }
+        Some(line) => details(&mut ui, foot, line),
+    }
     if let Some(dialog) = state.cores.as_mut() {
         match cores_dialog(&mut ui, rect, dialog, tokens) {
             Some(Some(a)) => {
@@ -508,6 +730,42 @@ pub fn page(
     }
     state.selected.retain(|k| rows.iter().any(|l| &l.key == k) || all.is_empty());
     acts
+}
+
+/// Two lines about the app that is selected: where it is, and how it was started.
+fn details(ui: &mut Ui, rect: Rect, line: &Line) {
+    let meta = &line.app.meta;
+    let first = match line.pids.as_slice() {
+        [pid] => format!("PID {pid}  ·  {}  ·  {}", short_user(&line.user), meta.exe),
+        pids => format!("{} processes  ·  {}  ·  {}", pids.len(), short_user(&line.user), meta.exe),
+    };
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)));
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.add(Text::new(first.trim_end_matches([' ', '·'])).px(12.0).tone(Tone::Secondary).elide());
+    let command = meta.cmd.join(" ");
+    let said = ui.add(Text::new(&command).px(11.0).mono().tone(Tone::Muted).elide());
+    crate::widgets::tip(said, command);
+}
+
+/// What ending one of these does to the whole desktop, for the question before it.
+pub fn warning_for(names: &[String]) -> Option<&'static str> {
+    let has =
+        |wanted: &[&str]| names.iter().any(|n| wanted.iter().any(|w| short_name(n).eq_ignore_ascii_case(w)));
+    if has(&["hyprland", ".hyprland-wrapped", "gnome-shell", "kwin_wayland", "sway"]) {
+        Some("This is your desktop: every window closes and you are logged out.")
+    } else if has(&["quickshell", "qs", "caelestia", ".quickshell-wrapped"]) {
+        Some(
+            "This draws your bar, launcher and notifications. “caelestia shell -d” in a terminal starts it again.",
+        )
+    } else if has(&["luminescent"]) {
+        Some(
+            "This is Luminescent itself: its hotkeys, reminders and automations stop until you start it again.",
+        )
+    } else if has(&["pipewire", "wireplumber", "pipewire-pulse"]) {
+        Some("This plays your sound: apps can stay silent until they are restarted.")
+    } else {
+        None
+    }
 }
 
 fn end(sel: &[(u32, String)], force: bool) -> Act {
@@ -583,7 +841,7 @@ fn cores_dialog(ui: &mut Ui, rect: Rect, d: &mut CoresDialog, tokens: &Tokens) -
     let card =
         Rect::from_center_size(rect.center(), vec2(420.0f32.min(rect.width() - 32.0), 130.0 + rows * 26.0));
     ui.painter().rect_filled(card, tokens.r(), tokens.p.bg_base);
-    ui.painter().rect_stroke(card, tokens.r(), Stroke::new(1.0, tokens.p.border), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(card, tokens.r(), tokens.p.line(), egui::StrokeKind::Inside);
     let mut body =
         ui.new_child(UiBuilder::new().max_rect(card.shrink(18.0)).layout(Layout::top_down(Align::Min)));
     body.add(Text::new("CPU cores").px(15.0).semibold());

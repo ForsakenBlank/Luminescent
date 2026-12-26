@@ -8,7 +8,7 @@ use lum_core::pyjson::{self, Style};
 use lum_fixtures::{copy_dir, path as fixture_path, read_json, read_json_file};
 use lum_theme::history::{Recent, note_change};
 use lum_theme::store::{BUILTIN_GROUP, MINE_GROUP};
-use lum_theme::{Rgb, Theme, ThemeEvent, ThemeStore};
+use lum_theme::{Rgb, Role, Theme, ThemeEvent, ThemeStore};
 use serde_json::{Map, Value, json};
 
 fn counting_ids() -> Box<dyn FnMut() -> String + Send> {
@@ -219,7 +219,7 @@ fn a_built_in_goes_back_to_its_colours() {
     t.colours_mut().insert("primary".into(), json!("#00FF00"));
     t.set("folder", json!("x"));
     store.update_theme(t);
-    store.reset_builtin("light");
+    store.reset_builtin("light", true);
     let t = store.get("light").unwrap();
     assert_eq!(t.colours()["primary"], "#F2B705");
     assert_eq!(t.folder(), "x", "it keeps its folder");
@@ -284,6 +284,9 @@ fn a_theme_exported_by_python_imports_like_it_does_there() {
         .replace(&id, "<ID>")
         .replace("images\\\\<ID>", "images/<ID>");
     got = serde_json::from_str(&text).unwrap();
+    // Python lost the terminal's colours here
+    let terminal = got.as_object_mut().unwrap().shift_remove("terminal").expect("kept");
+    assert_eq!(terminal["colours"]["term1"], "#FF0000");
     let want_id = case["imported_id"].as_str().unwrap();
     let want: Value = serde_json::from_str(&case["imported"].to_string().replace(want_id, "<ID>")).unwrap();
     assert_eq!(got, want);
@@ -335,4 +338,116 @@ fn copying_a_fixture_folder_works_for_the_app_too() {
     copy_dir("sample_home", dir.path());
     let store = open(&dir.path().join("data"), &none());
     assert!(store.themes().len() >= 2);
+}
+
+#[test]
+fn every_part_of_a_theme_survives_being_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let logo = dir.path().join("logo.png");
+    fs::write(&logo, b"a picture").unwrap();
+    let mut store = ThemeStore::open(
+        dir.path().join("themes.json"),
+        dir.path().join("theme-images"),
+        &serde_json::Map::new(),
+        Box::new({
+            let mut n = 0;
+            move || {
+                n += 1;
+                format!("id{n}")
+            }
+        }),
+    );
+    let mut t = store.new_theme("Dusk", None, "");
+    let parts = json!({
+        "terminal": {"colours": {"background": "#101010"}, "logo": logo.to_string_lossy()},
+        "glass": {"panels": 0.8}, "borders": {"active": ["#FF0000"]}, "cursor": {"name": "Bibata"},
+        "cava": {"on": true}, "cmatrix": "green", "gif_speed": 1.5,
+        "caelestia": {"extras": {"lock_image": logo.to_string_lossy(), "lock_blur": 0.5}}
+    });
+    for (key, value) in parts.as_object().unwrap() {
+        t.set(key, value.clone());
+    }
+    let id = t.id().to_owned();
+    store.update_theme(t);
+    let file = dir.path().join("dusk.lumtheme");
+    store.export(&id, &file).unwrap();
+    fs::remove_file(&logo).unwrap();
+    let back = Value::Object(store.import_file(&file).unwrap().0);
+    for (key, value) in parts.as_object().unwrap() {
+        if !matches!(key.as_str(), "terminal" | "caelestia") {
+            assert_eq!(&back[key], value, "{key}");
+        }
+    }
+    assert_eq!(back["terminal"]["colours"], parts["terminal"]["colours"]);
+    assert_eq!(back["caelestia"]["extras"]["lock_blur"], 0.5);
+    let pictures = [&back["terminal"]["logo"], &back["caelestia"]["extras"]["lock_image"]];
+    assert_ne!(pictures[0], pictures[1]);
+    for picture in pictures {
+        assert_eq!(fs::read(picture.as_str().unwrap()).unwrap(), b"a picture");
+    }
+}
+
+#[test]
+fn a_new_accent_shows_on_a_theme_whose_accent_was_a_gradient() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path(), &Map::new());
+    let mut t = store.new_theme("Sunset", None, "");
+    let id = t.id().to_owned();
+    let stops = json!({"type": "linear", "angle": 90, "stops": [[0.0, "#FF0000"], [1.0, "#00FF00"]]});
+    t.set("gradients", json!({"primary": stops, "bg_base": stops}));
+    store.update_theme(t);
+    store.set_accent(&id, Rgb::from_u32(0x3366FF));
+    let now = store.get(&id).unwrap();
+    let left: Vec<String> = now.gradients().into_iter().map(|(role, _)| role).collect();
+    assert_eq!(left, ["bg_base"], "the background's own stays");
+}
+
+#[test]
+fn resetting_the_colours_leaves_the_rest_of_the_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path(), &Map::new());
+    let mut t = store.get("dark").unwrap().clone();
+    t.set("hotkey", json!("ctrl+f9"));
+    t.set("wallpaper", json!("/w.png"));
+    t.set("radius", json!(2));
+    t.colours_mut().insert("primary".into(), json!("#FF0000"));
+    store.update_theme(t);
+    store.reset_builtin("dark", false);
+    let t = store.get("dark").unwrap();
+    assert_eq!((t.hotkey(), t.0["wallpaper"].as_str()), ("ctrl+f9", Some("/w.png")));
+    assert_eq!(t.0["radius"], 10);
+    assert_ne!(t.colours()["primary"], "#FF0000");
+    store.reset_builtin("dark", true);
+    assert_eq!(store.get("dark").unwrap().hotkey(), "");
+}
+
+#[test]
+fn the_theme_that_follows_caelestia_comes_with_it_and_is_applied_again_when_it_changes() {
+    use lum_theme::follow::{self, Follow, Scheme};
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path(), &none());
+    let how = Follow { keeps_font: true, fixes_contrast: true };
+    let scheme = |accent: &str| Scheme {
+        colours: vec![("primary".into(), accent.into()), ("surface".into(), "#101418".into())],
+        font: None,
+    };
+    store.follow_caelestia(None, how);
+    assert!(store.get(follow::ID).is_none(), "no Caelestia, no theme for it");
+    store.follow_caelestia(Some(&scheme("#A0CEFF")), how);
+    assert_eq!(store.themes()[2].id(), follow::ID, "after Dark and Light");
+    store.take_events();
+    store.follow_caelestia(Some(&scheme("#FFB4AB")), how);
+    assert_eq!(store.take_events(), [ThemeEvent::Changed], "it is not on");
+    store.apply(follow::ID);
+    store.take_events();
+    store.follow_caelestia(Some(&scheme("#FFB4AB")), how);
+    assert!(store.take_events().is_empty(), "the same colours again");
+    store.follow_caelestia(Some(&scheme("#A0CEFF")), how);
+    assert!(store.take_events().contains(&ThemeEvent::Applied(follow::ID.into())));
+    assert_eq!(store.active().palette().get(Role::Primary).hex(), "#A0CEFF");
+    store.follow_caelestia(None, how);
+    assert_eq!(store.active_id(), follow::ID, "it stays while it is on");
+    store.apply("dark");
+    store.follow_caelestia(None, how);
+    assert!(store.get(follow::ID).is_none());
 }

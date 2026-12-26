@@ -13,6 +13,7 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
     ("wtype", "wtype", "Pasting and sending keys may not work in some apps."),
     ("pkexec", "polkit", "Boost and ending system processes can not ask for your password."),
     ("pactl", "libpulse", "The volume and sound devices in System Settings can not be changed."),
+    ("ratbagd", "libratbag", "The speed (DPI) and extra buttons of a gaming mouse can not be changed."),
     ("fc-list", "fontconfig", "The font picker has no list of fonts."),
 ];
 

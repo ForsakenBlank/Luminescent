@@ -56,6 +56,8 @@ pub struct Scope {
     pub variables: HashMap<String, Num>,
     /// Trig works in degrees (the default) or radians.
     pub degrees: bool,
+    /// `2(3+1)` and `2pi` multiply (`calculator.implicit_multiply`).
+    pub implicit: bool,
 }
 
 fn regex(pattern: &str) -> Regex {
@@ -65,19 +67,17 @@ fn regex(pattern: &str) -> Regex {
 /// Turns what was typed into what the parser reads (`_prepare`): the typographic signs, `1,000`, `54 + 10%`,
 /// `50%` and the word operators.
 pub fn prepare(text: &str) -> String {
-    static PERCENT_OF: LazyLock<Regex> = LazyLock::new(|| regex(r"^(.+?)\s*([+-])\s*(\d+(?:\.\d+)?)\s*%$"));
     static PERCENT: LazyLock<Regex> = LazyLock::new(|| regex(r"(\d+(?:\.\d+)?|\))\s*%"));
+    static PART_OF: LazyLock<Regex> = LazyLock::new(|| regex(r"(\d+(?:\.\d+)?|\))\s*%\s*of\b"));
     static MOD: LazyLock<Regex> = LazyLock::new(|| regex(r"\bmod\b"));
     static XOR: LazyLock<Regex> = LazyLock::new(|| regex(r"\bxor\b"));
     static AND: LazyLock<Regex> = LazyLock::new(|| regex(r"\band\b"));
     static OR: LazyLock<Regex> = LazyLock::new(|| regex(r"\bor\b"));
 
     let t = text.trim().replace('×', "*").replace('÷', "/").replace('−', "-").replace('^', "**");
-    let mut t = drop_thousands_commas(&t);
-    // 54 + 10% means 54 plus 10 % of it, like a phone
-    if let Some(m) = PERCENT_OF.captures(&t) {
-        t = format!("({})*(1{}{}/100)", &m[1], &m[2], &m[3]);
-    }
+    // `20% of 80`
+    let t = PART_OF.replace_all(&drop_thousands_commas(&t), "${1}/100*").into_owned();
+    let t = percent_of(&t);
     let t = PERCENT.replace_all(&t, "${1}/100");
     // `^` became `**` above, so a `^` after this is the word xor
     let t = MOD.replace_all(&t, "%");
@@ -86,12 +86,71 @@ pub fn prepare(text: &str) -> String {
     OR.replace_all(&t, "|").into_owned()
 }
 
-/// `1,000,000` becomes `1000000`: a comma after a digit and before exactly three digits.
+/// 54 + 10% means 54 plus 10 % of it, like a phone, and 100 - 20% - 10% takes the 10 % off what the 20 % left.
+fn percent_of(text: &str) -> String {
+    static SHARE: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(\d+(?:\.\d+)?)\s*%\s*$"));
+    let mut done = String::new();
+    let mut sign = None;
+    let mut add = |sign: Option<char>, term: &str| match (sign, SHARE.captures(term)) {
+        (Some(sign), Some(share)) => done = format!("({})*(1{sign}{}/100)", done.trim_end(), &share[1]),
+        (Some(sign), None) => done = format!("{done}{sign}{term}"),
+        (None, _) => term.clone_into(&mut done),
+    };
+    let (mut from, mut depth) = (0, 0);
+    let mut before = None;
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            // a sign between two values, not the one of a value (200*-10%) or of an exponent (1e-5)
+            '+' | '-' if depth == 0 && ends_a_value(before) && !in_exponent(&text[..at], &text[at + 1..]) => {
+                add(sign, &text[from..at]);
+                (sign, from) = (Some(c), at + 1);
+            }
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            before = Some(c);
+        }
+    }
+    add(sign, &text[from..]);
+    done
+}
+
+fn ends_a_value(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || matches!(c, ')' | '%' | '.' | '_'))
+}
+
+fn in_exponent(before: &str, after: &str) -> bool {
+    let mut back = before.chars().rev();
+    matches!(back.next(), Some('e' | 'E'))
+        && back.next().is_some_and(|c| c.is_ascii_digit() || c == '.')
+        && after.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// The functions that take more than one number.
+const SEVERAL: &[&str] = &["round", "log", "min", "max", "hypot"];
+
+/// `1,000,000` becomes `1000000`: a comma after a digit and before exactly three digits. Between the numbers of
+/// a function it is the comma that parts them, so `max(100,200)` keeps it; only `,000` and the like can not start
+/// a number of its own.
 fn drop_thousands_commas(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
+    // for each open bracket: whether it holds the numbers of such a function
+    let mut brackets: Vec<bool> = Vec::new();
     for (i, &c) in chars.iter().enumerate() {
+        if c == '(' {
+            let named = out.trim_end();
+            let start = named.rfind(|c: char| !c.is_ascii_alphanumeric()).map_or(0, |at| at + 1);
+            brackets.push(SEVERAL.contains(&named[start..].to_lowercase().as_str()));
+        } else if c == ')' {
+            brackets.pop();
+        }
+        let parts_numbers =
+            brackets.last().copied().unwrap_or(false) && chars.get(i + 1).is_some_and(|d| *d != '0');
         let thousands = c == ','
+            && !parts_numbers
             && i > 0
             && chars[i - 1].is_ascii_digit()
             && chars.get(i + 1..i + 4).is_some_and(|d| d.iter().all(char::is_ascii_digit))
@@ -122,7 +181,7 @@ fn syntax() -> Error {
     Error::Calc("not a sum".into())
 }
 
-fn tokens(src: &str) -> Result<Vec<Token>, Error> {
+fn tokens(src: &str, implicit: bool) -> Result<Vec<Token>, Error> {
     let chars: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -131,7 +190,7 @@ fn tokens(src: &str) -> Result<Vec<Token>, Error> {
         if c.is_whitespace() {
             i += 1;
         } else if c.is_ascii_digit() || (c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit)) {
-            let (token, next) = number(&chars, i)?;
+            let (token, next) = number(&chars, i, implicit)?;
             out.push(token);
             i = next;
         } else if c.is_alphabetic() || c == '_' {
@@ -161,6 +220,31 @@ fn tokens(src: &str) -> Result<Vec<Token>, Error> {
     Ok(out)
 }
 
+/// Puts the multiplication in that `2(3+1)`, `2pi` and `(1+2)(3+4)` leave out. A function keeps its bracket.
+fn filled_in(tokens: Vec<Token>) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        let after_value = match out.last() {
+            Some(Token::Number(_) | Token::Op(")")) => true,
+            Some(Token::Name(name)) => {
+                matches!(token, Token::Op("(")) && (name == "ans" || CONSTANTS.iter().any(|(c, _)| c == name))
+            }
+            _ => false,
+        };
+        let begins = match token {
+            Token::Name(_) | Token::Op("(") => true,
+            // two numbers beside each other are a slip, not a sum
+            Token::Number(_) => matches!(out.last(), Some(Token::Op(")"))),
+            _ => false,
+        };
+        if after_value && begins {
+            out.push(Token::Op("*"));
+        }
+        out.push(token);
+    }
+    out
+}
+
 fn digits_from(chars: &[char], mut i: usize, ok: impl Fn(char) -> bool) -> usize {
     while i < chars.len() && (ok(chars[i]) || (chars[i] == '_' && chars.get(i + 1).is_some_and(|n| ok(*n)))) {
         i += 1;
@@ -169,7 +253,7 @@ fn digits_from(chars: &[char], mut i: usize, ok: impl Fn(char) -> bool) -> usize
 }
 
 /// A number literal as Python reads it: `12`, `1_000`, `0x1F`, `0b101`, `0o17`, `2.5`, `.5`, `1e3`, `3j`.
-fn number(chars: &[char], start: usize) -> Result<(Token, usize), Error> {
+fn number(chars: &[char], start: usize, implicit: bool) -> Result<(Token, usize), Error> {
     let text = |a: usize, b: usize| -> String { chars[a..b].iter().filter(|c| **c != '_').collect() };
     if chars[start] == '0'
         && let Some(radix) = chars.get(start + 1).and_then(|c| match c.to_ascii_lowercase() {
@@ -205,7 +289,8 @@ fn number(chars: &[char], start: usize) -> Result<(Token, usize), Error> {
     let literal = text(start, end);
     let imaginary = matches!(chars.get(end), Some('j' | 'J'));
     let end_after = end + usize::from(imaginary);
-    if chars.get(end_after).is_some_and(|c| c.is_alphanumeric() || *c == '_') {
+    let into_a_name = chars.get(end_after).is_some_and(|c| c.is_alphanumeric() || *c == '_');
+    if into_a_name && !(implicit && !imaginary && chars.get(end_after).is_some_and(|c| c.is_alphabetic())) {
         // `2pi`: a number straight into a name is a syntax error
         return Err(syntax());
     }
@@ -523,7 +608,9 @@ pub fn evaluate(text: &str, scope: &Scope) -> Result<Num, Error> {
     if source.is_empty() {
         return Err(Error::Calc("empty".into()));
     }
-    let mut parser = Parser { tokens: tokens(&source)?, at: 0, depth: 0 };
+    let words = tokens(&source, scope.implicit)?;
+    let words = if scope.implicit { filled_in(words) } else { words };
+    let mut parser = Parser { tokens: words, at: 0, depth: 0 };
     let tree = parser.top()?;
     if parser.at != parser.tokens.len() {
         return Err(syntax());
@@ -636,7 +723,7 @@ mod tests {
     use super::*;
 
     fn scope() -> Scope {
-        Scope { variables: HashMap::new(), degrees: true }
+        Scope { variables: HashMap::new(), degrees: true, implicit: false }
     }
 
     #[test]
@@ -646,6 +733,22 @@ mod tests {
         assert_eq!(prepare("12,34"), "12,34");
         assert_eq!(prepare("6 xor 3"), "6 ^ 3");
         assert_eq!(prepare("2^10"), "2**10");
+    }
+
+    #[test]
+    fn a_comma_parts_the_numbers_of_a_function() {
+        let is = |sum: &str, want: i64| {
+            let got = evaluate(sum, &scope()).unwrap_or_else(|e| panic!("{sum}: {e:?}"));
+            assert!((got.to_f64().expect("a number") - want as f64).abs() < 1e-9, "{sum} is {got:?}");
+        };
+        is("max(100,200)", 200);
+        is("min(1,500)", 1);
+        is("hypot(300,400)", 500);
+        is("max(2, max(100,200))", 200);
+        is("1,000+1", 1001);
+        is("sqrt(1,000,000)", 1000);
+        is("max(1,000, 2)", 1000);
+        is("max(1, (1,500))", 1500);
     }
 
     #[test]
@@ -659,5 +762,66 @@ mod tests {
     fn deep_nesting_is_refused_not_overflowed() {
         let deep = format!("{}1{}", "(".repeat(5000), ")".repeat(5000));
         assert!(evaluate(&deep, &scope()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod percent_tests {
+    use super::*;
+
+    #[test]
+    fn percentages_are_taken_one_after_another() {
+        let scope = Scope::default();
+        let sum = |text: &str| {
+            evaluate(text, &scope).unwrap_or_else(|e| panic!("{text}: {e:?}")).to_f64().expect("fits")
+        };
+        for (text, want) in [
+            ("54+10%", 59.4),
+            ("100 - 20% - 10%", 72.0),
+            ("100 + 50 - 10%", 135.0),
+            ("100 - 10% + 5", 95.0),
+            ("200*-10%", -20.0),
+            ("200 * 10%", 20.0),
+            ("(50+50)-10%", 90.0),
+            ("1e-2 + 100%", 0.02),
+            ("5 - -10%", 5.1),
+            ("-50 + 10%", -55.0),
+        ] {
+            assert!((sum(text) - want).abs() < 1e-9, "{text} gave {}", sum(text));
+        }
+    }
+
+    #[test]
+    fn rounding_to_a_place_far_beyond_the_number_is_quick() {
+        let scope = Scope::default();
+        let sum = |text: &str| evaluate(text, &scope).expect("a sum").to_f64().expect("fits");
+        assert_eq!(sum("round(5,-999999999)"), 0.0);
+        assert_eq!((sum("round(1250,-2)"), sum("round(50,-2)"), sum("round(51,-2)")), (1200.0, 0.0, 100.0));
+        assert_eq!(sum("round(5,-1)"), 0.0);
+        assert_eq!(sum("round(6,-1)"), 10.0);
+    }
+
+    #[test]
+    fn part_of_a_number_and_multiplications_left_out() {
+        let scope = Scope { degrees: true, implicit: true, ..Scope::default() };
+        let is = |sum: &str| evaluate(sum, &scope).and_then(|n| n.to_f64()).ok();
+        for (sum, answer) in [
+            ("20% of 80", 16.0),
+            ("100 + 20% of 80", 116.0),
+            ("2(3+1)", 8.0),
+            ("(1+2)(3+4)", 21.0),
+            ("2sqrt(9)", 6.0),
+            ("3(2)4", 24.0),
+            ("max(2,3)2", 6.0),
+        ] {
+            assert_eq!(is(sum), Some(answer), "{sum}");
+        }
+        assert!((is("2pi").expect("a number") - std::f64::consts::TAU).abs() < 1e-12);
+        assert_eq!(is("2 3"), None, "a slip");
+        assert_eq!(is("0x1F"), Some(31.0));
+        assert_eq!(is("1e3"), Some(1000.0));
+        let plain = Scope::default();
+        assert!(evaluate("2(3+1)", &plain).is_err() && evaluate("2pi", &plain).is_err());
+        assert!(evaluate("20% of 80", &plain).is_ok());
     }
 }

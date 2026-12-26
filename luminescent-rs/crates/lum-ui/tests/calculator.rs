@@ -225,6 +225,46 @@ fn the_palette_shows_pins_and_a_typed_sum() {
     let live = state.module.palette_live("rent/4 + 1");
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].label, "= 2,851");
+    let answer = |text: &str| state.module.palette_live(text).first().map(|e| e.label.clone());
+    assert_eq!(answer("5 km to m").as_deref(), Some("= 5,000 m"));
+    assert_eq!(answer("20% of 80").as_deref(), Some("= 16"));
+    assert_eq!(answer("2(3+1)").as_deref(), Some("= 8"));
+    assert!(answer("today + 45 days").is_some());
+    assert!(answer("timer 25").is_none());
     assert!(state.module.palette_live("hello").is_empty());
     assert!(state.module.palette_live("7").is_empty());
+}
+
+#[test]
+fn the_box_gives_back_what_was_being_typed_and_backspace_follows_the_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(make(dir.path(), false, true, SAVED), false);
+    h.run();
+    input(&h).focus();
+    h.run();
+    input(&h).type_text("12+");
+    h.run();
+    let typed = |h: &Harness<'_, State>| input(h).value().unwrap_or_default();
+    h.key_press(Key::ArrowUp);
+    h.run();
+    assert_ne!(typed(&h), "12+");
+    h.key_press(Key::ArrowDown);
+    h.run();
+    assert_eq!(typed(&h), "12+");
+    h.key_press(Key::ArrowLeft);
+    h.run();
+    h.get_by_role_and_label(egui::Role::Button, "⌫").click();
+    h.run();
+    assert_eq!(typed(&h), "1+");
+}
+
+#[test]
+fn a_hundred_digits_stay_inside_the_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let digits = "9".repeat(158);
+    let saved = SAVED.replacen("\"history\": [", &format!(
+        "\"history\": [{{\"expr\": \"fact(100)\", \"result\": \"{digits}\", \"value\": null, \"time\": \"2026-11-23T09:00:00\"}},"
+    ), 1);
+    assert_ne!(saved, SAVED);
+    photograph(&mut harness(make(dir.path(), false, false, &saved), true), "calculator_long_result");
 }

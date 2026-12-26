@@ -17,6 +17,8 @@ use egui::{
     TextureOptions, TextureWrapMode, Vec2, pos2, vec2,
 };
 
+use lum_theme::style::Dots;
+
 use crate::theme::{Gradient, GradientKind, Role, Tokens, alpha as with_alpha};
 
 /// Fills `rect` with a colour role: its gradient when the theme has one, else its colour. Like
@@ -120,7 +122,7 @@ fn cached_mesh(
     feather: f32,
 ) -> Arc<Mesh> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for f in [rect.min.x, rect.min.y, rect.max.x, rect.max.y, alpha, feather, g.angle] {
+    for f in [rect.width(), rect.height(), alpha, feather, g.angle] {
         f.to_bits().hash(&mut hasher);
     }
     radius.hash_into(&mut hasher);
@@ -129,30 +131,85 @@ fn cached_mesh(
         pos.to_bits().hash(&mut hasher);
         colour.to_array().hash(&mut hasher);
     }
-    let key = hasher.finish();
+    let shape = hasher.finish();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (shape, rect.min.x.to_bits(), rect.min.y.to_bits()).hash(&mut hasher);
+    let place = hasher.finish();
     let id = Id::unique("lum-gradient-meshes");
-    if let Some(mesh) = ctx.data_mut(|d| d.get_temp_mut_or_default::<MeshCache>(id).0.get(&key).cloned()) {
-        return mesh;
-    }
-    let mesh = Arc::new(gradient_mesh(rect, radius, g, alpha, feather));
+    let found = ctx.data_mut(|d| {
+        let cache = d.get_temp_mut_or_default::<MeshCache>(id);
+        cache.get(place).map(Ok).or_else(|| cache.get(shape).map(Err))
+    });
+    let at_corner = match found {
+        Some(Ok(mesh)) => return mesh,
+        Some(Err(mesh)) => mesh,
+        None => {
+            #[cfg(test)]
+            MESHES_MADE.with(|n| n.set(n.get() + 1));
+            let at_corner = rect.translate(-rect.min.to_vec2());
+            Arc::new(gradient_mesh(at_corner, radius, g, alpha, feather))
+        }
+    };
+    // a list that scrolls moves its cards every frame: moving a mesh is far cheaper than cutting a new one
+    let mut mesh = (*at_corner).clone();
+    mesh.translate(rect.min.to_vec2());
+    let mesh = Arc::new(mesh);
     ctx.data_mut(|d| {
         let cache = d.get_temp_mut_or_default::<MeshCache>(id);
-        // a resize makes a new mesh every frame; keep the cache small rather than clever
-        if cache.0.len() >= 64 {
-            cache.0.clear();
-        }
-        cache.0.insert(key, mesh.clone());
+        cache.insert(shape, at_corner);
+        cache.insert(place, mesh.clone());
     });
     mesh
 }
 
+#[cfg(test)]
+thread_local! {
+    static MESHES_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Meshes by their shape (at the corner of the screen) and by their shape and place, with when each was last used.
 #[derive(Clone, Default)]
-struct MeshCache(HashMap<u64, Arc<Mesh>>);
+struct MeshCache {
+    meshes: HashMap<u64, (Arc<Mesh>, u64)>,
+    uses: u64,
+}
+
+impl MeshCache {
+    const MOST: usize = 512;
+
+    fn get(&mut self, key: u64) -> Option<Arc<Mesh>> {
+        self.uses += 1;
+        let (mesh, used) = self.meshes.get_mut(&key)?;
+        *used = self.uses;
+        Some(mesh.clone())
+    }
+
+    /// Full, the half that was not used for the longest goes.
+    fn insert(&mut self, key: u64, mesh: Arc<Mesh>) {
+        self.uses += 1;
+        if self.meshes.len() >= Self::MOST {
+            let mut used: Vec<u64> = self.meshes.values().map(|(_, u)| *u).collect();
+            used.sort_unstable();
+            let old = used[used.len() / 2];
+            self.meshes.retain(|_, (_, u)| *u > old);
+        }
+        self.meshes.insert(key, (mesh, self.uses));
+    }
+}
 
 /// The mesh for a gradient-filled rounded rectangle, with a fringe `feather` wide around it.
 pub fn gradient_mesh(rect: Rect, radius: impl Into<Corners>, g: &Gradient, alpha: f32, feather: f32) -> Mesh {
     let outline = soft_outline(rect, radius.into(), feather);
-    let colour = |t: f32| g.at(t).gamma_multiply(alpha.clamp(0.0, 1.0));
+    let alpha = alpha.clamp(0.0, 1.0);
+    let colour = |t: f32| g.at(t).gamma_multiply(alpha);
+    // inside a band that starts at `from`: where two stops share a place the colour jumps, and the band after it
+    // starts with the second one's
+    let banded = |t: f32, from: f32, to: f32| {
+        // a corner cut at the end of the band can come out a hair past it, which is the next band's colour
+        let t = t.min(to);
+        let start = g.stops.iter().rev().find(|s| s.0 == from).filter(|_| t <= from + 1e-4);
+        start.map_or_else(|| g.at(t), |s| s.1).gamma_multiply(alpha)
+    };
     let mut mesh = Mesh::default();
     match g.kind {
         GradientKind::Linear => {
@@ -174,7 +231,7 @@ pub fn gradient_mesh(rect: Rect, radius: impl Into<Corners>, g: &Gradient, alpha
                 if pair[1].is_finite() {
                     band = clip_half_plane(&band, -dir, -(pair[1] * len2 + start.to_vec2().dot(dir)));
                 }
-                fan(&mut mesh, &band, |p| colour(t_of(p)));
+                fan(&mut mesh, &band, |p| banded(t_of(p), pair[0], pair[1]));
             }
             fringe(&mut mesh, &outline, feather, |p| colour(t_of(p)));
         }
@@ -199,7 +256,7 @@ pub fn gradient_mesh(rect: Rect, radius: impl Into<Corners>, g: &Gradient, alpha
                     } else {
                         vec![centre + d0 * r0, centre + d0 * r1, centre + d1 * r1, centre + d1 * r0]
                     };
-                    fan(&mut mesh, &clip_convex(&cell, &outline), |p| colour(t_of(p)));
+                    fan(&mut mesh, &clip_convex(&cell, &outline), |p| banded(t_of(p), pair[0], pair[1]));
                 }
             }
             fringe(&mut mesh, &outline, feather, |p| colour(t_of(p)));
@@ -240,7 +297,7 @@ pub fn gradient_mesh(rect: Rect, radius: impl Into<Corners>, g: &Gradient, alpha
                     } else if t < ta - 0.5 {
                         t += 1.0;
                     }
-                    colour(t.clamp(ta, tb))
+                    banded(t.clamp(ta, tb), ta, tb)
                 };
                 fan(&mut mesh, &clip_convex(&wedge, &outline), shade);
             }
@@ -479,6 +536,18 @@ pub fn panel_glow(painter: &Painter, rect: Rect, tokens: &Tokens) {
     );
 }
 
+/// A soft glow around `rect` made of rings, for a box whose size or colour changes all the time: the textures of
+/// [`panel_glow`] are kept, one for each. It fades out `reach` pixels away.
+pub fn glow_rings(painter: &Painter, rect: Rect, radius: f32, colour: Color32, strength: f32, reach: f32) {
+    let step = reach / 12.0;
+    for i in 1..12 {
+        let a = strength * (1.0 - i as f32 / 12.0).powi(2);
+        let d = i as f32 * step;
+        let ring = Stroke::new(step, with_alpha(colour, a));
+        painter.rect_stroke(rect.expand(d), radius + d, ring, StrokeKind::Middle);
+    }
+}
+
 /// The halo hanging from the top-centre edge of the primary screen, behind the page switcher.
 pub fn top_halo(painter: &Painter, screen: Rect, tokens: &Tokens) {
     if !tokens.glow() {
@@ -590,35 +659,71 @@ fn halo_image(colour: Color32, strength: f32) -> ColorImage {
     ColorImage::new([tw, th], pixels)
 }
 
-/// Spacing of the backdrop's dot grid, as `DOT_STEP`.
-pub const DOT_STEP: f32 = 20.0;
-
 /// The overlay's dot grid over `rect`: one repeating texture instead of thousands of little circles.
 pub fn dot_grid(painter: &Painter, rect: Rect, tokens: &Tokens) {
-    dot_grid_within(painter, rect, None, tokens);
+    dot_grid_within(painter, rect, None, tokens, None);
 }
 
-/// [`dot_grid`], cut to a rounded rect when `within` gives one.
-pub fn dot_grid_within(painter: &Painter, rect: Rect, within: Option<(Rect, f32)>, tokens: &Tokens) {
-    let dot = with_alpha(tokens.p.text_primary, if tokens.p.is_light() { 0.12 } else { 0.085 });
+/// Darker towards the corners, stretched from a small texture.
+pub fn vignette(painter: &Painter, rect: Rect, within: Option<(Rect, f32)>) {
+    const SIDE: usize = 96;
+    let id = Id::unique("lum-vignette");
+    let texture = painter.ctx().data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let at = |i: usize| (i as f32 + 0.5) / SIDE as f32 * 2.0 - 1.0;
+        let pixels = (0..SIDE * SIDE)
+            .map(|i| {
+                let far = (at(i % SIDE).powi(2) + at(i / SIDE).powi(2)).sqrt();
+                let t = ((far - 0.55) / 0.85).clamp(0.0, 1.0);
+                Color32::from_black_alpha((t * t * (3.0 - 2.0 * t) * 150.0) as u8)
+            })
+            .collect();
+        let image = egui::ColorImage::new([SIDE, SIDE], pixels);
+        let made = painter.ctx().load_texture("lum-vignette", image, TextureOptions::LINEAR);
+        painter.ctx().data_mut(|d| d.insert_temp(id, made.clone()));
+        made
+    });
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    match within {
+        Some((clip, round)) => image_rounded(painter, texture.id(), rect, uv, Color32::WHITE, clip, round),
+        None => {
+            painter.image(texture.id(), rect, uv, Color32::WHITE);
+        }
+    }
+}
+
+/// [`dot_grid`], cut to a rounded rect when `within` gives one. `kind` is a pattern in place of the theme's.
+pub fn dot_grid_within(
+    painter: &Painter,
+    rect: Rect,
+    within: Option<(Rect, f32)>,
+    tokens: &Tokens,
+    kind: Option<Dots>,
+) {
+    let style = &tokens.p.style;
+    let kind = kind.unwrap_or(style.dots);
+    let strength = style.dot_opacity * if tokens.p.is_light() { 0.12 } else { 0.085 };
+    if kind == Dots::None || strength <= 0.0 {
+        return;
+    }
+    let dot = with_alpha(tokens.p.text_primary, strength.min(1.0));
+    // whole pixels, or the lines of the pattern are soft in some places and sharp in others
+    let step = style.dot_step.round();
+    let look = (dot, kind, step);
     let id = Id::unique("lum-dot-tile");
-    let cached = painter.ctx().data(|d| d.get_temp::<(Color32, TextureHandle)>(id));
+    let cached = painter.ctx().data(|d| d.get_temp::<((Color32, Dots, f32), TextureHandle)>(id));
     let texture = match cached {
-        Some((colour, texture)) if colour == dot => texture,
+        Some((of, texture)) if of == look => texture,
         _ => {
             let texture = painter.ctx().load_texture(
                 "lum-dots",
-                dot_tile(dot),
+                dot_tile(dot, kind, step),
                 TextureOptions { wrap_mode: TextureWrapMode::Repeat, ..TextureOptions::LINEAR },
             );
-            painter.ctx().data_mut(|d| d.insert_temp(id, (dot, texture.clone())));
+            painter.ctx().data_mut(|d| d.insert_temp(id, (look, texture.clone())));
             texture
         }
     };
-    let uv = Rect::from_min_max(
-        (rect.min.to_vec2() / DOT_STEP).to_pos2(),
-        (rect.max.to_vec2() / DOT_STEP).to_pos2(),
-    );
+    let uv = Rect::from_min_max((rect.min.to_vec2() / step).to_pos2(), (rect.max.to_vec2() / step).to_pos2());
     match within {
         Some((clip, round)) => image_rounded(painter, texture.id(), rect, uv, Color32::WHITE, clip, round),
         None => {
@@ -650,17 +755,34 @@ pub fn image_rounded(
     painter.add(egui::epaint::RectShape::filled(shown, round, tint).with_texture(texture, cut));
 }
 
-/// One cell of the grid at four texels a point, with a dot of radius 1.1 in the middle.
-fn dot_tile(colour: Color32) -> ColorImage {
+/// One cell of the grid at four texels a point: a dot of radius 1.1 in the middle, a small cross, or two edges that
+/// make lines.
+fn dot_tile(colour: Color32, dots: Dots, step: f32) -> ColorImage {
     const SCALE: f32 = 4.0;
-    let size = (DOT_STEP * SCALE) as usize;
+    let size = (step * SCALE) as usize;
     let [r, g, b, a] = colour.to_srgba_unmultiplied();
-    let centre = DOT_STEP / 2.0;
+    let centre = step / 2.0;
     let pixels = (0..size * size)
         .map(|i| {
             let (x, y) = ((i % size) as f32 + 0.5, (i / size) as f32 + 0.5);
-            let d = vec2(x / SCALE - centre, y / SCALE - centre).length();
-            let cover = (1.1 - d + 0.5).clamp(0.0, 1.0);
+            let from = vec2(x / SCALE - centre, y / SCALE - centre).abs();
+            let cover = match dots {
+                Dots::Lines => {
+                    if from.min_elem() < 0.5 {
+                        0.6
+                    } else {
+                        0.0
+                    }
+                }
+                Dots::Cross => {
+                    if from.min_elem() < 0.5 && from.max_elem() < 3.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                _ => (1.1 - from.length() + 0.5).clamp(0.0, 1.0),
+            };
             Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * cover).round() as u8)
         })
         .collect();
@@ -897,5 +1019,43 @@ mod tests {
         let mesh = gradient_mesh(rect, 8.0, &g.unwrap(), 1.0, 1.0);
         let most = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::MIN, f32::max);
         assert!((most - 110.5).abs() < 0.05, "half a pixel out, not a whole one: {most}");
+    }
+
+    #[test]
+    fn a_hard_stop_is_a_hard_edge() {
+        let (a, b) = (hex(0xFF0000), hex(0x0000FF));
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 40.0));
+        for kind in [GradientKind::Linear, GradientKind::Radial, GradientKind::Sweep] {
+            let g = Gradient::new(kind, 90.0, vec![(0.0, a), (0.5, a), (0.5, b), (1.0, b)]).unwrap();
+            let mesh = gradient_mesh(rect, 0.0, &g, 1.0, 0.0);
+            // the soft edge around it fades to nothing
+            let solid = |i: u32| mesh.vertices[i as usize].color.a() == 255;
+            let mixed =
+                mesh.vertices.iter().filter(|v| v.color.a() == 255 && v.color != a && v.color != b).count();
+            assert_eq!(mixed, 0, "{kind:?}: every corner is one of the two");
+            // no triangle has both, so nothing in between is drawn
+            for t in mesh.indices.chunks(3).filter(|t| t.iter().all(|i| solid(*i))) {
+                let first = mesh.vertices[t[0] as usize].color;
+                assert!(t.iter().all(|i| mesh.vertices[*i as usize].color == first), "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn many_gradient_cards_are_cut_once_also_while_they_scroll() {
+        let ctx = Context::default();
+        let g = Gradient::new(GradientKind::Radial, 0.0, vec![(0.0, hex(0xFF0000)), (1.0, hex(0x0000FF))])
+            .unwrap();
+        let made = || MESHES_MADE.with(std::cell::Cell::get);
+        let before = made();
+        for scroll in 0..3 {
+            for card in 0..200 {
+                let at = pos2(10.0, card as f32 * 50.0 - scroll as f32 * 7.0);
+                let rect = Rect::from_min_size(at, vec2(300.0, 40.0));
+                let mesh = cached_mesh(&ctx, rect, 8.0.into(), &g, 1.0, 1.0);
+                assert!((mesh.calc_bounds().center() - rect.center()).length() < 0.01);
+            }
+        }
+        assert_eq!(made() - before, 1);
     }
 }

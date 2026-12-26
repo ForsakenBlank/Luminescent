@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 
+use egui::class::HasClasses;
 use egui::viewport::ResizeDirection;
 use egui::{
     Align, Area, Color32, Context, CornerRadius, CursorIcon, Id, Key, Layout, Order, Pos2, Rect, Sense,
@@ -185,6 +186,24 @@ fn resized(rect: Rect, dir: ResizeDirection, delta: Vec2, min: Vec2) -> Rect {
     r
 }
 
+const NAMED: &str = "lum-named";
+const BARE: &str = "lum-bare";
+
+/// Whether the panel is drawn without its frame right now.
+pub fn is_bare(ui: &Ui) -> bool {
+    ui.stack().has_class(BARE)
+}
+
+/// Room for a page under a header that says its name already.
+pub fn named_space() -> UiBuilder {
+    UiBuilder::new().with_class(NAMED)
+}
+
+/// Whether what is drawn here sits under such a header, so a page leaves its own title out.
+pub fn is_named(ui: &Ui) -> bool {
+    ui.stack().has_class(NAMED)
+}
+
 #[derive(Debug, Clone)]
 pub struct FloatingPanel {
     id: Id,
@@ -210,6 +229,10 @@ pub struct FloatingPanel {
     back: Option<String>,
     /// The colour and length of the line under the header's left end (the theme's accent and 40 px by default).
     accent: Option<(Color32, f32)>,
+    /// Without its frame until the mouse is over it.
+    bare: bool,
+    /// Only ever its contents, and the mouse moves it by any part of them (a pinned screenshot).
+    picture: bool,
     open: bool,
     closing: bool,
     /// Opened while the overlay was up, so it is a layer above it until the overlay goes.
@@ -234,6 +257,7 @@ pub struct FloatingPanel {
 }
 
 /// What a frame of the panel needs from outside its own state.
+#[derive(Default)]
 struct Drawn {
     close: bool,
     back: bool,
@@ -271,6 +295,8 @@ impl FloatingPanel {
             header_height: 38.0,
             back: None,
             accent: None,
+            bare: false,
+            picture: false,
             open: false,
             closing: false,
             above: false,
@@ -312,6 +338,13 @@ impl FloatingPanel {
         self
     }
 
+    /// Only its contents, moved with the mouse by any part of them.
+    pub fn picture(mut self) -> FloatingPanel {
+        self.picture = true;
+        self.resizable = false;
+        self
+    }
+
     pub fn set_min_size(&mut self, size: Vec2) {
         self.min_size = size;
     }
@@ -329,6 +362,11 @@ impl FloatingPanel {
     /// Colours the tick under the header (a note's own colour on its sticky).
     pub fn set_accent(&mut self, accent: Option<(Color32, f32)>) {
         self.accent = accent;
+    }
+
+    /// Only its contents, without header and background, while the mouse is somewhere else.
+    pub fn set_bare(&mut self, bare: bool) {
+        self.bare = bare;
     }
 
     pub fn id(&self) -> Id {
@@ -425,7 +463,12 @@ impl FloatingPanel {
             self.opened_at = Some(std::time::Instant::now());
             let rect = self.geometry.rect();
             let screens = crate::window::screens_in(ctx);
-            let place = panel_places::opening(&self.key, rect, self.drag_needs_edit, &screens);
+            let place = if self.picture {
+                // it stays where it was taken
+                rect
+            } else {
+                panel_places::opening(&self.key, rect, self.drag_needs_edit, &screens)
+            };
             if place != rect {
                 self.geometry = Geometry::from_rect(place);
                 response.geometry_changed = true;
@@ -500,7 +543,7 @@ impl FloatingPanel {
         }
         let rect = self.geometry.rect();
         panel_places::note_shown(ctx, self.id, rect, &self.window_title());
-        if (response.geometry_changed || was_held) && self.hold.is_none() {
+        if (response.geometry_changed || was_held) && self.hold.is_none() && !self.picture {
             panel_places::moved(&self.key, rect, &crate::window::screens_in(ctx));
         }
         response
@@ -557,10 +600,15 @@ impl FloatingPanel {
         Some(wanted)
     }
 
+    /// It is drawn as a layer of the desktop (or will be) rather than as a normal window.
+    pub fn is_layer(&self) -> bool {
+        self.above || !crate::window::panels_as_windows()
+    }
+
     /// Whether a viewport is a window or a layer is settled when it opens, so each is a viewport of its own.
     fn viewport(&self) -> ViewportId {
         if self.above {
-            ViewportId::from_hash_of((self.id, "above the overlay"))
+            ViewportId::from_hash_of((self.id, "above the overlay", crate::window::overlay_remade()))
         } else {
             ViewportId::from_hash_of(self.id)
         }
@@ -758,6 +806,17 @@ impl FloatingPanel {
         (drawn, layer)
     }
 
+    /// Where the mouse is, for a drag that may begin.
+    fn mouse(&self, ui: &Ui, rect: Rect) -> Drawn {
+        let moved = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
+        Drawn {
+            pointer: ui.input(|i| i.pointer.latest_pos()).filter(|_| moved).map(|p| p - rect.min),
+            press: ui.input(|i| i.pointer.press_origin()).map(|p| p - rect.min),
+            motion: ui.input(|i| i.pointer.motion()),
+            ..Drawn::default()
+        }
+    }
+
     fn draw(
         &self,
         ui: &mut Ui,
@@ -780,6 +839,22 @@ impl FloatingPanel {
         };
         ui.multiply_opacity(fade_in * fade_out);
         let panel = Rect::from_min_max(rect.min + vec2(0.0, rise.max(0.0)), rect.max);
+        let held = self.hold.is_some() || self.moving || self.edit_mode;
+        if self.bare && !held && !ui.input(|i| i.pointer.hover_pos()).is_some_and(|at| rect.contains(at)) {
+            let space = named_space().with_class(BARE).max_rect(panel).layout(Layout::top_down(Align::Min));
+            body(&mut ui.new_child(space));
+            return Drawn::default();
+        }
+        if self.picture {
+            let drag = ui.interact(rect, self.id.with("drag"), Sense::click_and_drag());
+            let mut drawn = self.mouse(ui, rect);
+            drawn.drag = drag.dragged().then(|| drag.drag_delta());
+            drawn.drag_started = drag.drag_started();
+            body(&mut ui.new_child(named_space().max_rect(panel).layout(Layout::top_down(Align::Min))));
+            drawn.escape =
+                ui.input(|i| i.key_pressed(Key::Escape)) && ui.ctx().memory(|m| m.focused().is_none());
+            return drawn;
+        }
         let p = &tokens.p;
         let radius = tokens.r();
         let painter = ui.painter().clone();
@@ -797,29 +872,15 @@ impl FloatingPanel {
             se: 0,
         };
         painter.rect_filled(header_rect.shrink(0.5), top, p.bg_header);
-        painter.hline(header_rect.x_range(), header_rect.max.y - 0.5, Stroke::new(1.0, p.border));
+        painter.hline(header_rect.x_range(), header_rect.max.y - 0.5, p.line());
         let (tick, tick_width) = self.accent.unwrap_or((p.primary, 40.0));
         painter.rect_filled(
             Rect::from_min_size(pos2(header_rect.min.x, header_rect.max.y - 1.0), vec2(tick_width, 1.0)),
             0.0,
             tick,
         );
-        painter.rect_stroke(panel, radius, Stroke::new(border_width, border), StrokeKind::Inside);
 
-        let moved = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))));
-        let mut drawn = Drawn {
-            close: false,
-            back: false,
-            escape: false,
-            drag: None,
-            drag_started: false,
-            resize: None,
-            pointer: ui.input(|i| i.pointer.latest_pos()).filter(|_| moved).map(|p| p - rect.min),
-            press: ui.input(|i| i.pointer.press_origin()).map(|p| p - rect.min),
-            motion: ui.input(|i| i.pointer.motion()),
-            reset_size: false,
-            to_screen: None,
-        };
+        let mut drawn = self.mouse(ui, rect);
         // dragging by the header comes first, so the header's buttons (added after) sit on top of it
         if self.can_move() {
             let drag = ui.interact(header_rect, self.id.with("drag"), Sense::click_and_drag());
@@ -871,16 +932,18 @@ impl FloatingPanel {
                 drawn.close = true;
             }
             if self.edit_mode {
-                ui.add(caps("● EDIT").px(9.5).spacing(0.12).tone(Tone::Accent));
+                ui.add(caps("● EDIT").px(10.5).spacing(0.12).tone(Tone::Accent));
             }
             header(ui);
         });
 
         let body_rect = Rect::from_min_max(pos2(panel.min.x, header_rect.max.y), panel.max);
         let mut body_ui =
-            ui.new_child(UiBuilder::new().max_rect(body_rect).layout(Layout::top_down(Align::Min)));
+            ui.new_child(named_space().max_rect(body_rect).layout(Layout::top_down(Align::Min)));
         body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
         body(&mut body_ui);
+        // after the body: a footer or a bar as wide as the window covered it
+        painter.rect_stroke(panel, radius, Stroke::new(border_width, border), StrokeKind::Inside);
 
         if self.can_resize() {
             for dir in EDGES {

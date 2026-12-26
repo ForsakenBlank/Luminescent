@@ -195,7 +195,7 @@ impl ThemeEditor {
                         for (i, name) in names.iter().enumerate() {
                             let text = term_label(name);
                             let set = own.get(*name).and_then(Value::as_str).and_then(Rgb::parse_strict);
-                            ui.add_sized([96.0, 20.0], label(text.clone()).px(12.0));
+                            crate::widgets::label_column(ui, 124.0, label(text.clone()).px(12.0));
                             let title = format!("Terminal: {text}");
                             let response =
                                 swatch(ui, set.map(Picked::Colour).as_ref(), "Theme", 110.0, &title);
@@ -245,7 +245,8 @@ impl ThemeEditor {
             });
         });
         if let Some(name) = clear {
-            self.set_term_colour(&name, None);
+            let changes = Map::from_iter([(name.clone(), Value::Null)]);
+            self.apply_bulk_in("term", changes, &term_label(&name));
         }
         if let Some((changes, text)) = bulk {
             self.apply_bulk_in("term", changes, text);
@@ -273,7 +274,7 @@ impl ThemeEditor {
                     "Picture",
                     Kind::Image,
                     term.get("logo"),
-                    None,
+                    None::<&Value>,
                     "",
                     "terminal/logo",
                     &mut out.files,
@@ -298,7 +299,7 @@ impl ThemeEditor {
                         ui.horizontal(|ui| {
                             let mut v = term.get(key).and_then(Value::as_f64).unwrap_or(default);
                             let room = (ui.available_width() - 110.0).max(120.0);
-                            ui.add_sized([room, 20.0], label(text).px(12.0));
+                            crate::widgets::label_column(ui, room, label(text).px(12.0));
                             if ui.add(SpinBox::new(&mut v, lo..=hi).width(96.0).name(text)).changed() {
                                 changes.push((key, json!(v as i64)));
                             }
@@ -540,7 +541,7 @@ impl ThemeEditor {
     pub(in crate::themes::editor) fn set_term_colour(&mut self, name: &str, value: Option<Rgb>) {
         let mut changes = Map::new();
         changes.insert(name.to_owned(), value.map_or(Value::Null, |c| json!(c.hex())));
-        self.apply_bulk_in("term", changes, &term_label(name));
+        self.edit_desktop_colours("term", changes, &term_label(name));
     }
 }
 

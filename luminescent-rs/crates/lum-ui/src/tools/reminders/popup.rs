@@ -15,7 +15,7 @@ use crate::paint;
 use crate::text::Text;
 use crate::theme::{Tokens, Tone, alpha};
 use crate::toast::paint_card;
-use crate::widgets::{Button, IconButton, Variant, menu};
+use crate::widgets::{Button, IconButton, SplitButton, Variant, menu};
 use crate::window::{Input, Keyboard, Layer, LayerSpec, Screen};
 use lum_calc::reminder::{SNOOZE_CHOICES, describe};
 
@@ -27,7 +27,8 @@ pub const LAYER: Layer = Layer::Top;
 /// What a pop-up asks of the layer-shell host: its card, the mouse on all of it, and never the keyboard (it has
 /// no text box, and it must not take the keys from what you are typing in).
 pub fn layer_spec(screen: &Screen, rect: Rect) -> LayerSpec {
-    LayerSpec::at(screen, rect, LAYER).keyboard(Keyboard::None).input(Input::Whole)
+    let layer = crate::overlay::above_it(LAYER);
+    LayerSpec::at(screen, rect, layer).keyboard(Keyboard::None).input(Input::Whole)
 }
 const RISE: f32 = 16.0;
 
@@ -36,6 +37,8 @@ const RISE: f32 = 16.0;
 pub enum Answer {
     Done,
     Snooze(i64),
+    /// Open its note or run its dashboard item.
+    Open,
 }
 
 #[derive(Debug)]
@@ -49,6 +52,8 @@ pub struct Popup {
     pub screen: Rect,
     /// "14:30": when it went off.
     pub time: String,
+    /// "Test this reminder": Snooze closes it and nothing comes back later.
+    pub preview: bool,
     started: Instant,
     /// Its height on the last frame, for stacking the others and sizing its own window.
     pub height: f32,
@@ -72,6 +77,7 @@ impl Popup {
             anchor: anchor.to_owned(),
             screen,
             time: time.to_owned(),
+            preview: false,
             started: Instant::now(),
             height: 150.0,
         }
@@ -204,7 +210,7 @@ fn content(
             ui.set_width(WIDTH - 16.0 - 12.0 - 38.0 - 12.0 - 24.0 - 12.0);
             ui.add(
                 Text::new(format!("REMINDER  \u{b7}  {}", popup.time))
-                    .px(9.5)
+                    .px(10.5)
                     .semibold()
                     .mono()
                     .spacing(0.14)
@@ -236,20 +242,29 @@ fn content(
             ui.add(Text::new(format!("\u{21bb}  {repeat}")).px(11.0).medium().tone(Tone::Muted));
         });
     }
+    let opens =
+        |key: &str| popup.rem["actions"].get(key).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
+    if opens("note") || opens("item") {
+        ui.horizontal(|ui| {
+            ui.add_space(indent);
+            let label = if opens("note") { "Open the note" } else { "Open it again" };
+            if ui.add(Button::new(label)).clicked() {
+                *answer = Some(Answer::Open);
+            }
+        });
+    }
     ui.add_space(-6.0);
     ui.horizontal(|ui| {
         ui.add_space(indent);
         ui.spacing_mut().item_spacing.x = 8.0;
-        let room = ui.available_width() - 34.0 - 8.0 * 2.0 - 4.0;
-        let wide = (room / 2.0).floor();
-        let snooze = ui.add_sized(
-            vec2(wide, 32.0),
-            Button::new(format!("Snooze {} min", popup.snooze_minutes)).variant(Variant::Outline),
-        );
+        // Snooze and its arrow belong together; Done ends where the card's inside does
+        let wide = ((ui.available_width() - 8.0) * 0.55).floor();
+        let label = format!("Snooze {} min", popup.snooze_minutes);
+        let (snooze, more) =
+            SplitButton::new(label, "Snooze for…").variant(Variant::Outline).min_width(wide).show(ui);
         if snooze.clicked() {
             *answer = Some(Answer::Snooze(popup.snooze_minutes));
         }
-        let more = ui.add_sized(vec2(34.0, 32.0), Button::new("\u{25be}").variant(Variant::Outline));
         egui::Popup::menu(&more).show(|ui| {
             for n in SNOOZE_CHOICES {
                 let label = if n < 60 { format!("{n} minutes") } else { "1 hour".to_owned() };
@@ -258,7 +273,7 @@ fn content(
                 }
             }
         });
-        if ui.add_sized(vec2(wide, 32.0), Button::primary("Done")).clicked() {
+        if ui.add(Button::primary("Done").min_width(ui.available_width())).clicked() {
             *answer = Some(Answer::Done);
         }
     });

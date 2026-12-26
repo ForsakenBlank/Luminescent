@@ -20,6 +20,15 @@ pub struct Icons {
     slots: HashMap<String, Slot>,
     tx: Sender<(String, Option<ColorImage>)>,
     rx: Receiver<(String, Option<ColorImage>)>,
+    facts: HashMap<String, Facts>,
+}
+
+/// What the disk says about a path.
+#[derive(Debug, Clone, Copy)]
+pub struct Facts {
+    pub kind: runner::Kind,
+    pub exists: bool,
+    pub dir: bool,
 }
 
 impl std::fmt::Debug for Icons {
@@ -31,11 +40,30 @@ impl std::fmt::Debug for Icons {
 impl Default for Icons {
     fn default() -> Icons {
         let (tx, rx) = channel();
-        Icons { slots: HashMap::new(), tx, rx }
+        Icons { slots: HashMap::new(), tx, rx, facts: HashMap::new() }
     }
 }
 
 impl Icons {
+    /// Looked up once for as long as the overlay is open, not for every row of every frame: a path on a drive that is
+    /// asleep or on the network held up each of them.
+    pub fn facts(&mut self, target: &str) -> Facts {
+        *self.facts.entry(target.to_owned()).or_insert_with(|| {
+            let path = std::path::PathBuf::from(runner::expand(target));
+            let there = std::fs::metadata(&path);
+            Facts {
+                kind: runner::kind_of(target),
+                exists: there.is_ok(),
+                dir: there.is_ok_and(|m| m.is_dir()),
+            }
+        })
+    }
+
+    /// Looks again next time (the overlay hid).
+    pub fn forget_facts(&mut self) {
+        self.facts.clear();
+    }
+
     /// The icon for what an item opens, once it is found. `None` while looking, and when there is none (the row
     /// shows its type badge then).
     pub fn get(&mut self, ctx: &Context, target: &str) -> Option<&TextureHandle> {
@@ -47,6 +75,9 @@ impl Icons {
                 None => Slot::None,
             };
             self.slots.insert(done, slot);
+        }
+        if !apps::icons_on() {
+            return None;
         }
         if !self.slots.contains_key(target) {
             self.slots.insert(target.to_owned(), Slot::Loading);
@@ -69,7 +100,11 @@ impl Icons {
 }
 
 fn find(target: &str) -> Option<ColorImage> {
-    let source = apps::icon_for(target, runner::kind_of(target), SIZE * 2)?;
+    let source = match target.strip_prefix("class:") {
+        // a window, by the class it says it has
+        Some(class) => apps::process_icon(class, class, "", "", 0, SIZE * 2)?,
+        None => apps::icon_for(target, runner::kind_of(target), SIZE * 2)?,
+    };
     match source {
         IconSource::File(path) => {
             // the image crate has no SVG; those rows keep their badge

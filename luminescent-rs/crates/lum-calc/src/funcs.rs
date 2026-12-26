@@ -77,6 +77,8 @@ fn fact(x: &Num) -> Result<Num, Error> {
 fn round(x: &Num, digits: i64) -> Result<Num, Error> {
     match x {
         Num::Int(i) if digits >= 0 => Ok(Num::Int(i.clone())),
+        // more places than it has digits: working out that power of ten could take for ever
+        Num::Int(i) if digits.unsigned_abs() > i.bits() / 3 + 2 => Ok(Num::Int(BigInt::from(0))),
         Num::Int(i) => {
             let unit = BigInt::from(10).pow(digits.unsigned_abs().min(u64::from(u32::MAX)) as u32);
             Ok(Num::Int(round_half_even(i, &unit)))

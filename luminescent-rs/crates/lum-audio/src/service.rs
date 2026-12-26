@@ -16,8 +16,8 @@ use indexmap::IndexMap;
 use lum_core::pyjson::Style;
 use serde_json::{Value, json};
 
-use crate::guard::{Guard, GuardSettings, LocalTime, Notice};
-use crate::output::{Device, NoOutput, Output, Reading};
+use crate::guard::{Guard, GuardSettings, LocalTime, Notice, Own};
+use crate::output::{Device, NoOutput, Output, Reading, SavedDip};
 use crate::wake::{Wake, Waker};
 
 pub const TICK_S: f64 = 0.2;
@@ -25,6 +25,9 @@ pub const TICK_S: f64 = 0.2;
 const APPS_S: f64 = 1.0;
 /// How often the TODAY and WEEK charts are worked out again while they show.
 const HISTORY_S: f64 = 5.0;
+/// How often an app from before a crash is looked for, and for how long (seconds).
+const LEFTOVER_S: f64 = 1.0;
+const LEFTOVER_FOR: i64 = 24 * 60 * 60;
 
 /// The sound system as Hearing Guard uses it: PipeWire / PulseAudio, WASAPI, or nothing.
 pub trait Monitor: Send {
@@ -70,6 +73,8 @@ pub struct History {
     pub peak: Option<f64>,
     /// (day, average, dose), oldest first, today last.
     pub week: Vec<(String, Option<f64>, f64)>,
+    /// The last thirty days, the same way.
+    pub month: Vec<(String, Option<f64>, f64)>,
 }
 
 /// What the UI shows, as of the last tick.
@@ -90,6 +95,12 @@ pub struct Snapshot {
     pub calibration_measure: (Option<f64>, f64),
     pub history: History,
     pub apps: Option<Result<Vec<App>, String>>,
+    /// The settings as they are for the output that plays now, what was chosen for it, and whether it is speakers.
+    pub active: GuardSettings,
+    pub own: Own,
+    pub speakers: bool,
+    /// Seconds until it warns again, while it was told not to.
+    pub snoozed: Option<f64>,
     pub running: bool,
 }
 
@@ -109,6 +120,12 @@ pub enum Command {
     /// Start (or restart) or end the calibration dialog's measurement.
     CalibrationMeasure(bool),
     ResetToday,
+    /// What is chosen for the output that plays now.
+    Own(Own),
+    /// No warnings for this many seconds (0: warn again).
+    Snooze(f64),
+    /// Writes every day as a table.
+    Export(PathBuf),
 }
 
 /// Where the UI hears from the thread.
@@ -207,10 +224,11 @@ struct Worker {
     history: bool,
     next_history: f64,
     history_data: History,
-    /// Dips found in hearing_dips.json at start, put back once the output is there.
-    leftover: Option<Vec<(String, Vec<f64>)>>,
+    /// Dips found in hearing_dips.json at start and when they were written, each put back once its app plays.
+    leftover: Vec<(SavedDip, i64)>,
+    next_leftover: f64,
     /// What hearing_dips.json holds now.
-    written_dips: Vec<(String, Vec<f64>)>,
+    written_dips: Vec<(SavedDip, i64)>,
     calibrating: bool,
 }
 
@@ -227,10 +245,11 @@ impl Worker {
         let today = local_time().date;
         let mut guard = Guard::new(settings, &today);
         guard.load(lum_core::store::load_json(&files.data), &today);
-        let leftover = read_dips(&files.dips);
+        let leftover = read_dips(&files.dips, unix_now());
         Worker {
-            written_dips: leftover.clone().unwrap_or_default(),
+            written_dips: leftover.clone(),
             leftover,
+            next_leftover: 0.0,
             files,
             guard,
             monitor,
@@ -350,6 +369,22 @@ impl Worker {
                     self.guard.stop_calibration_measure();
                 }
             }
+            Command::Own(own) => {
+                if let Some(d) = self.device() {
+                    self.guard.set_own(&d.id, &d.name, &own);
+                    let settings = self.guard.settings.clone();
+                    self.guard.apply_settings(settings, now, self.monitor.output());
+                    self.save(now);
+                }
+            }
+            Command::Snooze(secs) => self.guard.snooze(now, secs),
+            Command::Export(path) => {
+                let text = self.guard.csv();
+                (self.hooks.notice)(Notice::Notify(match lum_core::store::save_text(&path, &text) {
+                    Ok(()) => format!("Saved {}", path.display()),
+                    Err(e) => format!("Could not save it: {e}"),
+                }));
+            }
             Command::ResetToday => {
                 self.guard.reset_today();
                 self.save(now);
@@ -368,16 +403,9 @@ impl Worker {
         self.last_tick = now;
         let local = local_time();
         let reading = self.monitor.poll(now, dt);
-        if let Some(out) = self.monitor.output()
-            && let Some(saved) = self.leftover.take()
-        {
-            match out.restore_streams(&saved) {
-                Ok(0) => {}
-                Ok(n) => {
-                    tracing::info!("put back {n} app volume(s) a dip had turned down before the restart")
-                }
-                Err(e) => tracing::warn!("could not put back the app volumes from before the restart: {e}"),
-            }
+        if !self.leftover.is_empty() && now >= self.next_leftover {
+            self.next_leftover = now + LEFTOVER_S;
+            self.put_back_leftover();
         }
         let notices = match self.monitor.output() {
             Some(out) => self.guard.tick(now, &local, reading, out),
@@ -404,6 +432,27 @@ impl Worker {
         }
     }
 
+    /// The apps a dip had turned down when the last run crashed. One that does not play now waits until it does.
+    fn put_back_leftover(&mut self) {
+        let Some(out) = self.monitor.output() else { return };
+        let saved: Vec<SavedDip> = self.leftover.iter().map(|(dip, _)| dip.clone()).collect();
+        match out.restore_streams(&saved) {
+            Ok(there) => {
+                let mut there = there.into_iter();
+                self.leftover.retain(|(dip, _)| {
+                    let back = there.next().unwrap_or(false);
+                    if back {
+                        tracing::info!("put back the volume of {} from before the restart", dip.app);
+                    }
+                    !back
+                });
+            }
+            Err(e) => tracing::warn!("could not put back the app volumes from before the restart: {e}"),
+        }
+        let now = unix_now();
+        self.leftover.retain(|(_, since)| now - since < LEFTOVER_FOR);
+    }
+
     fn history_now(&self, local: &LocalTime) -> History {
         let peak = self.guard.today_minutes().into_iter().map(|(_, db)| db).reduce(f64::max);
         History {
@@ -411,7 +460,8 @@ impl Worker {
             now_minute: local.minute,
             average: self.guard.today_average(),
             peak,
-            week: self.guard.week(&last_week(&local.date)),
+            week: self.guard.week(&last_days(&local.date, 7)),
+            month: self.guard.week(&last_days(&local.date, 30)),
         }
     }
 
@@ -426,6 +476,9 @@ impl Worker {
             None => ((self.guard.settings.calibration, false), None, 0.0),
         };
         let error = self.monitor.error().to_owned();
+        let own = device.as_ref().map(|d| self.guard.own(&d.id)).unwrap_or_default();
+        let speakers = device.as_ref().is_some_and(|d| self.guard.on_speakers(d));
+        let snoozed = self.guard.snoozed_for(self.now());
         if let Ok(mut s) = self.shared.lock() {
             s.display_level = self.guard.display_level;
             s.reading = self.guard.reading;
@@ -436,6 +489,8 @@ impl Worker {
             s.calibration = calibration;
             s.headset_pct = headset_pct;
             s.headset_db = headset_db;
+            s.active.clone_from(&self.guard.active);
+            (s.own, s.speakers, s.snoozed) = (own, speakers, snoozed);
             s.dipping = self.guard.dipping();
             s.calibration_measure = self.guard.calibration_measure();
             if self.history {
@@ -456,10 +511,21 @@ impl Worker {
     /// Keeps hearing_dips.json in step with the streams a dip has turned down, so a crash never leaves them
     /// there: the next start puts them back.
     fn write_dips(&mut self) {
-        let now = match self.monitor.output() {
+        let dipped = match self.monitor.output() {
             Some(out) => out.dipped_streams(),
             None => return,
         };
+        let same = |(old, _): &&(SavedDip, i64), dip: &SavedDip| old == dip;
+        let mut now: Vec<(SavedDip, i64)> = dipped
+            .into_iter()
+            .map(|dip| {
+                // the time it was first written: a dip that goes on is not a reason to write again
+                let since =
+                    self.written_dips.iter().find(|old| same(old, &dip)).map_or_else(unix_now, |o| o.1);
+                (dip, since)
+            })
+            .collect();
+        now.extend(self.leftover.iter().cloned());
         if now == self.written_dips {
             return;
         }
@@ -469,9 +535,11 @@ impl Worker {
                 _ => Ok(()),
             }
         } else {
-            let streams: serde_json::Map<String, Value> =
-                now.iter().map(|(k, base)| (k.clone(), json!(base))).collect();
-            lum_core::store::save_json(&self.files.dips, &json!({ "streams": streams }), Style::COMPACT)
+            let dips: Vec<Value> = now
+                .iter()
+                .map(|(d, since)| json!({"key": d.key, "app": d.app, "volumes": d.base, "since": since}))
+                .collect();
+            lum_core::store::save_json(&self.files.dips, &json!({ "dips": dips }), Style::COMPACT)
                 .map_err(|e| e.to_string())
         };
         match result {
@@ -502,17 +570,21 @@ impl Worker {
     }
 }
 
-fn read_dips(path: &std::path::Path) -> Option<Vec<(String, Vec<f64>)>> {
-    let file = lum_core::store::load_json(path)?;
-    let streams = file.get("streams")?.as_object()?;
-    let out: Vec<_> = streams
-        .iter()
-        .filter_map(|(k, v)| {
-            let values: Vec<f64> = v.as_array()?.iter().filter_map(Value::as_f64).collect();
-            (!values.is_empty()).then(|| (k.clone(), values))
-        })
-        .collect();
-    (!out.is_empty()).then_some(out)
+/// The dips written down that are not too old. The file of 2.0.5 and before had only the streams' numbers, which say
+/// nothing about whose they are, so its entries are left out.
+fn read_dips(path: &std::path::Path, now: i64) -> Vec<(SavedDip, i64)> {
+    let Some(file) = lum_core::store::load_json(path) else { return Vec::new() };
+    let one = |v: &Value| {
+        let base: Vec<f64> = v["volumes"].as_array()?.iter().filter_map(Value::as_f64).collect();
+        let since = v["since"].as_i64()?;
+        let dip = SavedDip { key: v["key"].as_str()?.into(), app: v["app"].as_str()?.into(), base };
+        (!dip.base.is_empty() && now - since < LEFTOVER_FOR).then_some((dip, since))
+    };
+    file["dips"].as_array().into_iter().flatten().filter_map(one).collect()
+}
+
+fn unix_now() -> i64 {
+    jiff::Timestamp::now().as_second()
 }
 
 /// The date and minute where the person is.
@@ -525,10 +597,10 @@ pub fn local_time() -> LocalTime {
     }
 }
 
-/// The seven days up to `today` (`YYYY-MM-DD`), oldest first.
-pub fn last_week(today: &str) -> Vec<String> {
+/// The `n` days up to `today` (`YYYY-MM-DD`), oldest first.
+pub fn last_days(today: &str, n: i64) -> Vec<String> {
     let Ok(day) = today.parse::<jiff::civil::Date>() else { return vec![today.to_owned()] };
-    (0..7)
+    (0..n)
         .rev()
         .filter_map(|back| day.checked_sub(jiff::Span::new().days(back)).ok())
         .map(|d| d.to_string())
@@ -583,8 +655,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_dips_are_forgotten() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let file = dir.path().join("hearing_dips.json");
+        let dip = |app: &str, since: i64| json!({"key": "1", "app": app, "volumes": [0.8], "since": since});
+        let all = json!({"dips": [dip("new", 1_000_000), dip("old", 1_000_000 - LEFTOVER_FOR)]});
+        std::fs::write(&file, all.to_string()).expect("written");
+        let read = read_dips(&file, 1_000_001);
+        assert_eq!(read.iter().map(|(d, _)| d.app.as_str()).collect::<Vec<_>>(), ["new"]);
+        std::fs::write(&file, r#"{"streams": {"12": [1.0]}}"#).expect("written");
+        assert!(read_dips(&file, 0).is_empty());
+    }
+
+    #[test]
     fn a_week_ends_today() {
-        let w = last_week("2026-03-02");
+        let w = last_days("2026-03-02", 7);
         assert_eq!(w.first().map(String::as_str), Some("2026-02-24"));
         assert_eq!(w.last().map(String::as_str), Some("2026-03-02"));
         assert_eq!(w.len(), 7);

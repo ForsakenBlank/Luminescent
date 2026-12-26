@@ -15,13 +15,14 @@
 //! "mykeys", and on Windows they go through the same keyboard hook as every other hotkey.
 
 mod dialog;
+mod map;
 mod run;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use egui::{Align, Id, Layout, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align, Id, Key, Layout, Rect, Sense, Ui, pos2, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_core::settings::Settings;
@@ -37,8 +38,8 @@ use crate::fonts::Weight;
 use crate::module::{CustomBind, HotkeyRow, MY_KEYS, Reply};
 use crate::panel::{FloatingPanel, Geometry};
 use crate::text::Text;
-use crate::theme::{DANGER, Role, Tokens, Tone};
-use crate::widgets::{Button, Combo, IconButton, TextInput, list, tip};
+use crate::theme::{Role, Tokens, Tone};
+use crate::widgets::{Button, Combo, EmptyState, IconButton, IconShape, TextInput, list, menu, tip};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule, paint};
 
 pub const KEY: &str = "keybinds";
@@ -54,7 +55,7 @@ pub const REMOVE: &str = "Remove…";
 pub const HINT: &str = "✎ edits a bind (its keys, and what it does or runs), ✕ removes it. New keybind works while \
                         Luminescent runs and can use any mouse button; Add to Hyprland config writes the bind into \
                         your config file. Red rows share their keys with another bind. Double-click opens a bind's \
-                        line in your config.";
+                        line in your config, and the keyboard works too: ↑ ↓, Enter opens, F2 edits, Delete removes.";
 pub const HINT_NO_HYPR: &str =
     "Every Luminescent hotkey. ✎ edits it, ✕ turns it off; red rows share their keys.";
 
@@ -109,9 +110,12 @@ impl Session for lum_hypr::Hypr {
 #[derive(Debug)]
 enum Cmd {
     Toggle,
-    Loaded(u64, Vec<HyprBind>),
+    /// The binds, and what Hyprland has to say against its config as it is.
+    Loaded(u64, Vec<HyprBind>, Vec<String>),
     Edited(Result<(), String>, String),
     Apps(Vec<(String, String)>),
+    /// The apps of the windows that are open.
+    Classes(Vec<String>),
 }
 
 /// A row of the table: the bind it shows and its four texts.
@@ -148,7 +152,8 @@ enum Then {
     },
     EditHyprland {
         bind: Box<HyprBind>,
-        keys: String,
+        /// `None`: as they are.
+        keys: Option<String>,
         command: Option<String>,
         ok: String,
     },
@@ -186,6 +191,9 @@ enum Act {
     AddMine,
     Sort(usize),
     Test,
+    ShowAll,
+    CopyKeys,
+    CopyDetails,
 }
 
 /// What the app answered about its hotkeys and actions.
@@ -200,6 +208,7 @@ pub struct KeybindsModule {
     panel: Option<FloatingPanel>,
     custom: Vec<Map<String, Value>>,
     rows: Vec<HyprBind>,
+    config_errors: Vec<String>,
     shown: Vec<Shown>,
     selected: Option<usize>,
     hotkeys: Vec<HotkeyRow>,
@@ -218,7 +227,15 @@ pub struct KeybindsModule {
     apps: Option<Vec<(String, String)>>,
     apps_asked: bool,
     focus_search: bool,
+    /// The arrows moved the selection: bring it into view.
+    scroll_to_selected: bool,
     bottom_height: f32,
+    /// The keyboard and mouse in place of the table (`keybinds.view`).
+    as_map: bool,
+    /// The modifiers the picture is of: Super, Ctrl, Alt, Shift.
+    layer: [bool; 4],
+    /// The free key that was clicked, for the dialog.
+    new_combo: String,
 }
 
 impl std::fmt::Debug for KeybindsModule {
@@ -235,9 +252,48 @@ pub fn config_dir() -> PathBuf {
     base.join("hypr")
 }
 
-/// "SUPER + SHIFT + G" for `super+shift+g` (one key plus modifiers).
-fn hypr_keys(combo: &str) -> String {
-    keys::to_hyprland(combo).into_iter().next().unwrap_or_default()
+/// "SUPER + SHIFT + G" for `super+shift+g` (one key plus modifiers), or what is wrong with the combo. Hyprland knows
+/// many more keys than Luminescent has names for (`period`, `mouse_down`, `XF86Tools`), so a key we do not know goes
+/// through as it was typed.
+fn hypr_keys(combo: &str) -> Result<String, String> {
+    let combo = normalize(combo);
+    if combo.is_empty() {
+        return Err("Press Record or type the keys.".into());
+    }
+    let parts = keys::parts(&combo);
+    let single: Vec<&str> = parts.iter().copied().filter(|p| !keys::is_modifier(p)).collect();
+    match single[..] {
+        [] => {}
+        [key] if !keys::keysym(key, Os::Linux).is_empty() => {}
+        [key] if key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':')) => {
+            let mods = parts.iter().filter_map(|p| keys::hypr_modifier(p));
+            return Ok(mods.chain([key]).collect::<Vec<_>>().join(" + "));
+        }
+        [key] => return Err(format!("Hyprland has no key called {key}.")),
+        _ => return Err("Use one key plus modifiers (super+shift+g).".into()),
+    }
+    keys::to_hyprland(&combo).into_iter().next().ok_or_else(|| "Press Record or type the keys.".into())
+}
+
+/// The keys of a Hyprland bind as the dialog shows them.
+fn dialog_keys(bind: &HyprBind) -> String {
+    let mods = bind.mods.iter().map(|m| if m == "SUPER" { "windows".to_owned() } else { m.to_lowercase() });
+    mods.chain([bind.key.to_lowercase()]).collect::<Vec<_>>().join("+")
+}
+
+/// "SUPER + G" as [`HyprBind::combo_id`] writes it, for a press.
+fn combo_of_keys(keys: &str) -> Option<(Vec<String>, String, bool)> {
+    let parts: Vec<&str> = keys.split('+').map(str::trim).collect();
+    let (last, mods) = parts.split_last()?;
+    let mut mods: Vec<String> = mods
+        .iter()
+        .map(|p| {
+            let upper = p.to_uppercase();
+            hyprbinds::list::mod_name(&upper).map_or(upper.clone(), str::to_owned)
+        })
+        .collect();
+    mods.sort();
+    Some((mods, last.to_lowercase(), false))
 }
 
 fn text_of(entry: &Map<String, Value>, key: &str) -> String {
@@ -248,8 +304,25 @@ fn text_of(entry: &Map<String, Value>, key: &str) -> String {
 pub fn owner_section(owner: &str) -> &str {
     match owner {
         "launcher" => "general",
+        hyprbinds::WORKSPACES_OWNER => "syscontrol",
         other => other,
     }
+}
+
+/// The file and line a config error names ("binds.lua:3: ..."), or the main config file.
+fn error_place(error: &str, config: &std::path::Path) -> (std::path::PathBuf, usize) {
+    for word in error.split_whitespace() {
+        let mut parts = word.trim_matches(|c: char| "\"'()[],".contains(c)).split(':');
+        let (Some(name), Some(line)) = (parts.next(), parts.next().and_then(|n| n.parse().ok())) else {
+            continue;
+        };
+        let file = config.join(name);
+        if file.is_file() {
+            return (file, line);
+        }
+    }
+    let lua = config.join("hyprland.lua");
+    (if lua.is_file() { lua } else { config.join("hyprland.conf") }, 1)
 }
 
 /// Which setting holds this Luminescent hotkey ("notes.hotkey"), or `None` (a dashboard item...).
@@ -300,6 +373,7 @@ impl KeybindsModule {
             panel: None,
             custom: Vec::new(),
             rows: Vec::new(),
+            config_errors: Vec::new(),
             shown: Vec::new(),
             selected: None,
             hotkeys: Vec::new(),
@@ -316,7 +390,11 @@ impl KeybindsModule {
             apps: None,
             apps_asked: false,
             focus_search: false,
+            scroll_to_selected: false,
             bottom_height: 120.0,
+            as_map: false,
+            layer: [true, false, false, false],
+            new_combo: String::new(),
         }
     }
 
@@ -354,15 +432,27 @@ impl KeybindsModule {
         self.session.is_some()
     }
 
-    fn custom_for(&self, combo: &str) -> Option<Map<String, Value>> {
-        let combo = normalize(combo);
-        self.custom.iter().find(|e| normalize(&text_of(e, "keys")) == combo).cloned()
+    /// The keybind a row of the list shows. Several can have the same keys, each for another app.
+    fn custom_for(&self, bind: &HyprBind) -> Option<Map<String, Value>> {
+        let combo = normalize(&bind.combo);
+        let mine: Vec<_> = self.custom.iter().filter(|e| normalize(&text_of(e, "keys")) == combo).collect();
+        let named = mine.iter().find(|e| {
+            let label = mine_label(e);
+            bind.action == label || bind.detail == label
+        });
+        named.or(mine.first()).map(|e| (*e).clone())
+    }
+
+    /// Whether other keybinds of yours have these keys, for another app.
+    fn shares_keys(&self, combo: &str) -> bool {
+        self.custom.iter().filter(|e| normalize(&text_of(e, "keys")) == combo).count() > 1
     }
 
     fn owner_title(&self, owner: &str) -> String {
         match owner {
             "launcher" => "Luminescent".into(),
             "dashboard" => "Dashboard".into(),
+            hyprbinds::WORKSPACES_OWNER => "Workspaces".into(),
             MY_KEYS => "My keybinds".into(),
             _ => self
                 .hotkeys
@@ -429,21 +519,33 @@ impl KeybindsModule {
             self.tools = list;
         }
         self.hotkeys = listing;
+        let row = |h: &HotkeyRow, label: String| OwnBind {
+            combo: h.combo.clone(),
+            owner: h.owner.clone(),
+            label,
+            keys: keys::to_hyprland(&h.combo),
+        };
         let own: Vec<OwnBind> = self
             .hotkeys
             .iter()
-            .map(|h| OwnBind {
-                combo: h.combo.clone(),
-                owner: h.owner.clone(),
-                label: h.label.clone(),
-                keys: keys::to_hyprland(&h.combo),
+            .flat_map(|h| {
+                let combo = normalize(&h.combo);
+                let mine = |e: &&Map<String, Value>| normalize(&text_of(e, "keys")) == combo;
+                let all: Vec<_> = self.custom.iter().filter(mine).collect();
+                if h.owner == MY_KEYS && !all.is_empty() {
+                    // the app registers keys once, whoever they are for
+                    all.into_iter().map(|e| row(h, mine_label(e))).collect()
+                } else {
+                    vec![row(h, h.label.clone())]
+                }
             })
             .collect();
         let (config, session, serial) = (self.places.config.clone(), self.session.clone(), self.serial);
         self.busy = true;
         self.on_thread("keybinds-read", move |inbox| {
-            let runtime = session.map(|s| s.binds()).unwrap_or_default();
-            inbox.push(Cmd::Loaded(serial, hyprbinds::load(&config, &runtime, &own)));
+            let runtime = session.as_ref().map(|s| s.binds()).unwrap_or_default();
+            let errors = session.map(|s| s.config_errors()).unwrap_or_default();
+            inbox.push(Cmd::Loaded(serial, hyprbinds::load(&config, &runtime, &own), errors));
         });
     }
 
@@ -467,6 +569,28 @@ impl KeybindsModule {
             })
             .collect();
         self.rows = rows;
+        for h in self.hotkeys.iter().filter(|h| !h.refused.is_empty()) {
+            let mine = |r: &&mut HyprBind| r.owner == h.owner && normalize(&r.combo) == normalize(&h.combo);
+            for row in self.rows.iter_mut().filter(mine) {
+                row.detail = format!("Not active: {}", h.refused);
+                row.conflict = true;
+            }
+        }
+        // the same keys for another app are no clash
+        let shared: Vec<bool> = self
+            .rows
+            .iter()
+            .map(|r| {
+                let same = |o: &&HyprBind| o.combo_id() == r.combo_id();
+                r.owner == MY_KEYS
+                    && self.shares_keys(&normalize(&r.combo))
+                    && self.rows.iter().filter(same).all(|o| o.owner == MY_KEYS)
+                    && !r.detail.starts_with("Not active")
+            })
+            .collect();
+        for (row, shared) in self.rows.iter_mut().zip(shared) {
+            row.conflict &= !shared;
+        }
         self.selected = None;
         self.fill();
     }
@@ -561,6 +685,9 @@ impl KeybindsModule {
             if let Some(apps) = &self.apps {
                 dialog.set_apps(apps.clone());
             }
+            self.on_thread("keybinds-windows", |inbox| {
+                inbox.push(Cmd::Classes(crate::caelestia::open_classes()));
+            });
         }
         self.ask = Some(Ask::Keys(dialog, job));
     }
@@ -602,17 +729,8 @@ impl KeybindsModule {
 
     /// "SUPER + G is already used by: Open BROWSER zen-browser", or nothing.
     fn clash(&self, keys: &str, release: bool, ignore: Option<&HyprBind>) -> String {
-        let parts: Vec<&str> = keys.split('+').map(str::trim).collect();
-        let Some((last, mods)) = parts.split_last() else { return String::new() };
-        let mut mods: Vec<String> = mods
-            .iter()
-            .map(|p| {
-                let upper = p.to_uppercase();
-                hyprbinds::list::mod_name(&upper).map_or(upper.clone(), str::to_owned)
-            })
-            .collect();
-        mods.sort();
-        let wanted = (mods, last.to_lowercase(), release);
+        let Some((mods, key, _)) = combo_of_keys(keys) else { return String::new() };
+        let wanted = (mods, key, release);
         let ignored = ignore.map(HyprBind::combo_id);
         let other = self.rows.iter().find(|r| Some(r.combo_id()) != ignored && r.combo_id() == wanted);
         match other {
@@ -659,8 +777,10 @@ impl KeybindsModule {
             Act::Refresh => self.reload(),
             Act::Select(i) => self.selected = Some(i),
             Act::Sort(col) => {
+                // up, down, and back to the order of the config
                 self.sort = match self.sort {
-                    Some((c, down)) if c == col => Some((col, !down)),
+                    Some((c, false)) if c == col => Some((col, true)),
+                    Some((c, true)) if c == col => None,
                     _ => Some((col, false)),
                 };
                 self.fill();
@@ -671,6 +791,14 @@ impl KeybindsModule {
                 }
             }
             Act::Test => self.test(),
+            Act::ShowAll => {
+                self.search.clear();
+                self.filter = 0;
+                self.focus_search = true;
+                self.fill();
+            }
+            Act::CopyKeys => self.copy(|bind| bind.keys.clone()),
+            Act::CopyDetails => self.copy(|bind| bind.detail.clone()),
             Act::Change => self.change(),
             Act::Delete => self.delete(),
             Act::AddHyprland => {
@@ -678,9 +806,60 @@ impl KeybindsModule {
                 self.open_dialog(dialog, KeysJob::AddHyprland);
             }
             Act::AddMine => {
-                let dialog = KeysDialog::new("New keybind", "").mine(&Map::new(), &self.tools);
+                let combo = std::mem::take(&mut self.new_combo);
+                let dialog = KeysDialog::new("New keybind", &combo).mine(&Map::new(), &self.tools);
                 self.open_dialog(dialog, KeysJob::AddMine);
             }
+        }
+    }
+
+    fn copy(&mut self, what: impl Fn(&HyprBind) -> String) {
+        let Some(text) = self.selected_bind().map(|bind| what(&bind)) else { return };
+        self.services.copy(TITLE, text);
+    }
+
+    /// The arrows, Enter, F2 and Delete on the list. Delete is the search box's while there is text in it.
+    fn keys(&mut self, ui: &Ui, acts: &mut Vec<Act>) {
+        let search_id = Id::unique("keybinds-search");
+        let focused = ui.memory(|m| m.focused());
+        if self.ask.is_some() || self.shown.is_empty() || focused.is_some_and(|id| id != search_id) {
+            return;
+        }
+        let typing = focused.is_some() && !self.search.is_empty();
+        let at = self.selected.and_then(|i| self.shown.iter().position(|s| s.index == i));
+        let last = self.shown.len() - 1;
+        let page = 10;
+        let (to, enter, edit, remove) = ui.input_mut(|i| {
+            let mut pressed = |key| i.consume_key(egui::Modifiers::NONE, key);
+            let to = if pressed(Key::ArrowDown) {
+                Some(at.map_or(0, |at| (at + 1).min(last)))
+            } else if pressed(Key::ArrowUp) {
+                Some(at.map_or(last, |at| at.saturating_sub(1)))
+            } else if pressed(Key::PageDown) {
+                Some(at.map_or(0, |at| (at + page).min(last)))
+            } else if pressed(Key::PageUp) {
+                Some(at.map_or(0, |at| at.saturating_sub(page)))
+            } else {
+                None
+            };
+            let on_one = at.is_some();
+            (
+                to,
+                on_one && pressed(Key::Enter),
+                on_one && pressed(Key::F2),
+                on_one && !typing && pressed(Key::Delete),
+            )
+        });
+        if let Some(to) = to {
+            self.selected = Some(self.shown[to].index);
+            self.scroll_to_selected = true;
+        }
+        if enter {
+            acts.push(Act::Open);
+        } else if edit {
+            acts.push(Act::Change);
+        } else if remove {
+            acts.push(Act::Delete);
         }
     }
 
@@ -688,7 +867,7 @@ impl KeybindsModule {
     fn test(&mut self) {
         let Some(bind) = self.selected_bind() else { return };
         if bind.owner == MY_KEYS {
-            if let Some(entry) = self.custom_for(&bind.combo) {
+            if let Some(entry) = self.custom_for(&bind) {
                 run::run_custom(&entry, &self.services, &self.command_log);
             }
             return;
@@ -709,7 +888,7 @@ impl KeybindsModule {
     fn change(&mut self) {
         let Some(bind) = self.selected_bind() else { return };
         if bind.origin == "luminescent" && bind.owner == MY_KEYS {
-            let Some(entry) = self.custom_for(&bind.combo) else { return };
+            let Some(entry) = self.custom_for(&bind) else { return };
             let dialog = KeysDialog::new("Edit keybind", &text_of(&entry, "keys")).mine(&entry, &self.tools);
             self.open_dialog(dialog, KeysJob::EditMine(entry));
             return;
@@ -732,12 +911,6 @@ impl KeybindsModule {
             self.ask = Some(Ask::Confirm(dialog, Then::Open(Box::new(bind))));
             return;
         }
-        let mut parts: Vec<String> = bind
-            .mods
-            .iter()
-            .map(|m| if m == "SUPER" { "windows".to_owned() } else { m.to_lowercase() })
-            .collect();
-        parts.push(bind.key.to_lowercase());
         let command = hyprbinds::runs_command(&bind).unwrap_or_default();
         let hint = if command.is_empty() {
             format!(
@@ -748,7 +921,7 @@ impl KeybindsModule {
             String::new()
         };
         let title = format!("Edit: {} {}", bind.action, bind.detail).trim().to_owned();
-        let dialog = KeysDialog::new(&title, &parts.join("+")).with_command(&command, &hint);
+        let dialog = KeysDialog::new(&title, &dialog_keys(&bind)).with_command(&command, &hint);
         self.open_dialog(dialog, KeysJob::EditHyprland { bind: Box::new(bind), command });
     }
 
@@ -761,7 +934,7 @@ impl KeybindsModule {
     fn delete(&mut self) {
         let Some(bind) = self.selected_bind() else { return };
         if bind.origin == "luminescent" && bind.owner == MY_KEYS {
-            if let Some(entry) = self.custom_for(&bind.combo) {
+            if let Some(entry) = self.custom_for(&bind) {
                 let text = format!("Remove {} ({})?", bind.keys, text_of(&entry, "name"));
                 let then = Then::RemoveMine { id: text_of(&entry, "id"), keys: bind.keys.clone() };
                 self.confirm("Remove keybind", &text, "Remove", then);
@@ -815,17 +988,52 @@ impl KeybindsModule {
         if text_of(entry, "value").is_empty() {
             return "Choose what it does.".into();
         }
+        let only = text_of(entry, "only").trim().to_lowercase();
+        let another = self.custom.iter().find(|e| {
+            normalize(&text_of(e, "keys")) == normalize(&combo)
+                && text_of(e, "only").trim().to_lowercase() == only
+                && ignore.is_none_or(|i| text_of(i, "id") != text_of(e, "id"))
+        });
+        if let Some(other) = another {
+            let keys = pretty(&combo, Os::current());
+            let name = text_of(other, "name");
+            return if only.is_empty() {
+                format!("{keys} is already your keybind {name}. Say for which app this one is, to have both.")
+            } else {
+                format!("{keys} is already your keybind {name} in that app.")
+            };
+        }
         let same = ignore.is_some_and(|i| normalize(&text_of(i, "keys")) == normalize(&combo));
         match self.owner_of(&combo) {
-            Some(owner) if !same => {
+            Some(owner) if !same && owner != MY_KEYS => {
                 format!(
                     "{} is already a Luminescent hotkey ({}).",
                     pretty(&combo, Os::current()),
                     self.owner_title(&owner)
                 )
             }
-            _ => String::new(),
+            _ if same => String::new(),
+            // Hyprland's own binds win: this one would be refused
+            _ => match hypr_keys(&combo).ok().and_then(|keys| self.hyprland_user(&keys)) {
+                Some(user) => format!(
+                    "Your Hyprland config uses {} for: {user}. Choose other keys, or remove that keybind first.",
+                    pretty(&combo, Os::current())
+                ),
+                None => String::new(),
+            },
         }
+    }
+
+    /// What your Hyprland config does with these keys.
+    fn hyprland_user(&self, keys: &str) -> Option<String> {
+        let wanted = combo_of_keys(keys)?;
+        let user = self.rows.iter().find(|r| {
+            (r.origin == "hyprland" || r.owner == hyprbinds::WORKSPACES_OWNER) && r.combo_id() == wanted
+        })?;
+        if user.owner == hyprbinds::WORKSPACES_OWNER {
+            return Some("the workspace sets (System Settings, Workspaces)".to_owned());
+        }
+        Some(format!("{} {}", user.action, user.detail).trim().to_owned())
     }
 
     /// Adds (`id` None), replaces or removes (`entry` None) one of your keybinds; the app saves the setting and
@@ -860,15 +1068,24 @@ impl KeybindsModule {
             .send(Request::SaveSetting { key: path.to_owned(), value: Value::String(combo.to_owned()) });
     }
 
+    /// Says what is wrong with what the keys dialog holds; the dialog comes back after it.
+    fn dialog_error(&mut self, text: &str, dialog: Box<KeysDialog>, job: KeysJob) {
+        let error = AskDialog::error(Id::unique("keybinds-mine-error"), TITLE, text);
+        self.ask = Some(Ask::KeysError(error, dialog, job));
+    }
+
     /// The keys dialog was saved.
     fn keys_saved(&mut self, dialog: Box<KeysDialog>, job: KeysJob) {
         match job {
             KeysJob::AddHyprland => {
-                let (keys, command) = (hypr_keys(&dialog.combo()), dialog.command());
-                if keys.is_empty() || command.is_empty() {
-                    self.error("Give it keys and a command.");
-                    return;
-                }
+                let command = dialog.command();
+                let keys = match hypr_keys(&dialog.combo()) {
+                    Ok(keys) if !command.is_empty() => keys,
+                    Ok(_) => {
+                        return self.dialog_error("Give it a command to run.", dialog, KeysJob::AddHyprland);
+                    }
+                    Err(e) => return self.dialog_error(&e, dialog, KeysJob::AddHyprland),
+                };
                 let clash = self.clash(&keys, false, None);
                 if clash.is_empty() {
                     self.add_hyprland(keys, command);
@@ -880,11 +1097,12 @@ impl KeybindsModule {
             KeysJob::AddMine | KeysJob::EditMine(_) => {
                 let entry = dialog.entry();
                 let old = if let KeysJob::EditMine(old) = &job { Some(old.clone()) } else { None };
-                let err = self.check_mine(&entry, old.as_ref());
+                let err = match self.check_mine(&entry, old.as_ref()) {
+                    fine if fine.is_empty() => dialog.unknown_app().unwrap_or_default(),
+                    err => err,
+                };
                 if !err.is_empty() {
-                    let error = AskDialog::error(Id::unique("keybinds-mine-error"), TITLE, &err);
-                    self.ask = Some(Ask::KeysError(error, dialog, job));
-                    return;
+                    return self.dialog_error(&err, dialog, job);
                 }
                 let (keys, name) = (pretty(&text_of(&entry, "keys"), Os::current()), text_of(&entry, "name"));
                 match old {
@@ -900,6 +1118,10 @@ impl KeybindsModule {
             }
             KeysJob::EditOwn { path, bind } => {
                 let new = dialog.combo();
+                let invalid = keys::validate(&new, Os::current());
+                if !invalid.is_empty() {
+                    return self.dialog_error(&invalid, dialog, KeysJob::EditOwn { path, bind });
+                }
                 let owner = if new.is_empty() { None } else { self.owner_of(&new) };
                 if let Some(owner) = owner
                     && normalize(&new) != normalize(&bind.combo)
@@ -921,30 +1143,36 @@ impl KeybindsModule {
                 self.done(Ok(()), &ok);
             }
             KeysJob::EditHyprland { bind, command } => {
-                let keys = hypr_keys(&dialog.combo());
-                if keys.is_empty() {
-                    return;
-                }
-                let new_command = dialog.command();
-                let clash = if keys == bind.keys {
-                    String::new()
+                // keys that were not touched stay as the config writes them, whatever we make of them
+                let new_keys = if normalize(&dialog.combo()) == normalize(&dialog_keys(&bind)) {
+                    None
                 } else {
-                    self.clash(&keys, bind.release, Some(&bind))
+                    match hypr_keys(&dialog.combo()) {
+                        Ok(keys) => Some(keys),
+                        Err(e) => {
+                            return self.dialog_error(&e, dialog, KeysJob::EditHyprland { bind, command });
+                        }
+                    }
                 };
+                let new_command = dialog.command();
+                let clash = new_keys
+                    .as_ref()
+                    .map_or_else(String::new, |keys| self.clash(keys, bind.release, Some(&bind)));
+                let keys = new_keys.clone().unwrap_or_else(|| bind.keys.clone());
                 let changed = (!new_command.is_empty() && new_command != command).then_some(new_command);
                 let ok = match &changed {
                     Some(c) => format!("{keys} now runs {c}"),
                     None => format!("{} is now on {keys}", bind.action),
                 };
                 if clash.is_empty() {
-                    self.edit_hyprland(bind, keys, changed, ok);
+                    self.edit_hyprland(bind, new_keys, changed, ok);
                 } else {
                     let text = format!("{clash}\n\nUse these keys anyway?");
                     self.confirm(
                         TITLE,
                         &text,
                         "Yes",
-                        Then::EditHyprland { bind, keys, command: changed, ok },
+                        Then::EditHyprland { bind, keys: new_keys, command: changed, ok },
                     );
                 }
             }
@@ -956,9 +1184,15 @@ impl KeybindsModule {
         self.edit_config(ok, move |hypr, places| hyprbinds::add(hypr, places, &keys, &command));
     }
 
-    fn edit_hyprland(&mut self, bind: Box<HyprBind>, keys: String, command: Option<String>, ok: String) {
+    fn edit_hyprland(
+        &mut self,
+        bind: Box<HyprBind>,
+        keys: Option<String>,
+        command: Option<String>,
+        ok: String,
+    ) {
         self.edit_config(ok, move |hypr, places| {
-            hyprbinds::edit(hypr, places, &bind, &keys, command.as_deref())
+            hyprbinds::edit(hypr, places, &bind, keys.as_deref(), command.as_deref())
         });
     }
 
@@ -1009,6 +1243,25 @@ impl KeybindsModule {
         };
     }
 
+    /// "Your Hyprland config already has errors", with the first one and its line in an editor.
+    fn config_banner(&mut self, ui: &mut Ui) {
+        let Some(first) = self.config_errors.first().map(|e| e.trim().to_owned()) else { return };
+        let more = self.config_errors.len() - 1;
+        let mut open = false;
+        ui.horizontal(|ui| {
+            open = ui.add(Button::new("Open in editor")).clicked();
+            let more = if more > 0 { format!("  (and {more} more)") } else { String::new() };
+            let text = format!("Your Hyprland config already has errors: {first}{more}");
+            tip(ui.add(Text::new(text).px(12.0).tone(crate::theme::Tone::Danger).elide()), &first);
+        });
+        if open {
+            let (file, line) = error_place(&first, &self.places.config);
+            if let Err(e) = lum_platform::runner::open_in_editor(&file, line) {
+                self.error(&e);
+            }
+        }
+    }
+
     fn body(&mut self, ui: &mut Ui, tokens: &Tokens, acts: &mut Vec<Act>) {
         let rect = ui.max_rect();
         let inner = Rect::from_min_max(rect.min + vec2(12.0, 10.0), rect.max - vec2(12.0, 12.0));
@@ -1020,11 +1273,12 @@ impl KeybindsModule {
 
         ui.horizontal(|ui| {
             let filter_width = 200.0;
-            let refresh_width = 80.0;
+            let refresh_width = 80.0 + 118.0;
             let search_id = Id::unique("keybinds-search");
             let before = self.search.clone();
             ui.add(
                 TextInput::new(&mut self.search)
+                    .search()
                     .hint(SEARCH_HINT)
                     .width(width - filter_width - refresh_width - 16.0)
                     .id(search_id),
@@ -1044,13 +1298,26 @@ impl KeybindsModule {
             if ui.add(Button::new("Refresh")).clicked() {
                 acts.push(Act::Refresh);
             }
+            let view = crate::widgets::segmented(ui, &["List", "Map"], usize::from(self.as_map));
+            if let Some(view) = view {
+                self.as_map = view == 1;
+                let value = if self.as_map { "map" } else { "list" };
+                self.services.send(Request::SaveSetting { key: "keybinds.view".into(), value: value.into() });
+            }
         });
 
+        self.config_banner(ui);
+        self.keys(ui, acts);
+
         let list_height = (ui.available_height() - self.bottom_height).max(ROW * 3.0);
-        list::list_frame(ui, |ui| {
-            ui.set_min_height(list_height - 6.0);
-            self.table(ui, tokens, list_height - 6.0, acts);
-        });
+        if self.as_map {
+            self.map(ui, tokens, list_height, acts);
+        } else {
+            list::list_frame(ui, |ui| {
+                ui.set_min_height(list_height - 6.0);
+                self.table(ui, tokens, list_height - 6.0, acts);
+            });
+        }
 
         let top = ui.cursor().min.y;
         ui.add(Text::new(self.count.as_str()).px(11.0).tone(Tone::Muted));
@@ -1078,7 +1345,7 @@ impl KeybindsModule {
                 }
             }
         });
-        ui.add(Text::new(if editable { HINT } else { HINT_NO_HYPR }).px(11.0).tone(Tone::Muted).wrap());
+        ui.add(Text::new(if editable { HINT } else { HINT_NO_HYPR }).px(11.0).tone(Tone::Help).wrap());
         let used = ui.min_rect().max.y - top + 8.0;
         if (used - self.bottom_height).abs() > 0.5 {
             self.bottom_height = used;
@@ -1137,15 +1404,23 @@ impl KeybindsModule {
             }
             x += w;
         }
-        ui.painter().hline(head.x_range(), head.max.y - 0.5, egui::Stroke::new(1.0, tokens.p.border));
+        ui.painter().hline(head.x_range(), head.max.y - 0.5, tokens.p.line());
+        if self.shown.is_empty() {
+            self.nothing(ui, height - ROW, acts);
+            return;
+        }
         let shown = &self.shown;
         let selected = self.selected;
-        crate::widgets::virtual_list(
+        let show = std::mem::take(&mut self.scroll_to_selected)
+            .then(|| shown.iter().position(|s| Some(s.index) == selected))
+            .flatten();
+        crate::widgets::virtual_list_at(
             ui,
             Id::unique("keybinds-list"),
             shown.len(),
             ROW,
             height - ROW,
+            show,
             |ui, i| {
                 let row = &shown[i];
                 let (rect, response) =
@@ -1164,7 +1439,7 @@ impl KeybindsModule {
                     if let Some(role) = role {
                         paint::fill(ui.painter(), rect, tokens.rs(), tokens, role, 1.0);
                     }
-                    let colour = if row.conflict { DANGER } else { tokens.p.text_primary };
+                    let colour = if row.conflict { tokens.p.danger } else { tokens.p.text_primary };
                     let mut x = rect.min.x;
                     for (col, w) in widths.iter().enumerate() {
                         let cell = Rect::from_min_size(pos2(x, rect.min.y), vec2(*w, ROW));
@@ -1193,6 +1468,25 @@ impl KeybindsModule {
                 } else if response.clicked() {
                     acts.push(Act::Select(row.index));
                 }
+                response.context_menu(|ui| {
+                    let mut pick = |ui: &mut Ui, label: &str, act: Act| {
+                        if menu::item(ui, label).clicked() {
+                            acts.extend([Act::Select(row.index), act]);
+                        }
+                    };
+                    pick(ui, "Edit…", Act::Change);
+                    pick(ui, "Open", Act::Open);
+                    pick(ui, "Test", Act::Test);
+                    menu::separator(ui);
+                    pick(ui, "Copy keys", Act::CopyKeys);
+                    if !row.cols[2].is_empty() {
+                        pick(ui, "Copy command", Act::CopyDetails);
+                    }
+                    menu::separator(ui);
+                    if menu::danger(ui, "Remove…").clicked() {
+                        acts.extend([Act::Select(row.index), Act::Delete]);
+                    }
+                });
                 if row.conflict {
                     response.on_hover_text("Another bind uses the same keys")
                 } else {
@@ -1203,10 +1497,37 @@ impl KeybindsModule {
     }
 }
 
+impl KeybindsModule {
+    /// What the table shows without rows: still reading, or a search that found nothing.
+    fn nothing(&self, ui: &mut Ui, height: f32, acts: &mut Vec<Act>) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let mut room = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        let reading = self.rows.is_empty() && (self.busy || self.answers.is_some());
+        if reading {
+            EmptyState::new(IconShape::Search, "Reading your keybinds…").show(&mut room);
+        } else if self.rows.is_empty() {
+            EmptyState::new(IconShape::Search, "No keybinds were found").show(&mut room);
+        } else {
+            let empty = EmptyState::new(IconShape::Search, "No keybind matches")
+                .button(Button::new("Clear search"))
+                .show(&mut room);
+            if empty.is_some() {
+                acts.push(Act::ShowAll);
+            }
+        }
+    }
+}
+
 fn uuid_hex() -> String {
     let mut id = lum_core::notes::new_id();
     id.truncate(8);
     id
+}
+
+/// The name of one of your keybinds in the list, with the app it is for.
+fn mine_label(entry: &Map<String, Value>) -> String {
+    let (name, only) = (text_of(entry, "name"), text_of(entry, "only"));
+    if only.trim().is_empty() { name } else { format!("{name} (only in {})", only.trim()) }
 }
 
 impl Module for KeybindsModule {
@@ -1233,6 +1554,7 @@ impl Module for KeybindsModule {
 
     /// Only your own keybinds are read again: the panel stays open.
     fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
+        self.as_map = cx.settings.get_str("keybinds.view") == Some("map");
         self.custom = cx
             .settings
             .get("keybinds.custom")
@@ -1253,15 +1575,25 @@ impl UiModule for KeybindsModule {
     }
 
     fn custom_binds(&self) -> Vec<CustomBind> {
-        self.custom
-            .iter()
-            .map(|e| CustomBind {
-                combo: text_of(e, "keys"),
+        let mut out: Vec<CustomBind> = Vec::new();
+        for e in &self.custom {
+            let combo = text_of(e, "keys");
+            let always = e.get("always").is_some_and(|v| v.as_bool().unwrap_or(false));
+            // keys with several keybinds, each for another app, are one hotkey
+            let there = out.iter_mut().find(|b| normalize(&b.combo) == normalize(&combo));
+            if let Some(there) = there.filter(|_| !combo.is_empty()) {
+                there.name = format!("{} / {}", there.name, text_of(e, "name"));
+                there.always |= always;
+                continue;
+            }
+            out.push(CustomBind {
+                combo,
                 id: format!("mine:{}", text_of(e, "id")),
                 name: text_of(e, "name"),
-                always: e.get("always").is_some_and(|v| v.as_bool().unwrap_or(false)),
-            })
-            .collect()
+                always,
+            });
+        }
+        out
     }
 
     fn bind_pressed(&mut self, id: &str) {
@@ -1270,7 +1602,10 @@ impl UiModule for KeybindsModule {
         } else if let Some(mine) = id.strip_prefix("mine:")
             && let Some(entry) = self.custom.iter().find(|e| text_of(e, "id") == mine)
         {
-            run::run_custom(entry, &self.services, &self.command_log);
+            let combo = normalize(&text_of(entry, "keys"));
+            let all =
+                self.custom.iter().filter(|e| normalize(&text_of(e, "keys")) == combo).cloned().collect();
+            run::run_for_app(all, &self.services, &self.command_log);
         }
     }
 
@@ -1282,10 +1617,20 @@ impl UiModule for KeybindsModule {
         for cmd in self.inbox.take() {
             match cmd {
                 Cmd::Toggle => self.toggle(cx.ctx),
-                Cmd::Loaded(serial, rows) => self.loaded(serial, rows, cx.settings),
+                Cmd::Loaded(serial, rows, errors) => {
+                    if serial == self.serial {
+                        self.config_errors = errors;
+                    }
+                    self.loaded(serial, rows, cx.settings);
+                }
                 Cmd::Edited(result, ok) => {
                     self.busy = false;
                     self.done(result, &ok);
+                }
+                Cmd::Classes(classes) => {
+                    if let Some(Ask::Keys(dialog, _) | Ask::KeysError(_, dialog, _)) = self.ask.as_mut() {
+                        dialog.set_classes(classes);
+                    }
                 }
                 Cmd::Apps(apps) => {
                     if let Some(Ask::Keys(dialog, _) | Ask::KeysError(_, dialog, _)) = self.ask.as_mut() {
@@ -1324,8 +1669,14 @@ mod tests {
 
     #[test]
     fn hyprland_keys_and_sections() {
-        assert_eq!(hypr_keys("windows+shift+g"), "SUPER + SHIFT + g");
-        assert_eq!(hypr_keys(""), "");
+        assert_eq!(hypr_keys("windows+shift+g").as_deref(), Ok("SUPER + SHIFT + g"));
+        // Hyprland's own names, which Luminescent has none for
+        assert_eq!(hypr_keys("super+period").as_deref(), Ok("SUPER + period"));
+        assert_eq!(hypr_keys("super+mouse_down").as_deref(), Ok("SUPER + mouse_down"));
+        assert_eq!(hypr_keys("ctrl++").as_deref(), Ok("CTRL + plus"));
+        for wrong in ["", "super+a+b", "super+(oops)"] {
+            assert!(hypr_keys(wrong).is_err(), "{wrong:?}");
+        }
         assert_eq!(owner_section("launcher"), "general");
         assert_eq!(owner_section("notes"), "notes");
     }

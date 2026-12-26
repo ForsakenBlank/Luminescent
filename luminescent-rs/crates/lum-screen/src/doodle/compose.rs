@@ -23,6 +23,15 @@ fn to_pixmap(frame: &Frame) -> Option<Pixmap> {
     Pixmap::from_vec(frame.rgba.clone(), size)
 }
 
+/// A drawing by itself, see-through where nothing is.
+pub fn drawing_only(drawing: &Pixmap) -> Frame {
+    let rgba = drawing.pixels().iter().flat_map(|p| {
+        let c = p.demultiply();
+        [c.red(), c.green(), c.blue(), c.alpha()]
+    });
+    Frame { width: drawing.width(), height: drawing.height(), rgba: rgba.collect() }
+}
+
 /// The picture, `scale` real pixels to a layout pixel.
 pub fn compose(layers: &[Layer<'_>], scale: f32) -> Frame {
     let virt = layers.iter().fold(IRect::default(), |acc, l| acc.union(&l.rect));

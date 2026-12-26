@@ -22,7 +22,9 @@ use crate::paint;
 use crate::panel::{FloatingPanel, Geometry};
 use crate::text::{caps, hint, mono};
 use crate::theme::{Gradient, Tokens, Tone, alpha, colour};
+use crate::widgets::focus;
 use crate::widgets::{self, Button, Combo, IconButton, Slider, SpinBox, TextInput};
+use crate::window::Screen;
 
 /// What the picker holds or hands back.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +63,8 @@ pub struct PickerEvent {
 const WIDTH: f32 = 380.0;
 const SOLID_HEIGHT: f32 = 560.0;
 const GRADIENT_HEIGHT: f32 = 1020.0;
+/// The strip at the bottom with Done and Cancel.
+const FOOT: f32 = 48.0;
 
 pub struct ColourDialog {
     panel: FloatingPanel,
@@ -80,11 +84,17 @@ pub struct ColourDialog {
     hex: String,
     stop_edit: Vec<Option<String>>,
     recent: Vec<Rgb>,
+    /// `recent` as a thread reads it.
+    reading: Option<std::sync::mpsc::Receiver<Vec<Rgb>>>,
+    /// The colours it picks for, when they are not the active theme's (the editor's live ones).
+    palette: Option<crate::theme::Palette>,
     files: (PathBuf, PathBuf),
     events: Vec<PickerEvent>,
     /// The screen colour picker (phase 9) is there to ask.
     pub screen_picker: bool,
     wants_screen: bool,
+    /// The window has to be as tall as what it holds now, on the next frame.
+    refit: bool,
 }
 
 impl std::fmt::Debug for ColourDialog {
@@ -129,10 +139,13 @@ impl ColourDialog {
             hex: String::new(),
             stop_edit: Vec::new(),
             recent: Vec::new(),
+            reading: None,
+            palette: None,
             files: (picker_file, eyedropper_file),
             events: Vec::new(),
             screen_picker: false,
             wants_screen: false,
+            refit: false,
         }
     }
 
@@ -150,7 +163,13 @@ impl ColourDialog {
     pub fn open(&mut self, target: &str, title: &str, start: Picked, gradient: bool, near: Rect) {
         self.target = target.to_owned();
         self.allow_gradient = gradient;
-        self.recent = picker::recent(&self.files.0, &self.files.1);
+        self.palette = None;
+        let files = self.files.clone();
+        let (send, reading) = std::sync::mpsc::channel();
+        self.reading = Some(reading);
+        std::thread::spawn(move || {
+            let _ = send.send(picker::recent(&files.0, &files.1));
+        });
         self.start = match &start {
             Picked::Gradient(_) if !gradient => Picked::Colour(start.first()),
             _ => start,
@@ -179,10 +198,16 @@ impl ColourDialog {
         self.panel.set_title(if title.is_empty() { "Pick a colour" } else { title }, "");
         let size = self.size();
         self.panel.geometry = Geometry::from_rect(Rect::from_center_size(near.center(), size));
+        self.refit = true;
         let start_colour = if self.gradient_mode { self.stops[0].1 } else { self.solid };
         self.hsv = picker::hsv_of(start_colour);
         self.hex = start_colour.hex();
         self.panel.open();
+    }
+
+    /// The theme whose colours are offered and measured against; the active one when nothing is given.
+    pub fn set_palette(&mut self, palette: Option<crate::theme::Palette>) {
+        self.palette = palette;
     }
 
     pub fn close(&mut self) {
@@ -221,15 +246,20 @@ impl ColourDialog {
 
     fn finish(&mut self, accepted: bool) {
         if accepted {
-            match self.value() {
-                Some(Picked::Colour(c)) => picker::remember(&self.files.0, c),
-                Some(Picked::Gradient(ref g)) => {
-                    for (_, c) in &g.stops {
-                        picker::remember(&self.files.0, *c);
-                    }
+            let used: Vec<Rgb> = match self.value() {
+                Some(Picked::Colour(c)) => vec![c],
+                Some(Picked::Gradient(ref g)) => g.stops.iter().map(|(_, c)| *c).collect(),
+                None => Vec::new(),
+            };
+            let file = self.files.0.clone();
+            std::thread::spawn(move || {
+                // one at a time, also when two dialogs were finished right after each other
+                static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let _one = WRITING.lock();
+                for c in used {
+                    picker::remember(&file, c);
                 }
-                None => {}
-            }
+            });
             if let Some(v) = self.value() {
                 self.events.push(PickerEvent { target: self.target.clone(), kind: PickerKind::Done(v) });
             }
@@ -269,8 +299,7 @@ impl ColourDialog {
             self.solid
         };
         self.set_colour(c, None, false);
-        self.panel.geometry =
-            Geometry::from_rect(Rect::from_min_size(self.panel.geometry.rect().min, self.size()));
+        self.refit = true;
         self.emit_live();
     }
 
@@ -314,6 +343,20 @@ impl ColourDialog {
                 self.picked_from_screen(c);
             }
         }
+        if std::mem::take(&mut self.refit) {
+            let rect = Rect::from_min_size(self.panel.geometry.rect().min, self.size());
+            self.panel.geometry = Geometry::from_rect(fitted(rect, &crate::window::screens_in(ctx)));
+        }
+        if let Some(reading) = &self.reading {
+            match reading.try_recv() {
+                Ok(list) => {
+                    self.recent = list;
+                    self.reading = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint(),
+                Err(_) => self.reading = None,
+            }
+        }
         if self.panel.is_open() {
             let tokens = Tokens::of(ctx);
             let mut panel = std::mem::replace(
@@ -335,7 +378,9 @@ impl ColourDialog {
                 },
                 |ui| {
                     let (accept, dismiss) = self.body(ui, &tokens);
-                    done = accept;
+                    // always asked, so the key is used up even when the hex box already took it as Done
+                    let entered = crate::dialog::enter_saves(ui.ctx());
+                    done = accept || (entered && !dismiss);
                     cancel = dismiss;
                 },
             );
@@ -343,9 +388,8 @@ impl ColourDialog {
             if let Some(i) = mode_change {
                 self.set_mode(i == 1);
             }
-            // always asked, so the key is used up even when the hex box already took it as Done
-            if crate::dialog::enter_saves(ctx) && !cancel {
-                done = true;
+            if self.refit {
+                ctx.request_repaint();
             }
             if done {
                 self.finish(true);
@@ -360,29 +404,38 @@ impl ColourDialog {
     fn body(&mut self, ui: &mut Ui, tokens: &Tokens) -> (bool, bool) {
         let mut accept = false;
         let mut dismiss = false;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let margin = egui::Margin { left: 16, right: 16, top: 12, bottom: 14 };
-            egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 10.0);
-                if self.gradient_mode {
-                    self.gradient_tools(ui, tokens);
-                }
-                self.picker_area(ui, tokens);
-                self.hex_row(ui, tokens, &mut accept);
-                self.readable_line(ui, tokens);
-                self.chip_rows(ui, tokens);
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(Button::primary("Done")).clicked() {
-                            accept = true;
-                        }
-                        if ui.add(Button::ghost("Cancel")).clicked() {
-                            dismiss = true;
-                        }
-                    });
+        // the buttons stay in sight however much there is above them
+        let whole = ui.available_rect_before_wrap();
+        let foot = Rect::from_min_max(pos2(whole.min.x, whole.max.y - FOOT), whole.max);
+        let above = Rect::from_min_max(whole.min, pos2(whole.max.x, foot.min.y));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let margin = egui::Margin { left: 16, right: 16, top: 12, bottom: 8 };
+                egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 10.0);
+                    if self.gradient_mode {
+                        self.gradient_tools(ui, tokens);
+                    }
+                    self.picker_area(ui, tokens);
+                    self.hex_row(ui, tokens, &mut accept);
+                    self.readable_line(ui, tokens);
+                    self.chip_rows(ui, tokens);
                 });
             });
         });
+        let row = foot.shrink2(vec2(16.0, 0.0));
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if ui.add(Button::primary("Done")).clicked() {
+                    accept = true;
+                }
+                if ui.add(Button::ghost("Cancel")).clicked() {
+                    dismiss = true;
+                }
+            },
+        );
         (accept, dismiss)
     }
 
@@ -460,14 +513,12 @@ impl ColourDialog {
             Picked::Gradient(g) if self.allow_gradient => {
                 self.use_gradient(&g);
                 self.gradient_mode = true;
-                self.panel.geometry =
-                    Geometry::from_rect(Rect::from_min_size(self.panel.geometry.rect().min, self.size()));
+                self.refit = true;
             }
             Picked::Colour(c) => {
                 if self.gradient_mode {
                     self.gradient_mode = false;
-                    self.panel.geometry =
-                        Geometry::from_rect(Rect::from_min_size(self.panel.geometry.rect().min, self.size()));
+                    self.refit = true;
                 }
                 self.set_colour(c, None, true);
             }
@@ -484,7 +535,8 @@ impl ColourDialog {
         let white_on = picker::contrast(c, Rgb::WHITE);
         let black_on = picker::contrast(c, Rgb::from_u32(0x111111));
         let (name, ratio) = if white_on >= black_on { ("WHITE", white_on) } else { ("BLACK", black_on) };
-        let background = Rgb::new(tokens.p.bg_base.r(), tokens.p.bg_base.g(), tokens.p.bg_base.b());
+        let base = self.palette.as_ref().unwrap_or(&tokens.p).bg_base;
+        let background = Rgb::new(base.r(), base.g(), base.b());
         ui.add(
             mono(format!(
                 "TEXT ON IT: {name} {ratio:.1}:1   ·   AGAINST THE BACKGROUND {:.1}:1",
@@ -503,7 +555,7 @@ impl ColourDialog {
             self.solid
         };
         let theme: Vec<Rgb> = {
-            let p = &tokens.p;
+            let p = self.palette.as_ref().unwrap_or(&tokens.p);
             let mut out: Vec<Rgb> = Vec::new();
             for c in [
                 p.primary,
@@ -539,7 +591,7 @@ impl ColourDialog {
                     rect.left_center(),
                     egui::Align2::LEFT_CENTER,
                     name,
-                    tokens.font(9.0, crate::fonts::Weight::SemiBold, true),
+                    tokens.font(10.5, crate::fonts::Weight::SemiBold, true),
                     tokens.p.text_muted,
                 );
                 for c in colours.iter().take(11) {
@@ -564,7 +616,7 @@ impl ColourDialog {
         if let Some(g) = EngineGradient::new(self.kind, self.angle, self.stops.clone()) {
             paint::gradient(ui.painter(), preview, 8.0, &Gradient::from(&g), 1.0);
         }
-        ui.painter().rect_stroke(preview, 8.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+        ui.painter().rect_stroke(preview, tokens.p.chip(8.0), tokens.p.line(), StrokeKind::Inside);
 
         let mut changed = false;
         let bar =
@@ -660,7 +712,7 @@ impl ColourDialog {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            ui.add(caps("DIRECTION").px(9.5).spacing(0.12).tone(Tone::Muted));
+            ui.add(caps("DIRECTION").px(10.5).spacing(0.12).tone(Tone::Muted));
             ui.add_space(4.0);
             for (arrow, angle) in [
                 ("↑", 0.0),
@@ -688,7 +740,7 @@ impl ColourDialog {
         let mut chosen: Option<EngineGradient> = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add(caps("IDEAS").px(9.5).spacing(0.12).tone(Tone::Muted));
+            ui.add(caps("IDEAS").px(10.5).spacing(0.12).tone(Tone::Muted));
             ui.add_space(4.0);
             for (name, g) in picker::ideas_for(first) {
                 if chip(ui, ChipFill::Gradient(Gradient::from(&g)), 22.0, false, name, tokens).clicked() {
@@ -698,7 +750,7 @@ impl ColourDialog {
         });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add(caps("PRESETS").px(9.5).spacing(0.12).tone(Tone::Muted));
+            ui.add(caps("PRESETS").px(10.5).spacing(0.12).tone(Tone::Muted));
             ui.add_space(4.0);
             let accent = EngineGradient::new(
                 Kind::Linear,
@@ -794,6 +846,23 @@ impl ColourDialog {
     }
 }
 
+/// `rect` moved, and made lower if it has to be, so that all of it is on the screen it is on and clear of the
+/// bars. What does not fit then scrolls.
+fn fitted(rect: Rect, screens: &[Screen]) -> Rect {
+    let on = |s: &&Screen| s.rect.contains(rect.center_top());
+    let shared = |s: &Screen| s.rect.intersect(rect).size().max(Vec2::ZERO);
+    let screen = screens.iter().find(on).or_else(|| {
+        screens.iter().max_by(|a, b| {
+            let (a, b) = (shared(a), shared(b));
+            (a.x * a.y).total_cmp(&(b.x * b.y))
+        })
+    });
+    let Some(work) = screen.map(|s| s.work) else { return rect };
+    let size = rect.size().min(work.size());
+    let min = rect.min.clamp(work.min, work.max - size);
+    Rect::from_min_size(min, size)
+}
+
 fn rgb_of(c: Color32) -> Rgb {
     Rgb::new(c.r(), c.g(), c.b())
 }
@@ -820,7 +889,7 @@ fn sv_square(ui: &mut Ui, area: Rect, h: f64, s: f64, v: f64, tokens: &Tokens) -
     ) {
         paint::gradient(painter, r, 8.0, &down, 1.0);
     }
-    painter.rect_stroke(r, 8.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+    painter.rect_stroke(r, tokens.p.chip(8.0), tokens.p.line(), StrokeKind::Inside);
     let knob = pos2(r.min.x + s as f32 * r.width(), r.min.y + (1.0 - v as f32) * r.height());
     painter.circle(
         knob,
@@ -832,6 +901,8 @@ fn sv_square(ui: &mut Ui, area: Rect, h: f64, s: f64, v: f64, tokens: &Tokens) -
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
+    focus::keep_arrows(ui, &response, true);
+    focus::ring(ui, &response, r, 8.0, tokens);
     let mut out = None;
     if response.is_pointer_button_down_on() || response.dragged() {
         response.request_focus();
@@ -876,7 +947,8 @@ fn hue_strip(ui: &mut Ui, h: f64, tokens: &Tokens) -> Option<f64> {
         Stroke::new(3.0, Color32::from_black_alpha(110)),
     );
     painter.circle_stroke(centre, 8.0, Stroke::new(2.0, Color32::WHITE));
-    let _ = tokens;
+    focus::keep_arrows(ui, &response, false);
+    focus::ring(ui, &response, track, track.height() / 2.0, tokens);
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -922,9 +994,10 @@ pub fn chip(ui: &mut Ui, fill: ChipFill, size: f32, active: bool, tip: &str, tok
     } else if response.hovered() {
         Stroke::new(1.0, tokens.p.text_muted)
     } else {
-        Stroke::new(1.0, tokens.p.border)
+        tokens.p.line()
     };
     ui.painter().circle_stroke(r.center(), if active { radius + 1.0 } else { radius }, ring);
+    focus::ring(ui, &response, r.shrink(1.0), radius, tokens);
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1067,6 +1140,7 @@ fn gradient_bar(
         *drag = None;
         *removing = false;
     }
+    focus::keep_arrows(ui, &response, false);
     if response.has_focus() {
         let (delete, dx, big) = ui.input(|i| {
             (
@@ -1091,7 +1165,13 @@ fn gradient_bar(
         paint::gradient(ui.painter(), track, 6.0, &Gradient::from(&g), 1.0);
     }
     let painter = ui.painter();
-    painter.rect_stroke(track, 6.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+    painter.rect_stroke(
+        track,
+        crate::theme::Tokens::of(ui.ctx()).p.chip(6.0),
+        tokens.p.line(),
+        StrokeKind::Inside,
+    );
+    focus::ring(ui, &response, track, 6.0, tokens);
     for (i, (pos, c)) in stops.iter().enumerate() {
         let x = x_of(*pos);
         let selected = i == *current;
@@ -1120,6 +1200,23 @@ fn gradient_bar(
 
 /// A framed swatch (colour or gradient) with its hex code; click it to pick. With `unset_text` it can also be
 /// empty (`None`), showing that text, like "Theme".
+/// A swatch of a colour that is not set here: what it follows shows through, with a word that says so.
+pub fn swatch_following(ui: &mut Ui, follows: &Picked, words: &str, width: f32, name: &str) -> Response {
+    let response = ui.scope(|ui| {
+        ui.multiply_opacity(0.45);
+        swatch(ui, Some(follows), "", width, name)
+    });
+    let (rect, tokens) = (response.inner.rect, Tokens::of(ui.ctx()));
+    // over the number of the colour, which is not one of this part's own
+    let chip = if matches!(follows, Picked::Gradient(_)) { 48.0 } else { 30.0 };
+    let over = Rect::from_min_max(rect.min + vec2(chip, 1.0), rect.max - vec2(1.0, 1.0));
+    ui.painter().rect_filled(over, tokens.rs(), tokens.p.bg_frame);
+    let font = tokens.font(11.5, crate::fonts::Weight::Regular, false);
+    let at = pos2(rect.min.x + chip + 4.0, rect.center().y);
+    ui.painter().text(at, egui::Align2::LEFT_CENTER, words, font, tokens.p.text_muted);
+    response.inner
+}
+
 pub fn swatch(ui: &mut Ui, value: Option<&Picked>, unset_text: &str, width: f32, name: &str) -> Response {
     let tokens = Tokens::of(ui.ctx());
     let (area, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
@@ -1142,7 +1239,7 @@ pub fn swatch(ui: &mut Ui, value: Option<&Picked>, unset_text: &str, width: f32,
             }
             match fill_of(v) {
                 ChipFill::Colour(c) => {
-                    painter.rect_filled(chip_rect, 5.0, c);
+                    painter.rect_filled(chip_rect, tokens.p.chip(5.0), c);
                 }
                 ChipFill::Gradient(g) => paint::gradient(painter, chip_rect, 5.0, &g, 1.0),
             }
@@ -1167,6 +1264,7 @@ pub fn swatch(ui: &mut Ui, value: Option<&Picked>, unset_text: &str, width: f32,
         tokens.font(11.5, crate::fonts::Weight::Medium, true),
         colour_text,
     );
+    focus::ring(ui, &response, area, radius, &tokens);
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1177,4 +1275,24 @@ pub fn swatch(ui: &mut Ui, value: Option<&Picked>, unset_text: &str, width: f32,
 
 fn rounded_dash(r: Rect) -> Vec<Pos2> {
     vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dialog_stays_on_its_screen_when_it_grows() {
+        let mut right = Screen::new("HDMI-A-2", Rect::from_min_size(pos2(1920.0, 0.0), vec2(1920.0, 1080.0)));
+        right.work = Rect::from_min_max(pos2(1980.0, 10.0), pos2(3830.0, 1070.0));
+        let left = Screen::new("HDMI-A-3", Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0)));
+        let screens = [left, right];
+        let big = vec2(WIDTH, GRADIENT_HEIGHT);
+        let grown = fitted(Rect::from_min_size(pos2(2700.0, 260.0), big), &screens);
+        assert_eq!(grown, Rect::from_min_size(pos2(2700.0, 50.0), big));
+        let tall = fitted(Rect::from_min_size(pos2(3700.0, 260.0), vec2(WIDTH, 1400.0)), &screens);
+        assert_eq!(tall, Rect::from_min_max(pos2(3830.0 - WIDTH, 10.0), pos2(3830.0, 1070.0)));
+        let fits = Rect::from_min_size(pos2(300.0, 200.0), vec2(WIDTH, SOLID_HEIGHT));
+        assert_eq!(fitted(fits, &screens), fits);
+    }
 }

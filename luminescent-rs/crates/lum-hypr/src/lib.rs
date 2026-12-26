@@ -11,11 +11,14 @@
 //!
 //! Window titles carry invisible [`marker`]s so the rules can tell our windows apart.
 
+pub mod animations;
 pub mod hyprbinds;
 pub mod lua;
 pub mod marker;
 pub mod workspaces;
 
+#[cfg(unix)]
+pub mod act;
 #[cfg(unix)]
 pub mod events;
 #[cfg(all(unix, feature = "fake"))]

@@ -11,7 +11,7 @@ use lum_atlas::store::Store;
 use lum_core::clock::FixedClock;
 use serde_json::json;
 
-const RULES: Rules = Rules { lead_minutes: 15, task_hour: 9 };
+const RULES: Rules = Rules { lead_minutes: 15, task_hour: 9, catch_up_minutes: 120 };
 
 fn ms(h: i8, m: i8) -> i64 {
     date(2026, 11, 23).at(h, m, 0, 0).to_zoned_datetime(TimeZone::UTC).unwrap().timestamp().as_millisecond()
@@ -51,6 +51,27 @@ fn events_and_tasks_are_told_once() {
     assert_eq!(gym.notices, [("📅 Gym".to_owned(), "Starts now".to_owned())]);
     let tomorrow = date(2026, 11, 24).at(0, 0, 0, 0).to_zoned_datetime(TimeZone::UTC).unwrap();
     assert_eq!(gym.next_ms, Some(tomorrow.timestamp().as_millisecond()));
+}
+
+#[test]
+fn an_event_that_began_while_the_computer_slept_is_told_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("atlas_sync.json"));
+    store.state["shadow"] = json!({
+        "event/a": {"kind": "event", "uid": "a", "fields": {"title": "Dentist", "startsAt": ms(10, 10)}},
+        "event/b": {"kind": "event", "uid": "b", "fields": {"title": "Long ago", "startsAt": ms(7, 0)}},
+    });
+    let woke = check(&mut store, ms(11, 0), RULES, &TimeZone::UTC);
+    assert_eq!(woke.notices, [("📅 Dentist".to_owned(), "Started at 10:10".to_owned())]);
+    assert!(check(&mut store, ms(11, 1), RULES, &TimeZone::UTC).notices.is_empty(), "once");
+
+    let at_start = Rules { lead_minutes: 0, ..RULES };
+    store.state["shadow"]["event/c"] =
+        json!({"kind": "event", "uid": "c", "fields": {"title": "Tea", "startsAt": ms(16, 0)}});
+    let early = check(&mut store, ms(15, 50), at_start, &TimeZone::UTC);
+    assert_eq!((early.notices.len(), early.next_ms), (0, Some(ms(16, 0))));
+    let tea = check(&mut store, ms(16, 0), at_start, &TimeZone::UTC);
+    assert_eq!(tea.notices, [("📅 Tea".to_owned(), "Starts now".to_owned())]);
 }
 
 #[test]

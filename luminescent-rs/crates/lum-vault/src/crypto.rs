@@ -45,6 +45,9 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// How much longer sealed data is than what is in it: the nonce and the tag.
+pub const OVERHEAD: u64 = 12 + 16;
+
 pub fn seal(key: &[u8; 32], data: &[u8], aad: &[u8]) -> Vec<u8> {
     seal_with_nonce(key, &random_bytes::<12>(), data, aad)
 }

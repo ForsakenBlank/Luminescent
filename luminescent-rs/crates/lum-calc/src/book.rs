@@ -64,11 +64,20 @@ pub struct Options {
     pub degrees: bool,
     pub currency: bool,
     pub history_limit: usize,
+    /// `calculator.implicit_multiply`.
+    pub implicit: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { decimals: 10, thousands: true, degrees: true, currency: true, history_limit: 200 }
+        Options {
+            decimals: 10,
+            thousands: true,
+            degrees: true,
+            currency: true,
+            history_limit: 200,
+            implicit: true,
+        }
     }
 }
 
@@ -195,10 +204,15 @@ impl Book {
         fmt(value, self.options.decimals, self.options.thousands, self.base())
     }
 
+    /// A number as text to paste: no thousands separators.
+    pub fn plain_number(&self, value: &Num) -> String {
+        fmt(value, self.options.decimals, false, self.base()).replace(' ', "")
+    }
+
     /// A result as text to paste: no thousands separators and no unit.
     pub fn plain(&self, entry: &Entry) -> String {
         match entry.value() {
-            Some(value) => fmt(&value, self.options.decimals, false, self.base()).replace(' ', ""),
+            Some(value) => self.plain_number(&value),
             None => entry.result().to_owned(),
         }
     }
@@ -212,7 +226,7 @@ impl Book {
         for pin in &self.pins {
             variables.insert(pin.var().to_owned(), pin.value().unwrap_or_else(|| Num::from(0)));
         }
-        Scope { variables, degrees: self.options.degrees }
+        Scope { variables, degrees: self.options.degrees, implicit: self.options.implicit }
     }
 
     /// `*2` carries on from the last answer.

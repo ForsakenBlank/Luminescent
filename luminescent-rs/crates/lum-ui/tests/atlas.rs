@@ -133,6 +133,13 @@ fn a_phone_connects_syncs_and_hosting_stops() {
     assert!(h.query_by_label("ADDRESS").is_some());
     assert_eq!(h.state().module.status(), "Waiting for Atlas…");
 
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    call_stepping(&mut h, port, wrong, json!({"action": "hello"})).unwrap_err();
+    assert_eq!(h.state().module.status(), "Wrong code, 9 tries left");
+    assert_eq!(h.state().module.chips().len(), 1);
+    let error = call_stepping(&mut h, port, &code, json!({"action": "dance"})).unwrap_err();
+    assert_eq!(h.state().module.status(), format!("The sync did not work: {error}"));
+
     let hello = call_stepping(&mut h, port, &code, json!({"action": "hello", "name": "Pixel"})).unwrap();
     assert_eq!(hello["app"], "luminescent");
     assert_eq!(h.state().module.status(), "Pixel connected");

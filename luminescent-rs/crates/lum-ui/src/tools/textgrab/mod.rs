@@ -7,28 +7,37 @@
 
 use std::time::Instant;
 
-use egui::{Color32, Context, CursorIcon, Id, Key, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
+use egui::{Color32, Context, CursorIcon, Key, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use lum_core::actions::Action;
 use lum_core::module::{Module, ModuleCx, StartError};
 use lum_platform::capture::Frame;
+use lum_platform::ocr::Reading;
 use lum_screen::{IRect, Point, ocr};
 
 use crate::panel::{FloatingPanel, Geometry, centred_on};
 use crate::text::Text;
 use crate::theme::{Tokens, Tone};
 use crate::tools::edit::cursor_screen_rect;
-use crate::tools::frozen::{self, FrozenScreens, Shot};
+use crate::tools::frozen::{self, FrozenScreens, Grabbed};
+use crate::tools::hint_bar;
 use crate::widgets::{Button, TextArea};
 use crate::{Bind, Inbox, Request, Services, UiCx, UiModule};
 
 const TITLE: &str = "Text Grab";
+/// The card while the text is being read.
+const CARD: &str = "textgrab";
+/// It is gone long before this: the reader gives up at half a minute.
+const CARD_MS: u32 = 35_000;
 
 /// What reads the text: the system's OCR, or a stand-in in tests.
-pub type Recogniser = std::sync::Arc<dyn Fn(&Frame, bool) -> Result<String, String> + Send + Sync>;
+pub type Recogniser = std::sync::Arc<dyn Fn(&Frame, &Reading) -> Result<String, String> + Send + Sync>;
 
 enum Cmd {
     Grab(Instant),
-    Grabbed(Result<Vec<Shot>, String>, Instant),
+    Grabbed(Result<Grabbed, String>, Instant),
+    /// The same area as last time.
+    Again,
+    GrabbedAgain(Result<Grabbed, String>),
     Recognised(Result<String, String>),
 }
 
@@ -61,11 +70,17 @@ pub struct TextGrabModule {
     inbox: Inbox<Cmd>,
     services: Services,
     running: bool,
-    keep_lines: bool,
+    reading: Reading,
     upscale: bool,
+    /// `textgrab.invert_dark`.
+    invert_dark: bool,
     review: bool,
+    /// The area read last: its monitor and the box on it in real pixels.
+    last: Option<(String, IRect)>,
     selecting: Option<Selecting>,
     grabbing: bool,
+    /// `ui.tools_hide_overlay`.
+    clears_screen: bool,
     /// Recognition is running.
     busy: bool,
     open_review: Option<Review>,
@@ -84,11 +99,14 @@ impl TextGrabModule {
             inbox: Inbox::new(services),
             services: services.clone(),
             running: false,
-            keep_lines: true,
+            reading: Reading { keep_lines: true, languages: String::new() },
             upscale: true,
+            invert_dark: true,
             review: false,
+            last: None,
             selecting: None,
             grabbing: false,
+            clears_screen: true,
             busy: false,
             open_review: None,
             recogniser: std::sync::Arc::new(lum_platform::ocr::recognise),
@@ -121,21 +139,50 @@ impl TextGrabModule {
         for cmd in self.inbox.take() {
             match cmd {
                 Cmd::Grab(asked) => {
-                    if self.selecting.is_some() || self.grabbing || self.busy {
+                    // the same hotkey again puts it away
+                    if self.selecting.take().is_some() || self.grabbing || self.still_reading() {
                         continue;
                     }
                     self.grabbing = true;
                     let inbox = self.inbox.clone();
-                    frozen::grab(ctx, move |shots| inbox.push(Cmd::Grabbed(shots, asked)));
+                    let clear = self.clears_screen.then_some(&self.services);
+                    frozen::grab(ctx, clear, move |got| inbox.push(Cmd::Grabbed(got, asked)));
                 }
-                Cmd::Grabbed(shots, asked) => {
+                Cmd::Grabbed(got, asked) => {
                     self.grabbing = false;
-                    match shots {
-                        Ok(shots) => {
-                            let drags = vec![Drag::default(); shots.len()];
-                            let screens = FrozenScreens::new(frozen::TEXT_GRAB, shots, asked);
+                    match got {
+                        Ok(got) => {
+                            if let Some(text) = got.complaint() {
+                                self.notify(&text, 5000);
+                            }
+                            let drags = vec![Drag::default(); got.shots.len()];
+                            let screens = FrozenScreens::new(ctx, frozen::TEXT_GRAB, &got, asked);
                             self.selecting = Some(Selecting { screens, drags });
                         }
+                        Err(e) => self.notify(&format!("Could not grab the screen: {e}"), 4000),
+                    }
+                }
+                Cmd::Again => {
+                    if self.selecting.is_some() || self.grabbing || self.still_reading() {
+                        continue;
+                    }
+                    if self.last.is_none() {
+                        self.notify("Drag a box once first: this reads the same area again.", 3500);
+                        continue;
+                    }
+                    self.grabbing = true;
+                    let inbox = self.inbox.clone();
+                    let clear = self.clears_screen.then_some(&self.services);
+                    frozen::grab(ctx, clear, move |got| inbox.push(Cmd::GrabbedAgain(got)));
+                }
+                Cmd::GrabbedAgain(got) => {
+                    self.grabbing = false;
+                    let Some((name, area)) = self.last.clone() else { continue };
+                    match got {
+                        Ok(got) => match got.shots.iter().find(|s| s.screen.name == name) {
+                            Some(shot) => self.recognise(shot.frame.crop(area)),
+                            None => self.notify(&format!("{name}, where the area was, is not there."), 3500),
+                        },
                         Err(e) => self.notify(&format!("Could not grab the screen: {e}"), 4000),
                     }
                 }
@@ -144,23 +191,40 @@ impl TextGrabModule {
         }
     }
 
+    /// Whether the last grab is still being read; it says so.
+    fn still_reading(&self) -> bool {
+        if self.busy {
+            self.say_reading("Still reading the last one…");
+        }
+        self.busy
+    }
+
+    fn say_reading(&self, text: &str) {
+        let (title, text) = (TITLE.to_owned(), text.to_owned());
+        self.services.send(Request::Working { key: CARD, title, text, ms: CARD_MS });
+    }
+
     /// Recognises the cut-out part of a screen on a worker thread.
     fn recognise(&mut self, cut: Frame) {
         self.busy = true;
-        let (upscale, keep_lines, inbox) = (self.upscale, self.keep_lines, self.inbox.clone());
+        self.say_reading("Reading the text…");
+        let (upscale, invert, inbox) = (self.upscale, self.invert_dark, self.inbox.clone());
+        let reading = self.reading.clone();
         let recogniser = self.recogniser.clone();
         let spawned = std::thread::Builder::new().name("ocr".into()).spawn(move || {
-            let prepared = ocr::prepare(&cut, upscale);
-            inbox.push(Cmd::Recognised(recogniser(&prepared, keep_lines)));
+            let prepared = ocr::prepare(&cut, upscale, invert);
+            inbox.push(Cmd::Recognised(recogniser(&prepared, &reading)));
         });
         if let Err(e) = spawned {
             self.busy = false;
+            self.services.send(Request::WorkDone(CARD));
             self.notify(&format!("Could not start text recognition: {e}"), 4000);
         }
     }
 
     fn finished(&mut self, result: Result<String, String>) {
         self.busy = false;
+        self.services.send(Request::WorkDone(CARD));
         let text = match result {
             Ok(text) => text,
             Err(e) => {
@@ -188,9 +252,10 @@ impl TextGrabModule {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
             let tokens = Tokens::of(ui.ctx());
             let drag = &mut drags[cx.index];
-            let (hover, press, secondary, released) = ui.input(|i| {
+            let (hover, latest, press, secondary, released) = ui.input(|i| {
                 (
                     i.pointer.hover_pos().filter(|p| cx.area.contains(*p)),
+                    i.pointer.latest_pos(),
                     i.pointer.primary_pressed(),
                     i.pointer.secondary_pressed(),
                     i.pointer.primary_released(),
@@ -201,21 +266,22 @@ impl TextGrabModule {
                     cancelled = true;
                 } else if press {
                     (drag.a, drag.b) = (Some(cx.local(p)), Some(cx.local(p)));
-                } else if drag.a.is_some() {
-                    drag.b = Some(cx.local(p));
                 }
+            }
+            if drag.a.is_some()
+                && !press
+                && let Some(p) = latest
+            {
+                // also from beyond the edge, where a quick drag ends up
+                drag.b = Some(cx.local_within(p));
             }
             if released && let Some(sel) = drag.selection() {
                 *drag = Drag::default();
                 if sel.w >= ocr::MIN_SIDE && sel.h >= ocr::MIN_SIDE {
                     let k = cx.ratio();
                     let real = |v: i32| (f64::from(v) * k).round() as i32;
-                    cut = Some(cx.shot.frame.crop(IRect::new(
-                        real(sel.x),
-                        real(sel.y),
-                        real(sel.w),
-                        real(sel.h),
-                    )));
+                    let area = IRect::new(real(sel.x), real(sel.y), real(sel.w), real(sel.h));
+                    cut = Some((cx.shot.screen.name.clone(), area, cx.shot.frame.crop(area)));
                 }
             }
             if cx.has_keys && ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -241,18 +307,16 @@ impl TextGrabModule {
                     painter.image(cx.texture, r, uv, Color32::WHITE);
                     painter.rect_stroke(r, 0.0, Stroke::new(2.0, tokens.p.primary), StrokeKind::Inside);
                 }
-                None => {
-                    let text = "Drag a box around the text  ·  Esc to cancel";
-                    let font = tokens.font(13.0, crate::fonts::Weight::Regular, false);
-                    let at = pos2(cx.area.center().x, cx.area.min.y + 40.0);
-                    let rect = painter.text(at, egui::Align2::CENTER_TOP, text, font, Color32::WHITE);
-                    ui.interact(rect, Id::unique(("lum-text-grab-hint", cx.index)), egui::Sense::hover())
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+                None if cx.hints => {
+                    let keys = [("Drag", "a box around the text"), ("Esc", "closes")];
+                    hint_bar::show(ui, cx.area, cx.area.min.y + hint_bar::TOP, &keys);
                 }
+                None => {}
             }
         });
-        if let Some(cut) = cut {
+        if let Some((screen, area, cut)) = cut {
             self.selecting = None;
+            self.last = Some((screen, area));
             self.recognise(cut);
         } else if cancelled {
             self.selecting = None;
@@ -340,11 +404,20 @@ impl Module for TextGrabModule {
     }
 
     fn start(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
-        self.keep_lines = cx.settings.get_bool("textgrab.keep_lines", true);
+        self.reading = Reading {
+            keep_lines: cx.settings.get_bool("textgrab.keep_lines", true),
+            languages: cx.settings.get_str("textgrab.languages").unwrap_or_default().to_owned(),
+        };
+        self.invert_dark = cx.settings.get_bool("textgrab.invert_dark", true);
         self.upscale = cx.settings.get_bool("textgrab.upscale", true);
         self.review = cx.settings.get_bool("textgrab.review", false);
         self.running = true;
         Ok(())
+    }
+
+    /// An open review box keeps its text.
+    fn apply_settings(&mut self, cx: &mut ModuleCx<'_>) -> Result<(), StartError> {
+        self.start(cx)
     }
 
     fn stop(&mut self, _cx: &mut ModuleCx<'_>) {
@@ -354,18 +427,26 @@ impl Module for TextGrabModule {
     }
 
     fn actions(&self) -> Vec<Action> {
-        vec![self.inbox.action("grab", "Grab text from the screen (OCR)", || Cmd::Grab(Instant::now()))]
+        vec![
+            self.inbox.action("grab", "Grab text from the screen (OCR)", || Cmd::Grab(Instant::now())),
+            self.inbox.action("again", "Grab text from the same area again", || Cmd::Again),
+        ]
     }
 }
 
 impl UiModule for TextGrabModule {
     fn binds(&self) -> Vec<Bind> {
-        vec![Bind { setting: "hotkey", id: "grab", label: "grab text" }]
+        vec![
+            Bind { setting: "hotkey", id: "grab", label: "grab text" },
+            Bind { setting: "last_hotkey", id: "again", label: "grab the same area again" },
+        ]
     }
 
     fn bind_pressed(&mut self, id: &str) {
         if id == "grab" {
             self.inbox.push(Cmd::Grab(Instant::now()));
+        } else if id == "again" {
+            self.inbox.push(Cmd::Again);
         }
     }
 
@@ -374,7 +455,17 @@ impl UiModule for TextGrabModule {
             return;
         }
         let ctx = cx.ctx.clone();
+        self.clears_screen = cx.settings.get_bool("ui.tools_hide_overlay", true);
+        hint_bar::read(&ctx, cx.settings);
         self.take_commands(&ctx);
+        if let Some(picture) = crate::tools::handed(&ctx, "textgrab")
+            && !self.still_reading()
+        {
+            self.recognise(std::sync::Arc::unwrap_or_clone(picture));
+        }
+        if self.selecting.as_ref().is_some_and(|s| s.screens.superseded(&ctx)) {
+            self.selecting = None;
+        }
         if self.selecting.is_some() {
             self.draw_screens(&ctx);
         }

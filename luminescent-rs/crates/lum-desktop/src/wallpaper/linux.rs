@@ -21,7 +21,12 @@ pub struct Running {
 }
 
 impl Wallpapers {
-    pub(super) fn apply_built_in(&self, path: &str, opts: &Options) -> Result<String, String> {
+    pub(super) fn apply_built_in(
+        &self,
+        path: &str,
+        on: Option<&str>,
+        opts: &Options,
+    ) -> Result<String, String> {
         let path = Path::new(path);
         if !path.exists() {
             return Err(format!("{} does not exist", path.display()));
@@ -38,11 +43,11 @@ impl Wallpapers {
                 }
                 _ => path.to_path_buf(),
             };
-            let name = self.set_picture(&retimed)?;
+            let name = self.set_picture(&retimed, on)?;
             tracing::info!("wallpaper set to {} ({name})", path.display());
             Ok(name.to_owned())
         } else if lum_core::wallpaper::is_video(path) {
-            self.set_video(path, opts.gif_speed)?;
+            self.set_video(path, on, opts.gif_speed)?;
             Ok("mpvpaper".to_owned())
         } else {
             let exe = self
@@ -83,7 +88,13 @@ impl Wallpapers {
         })
     }
 
-    fn set_picture(&self, path: &Path) -> Result<&'static str, String> {
+    /// Whether a picture can go on one monitor only: Caelestia and Noctalia have one for all of them.
+    pub fn can_pick_monitor(&self) -> bool {
+        let has = |name: &str| self.tools.which(name).is_some();
+        !(has("caelestia") && self.caelestia_draws() || has("noctalia")) && (has("swww") || has("hyprctl"))
+    }
+
+    fn set_picture(&self, path: &Path, on: Option<&str>) -> Result<&'static str, String> {
         let file =
             std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().into_owned();
         let run = |exe: &Path, args: &[&str], secs: u64| {
@@ -92,30 +103,40 @@ impl Wallpapers {
                 .inspect_err(|e| tracing::info!("{}: {e}", exe.display()))
                 .is_ok()
         };
-        if let Some(exe) = self.tools.which("caelestia")
+        if on.is_some() && !self.can_pick_monitor() {
+            return Err("What draws your wallpaper has one for all monitors.".to_owned());
+        }
+        if on.is_none()
+            && let Some(exe) = self.tools.which("caelestia")
             && self.caelestia_draws()
             && run(&exe, &["wallpaper", "-f", &file], 30)
         {
             self.stop_swaybg();
             return Ok("Caelestia");
         }
-        if let Some(exe) = self.tools.which("noctalia")
+        if on.is_none()
+            && let Some(exe) = self.tools.which("noctalia")
             && run(&exe, &["msg", "wallpaper-set", &file], 10)
         {
             return Ok("Noctalia");
         }
         if let Some(exe) = self.tools.which("swww")
-            && run(&exe, &["img", &file], 10)
+            && match on {
+                Some(name) => run(&exe, &["img", "-o", name, &file], 10),
+                None => run(&exe, &["img", &file], 10),
+            }
         {
             return Ok("swww");
         }
         if let Some(exe) = self.tools.which("hyprctl")
             && run(&exe, &["hyprpaper", "preload", &file], 10)
-            && run(&exe, &["hyprpaper", "wallpaper", &format!(",{file}")], 10)
+            && run(&exe, &["hyprpaper", "wallpaper", &format!("{},{file}", on.unwrap_or_default())], 10)
         {
             return Ok("hyprpaper");
         }
-        if let Some(exe) = self.tools.which("swaybg") {
+        if on.is_none()
+            && let Some(exe) = self.tools.which("swaybg")
+        {
             let mut running = self.running.lock().map_err(|e| e.to_string())?;
             if let Some(old) = running.swaybg.take() {
                 procs::stop_child(old);
@@ -127,13 +148,17 @@ impl Wallpapers {
         Err("No wallpaper program answered (Noctalia, swww, hyprpaper or swaybg).".to_owned())
     }
 
-    fn set_video(&self, path: &Path, speed: Option<f64>) -> Result<(), String> {
+    fn set_video(&self, path: &Path, on: Option<&str>, speed: Option<f64>) -> Result<(), String> {
         let exe = self
             .tools
             .which("mpvpaper")
             .ok_or("Video wallpapers need mpvpaper (sudo pacman -S mpvpaper).")?;
         let names = self.monitors();
-        let names = if names.is_empty() { vec!["ALL".to_owned()] } else { names };
+        let names = match on {
+            Some(name) => vec![name.to_owned()],
+            None if names.is_empty() => vec!["ALL".to_owned()],
+            None => names,
+        };
         let mut running = self.running.lock().map_err(|e| e.to_string())?;
         for child in running.video.drain(..) {
             procs::stop_child(child);

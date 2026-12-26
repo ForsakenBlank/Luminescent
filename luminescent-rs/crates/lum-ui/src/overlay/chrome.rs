@@ -14,6 +14,7 @@ use egui::{
 use serde_json::{Map, Value, json};
 
 use crate::dialog::{AskDialog, Outcome};
+use crate::overlay::backing::Backing;
 use crate::paint;
 use crate::text::Text;
 use crate::theme::{Role, Tokens, Tone, alpha};
@@ -30,8 +31,12 @@ pub const KINDS: &[(&str, &str)] = &[
     ("status", "Status chips (timers, Hearing Guard, next reminder)"),
     ("timers", "Running timers"),
     ("reminder", "Next reminder"),
+    ("upcoming", "Coming up (reminders and Atlas events)"),
     ("media", "Now playing"),
     ("system", "CPU and memory"),
+    ("next", "Next reminder or event"),
+    ("battery", "Battery"),
+    ("notices", "New notifications"),
     ("greeting", "Greeting (Good morning…)"),
     ("text", "Your own text"),
 ];
@@ -39,7 +44,8 @@ pub const KINDS: &[(&str, &str)] = &[
 const SIZES: &[(f64, &str)] = &[(0.75, "Small"), (1.0, "Normal"), (1.5, "Large"), (2.0, "Huge")];
 const CLOCKISH: &[&str] = &["clock", "time", "date"];
 /// One or more chips that can be empty.
-const LINES: &[&str] = &["status", "timers", "reminder", "media", "system"];
+const LINES: &[&str] =
+    &["status", "timers", "reminder", "upcoming", "media", "system", "next", "battery", "notices"];
 /// The room around an element for its edit outline.
 const PAD: f32 = 6.0;
 
@@ -66,11 +72,12 @@ fn item(kind: &str, x: f32, y: f32) -> Map<String, Value> {
 }
 
 /// The layout Luminescent always had: logo top left, the clock under it, the chips under that.
-pub fn default_items(top: f32) -> Vec<Map<String, Value>> {
+pub fn default_items(corner: Vec2) -> Vec<Map<String, Value>> {
+    let Vec2 { x: left, y: top } = corner;
     vec![
-        item("logo", 36.0 - PAD, top + 30.0 - PAD),
-        item("clock", 38.0 - PAD, top + 82.0 - PAD),
-        item("status", 36.0 - PAD, top + 164.0 - PAD),
+        item("logo", left + 36.0 - PAD, top + 30.0 - PAD),
+        item("clock", left + 38.0 - PAD, top + 82.0 - PAD),
+        item("status", left + 36.0 - PAD, top + 164.0 - PAD),
     ]
 }
 
@@ -87,8 +94,16 @@ pub struct ChromeData {
     /// A new version, running timers, the Hearing Guard level, the next reminder.
     pub status: Vec<(String, String)>,
     pub timers: Vec<(String, String)>,
+    /// The next few reminders, events and tasks, the first one first.
+    pub upcoming: Vec<(String, String)>,
     pub media: Vec<(String, String)>,
     pub system: Vec<(String, String)>,
+    /// `84 %`, empty without a battery.
+    pub battery: String,
+    /// The time itself, for elements that write it their own way.
+    pub now: Option<jiff::civil::DateTime>,
+    /// Something on the overlay shows seconds.
+    pub seconds: bool,
 }
 
 impl ChromeData {
@@ -97,16 +112,64 @@ impl ChromeData {
             "status" => self.status.clone(),
             "timers" => self.timers.clone(),
             "reminder" => self.status.iter().filter(|(icon, _)| icon == "⏰").cloned().collect(),
+            "upcoming" => self.upcoming.clone(),
             "media" => self.media.clone(),
             "system" => self.system.clone(),
+            "notices" => self.status.iter().filter(|(icon, _)| icon == "🔔").cloned().collect(),
+            "next" => self.upcoming.iter().take(1).cloned().collect(),
+            "battery" if !self.battery.is_empty() => vec![("🔋".to_owned(), self.battery.clone())],
             _ => Vec::new(),
         }
     }
 
     /// Something on screen changes every second (a timer, CPU use), not only every minute.
     pub fn ticks_every_second(&self) -> bool {
-        !(self.timers.is_empty() && self.system.is_empty() && self.status.iter().all(|(i, _)| i != "⏱"))
+        self.seconds
+            || !(self.timers.is_empty()
+                && self.system.is_empty()
+                && self.status.iter().all(|(i, _)| i != "⏱"))
     }
+}
+
+/// How an element writes the time ("format") and the date ("date_format"), with the name in the menu.
+const TIMES: &[(&str, &str, &str)] = &[
+    ("24", "14:30", "%H:%M"),
+    ("24s", "14:30:05", "%H:%M:%S"),
+    ("12", "2:30 PM", "%-I:%M %p"),
+    ("12s", "2:30:05 PM", "%-I:%M:%S %p"),
+];
+const DATES: &[(&str, &str, &str)] = &[
+    ("long", "Monday 23 November", "%A %-d %B"),
+    ("year", "Monday 23 November 2026", "%A %-d %B %Y"),
+    ("short", "Mon 23 Nov", "%a %-d %b"),
+    ("numbers", "23/11/2026", "%d/%m/%Y"),
+    ("iso", "2026-11-23", "%Y-%m-%d"),
+];
+
+/// The time as Settings → Overlay & Interface wants it.
+pub fn time_text(now: jiff::civil::DateTime, full_day: bool, seconds: bool) -> String {
+    let format = match (full_day, seconds) {
+        (true, false) => "%H:%M",
+        (true, true) => "%H:%M:%S",
+        (false, false) => "%-I:%M %p",
+        (false, true) => "%-I:%M:%S %p",
+    };
+    now.strftime(format).to_string()
+}
+
+/// One of the elements writes seconds.
+pub fn wants_seconds(items: &[Value]) -> bool {
+    items.iter().any(|i| i.get("format").and_then(Value::as_str).is_some_and(|f| f.ends_with('s')))
+}
+
+fn written(
+    map: &Map<String, Value>,
+    key: &str,
+    of: &[(&str, &str, &str)],
+    data: &ChromeData,
+) -> Option<String> {
+    let format = of.iter().find(|(k, _, _)| *k == get_s(map, key))?.2;
+    Some(data.now?.strftime(format).to_string())
 }
 
 pub fn greeting(hour: u8) -> &'static str {
@@ -167,6 +230,28 @@ impl Laid {
         }
         Laid { size: vec2(width, y), parts: placed }
     }
+
+    /// Lines under each other start at the left; "centre" and "right" move the shorter ones.
+    fn lined_up(mut self, align: &str) -> Laid {
+        let share = match align {
+            "centre" => 0.5,
+            "right" => 1.0,
+            _ => return self,
+        };
+        // parts beside each other are one line
+        if self.parts.windows(2).any(|w| w[1].0.x > w[0].0.x) {
+            return self;
+        }
+        for (at, part) in &mut self.parts {
+            let wide = match part {
+                Part::Sparkle(size) => *size,
+                Part::Text(galley) => galley.size().x,
+                Part::Chip(size, _, _) => size.x,
+            };
+            at.x = (self.size.x - wide) * share;
+        }
+        self
+    }
 }
 
 fn text(ui: &Ui, tokens: &Tokens, t: Text) -> (Vec2, Part) {
@@ -174,14 +259,45 @@ fn text(ui: &Ui, tokens: &Tokens, t: Text) -> (Vec2, Part) {
     (galley.size(), Part::Text(galley))
 }
 
-fn lay_out(ui: &Ui, tokens: &Tokens, map: &Map<String, Value>, data: &ChromeData) -> Option<Laid> {
+/// What the elements do while a page's panel is up (`ui.chrome_on_pages`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnPages {
+    /// Chips get shorter beside the panel; what can not get shorter goes away where it would lie on it.
+    #[default]
+    Shrink,
+    Hide,
+    Always,
+}
+
+impl OnPages {
+    pub fn from_key(key: &str) -> OnPages {
+        match key {
+            "hide" => OnPages::Hide,
+            "always" => OnPages::Always,
+            _ => OnPages::Shrink,
+        }
+    }
+}
+
+/// The narrowest chip that still says something; below it only the icon is left.
+const CHIP_LEAST: f32 = 90.0;
+
+/// `most` is the widest a chip can be.
+fn lay_out(ui: &Ui, tokens: &Tokens, map: &Map<String, Value>, data: &ChromeData, most: f32) -> Option<Laid> {
     let kind = get_s(map, "kind");
     let s = get_f(map, "scale", 1.0).clamp(0.25, 4.0);
     let sparkle = (Vec2::splat(30.0 * s), Part::Sparkle(30.0 * s));
     let title = || text(ui, tokens, Text::new("LUMINESCENT").px(15.0 * s).semibold().mono().spacing(0.3));
-    let time = || text(ui, tokens, Text::new(&data.time).px(26.0 * s).medium().mono().spacing(-0.02));
+    let mono = map.get("mono").and_then(Value::as_bool).unwrap_or(true);
+    let face = |t: Text| if mono { t.mono() } else { t };
+    let time = || {
+        let words = written(map, "format", TIMES, data).unwrap_or_else(|| data.time.clone());
+        text(ui, tokens, face(Text::new(words).px(26.0 * s).medium().spacing(-0.02)))
+    };
     let date = || {
-        text(ui, tokens, Text::new(&data.date).px(10.5 * s).medium().mono().spacing(0.12).tone(Tone::Muted))
+        let words = written(map, "date_format", DATES, data).map(|d| d.to_uppercase());
+        let words = words.unwrap_or_else(|| data.date.clone());
+        text(ui, tokens, face(Text::new(words).px(10.5 * s).medium().spacing(0.12)))
     };
     let big = |words: String| text(ui, tokens, Text::new(words).px(18.0 * s).medium());
     let laid = match kind {
@@ -212,13 +328,21 @@ fn lay_out(ui: &Ui, tokens: &Tokens, map: &Map<String, Value>, data: &ChromeData
                 .into_iter()
                 .map(|(icon, words)| {
                     let icon = ui.painter().layout_job(Text::new(icon).px(11.0 * s).job(tokens));
-                    let words = ui.painter().layout_job(
-                        Text::new(words).px(11.5 * s).medium().mono().tone(Tone::Secondary).job(tokens),
-                    );
-                    let size = vec2(
-                        10.0 + icon.size().x + 8.0 + words.size().x + 12.0,
-                        icon.size().y.max(words.size().y) + 10.0,
-                    );
+                    let around = 10.0 + icon.size().x + 8.0 + 12.0;
+                    let mut job =
+                        Text::new(words).px(11.5 * s).medium().mono().tone(Tone::Secondary).job(tokens);
+                    let height = ui.painter().layout_job(job.clone()).size().y.max(icon.size().y) + 10.0;
+                    let bare = most < CHIP_LEAST;
+                    if bare {
+                        job = Text::new("").job(tokens);
+                    } else if most.is_finite() {
+                        job.wrap.max_width = (most - around).max(0.0);
+                        job.wrap.max_rows = 1;
+                        job.wrap.break_anywhere = true;
+                    }
+                    let words = ui.painter().layout_job(job);
+                    let width = if bare { 20.0 + icon.size().x } else { around + words.size().x };
+                    let size = vec2(width, height);
                     (size, Part::Chip(size, icon, words))
                 })
                 .collect();
@@ -226,27 +350,50 @@ fn lay_out(ui: &Ui, tokens: &Tokens, map: &Map<String, Value>, data: &ChromeData
         }
         _ => return None,
     };
-    Some(laid)
+    Some(laid.lined_up(get_s(map, "align")))
 }
 
-fn paint_laid(ui: &Ui, tokens: &Tokens, laid: Laid, at: Pos2) {
-    let painter = ui.painter();
+/// The colour an element has of its own.
+fn own_colour(map: &Map<String, Value>, tokens: &Tokens) -> Option<egui::Color32> {
+    match get_s(map, "colour") {
+        "" => None,
+        "accent" => Some(tokens.p.primary_text),
+        hex => lum_theme::Rgb::parse(hex).map(crate::theme::colour),
+    }
+}
+
+fn paint_laid(ui: &Ui, tokens: &Tokens, laid: Laid, at: Pos2, map: &Map<String, Value>) {
+    let mut painter = ui.painter().clone();
+    painter.multiply_opacity(get_f(map, "opacity", 1.0).clamp(0.1, 1.0));
+    let painter = &painter;
+    let own = own_colour(map, tokens);
+    if !laid.parts.iter().any(|(_, part)| matches!(part, Part::Chip(..))) {
+        painter.add(Backing::of(ui.ctx()).shape(Rect::from_min_size(at, laid.size), tokens));
+    }
     for (offset, part) in laid.parts {
         let min = at + offset;
         match part {
             Part::Sparkle(size) => {
-                paint::sparkle(painter, min + Vec2::splat(size / 2.0), size, tokens.p.primary)
+                let colour = own.unwrap_or(tokens.p.primary);
+                paint::sparkle(painter, min + Vec2::splat(size / 2.0), size, colour)
             }
-            Part::Text(galley) => painter.galley(min, galley, tokens.p.text_primary),
+            Part::Text(galley) => match own {
+                Some(colour) => painter.galley_with_override_text_color(min, galley, colour),
+                None => painter.galley(min, galley, tokens.p.text_primary),
+            },
             Part::Chip(size, icon, words) => {
                 let rect = Rect::from_min_size(min, size);
-                paint::fill(painter, rect, 13.0, tokens, Role::BgBase, 0.88);
-                painter.rect_stroke(rect, 13.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+                paint::fill(painter, rect, tokens.p.pill(13.0), tokens, Role::BgBase, 0.88);
+                painter.rect_stroke(rect, tokens.p.pill(13.0), tokens.p.line(), StrokeKind::Inside);
                 let mid = rect.center().y;
                 let icon_at = pos2(rect.min.x + 10.0, mid - icon.size().y / 2.0);
                 let words_at = pos2(icon_at.x + icon.size().x + 8.0, mid - words.size().y / 2.0);
-                painter.galley(icon_at, icon, tokens.p.text_primary);
-                painter.galley(words_at, words, tokens.p.text_secondary);
+                painter.galley_with_override_text_color(icon_at, icon, own.unwrap_or(tokens.p.text_primary));
+                painter.galley_with_override_text_color(
+                    words_at,
+                    words,
+                    own.unwrap_or(tokens.p.text_secondary),
+                );
             }
         }
     }
@@ -259,6 +406,9 @@ pub struct Place<'a> {
     pub host: &'a str,
     /// Every screen's name, for "Move to screen".
     pub screens: &'a [String],
+    /// Where each of them is on the desktop, and how far this one's coordinates are from the desktop's.
+    pub rects: &'a [Rect],
+    pub to_desktop: Vec2,
     /// The page shown: the node editor uses the whole main screen, so the clock and chips stay off it.
     pub page: &'a str,
     pub show_clock: bool,
@@ -267,6 +417,21 @@ pub struct Place<'a> {
     pub snap: f32,
     /// What bars take at the top of the switcher's screen.
     pub top: f32,
+    /// The panel of the page shown on this screen, for a page that has one.
+    pub panel: Option<Rect>,
+    pub on_pages: OnPages,
+}
+
+impl Place<'_> {
+    /// How wide an element's chips can be with its top left corner at `at`.
+    fn room_for_chips(&self, at: Pos2) -> f32 {
+        match self.panel {
+            Some(panel) if self.on_pages == OnPages::Shrink && at.x < panel.min.x => {
+                panel.min.x - at.x - 12.0
+            }
+            _ => f32::INFINITY,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -280,24 +445,31 @@ pub struct ChromeLayer {
     items: Vec<Map<String, Value>>,
     /// The settings list the items came from, so they are read again only when it changes.
     source: Option<Vec<Value>>,
+    /// The corner the default layout was made for.
+    corner: Vec2,
     pub editing: bool,
     drag: Option<Drag>,
     ask: Option<(String, AskDialog)>,
     /// Changed since it was last handed out for saving.
     changed: bool,
+    /// The layouts before each change since editing began, and the one now.
+    undo: Vec<Vec<Map<String, Value>>>,
+    kept: Vec<Map<String, Value>>,
 }
 
 impl ChromeLayer {
     /// Reads `ui.chrome_items` again when the settings hold a different list (not while you are editing it).
-    pub fn load(&mut self, saved: &[Value], top: f32) {
-        if self.editing || self.source.as_deref() == Some(saved) {
+    pub fn load(&mut self, saved: &[Value], corner: Vec2) {
+        let same = self.source.as_deref() == Some(saved) && (self.corner == corner || !saved.is_empty());
+        if self.editing || same {
             return;
         }
+        self.corner = corner;
         let known = |kind: &str| KINDS.iter().any(|(k, _)| *k == kind);
         self.items =
             saved.iter().filter_map(|v| v.as_object()).filter(|m| known(get_s(m, "kind"))).cloned().collect();
         if self.items.is_empty() {
-            self.items = default_items(top);
+            self.items = default_items(corner);
         }
         self.source = Some(saved.to_vec());
     }
@@ -317,7 +489,23 @@ impl ChromeLayer {
     }
 
     fn save(&mut self) {
+        const MOST: usize = 100;
         self.changed = true;
+        if self.editing && self.kept != self.items {
+            self.undo.push(std::mem::replace(&mut self.kept, self.items.clone()));
+            if self.undo.len() > MOST {
+                self.undo.remove(0);
+            }
+        }
+    }
+
+    /// Takes the last change of this editing back.
+    fn take_back(&mut self) {
+        if let Some(before) = self.undo.pop() {
+            self.items.clone_from(&before);
+            self.kept = before;
+            self.changed = true;
+        }
     }
 
     pub fn set_editing(&mut self, on: bool, saved_is_empty: bool) {
@@ -326,6 +514,8 @@ impl ChromeLayer {
         }
         self.editing = on;
         self.drag = None;
+        self.undo.clear();
+        self.kept.clone_from(&self.items);
         if on && saved_is_empty {
             // the default layout becomes yours to change
             self.save();
@@ -354,6 +544,9 @@ impl ChromeLayer {
             return false;
         }
         let on_host = Self::screen_of(map, place) == place.host;
+        if on_host && place.panel.is_some() && place.on_pages == OnPages::Hide {
+            return false;
+        }
         !(on_host && place.page == "automation")
     }
 
@@ -367,7 +560,29 @@ impl ChromeLayer {
             if Self::screen_of(map, place) != place.screen || !self.wanted(map, place) {
                 continue;
             }
-            let laid = lay_out(ui, &tokens, map, data);
+            let at = screen.min + vec2(get_f(map, "x", 0.0), get_f(map, "y", 0.0));
+            let inside = at + Vec2::splat(PAD);
+            let mut laid = lay_out(ui, &tokens, map, data, f32::INFINITY);
+            if !self.editing
+                && let Some(panel) = place.panel.filter(|_| place.on_pages == OnPages::Shrink)
+                && let Some(whole) = &laid
+                && inside.x < panel.min.x
+                && Rect::from_min_size(inside, whole.size).intersects(panel)
+            {
+                let full = whole.size.x;
+                laid = lay_out(ui, &tokens, map, data, place.room_for_chips(inside))
+                    .filter(|l| inside.x + l.size.x < panel.min.x);
+                if let Some(short) = laid.as_ref().filter(|l| l.size.x < full) {
+                    let words: Vec<String> = data
+                        .lines(get_s(map, "kind"))
+                        .into_iter()
+                        .map(|(icon, words)| format!("{icon}  {words}"))
+                        .collect();
+                    let id = Id::unique(("lum-chrome-short", get_s(map, "id")));
+                    ui.interact(Rect::from_min_size(inside, short.size), id, Sense::hover())
+                        .on_hover_text(words.join("\n"));
+                }
+            }
             if laid.is_none() && !self.editing {
                 continue;
             }
@@ -378,14 +593,15 @@ impl ChromeLayer {
             });
             let content =
                 laid.as_ref().map_or_else(|| hint.as_ref().map_or(Vec2::ZERO, |h| h.size()), |l| l.size);
-            let at = screen.min + vec2(get_f(map, "x", 0.0), get_f(map, "y", 0.0));
             let frame = Rect::from_min_size(at, content + Vec2::splat(2.0 * PAD));
             let frozen = map.get("frozen").and_then(Value::as_bool).unwrap_or(false);
             if self.editing {
                 paint_edit_frame(ui, &tokens, frame, frozen);
             }
             match laid {
-                Some(laid) => paint_laid(ui, &tokens, laid, frame.min + Vec2::splat(PAD)),
+                Some(laid) => {
+                    paint_laid(ui, &tokens, laid, frame.min + Vec2::splat(PAD), &self.items[index]);
+                }
                 None => {
                     if let Some(hint) = hint {
                         ui.painter().galley(frame.min + Vec2::splat(PAD), hint, tokens.p.text_muted);
@@ -429,6 +645,23 @@ impl ChromeLayer {
                 }
                 if response.drag_stopped() {
                     self.drag = None;
+                    let pointer = ui.input(|i| i.pointer.latest_pos()).map(|p| p + place.to_desktop);
+                    let grab = ui
+                        .input(|i| i.pointer.press_origin())
+                        .map_or(Vec2::ZERO, |p| p - (drag.origin + screen.min.to_vec2()));
+                    let there = pointer
+                        .and_then(|p| place.rects.iter().position(|r| r.contains(p)).map(|i| (i, p)))
+                        .filter(|(i, _)| place.screens.get(*i).is_some_and(|s| s != place.screen));
+                    if let Some((i, p)) = there {
+                        let (name, rect) = (&place.screens[i], place.rects[i]);
+                        let least = (rect.size() - frame.size()).max(Vec2::ZERO);
+                        let at = (p - grab - rect.min).clamp(Vec2::ZERO, least).round();
+                        let map = &mut self.items[index];
+                        let on = if name == place.host { "" } else { name.as_str() };
+                        map.insert("screen".into(), json!(on));
+                        map.insert("x".into(), json!(at.x as i64));
+                        map.insert("y".into(), json!(at.y as i64));
+                    }
                     self.save();
                 }
             }
@@ -448,12 +681,15 @@ impl ChromeLayer {
         if self.editing && place.screen == place.host {
             self.edit_bar(ui, place, screen);
         }
-        self.dialog(ui.ctx());
+        // this runs once for every screen: one dialog is enough, where the switcher is
+        if place.screen == place.host {
+            self.dialog(ui.ctx());
+        }
     }
 
     fn edit_bar(&mut self, ui: &mut Ui, place: &Place<'_>, screen: Rect) {
         let tokens = Tokens::of(ui.ctx());
-        let size = vec2(760.0, 42.0);
+        let size = vec2(820.0, 42.0);
         let mut bar = Rect::from_min_size(
             pos2(screen.center().x - size.x / 2.0, screen.min.y + place.top + 72.0),
             size,
@@ -464,7 +700,7 @@ impl ChromeLayer {
             bar = Rect::from_center_size(bar.center(), vec2(width, size.y));
         }
         paint::fill(ui.painter(), bar, 22.0, &tokens, Role::BgBase, 1.0);
-        ui.painter().rect_stroke(bar, 22.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+        ui.painter().rect_stroke(bar, 22.0, tokens.p.line(), StrokeKind::Inside);
         ui.interact(bar, id.with("bar"), Sense::click());
         let inner = Rect::from_min_max(bar.min + vec2(14.0, 5.0), bar.max - vec2(5.0, 5.0));
         let mut row =
@@ -481,6 +717,11 @@ impl ChromeLayer {
                 }
             }
         });
+        let undo = row
+            .add_enabled(!self.undo.is_empty(), Button::ghost("Undo"))
+            .on_hover_text("Take the last change back (Ctrl+Z)");
+        let key = !self.busy() && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Z));
+        let undo = undo.clicked() || key;
         let reset = row
             .add(Button::ghost("Reset"))
             .on_hover_text("Back to the logo, clock and chips in the top-left corner");
@@ -490,8 +731,11 @@ impl ChromeLayer {
         if let Some(kind) = added {
             self.add(kind, place, screen.size());
         }
+        if undo {
+            self.take_back();
+        }
         if reset.clicked() {
-            self.items = default_items(place.top);
+            self.items = default_items(self.corner);
             self.save();
         }
         if done.clicked() {
@@ -561,8 +805,12 @@ impl ChromeLayer {
                 self.ask_text(&id);
                 return;
             }
-            MenuAct::Size(scale) => {
-                self.items[index].insert("scale".into(), json!(scale));
+            MenuAct::Set(key, value) => {
+                if value.is_null() {
+                    self.items[index].remove(key);
+                } else {
+                    self.items[index].insert(key.into(), value);
+                }
             }
             MenuAct::Screen(name) => {
                 // a new screen: keep it on it (each screen is at least this big)
@@ -594,7 +842,8 @@ impl ChromeLayer {
                 continue;
             }
             let status = get_s(map, "kind") == "status";
-            let laid = if self.wanted(map, place) { lay_out(ui, &tokens, map, data) } else { None };
+            let laid =
+                if self.wanted(map, place) { lay_out(ui, &tokens, map, data, f32::INFINITY) } else { None };
             if laid.is_none() && !status {
                 continue;
             }
@@ -609,7 +858,8 @@ enum MenuAct {
     Freeze(bool),
     Duplicate,
     EditText,
-    Size(f64),
+    /// One of its options; null goes back to what everything has.
+    Set(&'static str, Value),
     Screen(String),
     Remove,
     Done,
@@ -635,11 +885,68 @@ fn item_menu(ui: &mut Ui, map: &Map<String, Value>, place: &Place<'_>) -> Option
         for (value, name) in SIZES {
             let mut on = (scale - value).abs() < 0.01;
             if menu::check_item(ui, name, &mut on).clicked() {
-                act = Some(MenuAct::Size(*value));
+                act = Some(MenuAct::Set("scale", json!(value)));
                 ui.close();
             }
         }
     });
+    let kind = get_s(map, "kind");
+    let clock = matches!(kind, "clock" | "time");
+    let dated = matches!(kind, "clock" | "date");
+    for (on, title, key, of) in [(clock, "Time", "format", TIMES), (dated, "Date", "date_format", DATES)] {
+        if !on {
+            continue;
+        }
+        menu::submenu(ui, title, |ui| {
+            if menu::check_item(ui, "Like the setting", &mut get_s(map, key).is_empty()).clicked() {
+                act = Some(MenuAct::Set(key, Value::Null));
+            }
+            for (format, example, _) in of {
+                if menu::check_item(ui, example, &mut (get_s(map, key) == *format)).clicked() {
+                    act = Some(MenuAct::Set(key, json!(format)));
+                }
+            }
+        });
+    }
+    menu::submenu(ui, "Colour", |ui| {
+        let now = get_s(map, "colour");
+        if menu::check_item(ui, "The theme's text", &mut now.is_empty()).clicked() {
+            act = Some(MenuAct::Set("colour", Value::Null));
+        }
+        if menu::check_item(ui, "The accent colour", &mut (now == "accent")).clicked() {
+            act = Some(MenuAct::Set("colour", json!("accent")));
+        }
+        for (name, hex) in lum_core::notes::COLOURS {
+            if menu::swatch_item(ui, name, hex, now == hex).clicked() {
+                act = Some(MenuAct::Set("colour", json!(hex)));
+                ui.close();
+            }
+        }
+    });
+    menu::submenu(ui, "How solid", |ui| {
+        let now = get_f(map, "opacity", 1.0);
+        for v in [1.0, 0.8, 0.6, 0.4, 0.2] {
+            let name = format!("{:.0} %", v * 100.0);
+            if menu::check_item(ui, &name, &mut ((now - v).abs() < 0.01)).clicked() {
+                act = Some(MenuAct::Set("opacity", json!(v)));
+            }
+        }
+    });
+    if kind == "clock" || LINES.contains(&kind) {
+        menu::submenu(ui, "Line up", |ui| {
+            for (key, name) in [("", "At the left"), ("centre", "In the middle"), ("right", "At the right")] {
+                if menu::check_item(ui, name, &mut (get_s(map, "align") == key)).clicked() {
+                    act = Some(MenuAct::Set("align", json!(key)));
+                }
+            }
+        });
+    }
+    if clock || dated {
+        let mut mono = map.get("mono").and_then(Value::as_bool).unwrap_or(true);
+        if menu::check_item(ui, "Digits of one width", &mut mono).clicked() {
+            act = Some(MenuAct::Set("mono", json!(mono)));
+        }
+    }
     if place.screens.len() > 1 {
         let current = get_s(map, "screen");
         crate::widgets::menu::submenu(ui, "Move to screen", |ui| {
@@ -669,9 +976,9 @@ fn item_menu(ui: &mut Ui, map: &Map<String, Value>, place: &Place<'_>) -> Option
 
 fn paint_edit_frame(ui: &Ui, tokens: &Tokens, frame: Rect, frozen: bool) {
     let painter = ui.painter();
-    painter.rect_filled(frame, 8.0, alpha(tokens.p.bg_base, 0.55));
+    painter.rect_filled(frame, tokens.p.chip(8.0), alpha(tokens.p.bg_base, 0.55));
     if frozen {
-        painter.rect_stroke(frame, 8.0, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+        painter.rect_stroke(frame, tokens.p.chip(8.0), tokens.p.line(), StrokeKind::Inside);
     } else {
         let mut outline = paint::rounded_outline(frame.shrink(0.5), 8.0);
         if let Some(first) = outline.first().copied() {
@@ -688,13 +995,13 @@ mod tests {
     #[test]
     fn the_default_layout_and_unknown_kinds() {
         let mut layer = ChromeLayer::default();
-        layer.load(&[], 40.0);
+        layer.load(&[], vec2(0.0, 40.0));
         let kinds: Vec<&str> = layer.items().iter().map(|m| get_s(m, "kind")).collect();
         assert_eq!(kinds, ["logo", "clock", "status"]);
         assert_eq!(get_f(&layer.items()[0], "y", 0.0), 64.0);
         let saved =
             vec![json!({"id": "a", "kind": "date", "x": 5, "y": 6, "mine": 1}), json!({"kind": "rocket"})];
-        layer.load(&saved, 0.0);
+        layer.load(&saved, Vec2::ZERO);
         assert_eq!(layer.items().len(), 1);
         assert_eq!(layer.items()[0].get("mine"), Some(&json!(1)), "keys it does not know stay");
         assert!(layer.take_changes().is_none());
@@ -703,12 +1010,12 @@ mod tests {
     #[test]
     fn editing_the_default_layout_saves_it() {
         let mut layer = ChromeLayer::default();
-        layer.load(&[], 0.0);
+        layer.load(&[], Vec2::ZERO);
         layer.set_editing(true, true);
         let saved = layer.take_changes().expect("the default layout is saved");
         assert_eq!(saved.len(), 3);
         layer.set_editing(false, false);
-        layer.load(&saved, 0.0);
+        layer.load(&saved, Vec2::ZERO);
         assert_eq!(layer.items().len(), 3);
     }
 
@@ -718,5 +1025,37 @@ mod tests {
         assert_eq!(greeting(9), "Good morning");
         assert_eq!(greeting(14), "Good afternoon");
         assert_eq!(greeting(21), "Good evening");
+    }
+
+    #[test]
+    fn a_change_is_taken_back() {
+        let mut layer = ChromeLayer::default();
+        layer.load(&[], Vec2::ZERO);
+        layer.set_editing(true, false);
+        layer.act(1, MenuAct::Set("format", json!("12")), vec2(1920.0, 1080.0));
+        layer.act(1, MenuAct::Remove, vec2(1920.0, 1080.0));
+        assert_eq!(layer.items().len(), 2);
+        layer.take_back();
+        assert_eq!((layer.items().len(), get_s(&layer.items()[1], "format")), (3, "12"));
+        layer.take_back();
+        layer.take_back();
+        assert_eq!(get_s(&layer.items()[1], "format"), "");
+    }
+
+    #[test]
+    fn the_time_in_every_way() {
+        let now = jiff::civil::date(2026, 11, 23).at(14, 5, 9, 0);
+        assert_eq!(time_text(now, true, false), "14:05");
+        assert_eq!(time_text(now, false, true), "2:05:09 PM");
+        let data = ChromeData { now: Some(now), ..Default::default() };
+        let map = item("date", 0.0, 0.0);
+        assert_eq!(written(&map, "date_format", DATES, &data), None, "nothing of its own");
+        for (key, _, _) in DATES.iter().chain(TIMES) {
+            let mut map = map.clone();
+            map.insert("f".into(), json!(key));
+            let of = if DATES.iter().any(|d| d.0 == *key) { DATES } else { TIMES };
+            assert!(written(&map, "f", of, &data).is_some_and(|t| !t.is_empty()), "{key}");
+        }
+        assert!(wants_seconds(&[json!({"format": "24s"})]) && !wants_seconds(&[json!({"format": "24"})]));
     }
 }

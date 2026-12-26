@@ -67,7 +67,10 @@ fn smoke_passes_on_a_fresh_folder() {
     assert_eq!(text(&out.stdout), "SMOKE OK");
     let log = fs::read_to_string(dir.path().join("data/launcher.log")).unwrap();
     assert!(log.contains(" INFO    launcher: ready: "), "{log}");
-    assert!(!log.contains("ERROR") && !log.contains("WARNING"), "{log}");
+    // CI and containers have nothing that shows notifications, which is not the app's doing
+    let ours = |line: &&str| !line.contains("could not show the notification");
+    let wrong = |line: &str| line.contains("ERROR") || line.contains("WARNING");
+    assert!(!log.lines().filter(ours).any(wrong), "{log}");
 }
 
 #[test]

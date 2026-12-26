@@ -158,6 +158,17 @@ fn interval(sch: &Value, after: DateTime) -> Option<DateTime> {
     Some(due)
 }
 
+/// "30 min" and "09:00 to 18:00" for a reminder that comes again and again all day; `None` for the others.
+pub fn every_minutes(rem: &Value) -> Option<(String, Option<String>)> {
+    let sch = schedule_of(rem);
+    if text(&sch, "type", "daily") != "interval" {
+        return None;
+    }
+    let window = sch.get("window").is_some_and(truthy);
+    let window = window.then(|| format!("{} to {}", text(&sch, "from", "09:00"), text(&sch, "to", "18:00")));
+    Some((format!("{} min", int(sch.get("every_minutes"), 60).max(1)), window))
+}
+
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Bool(b) => *b,
@@ -326,6 +337,17 @@ pub struct State {
     path: PathBuf,
     map: Map<String, Value>,
     writer: Writer,
+    /// Due while the app was closed or the computer slept, and too long ago to go off now.
+    missed: Vec<Missed>,
+}
+
+/// One that never went off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missed {
+    pub id: String,
+    pub title: String,
+    pub when: DateTime,
+    pub once: bool,
 }
 
 /// One that went off: its id, and whether it was a "once" reminder (which then turns itself off).
@@ -378,7 +400,7 @@ impl State {
             Some(Value::Object(map)) => map,
             _ => Map::new(),
         };
-        State { path: path.to_owned(), map, writer: Writer::new("reminders-state") }
+        State { path: path.to_owned(), map, writer: Writer::new("reminders-state"), missed: Vec::new() }
     }
 
     fn entry(&mut self, id: &str) -> &mut Map<String, Value> {
@@ -414,6 +436,7 @@ impl State {
             let edited = entry.get("sched").and_then(Value::as_str).is_some_and(|old| old != sig);
             if !entry.contains_key("last") || edited {
                 entry.insert("last".into(), json!(iso(now)));
+                entry.remove("skip");
             }
             entry.insert("sched".into(), json!(sig));
         }
@@ -425,21 +448,94 @@ impl State {
         let entry = self.entry(id_of(rem));
         entry.insert("last".into(), json!(iso(now)));
         entry.insert("sched".into(), json!(sig));
-        entry.remove("snoozed_until");
+        for key in SNOOZE_KEYS {
+            entry.remove(key);
+        }
     }
 
     pub fn forget(&mut self, id: &str) {
         self.map.remove(id);
     }
 
-    pub fn snooze(&mut self, id: &str, until: DateTime) {
-        self.entry(id).insert("snoozed_until".into(), json!(iso(until)));
+    /// Puts `rem` off for `minutes`. A "once" reminder switched itself off when it fired, so its snooze has to be
+    /// marked as good without that switch, or it never came back.
+    pub fn snooze(&mut self, rem: &Value, now: DateTime, minutes: i64) {
+        let until = now.checked_add(minutes.minutes()).unwrap_or(now);
+        let once = is_once(rem);
+        let entry = self.entry(id_of(rem));
+        entry.insert("snoozed_until".into(), json!(iso(until)));
+        entry.insert("snooze_for".into(), json!(minutes));
+        if once {
+            entry.insert("snooze_once".into(), json!(true));
+        } else {
+            entry.remove("snooze_once");
+        }
+    }
+
+    /// Leaves out the time it is due next, `due`: it waits for the one after.
+    pub fn skip(&mut self, rem: &Value, due: DateTime) {
+        let entry = self.entry(id_of(rem));
+        for key in SNOOZE_KEYS {
+            entry.remove(key);
+        }
+        entry.insert("skip".into(), json!(iso(due)));
+    }
+
+    pub fn skipped(&self, id: &str) -> Option<DateTime> {
+        read_iso(self.entry_ref(id)?.get("skip"))
+    }
+
+    /// When `rem` goes off next, with its snooze and what is skipped.
+    pub fn due_of(&self, rem: &Value, now: DateTime) -> Option<DateTime> {
+        let id = id_of(rem);
+        if !self.waits(rem) {
+            return None;
+        }
+        if let Some(skip) = self.skipped(id).filter(|skip| *skip > now) {
+            return next_due(rem, skip);
+        }
+        // "every hour" counts from when it last went off: from now, the time shown slid along for ever
+        let counts = text(&schedule_of(rem), "type", "daily") == "interval";
+        let last = self.last(id).filter(|last| counts && *last <= now);
+        let from_last = || last.and_then(|last| next_due(rem, last)).filter(|due| *due > now);
+        self.snoozed_until(id).or_else(from_last).or_else(|| next_due(rem, now))
+    }
+
+    /// Whether `rem` can go off: it is on, or it is a "once" reminder that waits for its snooze.
+    fn waits(&self, rem: &Value) -> bool {
+        enabled(rem)
+            || self
+                .entry_ref(id_of(rem))
+                .is_some_and(|e| e.contains_key("snooze_once") && e.contains_key("snoozed_until"))
+    }
+
+    /// What `tick` found too late, since the last call.
+    pub fn take_missed(&mut self) -> Vec<Missed> {
+        std::mem::take(&mut self.missed)
+    }
+
+    /// A time of `rem` that went by without it going off, before `earliest`. One that comes every few minutes is not
+    /// worth a word.
+    fn note_missed(&mut self, rem: &Value, last: DateTime, earliest: DateTime) -> bool {
+        if every_minutes(rem).is_some() {
+            return false;
+        }
+        let Some(mut when) = next_due(rem, last).filter(|due| *due < earliest) else { return false };
+        while let Some(later) = next_due(rem, when).filter(|later| *later < earliest && *later > when) {
+            when = later;
+        }
+        let id = id_of(rem).to_owned();
+        self.entry(&id).insert("last".into(), json!(iso(when)));
+        let title = text(rem, "title", "");
+        let title = if title.is_empty() { "Reminder" } else { title }.to_owned();
+        self.missed.push(Missed { id, title, when, once: is_once(rem) });
+        true
     }
 
     /// Which reminders are due. The state is brought up to date; `true` in the second place says it changed.
     ///
     /// A reminder missed while the app was closed still fires if it was due within `catch_up_minutes` (at least
-    /// two); older ones are let go.
+    /// two); older ones wait in [`State::take_missed`].
     pub fn tick(
         &mut self,
         items: &[Value],
@@ -450,11 +546,36 @@ impl State {
         let grace = catch_up_minutes.max(2).minutes();
         let mut fired = Vec::new();
         let mut changed = false;
-        for rem in items_with_ids(items).filter(|r| enabled(r)) {
+        for rem in items_with_ids(items) {
             let id = id_of(rem).to_owned();
-            if self.entry_ref(&id).is_some_and(|e| e.contains_key("snoozed_until")) {
-                changed |= self.tick_snoozed(&id, now, snooze_minutes, &mut fired);
+            if !self.waits(rem) {
+                // what goes by while it is switched off is not missed
+                if self.entry_ref(&id).is_some_and(|e| !e.contains_key("off")) {
+                    self.entry(&id).insert("off".into(), json!(true));
+                    changed = true;
+                }
                 continue;
+            }
+            if self.entry(&id).remove("off").is_some() {
+                self.entry(&id).insert("last".into(), json!(iso(now)));
+                changed = true;
+            }
+            if enabled(rem) && self.entry_ref(&id).is_some_and(|e| e.contains_key("snooze_once")) {
+                // switched on again by hand: from now on its switch counts, also when it goes off again
+                self.entry(&id).remove("snooze_once");
+                changed = true;
+            }
+            if self.entry_ref(&id).is_some_and(|e| e.contains_key("snoozed_until")) {
+                changed |= self.tick_snoozed(rem, now, snooze_minutes, &mut fired);
+                continue;
+            }
+            if let Some(skip) = self.skipped(&id) {
+                if skip > now {
+                    continue;
+                }
+                self.entry(&id).remove("skip");
+                self.entry(&id).insert("last".into(), json!(iso(skip)));
+                changed = true;
             }
             let mut last = self.last(&id).unwrap_or(now);
             if last > now.checked_add(5.minutes()).unwrap_or(now) {
@@ -464,40 +585,57 @@ impl State {
                 changed = true;
             }
             let earliest = now.checked_sub(grace).unwrap_or(now);
-            let Some(due) = next_due(rem, last.max(earliest)).filter(|due| *due <= now) else { continue };
+            changed |= self.note_missed(rem, last, earliest);
+            let Some(mut due) = next_due(rem, last.max(earliest)).filter(|due| *due <= now) else { continue };
+            // several can be behind us after a night asleep: they are one reminder, not a burst of them
+            while let Some(later) = next_due(rem, due).filter(|later| *later <= now && *later > due) {
+                due = later;
+            }
             self.entry(&id).insert("last".into(), json!(iso(due)));
             changed = true;
-            let once = text(&schedule_of(rem), "type", "daily") == "once";
-            fired.push(Fired { id, once });
+            fired.push(Fired { id, once: is_once(rem) });
         }
         (fired, changed)
     }
 
-    fn tick_snoozed(&mut self, id: &str, now: DateTime, snooze_minutes: i64, fired: &mut Vec<Fired>) -> bool {
+    fn tick_snoozed(
+        &mut self,
+        rem: &Value,
+        now: DateTime,
+        snooze_minutes: i64,
+        fired: &mut Vec<Fired>,
+    ) -> bool {
+        let id = id_of(rem);
         let Some(until) = self.snoozed_until(id) else {
             self.entry(id).remove("snoozed_until");
             return true;
         };
-        // saved while the clock was ahead
-        let limit = now.checked_add((snooze_minutes + 5).minutes()).unwrap_or(now);
+        // Further away than it was put off for: it was saved while the clock was ahead. Without the length (older
+        // files) the longest choice of the pop-up counts, which used to go off again at once.
+        let longest = SNOOZE_CHOICES.iter().copied().max().unwrap_or(60);
+        let asked = self.entry_ref(id).and_then(|e| e.get("snooze_for")).and_then(Value::as_i64);
+        let limit = snooze_minutes.max(asked.unwrap_or(longest)) + 5;
+        let limit = now.checked_add(limit.minutes()).unwrap_or(now);
         let until = if until > limit { now } else { until };
         if until > now {
             return false;
         }
         let entry = self.entry(id);
-        entry.remove("snoozed_until");
+        for key in SNOOZE_KEYS {
+            entry.remove(key);
+        }
         // the snoozed firing replaces the one it postponed: without this an "every N min" reminder fired twice
         // in a row when the snooze was at least N minutes long
         entry.insert("last".into(), json!(iso(now)));
-        fired.push(Fired { id: id.to_owned(), once: false });
+        fired.push(Fired { id: id.to_owned(), once: is_once(rem) });
         true
     }
 
     /// The next reminder that will fire, for the overlay's status chips.
     pub fn next_reminder(&self, items: &[Value], now: DateTime) -> Option<(DateTime, String)> {
         let mut best: Option<(DateTime, String)> = None;
-        for rem in items_with_ids(items).filter(|r| enabled(r)) {
-            let due = self.snoozed_until(id_of(rem)).or_else(|| next_due(rem, now));
+        for rem in items_with_ids(items).filter(|r| self.waits(r)) {
+            let due = self.due_of(rem, now);
             let title =
                 rem.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Reminder");
             if let Some(due) = due
@@ -512,13 +650,14 @@ impl State {
     /// How long until anything needs a look: the soonest a reminder is due or a snooze ends.
     pub fn next_wake(&self, items: &[Value], now: DateTime, catch_up_minutes: i64) -> Option<DateTime> {
         let mut soonest: Option<DateTime> = None;
-        for rem in items_with_ids(items).filter(|r| enabled(r)) {
+        for rem in items_with_ids(items).filter(|r| self.waits(r)) {
             let id = id_of(rem);
             let due = match self.snoozed_until(id) {
                 Some(until) => Some(until),
                 None => {
                     let earliest = now.checked_sub(catch_up_minutes.max(2).minutes()).unwrap_or(now);
-                    next_due(rem, self.last(id).unwrap_or(now).max(earliest))
+                    let after = self.last(id).unwrap_or(now).max(earliest);
+                    next_due(rem, self.skipped(id).map_or(after, |skip| skip.max(after)))
                 }
             };
             if let Some(due) = due
@@ -541,6 +680,13 @@ impl State {
     pub fn flush(&self) {
         self.writer.flush();
     }
+}
+
+/// What a snooze leaves in a reminder's state.
+const SNOOZE_KEYS: [&str; 3] = ["snoozed_until", "snooze_for", "snooze_once"];
+
+fn is_once(rem: &Value) -> bool {
+    text(&schedule_of(rem), "type", "daily") == "once"
 }
 
 /// A change another module asks for in the reminders list.
@@ -596,6 +742,62 @@ mod tests {
 
     fn at(text: &str) -> DateTime {
         text.parse().expect("a date and time")
+    }
+
+    #[test]
+    fn one_time_is_left_out_and_the_next_comes() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let mut state = State::load(&dir.path().join("state.json"));
+        let list = [json!({"id": "a", "title": "Pills", "schedule": {"type": "daily", "time": "09:00"}})];
+        state.prime(&list, at("2026-11-23T08:00:00"));
+        assert_eq!(state.due_of(&list[0], at("2026-11-23T08:00:00")), Some(at("2026-11-23T09:00:00")));
+        state.skip(&list[0], at("2026-11-23T09:00:00"));
+        assert_eq!(state.due_of(&list[0], at("2026-11-23T08:00:00")), Some(at("2026-11-24T09:00:00")));
+        for now in ["2026-11-23T08:59:00", "2026-11-23T09:00:00", "2026-11-23T09:01:00"] {
+            assert!(state.tick(&list, at(now), 120, 10).0.is_empty(), "{now}");
+        }
+        assert_eq!(state.tick(&list, at("2026-11-24T09:00:00"), 120, 10).0.len(), 1);
+    }
+
+    #[test]
+    fn the_next_of_an_hourly_reminder_counts_from_the_last() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let mut state = State::load(&dir.path().join("state.json"));
+        let list =
+            [json!({"id": "a", "title": "Drink", "schedule": {"type": "interval", "every_minutes": 60}})];
+        state.prime(&list, at("2026-11-23T10:00:00"));
+        let next = |now: &str| state.next_reminder(&list, at(now)).map(|(when, _)| when);
+        assert_eq!(next("2026-11-23T10:50:00"), Some(at("2026-11-23T11:00:00")));
+        // the computer slept over it: some time ahead, not in the past
+        assert_eq!(next("2026-11-23T15:00:00"), Some(at("2026-11-23T16:00:00")));
+    }
+
+    #[test]
+    fn what_went_by_long_ago_is_missed_once_and_what_was_off_is_not() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let mut state = State::load(&dir.path().join("state.json"));
+        let mut list = vec![
+            json!({"id": "a", "title": "Call", "schedule": {"type": "once", "date": "2026-11-23", "time": "11:00"}}),
+            json!({"id": "b", "title": "Lunch", "schedule": {"type": "daily", "time": "12:00"}}),
+            json!({"id": "c", "title": "Drink", "schedule": {"type": "interval", "every_minutes": 60}}),
+            json!({"id": "d", "title": "Off", "enabled": false, "schedule": {"type": "daily", "time": "12:00"}}),
+        ];
+        state.prime(&list, at("2026-11-23T10:00:00"));
+        state.tick(&list, at("2026-11-23T10:00:00"), 120, 10);
+        let (fired, changed) = state.tick(&list, at("2026-11-25T18:00:00"), 120, 10);
+        assert!(changed);
+        assert_eq!(fired.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["c"]);
+        let missed = state.take_missed();
+        let what: Vec<_> = missed.iter().map(|m| (m.title.as_str(), m.when, m.once)).collect();
+        assert_eq!(
+            what,
+            [("Call", at("2026-11-23T11:00:00"), true), ("Lunch", at("2026-11-25T12:00:00"), false)]
+        );
+        state.tick(&list, at("2026-11-25T18:01:00"), 120, 10);
+        assert!(state.take_missed().is_empty(), "said once");
+        list[3]["enabled"] = json!(true);
+        let (fired, _) = state.tick(&list, at("2026-11-26T09:00:00"), 120, 10);
+        assert!(fired.iter().all(|f| f.id != "d") && state.take_missed().iter().all(|m| m.id != "d"));
     }
 
     #[test]

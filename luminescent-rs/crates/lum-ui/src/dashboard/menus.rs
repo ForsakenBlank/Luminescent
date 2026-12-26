@@ -1,13 +1,14 @@
 //! The page's menus: the toolbar's, and the right-click menus of the open space, a box and a row.
 
 use egui::{Pos2, Ui, vec2};
-use lum_core::dashboard::{DashboardStore, FULL_PAGES, ItemView, TOOLS_TAB, TabView};
+use lum_core::dashboard::{DashboardStore, FULL_PAGES, ItemView, TabView};
 use serde_json::json;
 
 use super::dialogs::{Ask, Focus};
-use super::{Act, Cx, DashboardUi};
+use super::{Act, Cx, DashboardUi, app_picker};
+use crate::overlay::nav::Side;
 use crate::overlay::pages;
-use crate::widgets::{Button, menu};
+use crate::widgets::{Button, IconButton, IconShape, menu};
 
 const TIDY_STYLES: [(&str, &str); 3] = [
     ("columns", "Columns (every box keeps its width)"),
@@ -38,6 +39,104 @@ pub(super) fn boxable_pages() -> Vec<(&'static str, &'static str)> {
     pages::all_pages().filter(|(key, _)| !FULL_PAGES.contains(key)).map(|(k, n)| (*k, *n)).collect()
 }
 
+/// What a box can have in front of its title.
+const ICONS: &[IconShape] = &[
+    IconShape::Star,
+    IconShape::Gamepad,
+    IconShape::Code,
+    IconShape::Media,
+    IconShape::Film,
+    IconShape::Picture,
+    IconShape::Globe,
+    IconShape::Folder,
+    IconShape::Edit,
+    IconShape::Book,
+    IconShape::Bolt,
+    IconShape::Chip,
+    IconShape::Cup,
+    IconShape::Moon,
+    IconShape::Sun,
+    IconShape::Sparkle,
+];
+
+/// "Look": what this box has of its own. The first entry of each goes back to Settings → Dashboard & Scripts.
+fn look_menu(ui: &mut Ui, cx: &Cx<'_>, tab: &TabView<'_>, acts: &mut Vec<Act>) {
+    use super::look::{HEADERS, VIEWS};
+    let id = tab.id().to_owned();
+    let set = |acts: &mut Vec<Act>, key: &'static str, value: serde_json::Value| {
+        acts.push(Act::Geometry(id.clone(), vec![(key, value)]));
+    };
+    let none = serde_json::Value::Null;
+    menu::submenu(ui, "Look", |ui| {
+        if tab.kind() == "items" {
+            menu::submenu(ui, "Items", |ui| {
+                if menu::check_item(ui, "Like the setting", &mut tab.look("view").is_none()).clicked() {
+                    set(acts, "view", none.clone());
+                }
+                for (key, name, _) in VIEWS {
+                    if menu::check_item(ui, name, &mut (tab.look("view") == Some(*key))).clicked() {
+                        set(acts, "view", json!(key));
+                    }
+                }
+            });
+        }
+        menu::submenu(ui, "Header", |ui| {
+            let own = if tab.kind() == "widget" { "As widgets have it" } else { "Like the setting" };
+            if menu::check_item(ui, own, &mut tab.look("header").is_none()).clicked() {
+                set(acts, "header", none.clone());
+            }
+            for (key, name, _) in HEADERS {
+                if menu::check_item(ui, name, &mut (tab.look("header") == Some(*key))).clicked() {
+                    set(acts, "header", json!(key));
+                }
+            }
+        });
+        menu::submenu(ui, "Colour", |ui| {
+            if menu::check_item(ui, "The theme's", &mut tab.look("accent").is_none()).clicked() {
+                set(acts, "accent", none.clone());
+            }
+            for (name, hex) in lum_core::notes::COLOURS {
+                if menu::swatch_item(ui, name, hex, tab.look("accent") == Some(hex)).clicked() {
+                    set(acts, "accent", json!(hex));
+                }
+            }
+        });
+        menu::submenu(ui, "Icon", |ui| {
+            if menu::check_item(ui, "None", &mut tab.look("icon").is_none()).clicked() {
+                set(acts, "icon", none.clone());
+            }
+            egui::Grid::new("box-icons").spacing(vec2(4.0, 4.0)).show(ui, |ui| {
+                for (i, icon) in ICONS.iter().enumerate() {
+                    let name = format!("{icon:?}");
+                    let on = tab.look("icon") == Some(name.as_str());
+                    let button = IconButton::shape(*icon).size(30.0).checked(on).tooltip(name.clone());
+                    if ui.add(button).clicked() {
+                        set(acts, "icon", json!(name));
+                        ui.close();
+                    }
+                    if i % 4 == 3 {
+                        ui.end_row();
+                    }
+                }
+            });
+        });
+        menu::submenu(ui, "Background", |ui| {
+            if menu::check_item(ui, "Like the setting", &mut tab.solid().is_none()).clicked() {
+                set(acts, "solid", none.clone());
+            }
+            for (v, name) in
+                [(1.0, "Solid"), (0.75, "A little see-through"), (0.45, "See-through"), (0.0, "Clear")]
+            {
+                let on = tab.solid().is_some_and(|s| (s - v).abs() < 0.01);
+                if menu::check_item(ui, name, &mut on.clone()).clicked() {
+                    set(acts, "solid", json!(v));
+                }
+            }
+        });
+        let _ = cx;
+    });
+}
+
 impl DashboardUi {
     // ── the toolbar ───────────────────────────────────────────────────────
 
@@ -63,17 +162,18 @@ impl DashboardUi {
             }
         }
         let label = if compact {
-            format!("{}  ▾", active.name())
+            active.name().to_owned()
         } else if count > 1 {
-            "▾".to_owned()
+            String::new()
         } else {
-            "Dashboards ▾".to_owned()
+            "Dashboards".to_owned()
         };
-        let more = ui.add(if compact { Button::new(label).checked(true) } else { Button::ghost(label) });
+        let more = if compact { Button::new(label).checked(true) } else { Button::ghost(label) };
+        let more = ui.add(more.menu().name("Dashboards"));
         crate::widgets::tip(more.clone(), "Switch dashboard, new dashboard, rename, delete…");
         let id = active.id().to_owned();
         egui::Popup::menu(&more).show(|ui| self.board_menu(ui, store, cx, &id, acts));
-        crate::widgets::vrule(ui, 18.0);
+        super::dock_rule(ui, matches!(cx.env.toolbar.side, Side::Left | Side::Right));
     }
 
     fn board_menu(
@@ -126,6 +226,12 @@ impl DashboardUi {
                 }
             });
         }
+        if menu::item(ui, &format!("Export “{}” to a file…", board.name())).clicked() {
+            acts.push(Act::ExportBoard(bid.to_owned()));
+        }
+        if menu::item(ui, "Import from a file…").clicked() {
+            acts.push(Act::ImportBoard);
+        }
         ui.add_enabled_ui(count > 1, |ui| {
             if menu::danger(ui, &format!("Delete “{}”…", board.name())).clicked() {
                 acts.push(Act::Ask(Ask::DeleteBoard(bid.to_owned())));
@@ -134,7 +240,14 @@ impl DashboardUi {
     }
 
     /// What can be added: a tab of items, a picture, a page.
-    pub(super) fn add_menu(&mut self, ui: &mut Ui, cx: &Cx<'_>, at: Option<Pos2>, acts: &mut Vec<Act>) {
+    pub(super) fn add_menu(
+        &mut self,
+        ui: &mut Ui,
+        store: &DashboardStore,
+        cx: &Cx<'_>,
+        at: Option<Pos2>,
+        acts: &mut Vec<Act>,
+    ) {
         let screen = cx.slot.screen.to_owned();
         let board = self.board_for(&screen);
         let at_or_free = |this: &DashboardUi| at.unwrap_or_else(|| this.free_spot(cx.slot));
@@ -152,8 +265,33 @@ impl DashboardUi {
                 board: board.clone(),
             });
         }
+        crate::widgets::menu::submenu(ui, "Widget", |ui| {
+            for (kind, name, _) in super::widget::KINDS {
+                if menu::item(ui, name).clicked() {
+                    acts.push(Act::AddWidgets {
+                        kinds: vec![*kind],
+                        at: at_or_free(self),
+                        screen: screen.clone(),
+                        board: board.clone(),
+                    });
+                }
+            }
+        });
         let pick = |ui: &mut Ui, acts: &mut Vec<Act>, this: &DashboardUi| {
+            // a page has one state (what is typed, where it is scrolled), so two boxes of it would fight over it
+            let shown = if board.is_empty() { Some(store.active_board()) } else { store.board(&board) };
+            let there: Vec<String> = shown
+                .into_iter()
+                .flat_map(|b| b.tabs().collect::<Vec<_>>())
+                .filter(|t| t.kind() == "page")
+                .map(|t| t.page().to_owned())
+                .collect();
             for (key, name) in boxable_pages() {
+                if there.iter().any(|p| p == key) {
+                    let item = ui.add_enabled_ui(false, |ui| menu::item(ui, name)).inner;
+                    item.on_disabled_hover_text("This dashboard has that page already");
+                    continue;
+                }
                 if menu::item(ui, name).clicked() {
                     let at = at_or_free(this);
                     acts.push(Act::AddPage {
@@ -215,9 +353,6 @@ impl DashboardUi {
         if menu::item(ui, "Unfold every box").clicked() {
             acts.push(Act::Fold(shown, false));
         }
-        if self.undo.is_some() && menu::item_with_hint(ui, "Undo the last tidy up", "Ctrl+Z").clicked() {
-            acts.push(Act::UndoTidy);
-        }
         let _ = store;
     }
 
@@ -233,7 +368,7 @@ impl DashboardUi {
         let slot = cx.slot;
         self.ctx_screen = slot.screen.to_owned();
         let at = self.menu_at.map(|p| p - slot.canvas.min.to_vec2()).unwrap_or(Pos2::ZERO);
-        crate::widgets::menu::submenu(ui, "+  Add here", |ui| self.add_menu(ui, cx, Some(at), acts));
+        crate::widgets::menu::submenu(ui, "+  Add here", |ui| self.add_menu(ui, store, cx, Some(at), acts));
         // another screen: which dashboard it shows
         if slot.extra_screen.is_some() && slot.screens.len() > 1 {
             crate::widgets::menu::submenu(ui, "This screen shows", |ui| {
@@ -278,8 +413,14 @@ impl DashboardUi {
         if menu::item(ui, "Tidy up this screen").clicked() {
             acts.push(Act::Tidy(Some(slot.screen.to_owned())));
         }
-        if self.undo.is_some() && menu::item_with_hint(ui, "Undo tidy up", "Ctrl+Z").clicked() {
-            acts.push(Act::UndoTidy);
+        for (label, what, key, act) in [
+            (store.undo_label(), "Undo", "Ctrl+Z", Act::Undo),
+            (store.redo_label(), "Redo", "Ctrl+Shift+Z", Act::Redo),
+        ] {
+            let text = label.map(|l| format!("{what}: {l}"));
+            if text.is_some_and(|text| menu::item_with_hint(ui, &text, key).clicked()) {
+                acts.push(act);
+            }
         }
         crate::widgets::menu::submenu(ui, "Snap to a grid", |ui| {
             for (v, text) in SNAPS {
@@ -289,9 +430,29 @@ impl DashboardUi {
                 }
             }
         });
+        crate::widgets::menu::submenu(ui, "Toolbar", |ui| {
+            let bar = cx.env.toolbar;
+            let sides = [
+                (Side::Bottom, "bottom", "At the bottom"),
+                (Side::Top, "top", "At the top"),
+                (Side::Left, "left", "On the left"),
+                (Side::Right, "right", "On the right"),
+            ];
+            for (side, key, text) in sides {
+                let mut on = bar.side == side;
+                if menu::check_item(ui, text, &mut on).clicked() {
+                    acts.push(Act::SetSetting("dashboard.toolbar_position", json!(key)));
+                }
+            }
+            menu::separator(ui);
+            let mut hides = bar.hides;
+            if menu::check_item(ui, "Hide until the mouse is there", &mut hides).clicked() {
+                acts.push(Act::SetSetting("dashboard.toolbar_autohide", json!(!bar.hides)));
+            }
+        });
         let board = store.screen_board(slot.screen).or_else(|| Some(store.active_board())).filter(|_| true);
         if let Some(board) = board
-            && !board.tabs().any(|t| t.id() == TOOLS_TAB)
+            && !board.has_tools()
             && menu::item(ui, "Bring back the Tools tab").clicked()
         {
             let on_main = slot.extra_screen.is_none();
@@ -379,6 +540,12 @@ impl DashboardUi {
         self.ctx_screen = cx.slot.screen.to_owned();
         match tab.kind() {
             "picture" => self.picture_entries(ui, cx, tab, &mut acts),
+            "widget" => {
+                if tab.widget() == "script" && menu::item(ui, "Set it up…").clicked() {
+                    self.script_dialog = Some(super::script::ScriptDialog::new(tab));
+                }
+                look_menu(ui, cx, tab, &mut acts);
+            }
             "page" => {
                 let name = pages::title(tab.page()).unwrap_or(tab.page());
                 if menu::item(ui, &format!("Open {name} as the full page")).clicked() {
@@ -387,10 +554,14 @@ impl DashboardUi {
                 if menu::item(ui, "Rename box…").clicked() {
                     acts.push(Act::Ask(Ask::RenameTab(id.clone())));
                 }
+                look_menu(ui, cx, tab, &mut acts);
             }
             _ => {
                 if menu::item(ui, "Add item…").clicked() {
                     acts.push(Act::NewItem { tab: id.clone(), kind: "item", index: -1 });
+                }
+                if cx.env.app_picker && app_picker::available() && menu::item(ui, "Add apps…").clicked() {
+                    acts.push(Act::AddApps { tab: id.clone(), index: -1 });
                 }
                 if menu::item(ui, "Add files…").clicked() {
                     acts.push(Act::AddFiles(id.clone()));
@@ -411,6 +582,7 @@ impl DashboardUi {
                 if menu::item(ui, "Sort items A–Z").clicked() {
                     acts.push(Act::SortTab(id.clone()));
                 }
+                look_menu(ui, cx, tab, &mut acts);
             }
         }
         menu::separator(ui);
@@ -556,10 +728,12 @@ impl DashboardUi {
         } else if kind == "heading" && menu::item(ui, "Rename…").clicked() {
             acts.push(Act::Ask(Ask::RenameItem(iid.clone())));
         }
+        // the boxes of items on this item's own board, which on a pinned screen is not the active one
         let others: Vec<(String, String)> = store
-            .tabs()
+            .board_of_tab(tab.id())
             .into_iter()
-            .filter(|t| t.id() != tab.id() && t.kind() != "page")
+            .flat_map(|board| board.tabs().collect::<Vec<_>>())
+            .filter(|t| t.id() != tab.id() && t.kind() == "items")
             .map(|t| (t.id().to_owned(), t.title().to_owned()))
             .collect();
         if !others.is_empty() {
@@ -583,9 +757,10 @@ impl DashboardUi {
             acts.push(Act::MoveItem { id: iid.clone(), to_tab: String::new(), delta: 1, index: -1 });
         }
         let path = lum_platform::runner::expand(item.path());
-        if kind == "item" && !path.is_empty() && std::path::Path::new(&path).exists() {
+        let facts = self.icons.facts(&path);
+        if kind == "item" && !path.is_empty() && facts.exists {
             menu::separator(ui);
-            let folder = if std::path::Path::new(&path).is_dir() {
+            let folder = if facts.dir {
                 path.clone()
             } else {
                 std::path::Path::new(&path)

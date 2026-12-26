@@ -11,7 +11,8 @@ use lum_core::module::Notifier;
 use lum_platform::hotkeys::{self, Os};
 use lum_platform::runner;
 use lum_platform::tray::MenuItem;
-use lum_ui::dashboard::Out;
+use lum_ui::dashboard::{Hints, Out};
+use serde_json::Value;
 
 use super::App;
 
@@ -19,12 +20,29 @@ use super::App;
 const AFTER_HIDING: Duration = Duration::from_millis(150);
 /// How often running items are checked while any are left.
 const CHECK_EVERY: Duration = Duration::from_millis(1500);
+/// After this many uses the tips of a toolbar go behind a "?".
+const HINT_KNOWN: i64 = 6;
+
+/// "Run 12 times, last Tue 14:30", with the date once that is a week ago.
+fn runs_in_words(n: i64, last: &str, now: jiff::civil::DateTime) -> String {
+    let times = if n == 1 { "Run once".to_owned() } else { format!("Run {n} times") };
+    let Ok(at) = last.parse::<jiff::civil::DateTime>() else { return times };
+    let days = at.date().until(now.date()).map_or(0, |span| span.get_days());
+    let when = match days {
+        0 => at.strftime("today %H:%M"),
+        1..=6 => at.strftime("%a %H:%M"),
+        _ => at.strftime("%-d %B"),
+    };
+    format!("{times}, last {when}")
+}
 
 #[derive(Debug)]
 struct Due {
     at: Instant,
     id: String,
     args: Option<String>,
+    /// One of a group: it waits while another one of it is asking for its arguments.
+    of_group: bool,
 }
 
 /// The processes the dashboard started and the runs that wait for their turn (a group's next item).
@@ -33,6 +51,8 @@ pub struct Running {
     procs: HashMap<String, Vec<Child>>,
     due: Vec<Due>,
     check_at: Option<Instant>,
+    /// An item is asking for its arguments.
+    asking: bool,
 }
 
 impl Running {
@@ -44,7 +64,7 @@ impl Running {
 
     /// When something has to happen next (a run that is due, or a look at the running processes).
     pub fn deadline(&self) -> Option<Instant> {
-        self.due.iter().map(|d| d.at).chain(self.check_at).min()
+        self.due.iter().filter(|d| !(self.asking && d.of_group)).map(|d| d.at).chain(self.check_at).min()
     }
 
     /// Forgets processes that ended; true if any did.
@@ -111,9 +131,25 @@ impl App {
 
     /// Runs an item: a program, file, folder, link or command, a Luminescent action, or every item of a group.
     pub fn run_dashboard_item(&mut self, iid: &str, args: Option<String>) {
-        let Some((_, item)) = self.dashboard.find_item(iid) else { return };
-        if !item.runnable() {
+        if self.dashboard.find_item(iid).is_none_or(|(_, item)| !item.runnable()) {
             return;
+        }
+        if let Err((title, why)) = self.try_dashboard_item(iid, args) {
+            self.notifier.notify(&title, &why, 4000);
+        }
+    }
+
+    /// The same without a card: gives back a title and why it did not work.
+    pub(super) fn try_dashboard_item(
+        &mut self,
+        iid: &str,
+        args: Option<String>,
+    ) -> Result<(), (String, String)> {
+        let Some((_, item)) = self.dashboard.find_item(iid) else {
+            return Err(("Dashboard".into(), "that item is gone".into()));
+        };
+        if !item.runnable() {
+            return Err((item.name().to_owned(), "that is not something to run".into()));
         }
         let (name, path, action, cwd) =
             (item.name().to_owned(), item.path().to_owned(), item.action().to_owned(), item.cwd().to_owned());
@@ -122,6 +158,9 @@ impl App {
         let (own_args, group) =
             (item.args().to_owned(), item.group().iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
         self.usage.record("items", iid, &name);
+        if self.overlay.is_open() {
+            self.count_runs();
+        }
         self.usage.activity(
             "run",
             if name.is_empty() { if path.is_empty() { "item" } else { &path } } else { &name },
@@ -130,22 +169,18 @@ impl App {
         );
         self.emit("dashboard.item_run", &name);
         if kind == "group" {
-            self.run_group(iid, &name, group);
-            return;
+            return self.run_group(iid, &name, group);
         }
         if !action.is_empty() {
             let answer = self.run_action(&action);
-            if let Some(e) = answer.strip_prefix("error: ") {
-                self.notifier.notify(&name, e, 4000);
-            }
-            return;
+            return answer.strip_prefix("error: ").map_or(Ok(()), |e| Err((name, e.to_owned())));
         }
         if args.is_none() && ask {
             self.ask_arguments(iid, if name.is_empty() { &path } else { &name }, &own_args);
-            return;
+            return Ok(());
         }
         let args = args.unwrap_or(own_args);
-        let title = if name.is_empty() { "Dashboard" } else { &name };
+        let title = if name.is_empty() { "Dashboard".to_owned() } else { name.clone() };
         let terminal_setting = self.settings.get_str("dashboard.terminal").unwrap_or_default().to_owned();
         let expanded = runner::expand(&path);
         if terminal && !path.trim().is_empty() && !Path::new(&expanded).exists() && !path.contains("://") {
@@ -154,10 +189,7 @@ impl App {
             let result =
                 runner::open_terminal(Path::new(&runner::expand(&home)), &line, "", &terminal_setting);
             runner::log_command(&self.paths.data_file("command_log.txt"), &line);
-            if let Err(e) = result {
-                self.notifier.notify(title, &e, 4000);
-            }
-            return;
+            return result.map(|_| ()).map_err(|e| (title, e));
         }
         let options = runner::Options {
             use_terminal: self.settings.get_bool("dashboard.use_terminal", true),
@@ -167,9 +199,10 @@ impl App {
             preferred_terminal: terminal_setting,
             cwd,
             admin,
+            no_shell: false,
         };
         match runner::launch(&path, &args, &name, &options, &self.paths.data_file("command_log.txt")) {
-            Err(e) => self.notifier.notify(title, &e, 4000),
+            Err(e) => return Err((title, e)),
             Ok(Some(child)) => {
                 self.dash.procs.entry(iid.to_owned()).or_default().push(child);
                 self.dash.check_at.get_or_insert_with(|| Instant::now() + CHECK_EVERY);
@@ -177,27 +210,39 @@ impl App {
             }
             Ok(None) => {}
         }
+        Ok(())
     }
 
-    fn run_group(&mut self, own: &str, name: &str, ids: Vec<String>) {
+    fn run_group(&mut self, own: &str, name: &str, ids: Vec<String>) -> Result<(), (String, String)> {
+        let title = if name.is_empty() { "Group" } else { name }.to_owned();
         let ids: Vec<String> = ids.into_iter().filter(|i| i != own).collect();
-        if ids.is_empty() {
-            let title = if name.is_empty() { "Group" } else { name };
-            self.notifier.notify(title, "This group has no items yet (right-click → Edit…).", 4000);
-            return;
+        let had = ids.len();
+        let ids: Vec<String> = ids.into_iter().filter(|i| self.dashboard.find_item(i).is_some()).collect();
+        if ids.is_empty() && had > 0 {
+            return Err((
+                title,
+                "The items of this group are gone (right-click → Edit… to pick others).".into(),
+            ));
         }
-        let delay = Duration::from_millis(
-            self.settings.get_f64("dashboard.group_delay_ms").unwrap_or(400.0).max(0.0) as u64,
-        );
+        if ids.is_empty() {
+            return Err((title, "This group has no items yet (right-click → Edit…).".into()));
+        }
+        let delay = self.group_delay();
         let now = Instant::now();
         for (n, id) in ids.into_iter().enumerate() {
-            self.dash.due.push(Due { at: now + delay * n as u32, id, args: None });
+            self.dash.due.push(Due { at: now + delay * n as u32, id, args: None, of_group: true });
         }
         self.waker.wake();
+        Ok(())
     }
 
     /// An item that wants its arguments each time asks in a dialog of its own, since the overlay may be closed.
     fn ask_arguments(&mut self, iid: &str, name: &str, default: &str) {
+        if self.ask_args.is_some() {
+            self.ask_next.push_back((iid.to_owned(), name.to_owned(), default.to_owned()));
+            return;
+        }
+        self.dash.asking = true;
         let dialog = lum_ui::dialog::AskDialog::ask_text(
             egui::Id::unique("lum-ask-args"),
             name,
@@ -227,10 +272,11 @@ impl App {
     /// Starts what is due (a group's next item, an item the overlay hid for) and drops finished processes.
     pub(super) fn dashboard_tick(&mut self) {
         let now = Instant::now();
-        let (ready, waiting): (Vec<Due>, Vec<Due>) =
-            std::mem::take(&mut self.dash.due).into_iter().partition(|d| d.at <= now);
-        self.dash.due = waiting;
-        for due in ready {
+        // one at a time: an item of a group that asks for its arguments holds up the ones after it
+        while let Some(i) =
+            self.dash.due.iter().position(|d| d.at <= now && !(self.dash.asking && d.of_group))
+        {
+            let due = self.dash.due.remove(i);
             self.run_dashboard_item(&due.id, due.args);
         }
         if self.dash.check_at.is_some_and(|at| at <= now) && self.dash.reap() {
@@ -250,9 +296,38 @@ impl App {
                 let (id, text) = (id.clone(), dialog.dialog.text().to_owned());
                 self.ask_args = None;
                 self.run_dashboard_item(&id, Some(text));
+                self.asked();
             }
-            lum_ui::dialog::Outcome::Cancelled => self.ask_args = None,
+            lum_ui::dialog::Outcome::Cancelled => {
+                self.ask_args = None;
+                self.asked();
+            }
         }
+    }
+
+    /// A question about arguments was answered: the next one, or the rest of the group with its delay again.
+    fn asked(&mut self) {
+        if let Some((id, name, default)) = self.ask_next.pop_front() {
+            self.ask_arguments(&id, &name, &default);
+            return;
+        }
+        self.dash.asking = false;
+        let delay = self.group_delay();
+        let now = Instant::now();
+        if let Some(late) = self.dash.due.iter().filter(|d| d.of_group).map(|d| d.at).min()
+            && late < now + delay
+        {
+            let by = now + delay - late;
+            for due in self.dash.due.iter_mut().filter(|d| d.of_group) {
+                due.at += by;
+            }
+        }
+        self.waker.wake();
+    }
+
+    fn group_delay(&self) -> Duration {
+        let ms = self.settings.get_f64("dashboard.group_delay_ms").unwrap_or(400.0);
+        Duration::from_millis(ms.max(0.0) as u64)
     }
 
     // ── the page ──────────────────────────────────────────────────────────
@@ -267,10 +342,76 @@ impl App {
         )
     }
 
+    /// How often each item was run and when last, for the tips of the rows.
+    pub(super) fn count_runs(&mut self) {
+        self.run_stats.clear();
+        if !self.settings.get_bool("dashboard.run_stats", true) {
+            return;
+        }
+        let ids: Vec<String> = self
+            .dashboard
+            .all_tabs()
+            .flat_map(|(_, tab)| tab.items().map(|i| i.id().to_owned()).collect::<Vec<_>>())
+            .collect();
+        let now = lum_core::clock::Clock::now(&lum_core::clock::SystemClock);
+        for id in ids {
+            if let Some((n, last)) = self.usage.used("items", &id) {
+                self.run_stats.insert(id, runs_in_words(n, &last, now));
+            }
+        }
+    }
+
+    /// `ui.dock_hints`: the tips at the end of a toolbar are written out until the things they are about were done
+    /// a few times.
+    pub(super) fn dock_hints(&self, dock: &str) -> Hints {
+        match self.settings.get_str("ui.dock_hints").unwrap_or("learn") {
+            "always" => Hints::Shown,
+            "never" => Hints::Never,
+            _ if self.hints_used(dock) >= HINT_KNOWN => Hints::Folded,
+            _ => Hints::Shown,
+        }
+    }
+
+    fn hints_used(&self, dock: &str) -> i64 {
+        self.settings.get("ui.dock_hints_used").and_then(|v| v.get(dock)).and_then(Value::as_i64).unwrap_or(0)
+    }
+
+    pub(super) fn hint_used(&mut self, dock: &str) {
+        let n = self.hints_used(dock);
+        if n >= HINT_KNOWN {
+            return;
+        }
+        let mut used =
+            self.settings.get("ui.dock_hints_used").and_then(Value::as_object).cloned().unwrap_or_default();
+        used.insert(dock.to_owned(), (n + 1).into());
+        self.settings.set("ui.dock_hints_used", Value::Object(used));
+        if let Err(e) = self.settings.save_quiet() {
+            tracing::warn!("could not save the toolbar's tips: {e}");
+        }
+    }
+
     /// What the page decided on the last frame: runs, stops, terminals, settings it changed.
     pub(super) fn dashboard_out(&mut self, out: Out) {
+        let locks = out.lock_screen || out.power.is_some();
+        if let Some(action) = out.power {
+            let services = self.services.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(AFTER_HIDING);
+                if let Err(text) = lum_platform::control::power(action) {
+                    services.send(lum_ui::Request::Notify { title: "Dashboard".into(), text, ms: 5000 });
+                }
+            });
+        }
+        if out.lock_screen {
+            // once the overlay has faded out: Caelestia blurs what is on screen behind its lock screen
+            let services = self.services.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(AFTER_HIDING);
+                services.send(lum_ui::Request::Caelestia(lum_ui::CaelestiaAsk::LockScreen));
+            });
+        }
         for (id, args) in out.run {
-            self.dash.due.push(Due { at: Instant::now() + AFTER_HIDING, id, args });
+            self.dash.due.push(Due { at: Instant::now() + AFTER_HIDING, id, args, of_group: false });
         }
         for (id, args) in out.run_now {
             self.run_dashboard_item(&id, args);
@@ -285,9 +426,10 @@ impl App {
             }
         }
         for path in out.reveal {
-            if let Err(e) = lum_platform::apps::reveal(&path) {
-                self.notifier.notify("Dashboard", &e, 4000);
-            }
+            let services = self.services.clone();
+            lum_platform::apps::reveal_soon(path, move |text| {
+                services.send(lum_ui::Request::Notify { title: "Dashboard".into(), text, ms: 4000 });
+            });
         }
         for (title, text) in out.notify {
             self.notifier.notify(&title, &text, 2500);
@@ -310,7 +452,11 @@ impl App {
         if let Some(page) = out.open_page {
             self.open_overlay(&page);
         }
-        if out.hide_overlay {
+        if out.hint_used {
+            self.hint_used("dashboard");
+        }
+        // locking the screen needs the overlay gone whatever the setting says
+        if out.hide_overlay && (locks || self.settings.get_bool("dashboard.close_after_run", true)) {
             self.hide_overlay();
         }
         if self.dashboard.take_hotkeys_stale() {
@@ -432,5 +578,19 @@ impl App {
     /// Saves the dashboard at quit.
     pub(super) fn dashboard_flush(&self) {
         self.dashboard.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runs_in_words;
+
+    #[test]
+    fn runs_say_how_often_and_when() {
+        let now = jiff::civil::date(2026, 12, 23).at(12, 0, 0, 0);
+        assert_eq!(runs_in_words(1, "2026-12-23T09:05:00", now), "Run once, last today 09:05");
+        assert_eq!(runs_in_words(12, "2026-12-22T14:30:00", now), "Run 12 times, last Tue 14:30");
+        assert_eq!(runs_in_words(3, "2026-11-02T14:30:00", now), "Run 3 times, last 2 November");
+        assert_eq!(runs_in_words(3, "", now), "Run 3 times");
     }
 }

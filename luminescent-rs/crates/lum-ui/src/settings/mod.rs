@@ -8,9 +8,10 @@
 
 mod bars;
 mod custom;
-mod fields;
+pub(crate) mod fields;
 pub mod model;
-mod reminders;
+pub(crate) mod nav;
+pub(crate) mod reminders;
 mod setup;
 mod updates;
 
@@ -56,9 +57,14 @@ pub struct Env<'a> {
     pub module: &'a dyn Fn(&str) -> Option<ModuleInfo>,
     /// The themes as (id, name), for a reminder that switches the theme.
     pub themes: &'a dyn Fn() -> Vec<(String, String)>,
+    /// The dashboard's items and the notes, for a reminder that opens one.
+    pub items: &'a dyn Fn() -> Vec<(String, String)>,
+    pub notes: &'a dyn Fn() -> Vec<(String, String)>,
     pub version: &'a str,
     /// Today as `2026-11-27`, for the name of an exported backup.
     pub today: &'a str,
+    /// For "Next: Tue 23 Dec 09:00 (in 14 h)" under a reminder.
+    pub now: jiff::civil::DateTime,
     /// This copy can replace itself with a release (a download in a folder it may write to).
     pub can_update: bool,
 }
@@ -119,6 +125,8 @@ pub struct Out {
     pub install: Option<InstallAsk>,
     /// "Skip this version" (a tag) or "Don't skip" (empty): stored in `general.skip_version` at once.
     pub skip_version: Option<String>,
+    /// Looks are being tried, or are back to what is stored: everything is drawn anew.
+    pub restyle: bool,
     /// "Check my setup" was pressed: the answer comes back through [`SettingsUi::setup_checked`].
     pub check_setup: bool,
 }
@@ -146,6 +154,7 @@ impl Out {
             install,
             skip_version,
             check_setup,
+            restyle,
         } = later;
         self.files.extend(files);
         self.notify.extend(notify);
@@ -164,6 +173,7 @@ impl Out {
         self.install = install.or(self.install.take());
         self.skip_version = skip_version.or(self.skip_version.take());
         self.check_setup |= check_setup;
+        self.restyle |= restyle;
     }
 }
 
@@ -178,6 +188,10 @@ enum Ask {
     Restart,
     Import(PathBuf),
     Downgrade(lum_update::Release),
+    ResetPage(usize),
+    /// The bar as it is now goes into the list of own styles.
+    KeepBarStyle,
+    PasteBarStyle,
 }
 
 /// What waits behind the "discard your changes?" question.
@@ -191,20 +205,41 @@ pub struct SettingsUi {
     schema: &'static Schema,
     draft: Option<Draft>,
     query: String,
+    /// The search the page last drew: another one lists its results again.
+    query_seen: String,
+    /// A section was picked from the results.
+    in_section: bool,
+    /// `section.key` of the row to bring into view.
+    scroll_to: Option<String>,
+    /// The row that is marked, and since when (known once it is drawn).
+    flash: Option<(String, Option<f64>)>,
+    look: fields::PageLook,
+    /// The parts of pages that are folded away.
+    folded: std::collections::HashSet<String>,
+    /// The part to bring into view.
+    jump_to: Option<String>,
+    /// The revision of the draft whose looks are being shown.
+    tried: Option<u64>,
+    /// `ui.settings_change_marks`
+    change_marks: bool,
+    defaults: Map<String, Value>,
     current: usize,
     nav: NavState,
     reminders: reminders::RemindersEditor,
     /// `section.key` of the hotkey field that is waiting for keys.
     recording: Option<String>,
+    /// The field that records was on screen in the last frame.
+    recording_seen: bool,
     warnings: HashMap<String, String>,
     /// Changes to the draft so far, so the clash warnings are only worked out again when something moved.
     revision: u64,
-    warned_at: Option<u64>,
+    warned_at: Option<(u64, bool)>,
     dialog: Option<(Ask, AskDialog)>,
     picker: ColourDialog,
     near: Rect,
     /// What the settings were changed to elsewhere (a profile a theme picked) while the page was open.
-    stale: bool,
+    /// The settings as the page took them over last: their revision and the profile.
+    seen: (u64, String),
     note: String,
     out: Out,
     /// The fields drawn since the page last started, with what each was drawn as (for the tests).
@@ -237,17 +272,28 @@ impl SettingsUi {
             schema,
             draft: None,
             query: String::new(),
+            query_seen: String::new(),
+            in_section: false,
+            scroll_to: None,
+            flash: None,
+            look: fields::PageLook::default(),
+            folded: std::collections::HashSet::new(),
+            jump_to: None,
+            tried: None,
+            change_marks: true,
+            defaults: Map::new(),
             current: 0,
             nav: NavState::from_value(&[]),
             reminders: reminders::RemindersEditor::default(),
             recording: None,
+            recording_seen: false,
             warnings: HashMap::new(),
             revision: 0,
             warned_at: None,
             dialog: None,
             picker: ColourDialog::new(picker_file, eyedropper_file),
             near: Rect::NOTHING,
-            stale: false,
+            seen: (0, String::new()),
             note: String::new(),
             out: Out::default(),
             drawn: Vec::new(),
@@ -261,12 +307,6 @@ impl SettingsUi {
         self.dialog.is_some() || self.recording.is_some() || self.picker.is_open()
     }
 
-    /// The settings changed behind the page's back (a profile a theme picked): it takes them over as soon as
-    /// nothing on it is being edited.
-    pub fn mark_stale(&mut self) {
-        self.stale = true;
-    }
-
     /// A page that failed while drawing starts again.
     pub fn reset_page(&mut self) {
         self.draft = None;
@@ -278,7 +318,71 @@ impl SettingsUi {
     /// The overlay went away. Gives back whether keys were suspended for a recording.
     pub fn on_hide(&mut self) -> bool {
         self.dialog = None;
+        // the looks being tried end with the overlay; the edits stay on the page
+        self.tried = None;
         self.recording.take().is_some()
+    }
+
+    /// Ends a recording whose field is not on screen any more (another section, another page): keys were suspended
+    /// for it, and nothing was left that could end it. Gives back true when it did. Ask once after every frame.
+    pub fn recording_left(&mut self) -> bool {
+        let seen = std::mem::take(&mut self.recording_seen);
+        !seen && self.recording.take().is_some()
+    }
+
+    /// Edits that were not saved yet, while the page marks them.
+    pub fn unsaved(&self) -> usize {
+        if self.change_marks { self.dirty_count() } else { 0 }
+    }
+
+    /// The search lists what it finds from every section, until one of them is picked.
+    fn lists_results(&self, settings: &Settings) -> bool {
+        !self.query.trim().is_empty() && !self.in_section && Self::wants_list(settings)
+    }
+
+    /// What only changes how things look is shown while it is being chosen (`ui.settings_live_preview`).
+    fn try_looks(&mut self, settings: &mut Settings) {
+        let wanted = settings.get_bool("ui.settings_live_preview", true);
+        let now = wanted.then_some(self.revision);
+        if self.tried == now {
+            return;
+        }
+        self.tried = now;
+        let mut values = Map::new();
+        if let Some(draft) = self.draft.as_ref().filter(|_| wanted) {
+            for (i, field) in draft.changes() {
+                let section = &self.schema.sections[i];
+                let full = full_key(section, field);
+                if model::is_look(&full)
+                    && let Some(value) = draft.value(&section.key, &field.key)
+                {
+                    values.insert(full, value.clone());
+                }
+            }
+        }
+        self.out.restyle |= settings.try_out(values);
+    }
+
+    fn wants_list(settings: &Settings) -> bool {
+        settings.get_bool("ui.settings_search_list", true)
+    }
+
+    /// Enter in the search box: the first setting it found, on its own page.
+    fn go_to_first(&mut self) {
+        let q = self.query.trim().to_lowercase();
+        let first = self.schema.sections.iter().enumerate().find_map(|(i, s)| {
+            let field = s.fields.iter().find(|f| model::is_shown(f) && model::field_hit(s, f, &q))?;
+            Some((i, full_key(s, field)))
+        });
+        if let Some((i, field)) = first {
+            self.go_to(i, field);
+        }
+    }
+
+    fn go_to(&mut self, section: usize, field: String) {
+        self.select(section);
+        self.in_section = true;
+        self.scroll_to = Some(field);
     }
 
     pub fn open_section(&mut self, key: &str) {
@@ -286,6 +390,15 @@ impl SettingsUi {
             self.query.clear();
             self.select(i);
         }
+    }
+
+    /// One option of a section, in view and marked for a moment.
+    pub fn open_field(&mut self, section: &str, key: &str) {
+        let Some(i) = self.schema.sections.iter().position(|s| s.key == section) else { return };
+        self.query.clear();
+        let full = format!("{section}.{key}");
+        self.flash = Some((full.clone(), None));
+        self.go_to(i, full);
     }
 
     pub fn current_section(&self) -> &str {
@@ -409,6 +522,12 @@ impl SettingsUi {
         self.near = near;
         self.out = Out::default();
         self.drawn.clear();
+        self.change_marks = settings.get_bool("ui.settings_change_marks", true);
+        self.look = fields::PageLook::of(settings);
+        if self.query != self.query_seen {
+            self.query_seen = self.query.clone();
+            self.in_section = false;
+        }
         self.prepare(ui.ctx(), settings);
         self.windows(ui.ctx(), settings);
 
@@ -421,6 +540,18 @@ impl SettingsUi {
         let foot = Rect::from_min_max(rect.max - vec2(rect.width(), foot_height), rect.max);
         let middle = Rect::from_min_max(top.left_bottom(), foot.right_top());
 
+        if !self.busy() {
+            let (save, find) = ui.input_mut(|i| {
+                let ctrl = egui::Modifiers::CTRL;
+                (i.consume_key(ctrl, egui::Key::S), i.consume_key(ctrl, egui::Key::F))
+            });
+            if save && self.dirty_count() > 0 {
+                self.save(settings, env);
+            }
+            if find {
+                ui.memory_mut(|m| m.request_focus(bars::search_id()));
+            }
+        }
         self.profile_bar(ui, top, settings, &tokens);
         if compact {
             let strip_height = (middle.height() * 0.34).clamp(78.0, 118.0).min(middle.height() * 0.6);
@@ -429,7 +560,8 @@ impl SettingsUi {
             self.sidebar_strip(ui, strip, settings, &tokens);
             self.content(ui, body, settings, env, true);
         } else {
-            let side = Rect::from_min_size(middle.min, vec2(232.0, middle.height()));
+            let side =
+                Rect::from_min_size(middle.min, vec2(tokens.side.width_on(rect.width()), middle.height()));
             let body = Rect::from_min_max(side.right_top(), middle.max);
             self.sidebar(ui, side, settings, &tokens);
             self.content(ui, body, settings, env, false);
@@ -438,20 +570,22 @@ impl SettingsUi {
         if let (Some(test), Some(draft)) = (&mut self.out.toast_test, &self.draft) {
             test.2 = draft.collect(settings.all());
         }
+        self.try_looks(settings);
         std::mem::take(&mut self.out)
     }
 
     /// Loads the values the first time and after a change from outside, builds one more section each frame
     /// until all are built (they are built in the background, as in Python), and keeps the warnings current.
     fn prepare(&mut self, ctx: &egui::Context, settings: &Settings) {
-        let clean = self.draft.as_ref().is_none_or(|d| !d.is_dirty());
         self.updates.skipped = settings.get_str("general.skip_version").unwrap_or_default().to_owned();
         if self.draft.is_none() {
             self.draft = Some(Draft::new(self.schema, settings.all()));
+            self.defaults = settings.defaults();
             self.select(self.current);
             self.load_nav();
-        } else if self.stale && clean {
-            self.reload(settings);
+            self.seen = (settings.revision(), settings.active_profile());
+        } else if self.seen.0 != settings.revision() {
+            self.follow(settings);
         }
         if let Some(draft) = &mut self.draft
             && let Some(next) = draft.next_unbuilt()
@@ -463,11 +597,25 @@ impl SettingsUi {
         }
     }
 
+    /// Something was stored since the page last looked: it shows that, and keeps what is being edited.
+    fn follow(&mut self, settings: &Settings) {
+        let Some(draft) = &mut self.draft else { return };
+        draft.rebase(settings.all());
+        let profile = settings.active_profile();
+        if self.seen.1 != profile && draft.is_dirty() {
+            let name = settings.profile_name(&profile).to_uppercase();
+            self.note = format!("NOW IN THE PROFILE {name}. YOUR CHANGES ARE NOT SAVED YET");
+        }
+        self.seen = (settings.revision(), profile);
+        self.revision += 1;
+        self.load_nav();
+    }
+
     fn reload(&mut self, settings: &Settings) {
         if let Some(draft) = &mut self.draft {
             draft.reload(settings.all());
         }
-        self.stale = false;
+        self.seen = (settings.revision(), settings.active_profile());
         self.revision += 1;
         self.load_nav();
     }
@@ -519,8 +667,11 @@ impl SettingsUi {
             Ask::Rename(_) => {}
             Ask::Delete(id) => self.delete_profile(settings, &id),
             Ask::Restart => self.out.restart = true,
+            Ask::ResetPage(section) => self.reset_section(section),
             Ask::Import(path) => self.out.restore = Some(path),
             Ask::Downgrade(release) => self.install(release),
+            Ask::KeepBarStyle => self.keep_bar_style(&text),
+            Ask::PasteBarStyle => self.paste_bar_style(&text),
         }
     }
 
@@ -531,17 +682,19 @@ impl SettingsUi {
 
     /// The warning under each hotkey field: why the combo does not work, or what else uses it. Worked out
     /// again only after something on the page changed.
-    fn refresh_warnings(&mut self, env: &Env<'_>) {
-        if self.warned_at == Some(self.revision) {
+    fn refresh_warnings(&mut self, env: &Env<'_>, everywhere: bool) {
+        if self.warned_at == Some((self.revision, everywhere)) {
             return;
         }
-        self.warned_at = Some(self.revision);
+        self.warned_at = Some((self.revision, everywhere));
         self.warnings.clear();
         let Some(draft) = &self.draft else { return };
         let os = Os::current();
         // only the section on show needs its warnings; choosing another one works them out again
-        let section = &self.schema.sections[self.current];
-        for field in section.fields.iter().filter(|f| f.kind == lum_core::settings::FieldType::Hotkey) {
+        let one = std::slice::from_ref(&self.schema.sections[self.current]);
+        let sections = if everywhere { &self.schema.sections[..] } else { one };
+        let fields = sections.iter().flat_map(|s| s.fields.iter().map(move |f| (s, f)));
+        for (section, field) in fields.filter(|(_, f)| f.kind == lum_core::settings::FieldType::Hotkey) {
             let combo = keys::normalize(&self.hotkey_text(&section.key, &field.key));
             if combo.is_empty() {
                 continue;
@@ -609,11 +762,19 @@ impl SettingsUi {
         self.note = "CHANGES UNDONE".to_owned();
     }
 
-    fn reset_section(&mut self, settings: &Settings) {
-        let defaults = settings.defaults();
-        let current = self.current;
+    fn ask_reset(&mut self) {
+        let title = &self.schema.sections[self.current].title;
+        let text = format!(
+            "Put everything in “{title}” back to its defaults, its hotkeys and folders too?\n\nIt is not saved \
+             until you press Save & Apply."
+        );
+        let dialog = AskDialog::confirm(dialog_id(), "Reset page", &text, "Reset page", "Cancel", true);
+        self.ask(Ask::ResetPage(self.current), dialog);
+    }
+
+    fn reset_section(&mut self, section: usize) {
         if let Some(draft) = &mut self.draft {
-            draft.reset_section(current, &defaults);
+            draft.reset_section(section, &self.defaults);
         }
         self.revision += 1;
         self.load_nav();
@@ -634,7 +795,9 @@ impl SettingsUi {
             self.message("Settings", &format!("Could not save the settings:\n{e}"));
             return;
         }
-        draft.mark_saved();
+        draft.reload(settings.all());
+        self.seen = (settings.revision(), settings.active_profile());
+        self.revision += 1;
         self.note = "SAVED AND APPLIED".to_owned();
         self.out.saved = Some(Saved { changed });
         if restart {

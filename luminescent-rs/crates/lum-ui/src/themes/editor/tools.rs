@@ -513,11 +513,13 @@ impl BulkDialog {
         }
         let near = self.panel.geometry.rect();
         let mut panel = self.panel.clone();
-        let response = panel.show(ctx, |ui| self.body(ui, picker, near));
+        let response = panel.show(ctx, |ui| {
+            self.body(ui, picker, near);
+            if !picker.is_open() && crate::dialog::enter_saves(ui.ctx()) {
+                self.use_these();
+            }
+        });
         self.panel = panel;
-        if !picker.is_open() && crate::dialog::enter_saves(ctx) {
-            self.use_these();
-        }
         if std::mem::take(&mut self.close) || response.escape && !picker.is_open() {
             self.panel.close();
         }
@@ -617,7 +619,7 @@ impl BulkDialog {
         value: Rgb,
     ) {
         ui.horizontal(|ui| {
-            ui.add_sized([110.0, 20.0], label(text).px(12.0));
+            crate::widgets::label_column(ui, 110.0, label(text).px(12.0));
             if swatch(ui, Some(&Picked::Colour(value)), "", 140.0, text).clicked() {
                 self.asked = Some((key.to_owned(), value));
                 picker.open(&format!("editor:tool:{key}"), text, Picked::Colour(value), false, near);
@@ -629,7 +631,7 @@ impl BulkDialog {
     fn optional_row(&mut self, ui: &mut Ui, picker: &mut ColourDialog, near: Rect, text: &str, key: &str) {
         let value = Rgb::parse(self.main.get(key)).filter(|_| Rgb::is_hex(self.main.get(key)));
         ui.horizontal(|ui| {
-            ui.add_sized([110.0, 20.0], label(text).px(12.0));
+            crate::widgets::label_column(ui, 110.0, label(text).px(12.0));
             let shown = value.map(Picked::Colour);
             if swatch(ui, shown.as_ref(), "Worked out", 140.0, text).clicked() {
                 let start = value.unwrap_or_else(|| Rgb::parse(&self.main.accent).unwrap_or(Rgb::BLACK));
@@ -651,7 +653,7 @@ impl BulkDialog {
         ui.add_space(4.0);
         self.tool_controls(ui, picker, near, tokens);
         ui.add_space(6.0);
-        ui.add(caps("COLOURS IT MAY CHANGE").px(9.5).tone(Tone::Muted).spacing(0.14));
+        ui.add(caps("COLOURS IT MAY CHANGE").px(10.5).tone(Tone::Muted).spacing(0.14));
         for ((_, title, keys), on) in self.groups.iter().zip(self.ticks.iter_mut()) {
             let response = ui.add(Checkbox::new(on, *title));
             tip(response.clone(), format!("{} colours", keys.len()));
@@ -696,7 +698,7 @@ impl BulkDialog {
                         .zip(rows)
                 {
                     ui.horizontal(|ui| {
-                        ui.add_sized([104.0, 20.0], label(name).px(12.0));
+                        crate::widgets::label_column(ui, 104.0, label(name).px(12.0));
                         changed |=
                             ui.add(Slider::new(value, lo..=hi).step(1.0).width(130.0).name(name)).changed();
                         ui.add(mono(format!("{}{unit}", *value as i32)).px(11.0).tone(Tone::Secondary));
@@ -735,7 +737,7 @@ impl BulkDialog {
             Tool::Variance => {
                 self.mode_row(ui);
                 ui.horizontal(|ui| {
-                    ui.add_sized([104.0, 20.0], label("Step size").px(12.0));
+                    crate::widgets::label_column(ui, 104.0, label("Step size").px(12.0));
                     if ui
                         .add(Slider::new(&mut self.step, 2.0..=10.0).step(1.0).width(130.0).name("Step size"))
                         .changed()
@@ -819,7 +821,7 @@ impl BulkDialog {
                 heading.left_center(),
                 egui::Align2::LEFT_CENTER,
                 title,
-                tokens.font(9.5, crate::fonts::Weight::SemiBold, true),
+                tokens.font(10.5, crate::fonts::Weight::SemiBold, true),
                 colour,
             );
             let area = Rect::from_min_size(pos2(x, view.min.y + 22.0), vec2(half, view.height() - 22.0));

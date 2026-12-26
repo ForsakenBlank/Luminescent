@@ -5,10 +5,13 @@ use std::ffi::CString;
 use std::os::fd::AsRawFd;
 use std::time::Duration;
 
-use pulseaudio::protocol::{Prop, SinkState as PaState};
+use pulseaudio::protocol::port_info::PortType;
+use pulseaudio::protocol::{Prop, SinkInfo, SinkInputInfo, SinkState as PaState};
 
 use crate::dsp;
-use crate::output::{CubicOutput, Device, Output, Reading, Server, SinkState, Source, StreamVolume};
+use crate::output::{
+    CubicOutput, Device, Dipper, Output, PORT, Reading, Server, SinkState, Source, StreamVolume,
+};
 use crate::pulse::{self, Conn};
 use crate::service::{App, Monitor};
 use crate::wake::Wake;
@@ -39,13 +42,12 @@ impl Server for Conn {
     }
 
     fn streams(&mut self, sink: u32) -> Result<Vec<StreamVolume>, String> {
-        Ok(self
-            .sink_inputs()
-            .map_err(err)?
-            .into_iter()
-            .filter(|si| si.sink_index == sink)
-            .map(|si| StreamVolume { key: si.index.to_string(), values: pulse::values(&si.cvolume) })
-            .collect())
+        let inputs = self.sink_inputs().map_err(err)?;
+        Ok(inputs.iter().filter(|si| si.sink_index == sink).map(stream_of).collect())
+    }
+
+    fn all_streams(&mut self) -> Result<Vec<StreamVolume>, String> {
+        Ok(self.sink_inputs().map_err(err)?.iter().map(stream_of).collect())
     }
 
     fn set_stream(&mut self, key: &str, values: &[f64]) -> Result<(), String> {
@@ -58,6 +60,16 @@ impl Server for Conn {
     }
 }
 
+fn stream_of(si: &SinkInputInfo) -> StreamVolume {
+    // both: Discord, for one, calls itself after the library that makes its sound
+    let name = pulse::prop(&si.props, Prop::ApplicationName).unwrap_or_default();
+    let app = match pulse::prop(&si.props, Prop::ApplicationProcessBinary) {
+        Some(program) if !program.is_empty() => format!("{name} ({program})"),
+        _ => name,
+    };
+    StreamVolume { key: si.index.to_string(), values: pulse::values(&si.cvolume), app }
+}
+
 /// The default output's monitor source.
 #[derive(Debug, Clone, Default)]
 struct MonitorSource {
@@ -68,6 +80,8 @@ struct MonitorSource {
 #[derive(Debug, Default)]
 pub struct PulseMonitor {
     out: Option<CubicOutput<Conn>>,
+    /// What was turned down when the sound server went away or the output changed: the next one goes on from it.
+    kept: Option<Dipper>,
     source: MonitorSource,
     error: String,
     loopback_error: String,
@@ -110,8 +124,14 @@ impl PulseMonitor {
             Some(out) => {
                 let name = out.device.id.clone();
                 let mut conn_out = out;
-                let info = conn_out.server.default_sink().map_err(err)?;
-                if pulse::text(&info.name) == name {
+                let info = match conn_out.server.default_sink() {
+                    Ok(info) => info,
+                    Err(e) => {
+                        self.kept = Some(conn_out.dipper);
+                        return Err(err(e));
+                    }
+                };
+                if device_of(&info).id == name {
                     self.out = Some(conn_out);
                     return Ok(());
                 }
@@ -121,6 +141,7 @@ impl PulseMonitor {
                 }
                 conn_out.server.stop_capture();
                 conn_out.server.watch_peaks(0, &[]).ok();
+                self.kept = Some(conn_out.dipper);
                 conn_out.server
             }
             None => {
@@ -130,9 +151,6 @@ impl PulseMonitor {
             }
         };
         let info = conn.default_sink().map_err(err)?;
-        let id = pulse::text(&info.name);
-        let name =
-            info.description.as_deref().map(pulse::text).filter(|d| !d.is_empty()).unwrap_or(id.clone());
         self.source = MonitorSource {
             name: info.monitor_source_name.clone().unwrap_or_default(),
             index: info.monitor_source_index.unwrap_or(u32::MAX),
@@ -143,10 +161,13 @@ impl PulseMonitor {
             muted: info.muted,
             running: info.state == PaState::Running,
         };
-        tracing::info!("output device: {name}");
-        // PipeWire records the monitor before the sink volume, like Windows loopback did
-        let device = Device { id, name, hw_volume: false };
-        self.out = Some(CubicOutput::new(conn, device, sink));
+        let device = device_of(&info);
+        tracing::info!("output device: {}", device.name);
+        let mut out = CubicOutput::new(conn, device, sink);
+        if let Some(dipper) = self.kept.take() {
+            out.dipper = dipper;
+        }
+        self.out = Some(out);
         self.loopback_retry_at = 0.0;
         Ok(())
     }
@@ -170,6 +191,7 @@ impl PulseMonitor {
                 tracing::warn!("could not restore the app volumes: {e}");
             }
             out.server.stop_capture();
+            self.kept = Some(out.dipper);
         }
     }
 
@@ -275,7 +297,7 @@ impl Monitor for PulseMonitor {
             && out.server.wait(Duration::from_millis(1)).is_err()
         {
             // the server went away: try again at the next tick
-            self.out = None;
+            self.kept = self.out.take().map(|out| out.dipper);
             self.retry_at = 0.0;
         }
     }
@@ -333,4 +355,22 @@ impl Monitor for PulseMonitor {
     fn close(&mut self, now: f64) {
         self.drop_output(now);
     }
+}
+/// The output behind a sink. One with several jacks (an analogue card's speakers and headphones) is a different
+/// output for each: they are nothing alike to the ear.
+fn device_of(info: &SinkInfo) -> Device {
+    let sink = pulse::text(&info.name);
+    let mut name =
+        info.description.as_deref().map(pulse::text).filter(|d| !d.is_empty()).unwrap_or(sink.clone());
+    let mut id = sink;
+    let port = info.ports.get(info.active_port);
+    if let Some(port) = port.filter(|_| info.ports.len() > 1) {
+        id = format!("{id}{PORT}{}", pulse::text(&port.name));
+        if let Some(jack) = port.description.as_deref().map(pulse::text).filter(|d| !d.is_empty()) {
+            name = format!("{name} · {jack}");
+        }
+    }
+    let speakers = port.is_some_and(|p| p.port_type == PortType::Speaker);
+    // PipeWire records the monitor before the sink volume, like Windows loopback did
+    Device { id, name, hw_volume: false, speakers }
 }

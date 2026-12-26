@@ -109,6 +109,11 @@ impl<'a> ItemView<'a> {
 pub struct TabView<'a>(pub &'a Map<String, Value>);
 
 impl<'a> TabView<'a> {
+    /// The box with the modules' tools: the first one has an id of its own, copies are marked.
+    pub fn is_tools(&self) -> bool {
+        self.id() == super::TOOLS_TAB || self.0.get("tools").and_then(Value::as_bool).unwrap_or(false)
+    }
+
     pub fn id(&self) -> &'a str {
         str_of(self.0, "id")
     }
@@ -208,6 +213,22 @@ impl<'a> TabView<'a> {
         self.0.get("gif_speed").and_then(Value::as_f64)
     }
 
+    /// A choice of this box about its look ("view", "header", "accent", "icon"); `None` follows the settings.
+    /// The Python app knows none of these keys and leaves them alone.
+    pub fn look(&self, key: &str) -> Option<&'a str> {
+        Some(str_of(self.0, key)).filter(|v| !v.is_empty())
+    }
+
+    /// How solid this box is, if it says so itself (`solid`, 0 to 1).
+    pub fn solid(&self) -> Option<f64> {
+        self.0.get("solid").and_then(Value::as_f64)
+    }
+
+    /// What a box of kind "widget" shows ("clock", "media").
+    pub fn widget(&self) -> &'a str {
+        str_of(self.0, "widget")
+    }
+
     pub fn title_bar(&self) -> bool {
         bool_of(self.0, "title_bar", false)
     }
@@ -236,5 +257,10 @@ impl<'a> BoardView<'a> {
             .into_iter()
             .flatten()
             .filter_map(|v| v.as_object().map(TabView))
+    }
+
+    /// It has the box with the modules' tools.
+    pub fn has_tools(&self) -> bool {
+        self.tabs().any(|t| t.is_tools())
     }
 }

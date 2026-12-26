@@ -55,7 +55,7 @@ impl ThemeEditor {
         let mut changes = Map::new();
         changes.insert(key.to_owned(), value.map_or(Value::Null, |c| json!(c.hex())));
         let name = table::info(key).1;
-        self.apply_bulk_in("cael", changes, &name);
+        self.edit_desktop_colours("cael", changes, &name);
     }
 
     pub(super) fn caelestia_colours(
@@ -91,7 +91,7 @@ impl ThemeEditor {
             return;
         }
         self.cael_solid_now = self.cael_solid(env);
-        ui.add(crate::text::caps("QUICK TOOLS").px(9.5).semibold().spacing(0.14).tone(Tone::Muted));
+        ui.add(crate::text::caps("QUICK TOOLS").px(10.5).semibold().spacing(0.14).tone(Tone::Muted));
         if let Some(tool) = self.tool_grid(ui, "cael") {
             self.open_scoped_tool_out(ToolScope::Cael, tool, out);
         }
@@ -210,12 +210,14 @@ impl ThemeEditor {
             let room = (ui.available_width() - 230.0).max(160.0);
             ui.add(
                 TextInput::new(&mut self.cael_search)
+                    .search()
                     .hint("Find a colour: name, where it shows or #hex…")
                     .width(room)
                     .name("Find a colour"),
             );
             ui.add(Checkbox::new(&mut self.cael_only_set, "Only ones set"));
-            ui.menu_button("More ▾", |ui| {
+            let more = ui.add(crate::widgets::Button::ghost("More").menu());
+            egui::Popup::menu(&more).show(|ui| {
                 if crate::widgets::menu::item(ui, "Match Caelestia to this theme's colours").clicked() {
                     action = Some("match");
                 }
@@ -304,7 +306,7 @@ impl ThemeEditor {
                 ui.horizontal(|ui| {
                     ui.add(label(name.clone()).px(12.5));
                     if set {
-                        ui.add(label("●").px(9.0).tone(Tone::Accent)).on_hover_text("Set for this theme");
+                        ui.add(label("●").px(10.5).tone(Tone::Accent)).on_hover_text("Set for this theme");
                     }
                 });
                 ui.add(hint(format!("{place}  ·  {key}")).px(10.5).wrap());
@@ -333,7 +335,11 @@ impl ThemeEditor {
         }
         let tokens = Tokens::of(ui.ctx());
         if self.cael_flash.as_ref().is_some_and(|(k, _)| k == key) {
-            ui.painter().rect_filled(rect.expand2(vec2(4.0, 2.0)), 8.0, alpha(tokens.p.primary, 0.12));
+            ui.painter().rect_filled(
+                rect.expand2(vec2(4.0, 2.0)),
+                crate::theme::Tokens::of(ui.ctx()).p.chip(8.0),
+                alpha(tokens.p.primary, 0.12),
+            );
         }
         if self.cael_jump.as_deref() == Some(key) {
             ui.scroll_to_rect(rect.expand(40.0), Some(Align::Center));
@@ -341,7 +347,8 @@ impl ThemeEditor {
             self.cael_jump = None;
         }
         if clear {
-            self.set_cael(key, None);
+            let changes = Map::from_iter([(key.to_owned(), Value::Null)]);
+            self.apply_bulk_in("cael", changes, &name);
         }
         starred
     }

@@ -10,7 +10,9 @@ use serde_json::Value;
 
 use crate::fonts::Weight;
 use crate::theme::{self, Tokens};
-use crate::widgets::{Button, Checkbox, Combo, HotkeyField, TextArea, TextInput, recorded_key};
+use crate::widgets::{
+    Button, Checkbox, Combo, HotkeyField, TextArea, TextInput, record_button, recorded_key,
+};
 
 pub const HEAD: f32 = 32.0;
 pub const ROW: f32 = 22.0;
@@ -87,7 +89,19 @@ fn editor_height(spec: &NodeSpec, f: &FieldSpec) -> f32 {
     }
 }
 
-pub fn layout(painter: &Painter, tokens: &Tokens, spec: &'static NodeSpec) -> Layout {
+/// How nodes look (`automation.node_style`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Card {
+    #[default]
+    Plain,
+    /// The fields only while the node is selected.
+    Compact,
+    /// The header in the colour of the node's kind.
+    Header,
+}
+
+/// `folded`: without its fields, whose ports then share the header's left edge.
+pub fn layout(painter: &Painter, tokens: &Tokens, spec: &'static NodeSpec, folded: bool) -> Layout {
     let w = spec.width as f32;
     let left: Vec<String> = spec.ins.iter().map(|p| format!("in:{p}")).collect();
     let mut right: Vec<String> = spec.outs.iter().map(|p| format!("out:{p}")).collect();
@@ -103,7 +117,11 @@ pub fn layout(painter: &Painter, tokens: &Tokens, spec: &'static NodeSpec) -> La
     }
     let mut y = y0 + rows as f32 * ROW + if rows > 0 { 6.0 } else { 0.0 };
     let mut fields = Vec::new();
-    if !spec.fields.is_empty() {
+    if folded {
+        for f in spec.fields.iter().filter(|f| f.pin) {
+            ports.push((format!("field:{}", f.key), pos2(0.0, HEAD / 2.0)));
+        }
+    } else if !spec.fields.is_empty() {
         let inner = w - 2.0 * PAD;
         let label_font = tokens.font(10.5, Weight::Regular, false);
         for (i, f) in spec.fields.iter().enumerate() {
@@ -139,6 +157,9 @@ pub struct Look<'a> {
     /// It glows for a moment after a pulse: how much (0 to 1).
     pub flash: f32,
     pub status: Status,
+    pub card: Card,
+    /// A colour of its own, instead of its kind's.
+    pub colour: Option<Color32>,
     /// Which of its ports have a wire.
     pub wired: &'a dyn Fn(&str) -> bool,
 }
@@ -146,7 +167,7 @@ pub struct Look<'a> {
 /// The node's body, header, ports and status line, at `origin` on the canvas.
 pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, look: &Look<'_>) {
     let p = &tokens.p;
-    let colour = category_colour(&look.spec.category);
+    let colour = look.colour.unwrap_or_else(|| category_colour(&look.spec.category));
     let r = Rect::from_min_size(origin, layout.size);
     let w = layout.size.x;
     if look.flash > 0.0 {
@@ -159,13 +180,15 @@ pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, 
     }
     // selected looks like a selected dashboard box: accent edge and a faint accent tint
     let fill = if look.selected { theme::mix(p.bg_card, p.primary, 0.07) } else { p.bg_card };
-    painter.rect_filled(r, 10.0, fill);
+    painter.rect_filled(r, tokens.p.chip(10.0), fill);
     let head = Rect::from_min_size(origin, vec2(w, HEAD));
-    painter.rect_filled(head.shrink(0.5), egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, p.bg_header);
-    painter.line_segment(
-        [pos2(r.min.x + 0.5, head.max.y), pos2(r.max.x - 0.5, head.max.y)],
-        Stroke::new(1.0, p.border),
-    );
+    let header = if look.card == Card::Header || look.colour.is_some() {
+        theme::mix(p.bg_header, colour, 0.38)
+    } else {
+        p.bg_header
+    };
+    painter.rect_filled(head.shrink(0.5), egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, header);
+    painter.line_segment([pos2(r.min.x + 0.5, head.max.y), pos2(r.max.x - 0.5, head.max.y)], p.line());
     painter.rect_stroke(
         r,
         10.0,
@@ -181,8 +204,8 @@ pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, 
     painter.galley(origin + vec2(20.0, (HEAD - galley.size().y) / 2.0), galley, p.text_primary);
     if let Some(run) = layout.run {
         let run = run.translate(origin.to_vec2());
-        painter.rect_filled(run, 5.0, p.bg_card);
-        painter.rect_stroke(run, 5.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
+        painter.rect_filled(run, tokens.p.chip(5.0), p.bg_card);
+        painter.rect_stroke(run, tokens.p.chip(5.0), p.line(), StrokeKind::Inside);
         let font = tokens.font(10.0, Weight::SemiBold, false);
         let g = painter.layout_no_wrap("▶".to_owned(), font, p.primary_text);
         painter.galley(run.center() - g.size() / 2.0, g, p.primary_text);
@@ -198,8 +221,11 @@ pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, 
         let x = if port.starts_with("in:") { origin.x + 12.0 } else { origin.x + w - 12.0 - g.size().x };
         painter.galley(pos2(x, y), g, p.text_secondary);
     }
-    for (port, at) in &layout.ports {
-        paint_port(painter, tokens, port, origin + at.to_vec2(), colour, (look.wired)(port));
+    // the ones with a wire last: folded fields share one place
+    for wired in [false, true] {
+        for (port, at) in layout.ports.iter().filter(|(port, _)| (look.wired)(port) == wired) {
+            paint_port(painter, tokens, port, origin + at.to_vec2(), colour, wired);
+        }
     }
 
     for row in &layout.fields {
@@ -211,7 +237,7 @@ pub fn paint(painter: &Painter, tokens: &Tokens, origin: Pos2, layout: &Layout, 
     let status = &look.status.text;
     if !status.is_empty() {
         let font = tokens.font(10.5, Weight::Medium, true);
-        let tone = if status.starts_with('⚠') { theme::DANGER } else { p.text_muted };
+        let tone = if status.starts_with('⚠') { p.danger } else { p.text_muted };
         let text = elide(painter, status, &font, w - 24.0);
         let g = painter.layout_no_wrap(text, font, tone);
         let y = origin.y + layout.size.y - FOOT + (FOOT - 4.0 - g.size().y) / 2.0;
@@ -266,6 +292,11 @@ fn line_text(v: &Value) -> String {
 
 /// What a number box stores: a whole number, a decimal, or the text when it is not a number yet.
 fn number_value(text: &str) -> Value {
+    // half typed: as a number "1." is 1 and "0.0" is 0, and the box would lose what was just typed into it
+    let decimals = text.trim().split_once(['.', ',']).map(|(_, decimals)| decimals);
+    if decimals.is_some_and(|d| d.is_empty() || d.ends_with('0')) {
+        return Value::from(text);
+    }
     match text.trim().replace(',', ".").parse::<f64>() {
         Ok(v) if v.is_finite() && v.fract() == 0.0 && v.abs() < 1e15 => Value::from(v as i64),
         Ok(v) if v.is_finite() => Value::from(v),
@@ -276,8 +307,12 @@ fn number_value(text: &str) -> Value {
 /// Where the editors ask the app for things: dynamic choice lists, and whether a field's hotkey is being
 /// recorded.
 pub struct FieldEnv<'a> {
+    /// Say which tokens a text field takes when the mouse is on it.
+    pub tips: bool,
     pub choices: &'a dyn Fn(&str) -> Vec<(String, String)>,
     pub recording: Option<&'a str>,
+    /// A hotkey can be typed as well (Press keys): Ctrl+Alt+Del and the like never reach the recorder.
+    pub by_hand: bool,
 }
 
 /// What a field editor did this frame.
@@ -303,14 +338,24 @@ pub fn fields(
     for row in &layout.fields {
         let f = row.field;
         let rect = row.editor.translate(origin.to_vec2());
-        let value = values.get(&f.key).unwrap_or(&f.default);
+        let value = values.get(&f.key).or(f.old.as_ref()).unwrap_or(&f.default);
         let id = egui::Id::unique(("automation-field", nid, &f.key));
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(id));
         if wired(&format!("field:{}", f.key)) {
             child.disable();
             child.set_opacity(0.9);
         }
-        if let Some(d) = editor(&mut child, id, rect, f, value, env) {
+        let changed = editor(&mut child, id, rect, f, value, env);
+        if env.tips
+            && (f.pin && matches!(f.kind.as_str(), "text" | "multiline" | "file") || f.key == "headers")
+        {
+            let over = child.interact(rect, id.with("tokens"), egui::Sense::hover());
+            // not over what you are typing
+            if !child.ctx().egui_wants_keyboard_input() {
+                over.on_hover_text(lum_automation::text::TOKENS_HELP);
+            }
+        }
+        if let Some(d) = changed {
             did.push((f.key.clone(), d));
         }
     }
@@ -363,7 +408,12 @@ fn editor(
                     values.push(current.clone());
                     labels.len() - 1
                 }
-                None => 0,
+                // the first entry looked chosen, did nothing, and could not be picked
+                None => {
+                    labels.insert(0, "Choose…".to_owned());
+                    values.insert(0, String::new());
+                    0
+                }
             };
             let before = index;
             ui.add(Combo::new(id, &mut index, &labels).width(rect.width()));
@@ -373,12 +423,34 @@ fn editor(
         "hotkey" => {
             let combo = lum_automation::text::py_str(value);
             let recording = env.recording == Some(f.key.as_str());
-            let response = HotkeyField::new(&combo).recording(recording).show(ui);
-            if response.clear.clicked() {
-                return Some(FieldDid::Changed(Value::String(String::new())));
-            }
-            if response.record.clicked() || response.field.clicked() {
-                return Some(FieldDid::Record(!recording));
+            if env.by_hand {
+                let mut text = combo;
+                let (typed, record) = ui
+                    .horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let edit = TextInput::new(&mut text)
+                            .hint("ctrl+shift+s")
+                            .width(rect.width() - 110.0)
+                            .name("Keys to press")
+                            .id(id.with("line"));
+                        let typed = ui.add(edit).changed();
+                        (typed, record_button(ui, recording).clicked())
+                    })
+                    .inner;
+                if typed && !recording {
+                    return Some(FieldDid::Changed(Value::String(text.trim().to_lowercase())));
+                }
+                if record {
+                    return Some(FieldDid::Record(!recording));
+                }
+            } else {
+                let response = HotkeyField::new(&combo).recording(recording).show(ui);
+                if response.clear.clicked() {
+                    return Some(FieldDid::Changed(Value::String(String::new())));
+                }
+                if response.record.clicked() || response.field.clicked() {
+                    return Some(FieldDid::Record(!recording));
+                }
             }
             if recording && let Some(got) = recorded_key(ui) {
                 return Some(match got {
@@ -430,6 +502,10 @@ mod tests {
         assert!(!compatible("in:run", "in:stop"));
         assert_eq!(number_value("5"), Value::from(5));
         assert_eq!(number_value("2,5"), Value::from(2.5));
+        assert_eq!(number_value("0.5"), Value::from(0.5));
+        for half in ["1.", "0,", "0.0", "2.50"] {
+            assert_eq!(number_value(half), Value::from(half), "what is typed stays in the box");
+        }
         assert_eq!(number_value("soon"), Value::from("soon"));
         assert_eq!(line_text(&serde_json::json!(60.0)), "60");
         assert_eq!(line_text(&serde_json::json!(0.5)), "0.5");

@@ -62,11 +62,26 @@ pub struct Section {
     pub icon: String,
     pub description: String,
     pub fields: Vec<Field>,
+    /// The parts of a long section, in order. Empty: it is one list.
+    #[serde(default)]
+    pub groups: Vec<Group>,
+}
+
+/// Fields that belong together, under a heading.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Group {
+    pub title: String,
+    pub keys: Vec<String>,
 }
 
 impl Section {
     pub fn field(&self, key: &str) -> Option<&Field> {
         self.fields.iter().find(|f| f.key == key)
+    }
+
+    /// The heading a field is under.
+    pub fn group_of(&self, key: &str) -> Option<&str> {
+        self.groups.iter().find(|g| g.keys.iter().any(|k| k == key)).map(|g| g.title.as_str())
     }
 }
 
@@ -75,8 +90,38 @@ const RUST_ONLY_JSON: &str = include_str!("rust_only.json");
 
 #[derive(Debug, Deserialize)]
 struct RustOnly {
+    groups: Vec<GroupOf>,
     fields: Vec<RustOnlyField>,
     sections: Vec<RustOnlySection>,
+    /// Texts of the dump that are no longer true of this app.
+    #[serde(default)]
+    words: Vec<Words>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupOf {
+    section: String,
+    #[serde(flatten)]
+    group: Group,
+}
+
+#[derive(Debug, Deserialize)]
+struct Words {
+    section: String,
+    /// The field, or nothing for the section itself.
+    #[serde(default)]
+    key: String,
+    /// "linux" or "windows" when only that system's text changes.
+    #[serde(default)]
+    os: String,
+    label: Option<String>,
+    help: Option<String>,
+    description: Option<String>,
+    /// Another default than the Python app's, for new installs: what is saved stays.
+    default: Option<Value>,
+    /// More choices than the Python app has, at the end of its own.
+    #[serde(default)]
+    more_choices: Vec<(Value, String)>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,18 +160,47 @@ impl Schema {
 
     fn add_rust_only(&mut self) {
         let extra: RustOnly = serde_json::from_str(RUST_ONLY_JSON).expect("the Rust-only options are valid");
-        for RustOnlyField { section, before, field } in extra.fields {
-            if let Some(s) = self.sections.iter_mut().find(|s| s.key == section) {
-                let at = s.fields.iter().position(|f| f.key == before).unwrap_or(s.fields.len());
-                s.fields.insert(at, field);
-            }
-        }
+        // the sections first: some of the fields go into them
         for RustOnlySection { section, shared } in extra.sections {
             if shared {
                 self.shared_sections.push(section.key.clone());
             }
             self.sections.push(section);
         }
+        for RustOnlyField { section, before, field } in extra.fields {
+            if let Some(s) = self.sections.iter_mut().find(|s| s.key == section) {
+                let at = s.fields.iter().position(|f| f.key == before).unwrap_or(s.fields.len());
+                s.fields.insert(at, field);
+            }
+        }
+        for GroupOf { section, group } in extra.groups {
+            if let Some(s) = self.sections.iter_mut().find(|s| s.key == section) {
+                s.groups.push(group);
+            }
+        }
+        for words in extra.words {
+            if words.os.is_empty() || words.os == std::env::consts::OS {
+                self.reword(words);
+            }
+        }
+    }
+
+    fn reword(&mut self, words: Words) {
+        let Some(section) = self.sections.iter_mut().find(|s| s.key == words.section) else { return };
+        if let Some(text) = words.description {
+            section.description = text;
+        }
+        let Some(field) = section.fields.iter_mut().find(|f| f.key == words.key) else { return };
+        if let Some(text) = words.label {
+            field.label = text;
+        }
+        if let Some(text) = words.help {
+            field.help = text;
+        }
+        if let Some(default) = words.default {
+            field.default = default;
+        }
+        field.choices.extend(words.more_choices);
     }
 
     /// Whether `section.key` (or just `section`) exists only in the Rust app, which the Python fixtures lack.

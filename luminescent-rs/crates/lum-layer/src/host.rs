@@ -327,8 +327,17 @@ impl ExternalViewports for Host {
                 focused: Some(focused),
                 occluded: Some(false),
             };
+            // menus and questions keep clear of the bars a surface is spread under
+            let room = s.spec.room.unwrap_or(rect).intersect(rect);
+            let bars = egui::epaint::MarginF32 {
+                left: room.min.x - rect.min.x,
+                right: rect.max.x - room.max.x,
+                top: room.min.y - rect.min.y,
+                bottom: rect.max.y - room.max.y,
+            };
             egui::RawInput {
                 viewport_id: id,
+                safe_area_insets: Some(egui::SafeAreaInsets(bars)),
                 viewports: std::iter::once((id, info)).collect(),
                 screen_rect: Some(rect),
                 max_texture_side: Some(max_texture_side),
@@ -800,11 +809,13 @@ impl Dispatch<WlKeyboard, ()> for State {
             wl_keyboard::Event::Leave { .. } => {
                 state.key_focus = None;
                 state.repeat.stop();
+                lum_ui::window::note_logo_on_layer(false);
             }
             wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
                 let Some(keys) = &mut state.keys else { return };
                 keys.update(mods_depressed, mods_latched, mods_locked, group);
                 let modifiers = keys.modifiers;
+                lum_ui::window::note_logo_on_layer(keys.logo);
                 // egui keeps the modifiers from this event; the surface with the keys and the one under the mouse
                 // both need them (Shift + click)
                 let over = state.pointer.as_ref().and_then(|p| p.over).map(|(id, _)| id);
@@ -815,10 +826,18 @@ impl Dispatch<WlKeyboard, ()> for State {
                 }
             }
             wl_keyboard::Event::Key { key, state: key_state, .. } => {
-                let (Some(keys), Some(id)) = (&state.keys, state.key_focus) else { return };
+                let (Some(keys), Some(id)) = (&mut state.keys, state.key_focus) else { return };
                 let Some(s) = state.surfaces.iter_mut().find(|s| s.id == id) else { return };
                 let pressed = key_state == WEnum::Value(wl_keyboard::KeyState::Pressed);
-                let (egui_key, text) = keys.press(key);
+                let (typed, text, composed) = if pressed {
+                    keys.press_composed(key)
+                } else {
+                    let (typed, text) = keys.press(key);
+                    (typed, text, false)
+                };
+                let plain = keys.plain(key).filter(|_| !composed);
+                // Shift+2 types a character egui has no key for: it is still the 2 key, as winit says it
+                let egui_key = typed.or(plain);
                 let modifiers = keys.modifiers;
                 if !pressed {
                     state.repeat.release(key);
@@ -835,10 +854,10 @@ impl Dispatch<WlKeyboard, ()> for State {
                             // reading the clipboard can wait on another program: never on the UI thread
                             let (send, ctx) = (state.paste_to.clone(), state.ctx.clone());
                             std::thread::spawn(move || {
-                                if let Some(text) = lum_platform::clipboard::text() {
-                                    let _ = send.send((id, text));
-                                    ctx.request_repaint();
-                                }
+                                // with nothing to paste as well: the Automation page has nodes of its own to paste
+                                let text = lum_platform::clipboard::text().unwrap_or_default();
+                                let _ = send.send((id, text));
+                                ctx.request_repaint();
                             });
                         }
                     }
@@ -847,7 +866,7 @@ impl Dispatch<WlKeyboard, ()> for State {
                 if let Some(k) = egui_key {
                     s.events.push(egui::Event::Key {
                         key: k,
-                        physical_key: None,
+                        physical_key: plain,
                         pressed,
                         repeat: false,
                         modifiers,

@@ -7,32 +7,54 @@
 use egui::{Key, Modifiers, Rect, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
+use lum_ui::dialog::{AskDialog, Outcome};
 use lum_ui::overlay::{ChromeData, Config, MainOverlay, Out, PageFrame, PageSlot, pages};
 use lum_ui::themes::demo::{Demo, Look};
 use lum_ui::window::Screen;
 
 const SIZE: [f32; 2] = [1600.0, 1000.0];
+const LONG: &str = "17:30  Call the garage about the winter tyres and the squeaking brakes";
 
 struct State {
     overlay: MainOverlay,
     config: Config,
     demo: Demo,
     out: Vec<Out>,
+    /// What the Notes page has open: a question, a hotkey being recorded.
+    dialog: Option<AskDialog>,
+    recording: bool,
 }
 
 fn harness(dir: &tempfile::TempDir, look: Look, page: &str) -> Harness<'static, State> {
+    sized(dir, look, page, SIZE, "17:30  Call the garage")
+}
+
+fn sized(
+    dir: &tempfile::TempDir,
+    look: Look,
+    page: &str,
+    size: [f32; 2],
+    reminder: &str,
+) -> Harness<'static, State> {
+    let reminder = reminder.to_owned();
     let mut overlay = MainOverlay::default();
-    let screen = Screen::new("screen", Rect::from_min_size(pos2(0.0, 0.0), vec2(SIZE[0], SIZE[1])));
+    let screen = Screen::new("screen", Rect::from_min_size(pos2(0.0, 0.0), vec2(size[0], size[1])));
     overlay.open(page, vec![screen], 0);
-    let state =
-        State { overlay, config: Config::default(), demo: Demo::new(dir.path(), look), out: Vec::new() };
-    let builder = Harness::builder().with_size(SIZE).with_pixels_per_point(1.0);
+    let state = State {
+        overlay,
+        config: Config::default(),
+        demo: Demo::new(dir.path(), look),
+        out: Vec::new(),
+        dialog: None,
+        recording: false,
+    };
+    let builder = Harness::builder().with_size(size).with_pixels_per_point(1.0);
     let builder = if cfg!(target_os = "linux") { builder.wgpu() } else { builder };
     builder.build_ui_state(
-        |ui, state: &mut State| {
+        move |ui, state: &mut State| {
             let ctx = ui.ctx().clone();
             state.demo.ready(&ctx);
-            let State { overlay, config, demo, out } = state;
+            let State { overlay, config, demo, out, dialog, recording } = state;
             let mut page = |ui: &mut egui::Ui, slot: &PageSlot<'_>| {
                 if slot.key == "themes" {
                     demo.page(ui, slot.on_desktop);
@@ -42,15 +64,28 @@ fn harness(dir: &tempfile::TempDir, look: Look, page: &str) -> Harness<'static, 
                         lum_ui::widgets::menu::item(ui, "Paste");
                     });
                 } else if slot.extra_screen.is_none() {
-                    pages::placeholder(ui, slot.key, None);
+                    pages::placeholder(ui, slot.key);
                 }
-                PageFrame::default()
+                // as the real pages do: the question is gone from the page before the overlay looks at the keys
+                if dialog.as_mut().is_some_and(|d| d.show(ui.ctx()) != Outcome::Open) {
+                    *dialog = None;
+                }
+                if *recording && lum_ui::widgets::recorded_key(ui).is_some() {
+                    *recording = false;
+                }
+                PageFrame { busy: dialog.is_some() || *recording }
             };
             let data = ChromeData {
                 time: "14:30".into(),
                 date: "MONDAY 23 NOVEMBER".into(),
                 hour: 14,
-                status: vec![("⏰".into(), "17:30  Call the garage".into())],
+                now: Some(jiff::civil::date(2026, 11, 23).at(14, 30, 5, 0)),
+                status: vec![("⏰".into(), reminder.clone())],
+                upcoming: vec![
+                    ("⏰".into(), "17:30  Call the garage".into()),
+                    ("📅".into(), "Tue 24 Nov  All day  Mum's birthday".into()),
+                    ("✓".into(), "Wed 25 Nov  Task  Send the tax papers".into()),
+                ],
                 ..Default::default()
             };
             out.push(overlay.show(&ctx, config, &data, &mut page));
@@ -112,6 +147,77 @@ fn the_clipboard_page_offers_to_turn_snippets_on() {
 }
 
 #[test]
+fn a_page_whose_module_is_off_says_what_was_clicked() {
+    use pages::Asked;
+    let answer = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = answer.clone();
+    let mut ready = false;
+    let mut harness = Harness::builder().with_size([700.0, 500.0]).build_ui(move |ui| {
+        if !std::mem::replace(&mut ready, true) {
+            // the fonts are there from the next pass on
+            lum_ui::fonts::install(ui.ctx());
+            lum_ui::Tokens::dark().install(ui.ctx());
+            return;
+        }
+        if let Some(asked) = pages::placeholder(ui, "timers") {
+            seen.set(Some(asked));
+        }
+    });
+    harness.run();
+    harness.get_by_label("Turn it on").click();
+    harness.run();
+    assert_eq!(answer.take(), Some(Asked::TurnOn));
+    harness.get_by_label("Open its settings").click();
+    harness.run();
+    assert_eq!(answer.take(), Some(Asked::Settings));
+}
+
+#[test]
+fn chips_stay_beside_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    photograph(&mut sized(&dir, Look::Dark, "themes", SIZE, LONG), "overlay_chips_beside_a_page");
+}
+
+#[test]
+fn chips_and_the_clock_make_room_on_a_small_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    photograph(&mut sized(&dir, Look::Dark, "themes", [1280.0, 720.0], LONG), "overlay_chips_small_screen");
+}
+
+#[test]
+fn opening_again_during_the_fade_carries_on_from_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = harness(&dir, Look::Dark, "dashboard");
+    // the demo's theme is installed on the first pass, with the animations off
+    lum_ui::anim::Motion::default().install(&harness.ctx);
+    harness.run();
+    harness.state_mut().overlay.hide();
+    harness.step();
+    assert!(harness.state().overlay.is_visible() && !harness.state().overlay.is_open());
+    let screens = harness.state().overlay.screens().to_vec();
+    harness.state_mut().overlay.open("dashboard", screens, 0);
+    harness.run();
+    assert!(harness.state().overlay.is_open());
+    assert!(!harness.state().out.iter().any(|o| o.closed), "it never went away in between");
+}
+
+#[test]
+fn every_way_of_opening_comes_to_rest() {
+    use lum_ui::overlay::OpenStyle;
+    for style in [OpenStyle::Fade, OpenStyle::Drop, OpenStyle::Zoom] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = harness(&dir, Look::Dark, "themes");
+        harness.state_mut().config.open_style = style;
+        lum_ui::anim::Motion::default().install(&harness.ctx);
+        // `run` fails when something asks for a frame every frame
+        harness.run();
+        harness.state_mut().overlay.hide();
+        harness.run();
+        assert!(harness.state().out.iter().any(|o| o.closed), "{style:?}");
+    }
+}
+
+#[test]
 fn it_is_quiet_once_it_is_up() {
     // `run` fails when something asks for a frame every frame
     let dir = tempfile::tempdir().unwrap();
@@ -159,6 +265,49 @@ fn esc_closes_an_open_menu_before_the_overlay() {
     harness.key_press(Key::Escape);
     harness.run();
     assert!(!harness.state().overlay.is_visible());
+}
+
+#[test]
+fn esc_that_answers_a_page_does_not_close_the_overlay_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, "notes");
+    h.run();
+    let id = egui::Id::unique("question");
+    h.state_mut().dialog = Some(AskDialog::ask_text(id, "Rename", "Name:", "Tools"));
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().dialog.is_none(), "the question is answered");
+    assert!(h.state().overlay.is_open(), "and the overlay stays");
+
+    h.state_mut().recording = true;
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().recording);
+    assert!(h.state().overlay.is_open(), "Esc only gave up the recording");
+
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!h.state().overlay.is_visible(), "with nothing open it closes the overlay");
+}
+
+#[test]
+fn esc_in_the_text_question_of_edit_mode_keeps_edit_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, "dashboard");
+    h.run();
+    h.get_by_label_contains("Edit the layout").click();
+    h.run();
+    h.get_by_label("+ Add").click();
+    h.run();
+    h.get_by_label("Your own text").click();
+    h.run();
+    assert!(h.query_by_label("Cancel").is_some(), "it asks for the text");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Cancel").is_none());
+    assert!(h.state().overlay.chrome.editing, "still editing the layout");
 }
 
 #[test]
@@ -250,4 +399,74 @@ fn dragging_an_element_moves_it_on_the_grid() {
         (Some(176), Some(128)),
         "30 + 150 and 24 + 105, on 8 px"
     );
+    harness.key_press_modifiers(Modifiers::CTRL, Key::Z);
+    harness.run();
+    let saved = harness.state().out.iter().rev().find_map(|o| o.chrome.clone()).unwrap();
+    let logo = saved.iter().find(|v| v["kind"] == "logo").unwrap();
+    assert_eq!((logo["x"].as_f64(), logo["y"].as_f64()), (Some(30.0), Some(24.0)), "Ctrl+Z puts it back");
+}
+
+#[test]
+fn the_welcome_tour_is_drawn_over_the_dashboard_and_esc_ends_it_first() {
+    use lum_ui::overlay::{Tour, TourAct};
+    let tour = || Tour {
+        overlay: "ctrl+shift+space".into(),
+        palette: "ctrl+k".into(),
+        cheat_sheet: "super+slash".into(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = harness(&dir, Look::Dark, "dashboard");
+    harness.state_mut().overlay.tour = Some(tour());
+    photograph(&mut harness, "overlay_tour_dark");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.state().overlay.tour.is_none() && harness.state().overlay.is_open());
+    harness.state_mut().overlay.tour = Some(tour());
+    harness.run();
+    harness.get_by_label("Add your first item").click();
+    harness.run();
+    assert!(harness.state().out.iter().any(|o| o.tour == Some(TourAct::AddItem)));
+    assert!(harness.state().overlay.tour.is_none());
+}
+
+#[test]
+fn the_welcome_tour_on_a_small_light_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = sized(&dir, Look::Light, "dashboard", [900.0, 960.0], "17:30  Call the garage");
+    harness.state_mut().overlay.tour = Some(lum_ui::overlay::Tour::default());
+    photograph(&mut harness, "overlay_tour_small_light");
+}
+
+#[test]
+fn what_is_coming_up_is_an_element_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = harness(&dir, Look::Dark, "dashboard");
+    harness.state_mut().config.chrome_items =
+        vec![serde_json::json!({"id": "a", "kind": "upcoming", "x": 40, "y": 40, "scale": 1.0})];
+    photograph(&mut harness, "overlay_coming_up_dark");
+}
+
+#[test]
+fn a_page_as_large_as_the_screen_on_a_tinted_backdrop_with_a_clock_of_its_own() {
+    use lum_ui::overlay::{PagePlace, PageSize, backdrop};
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, Look::Dark, "themes");
+    let state = h.state_mut();
+    state.config.page_size = PageSize::Compact;
+    state.config.page_place = PagePlace::Right;
+    state.config.backdrop = backdrop::Look {
+        pattern: Some(lum_theme::style::Dots::Lines),
+        halo: false,
+        tint: 0.6,
+        vignette: true,
+    };
+    state.config.chrome_items = vec![serde_json::json!({
+        "id": "c", "kind": "clock", "x": 40, "y": 60, "scale": 2.0, "format": "12s", "date_format": "short",
+        "colour": "accent", "align": "right",
+    })];
+    photograph(&mut h, "overlay_compact_right_dark");
+    h.state_mut().config.page_sizes = vec![("themes".to_owned(), PageSize::Full)];
+    h.run();
+    let panel = h.get_by_label("New folder").rect();
+    assert!(panel.max.x > 1300.0, "{panel}");
 }

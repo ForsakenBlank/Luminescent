@@ -45,10 +45,58 @@ impl Worker {
             self.caelestia_start(at_start);
         } else if !running && self.caelestia_on {
             self.caelestia_on = false;
-            self.scheme_watch = None;
             self.apply_glass_off();
+            if self.config.caelestia.restore_on_off {
+                self.give_back();
+            }
         } else if running {
             self.apply_glass();
+        }
+    }
+
+    /// Caelestia as it was before themes changed it: shell.json, its colours, and no pictures or glow.
+    fn give_back(&mut self) {
+        if cfg!(windows) {
+            return;
+        }
+        let before = std::mem::take(&mut self.config.caelestia.before_shell);
+        let (changes, _) = crate::caelestia::look::plan_shell(&self.look.read_shell(), &Map::new(), &before);
+        if let Err(e) = self.look.write_shell(&changes) {
+            // kept, so that it can still go back later
+            self.config.caelestia.before_shell = before;
+            self.cael_notify(e);
+            return;
+        }
+        if let Some(last) = &mut self.last {
+            last.config.caelestia.before_shell = Map::new();
+        }
+        self.setting("caelestia.before_shell", json!({}));
+
+        let now = scheme::colours(&self.places);
+        let mut colours = colours_of(Some(&Value::Object(self.config.caelestia.before_theme.clone())));
+        colours.retain(|(k, v)| find(&now, k).is_some_and(|n| !n.eq_ignore_ascii_case(v)));
+        if !colours.is_empty()
+            && let Err(e) = scheme::write_colours(&self.places, &colours)
+        {
+            self.cael_notify(e);
+            return;
+        }
+        self.remember_before_theme(Map::new());
+        self.write_look_state(None);
+        if !colours.is_empty() {
+            self.refresh_apps();
+        }
+        tracing::info!("Caelestia has its own look again");
+    }
+
+    /// What the patched files show for `theme` (nothing of ours without one).
+    pub(super) fn write_look_state(&self, theme: Option<&Map<String, Value>>) {
+        if !self.look.available() {
+            return;
+        }
+        let extras = theme.and_then(|t| t.get("caelestia")).and_then(|c| c.get("extras"));
+        if let Err(e) = self.look.write_state(extras, &self.state_more(theme)) {
+            tracing::warn!("{e}");
         }
     }
 
@@ -84,7 +132,18 @@ impl Worker {
         self.config.caelestia.extras
     }
 
-    fn watch_scheme(&mut self) {
+    /// The theme that follows Caelestia gets what the shell draws with now.
+    pub(super) fn tell_scheme(&self) {
+        if cfg!(windows) {
+            return;
+        }
+        let colours = scheme::colours(&self.places);
+        let scheme =
+            (!colours.is_empty()).then(|| lum_theme::follow::Scheme { colours, font: self.look.font() });
+        (self.out)(Output::Scheme(scheme));
+    }
+
+    pub(super) fn watch_scheme(&mut self) {
         if cfg!(windows) {
             return;
         }
@@ -192,6 +251,7 @@ impl Worker {
                 changes.len(),
                 theme_name(job)
             );
+            (self.out)(Output::ShellChanged);
         }
         self.look.write_state(cael.and_then(|c| c.get("extras")), &self.state_more(Some(&job.theme)))
     }
@@ -218,7 +278,7 @@ impl Worker {
         }
     }
 
-    fn apply_glass_off(&self) {
+    pub(super) fn apply_glass_off(&self) {
         #[cfg(unix)]
         if let Some(hypr) = &self.hypr
             && let Err(e) = self.glass.apply(hypr, &self.glass_settings(), true)
@@ -236,6 +296,7 @@ impl Worker {
         {
             self.cael_notify(e);
         }
+        self.keep();
     }
 
     /// Caelestia re-colours the apps it themes (terminal, btop, GTK, Qt...) from scheme.json the way it does when
@@ -277,6 +338,7 @@ impl Worker {
     pub(super) fn scheme_changed(&mut self) {
         std::thread::sleep(Duration::from_millis(if self.places.signal_programs { 600 } else { 20 }));
         self.scheme_pending.store(false, Ordering::SeqCst);
+        self.tell_scheme();
         if !self.caelestia_on {
             return;
         }
@@ -339,9 +401,10 @@ impl Worker {
     }
 
     /// The Colours page: edited colours go into scheme.json, and Caelestia re-colours its apps.
-    pub(super) fn apply_colours(&mut self, config: super::Config, changes: &[(String, String)]) {
+    pub(super) fn apply_colours(&mut self, config: super::Config, changes: &[(String, String)], more: bool) {
         self.config = config;
-        match scheme::write_colours(&self.places, changes) {
+        let write = if more { scheme::write_more_colours } else { scheme::write_colours };
+        match write(&self.places, changes) {
             Err(e) => self.cael_notify(e),
             Ok(()) => {
                 self.refresh_apps();

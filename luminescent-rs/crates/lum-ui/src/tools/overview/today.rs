@@ -7,13 +7,14 @@ use jiff::civil::Date;
 use lum_calc::timeparse::fmt_secs;
 use lum_core::overview::{self, Entry};
 use serde_json::Value;
+use std::sync::mpsc::Receiver;
 
 use super::{Env, returning};
 use crate::fonts::Weight;
 use crate::overlay::PageFrame;
 use crate::theme::Tokens;
 use crate::tools::draw;
-use crate::widgets::IconButton;
+use crate::widgets::{EmptyState, IconButton, IconShape};
 
 const NARROW: f32 = 640.0;
 const HOUR_H: f32 = 30.0;
@@ -25,7 +26,11 @@ pub struct TodayPage {
     day: Option<Date>,
     /// The log of that day, read when the page comes up or the day changes.
     loaded: Option<(Date, Vec<Value>)>,
+    /// The log being read, off this thread.
+    coming: Option<Receiver<(Date, Vec<Value>)>>,
     pass: Option<u64>,
+    /// Another day was asked for.
+    wanted: bool,
 }
 
 enum Line {
@@ -34,23 +39,59 @@ enum Line {
 }
 
 impl TodayPage {
-    fn load(&mut self, env: &mut Env<'_>) {
+    fn load(&mut self, ctx: &egui::Context, env: &mut Env<'_>) {
         let day = self.day.unwrap_or(env.today).min(env.today);
         self.day = (day != env.today).then_some(day);
-        env.usage.flush();
-        self.loaded = Some((day, env.usage.day_activity(Some(day))));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        env.usage.read_day(day, move |values| {
+            if tx.send((day, values)).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        self.coming = Some(rx);
+    }
+
+    pub(super) fn is_reading(&self) -> bool {
+        self.wanted || self.coming.is_some()
+    }
+
+    fn arrived(&mut self) {
+        if let Some(got) = self.coming.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.loaded = Some(got);
+            self.coming = None;
+        }
+    }
+
+    pub(super) fn show_day(&mut self, day: Date) {
+        self.day = Some(day);
+        self.wanted = true;
     }
 
     fn step(&mut self, env: &mut Env<'_>, days: i64) {
         let day = self.day.unwrap_or(env.today);
         let next = day.checked_add(days.days()).unwrap_or(day).min(env.today);
         self.day = (next != env.today).then_some(next);
-        self.loaded = None;
+        self.wanted = true;
     }
 
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, env: &mut Env<'_>) -> PageFrame {
-        if returning(ui.ctx(), &mut self.pass) || self.loaded.is_none() {
-            self.load(env);
+        let wanted = std::mem::take(&mut self.wanted);
+        if returning(ui.ctx(), &mut self.pass) || wanted || (self.loaded.is_none() && self.coming.is_none()) {
+            self.load(ui.ctx(), env);
+        }
+        self.arrived();
+        match super::page_key(ui, &[egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::T]) {
+            Some(egui::Key::ArrowLeft) => self.step(env, -1),
+            Some(egui::Key::ArrowRight) => self.step(env, 1),
+            Some(_) => {
+                self.day = None;
+                self.wanted = true;
+            }
+            None => {}
+        }
+        if self.wanted {
+            ui.ctx().request_repaint();
         }
         let Some((day, values)) = self.loaded.as_ref() else { return PageFrame::default() };
         let tokens = Tokens::of(ui.ctx());
@@ -58,7 +99,7 @@ impl TodayPage {
         let (day, today) = (*day, env.today);
         let narrow = rect.width() < NARROW;
         let area = Rect::from_min_max(
-            rect.min + vec2(if narrow { 12.0 } else { 24.0 }, 12.0),
+            rect.min + vec2(if narrow { 12.0 } else { 24.0 }, 16.0),
             rect.max - vec2(if narrow { 12.0 } else { 24.0 }, 18.0),
         );
         let is_today = day == today;
@@ -66,9 +107,14 @@ impl TodayPage {
 
         // title, date and the arrows
         let title = overview::day_title(day, today);
-        let galley = draw::line(ui, &title, 15.0, Weight::SemiBold, false, p.text_primary, area.width());
+        let size = if narrow { crate::theme::scale::SECTION } else { crate::theme::scale::TITLE };
+        let galley = draw::line(ui, &title, size, Weight::SemiBold, false, p.text_primary, area.width());
         let title_w = galley.size().x;
-        ui.painter().galley(pos2(area.min.x, area.min.y + 8.0), galley, p.text_primary);
+        ui.painter().galley(
+            pos2(area.min.x, area.min.y + if narrow { 8.0 } else { 3.0 }),
+            galley,
+            p.text_primary,
+        );
         let date = overview::date_line(day);
         let date_galley = draw::line(ui, &date, 10.0, Weight::Medium, true, p.text_muted, 220.0);
         if !narrow {
@@ -111,6 +157,14 @@ impl TodayPage {
         let mut row_y = top;
         let mut box_h = 0.0;
         for (value, label) in &boxes {
+            // only the plain counts: a time that runs up reads as a clock
+            let value = &match value.parse::<f32>() {
+                Ok(n) => {
+                    let id = Id::unique(("lum-today-count", label));
+                    format!("{:.0}", crate::anim::count_up(ui.ctx(), id, n))
+                }
+                Err(_) => value.clone(),
+            };
             let value_g = draw::line(ui, value, 20.0, Weight::SemiBold, true, p.text_primary, 220.0);
             let label_g = draw::caps(ui, label, 9.0, p.text_muted);
             let w = value_g.size().x.max(label_g.size().x) + 32.0;
@@ -149,13 +203,13 @@ impl TodayPage {
         let p = &tokens.p;
         let entries = overview::entries(values);
         if values.is_empty() {
-            let message = if today {
-                "Nothing yet today. Run something from the Dashboard or start a timer and it shows up here."
+            let empty = if today {
+                EmptyState::new(IconShape::Today, "Nothing yet today")
+                    .text("Run something from the Dashboard or start a timer and it shows up here.")
             } else {
-                "Nothing was logged that day."
+                EmptyState::new(IconShape::Today, "Nothing was logged that day")
             };
-            let galley = draw::wrapped(ui, message, 13.0, p.text_muted, rect.width());
-            ui.painter().galley(rect.min, galley, p.text_muted);
+            empty.show(&mut ui.new_child(UiBuilder::new().max_rect(rect)));
             return;
         }
         let mut lines = Vec::new();
@@ -203,7 +257,7 @@ fn timeline_row(ui: &mut Ui, r: Rect, entry: &Entry, tokens: &Tokens) {
     let name = format!("{} {} {}", entry.at.strftime("%H:%M"), overview::kind_tag(&entry.kind), entry.label);
     response.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, name.clone()));
     if response.hovered() {
-        ui.painter().rect_filled(r, 6.0, p.bg_card_hover);
+        ui.painter().rect_filled(r, tokens.p.chip(6.0), p.bg_card_hover);
     }
     let mid = r.center().y;
     let time = ui.painter().layout_no_wrap(
@@ -213,7 +267,7 @@ fn timeline_row(ui: &mut Ui, r: Rect, entry: &Entry, tokens: &Tokens) {
     );
     ui.painter().galley(pos2(r.min.x + 8.0, mid - time.size().y / 2.0), time, p.text_muted);
     let badge = Rect::from_center_size(pos2(r.min.x + 8.0 + 38.0 + 12.0 + 27.0, mid), vec2(54.0, 18.0));
-    ui.painter().rect_filled(badge, 4.0, p.primary_muted);
+    ui.painter().rect_filled(badge, tokens.p.chip(4.0), p.primary_muted);
     let tag = overview::kind_tag(&entry.kind);
     let tag_g = draw::line(ui, &tag, 9.0, Weight::SemiBold, true, p.primary_text, 50.0);
     ui.painter().galley(badge.center() - tag_g.size() / 2.0, tag_g, p.primary_text);

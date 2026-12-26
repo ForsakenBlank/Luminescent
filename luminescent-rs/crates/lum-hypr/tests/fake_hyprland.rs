@@ -38,7 +38,8 @@ fn a_bind_after_a_lost_table_bootstraps_and_tries_again() {
             .then(|| "attempt to index a nil value (global 'LUMRS')".to_owned())
     });
     fake.hypr().bind("hk1", "ALT + Alt_L", BindOptions { release: true, ..Default::default() }).expect("ok");
-    let sent = fake.sent();
+    let mut sent = fake.sent();
+    assert_eq!(sent.remove(1), "repl return type(LUMRS)", "it asks whether the table is gone");
     assert_eq!(sent.len(), 3);
     assert!(sent[1].starts_with("eval LUMRS = LUMRS or {}"), "bootstrap in between");
     assert_eq!(sent[0], sent[2]);

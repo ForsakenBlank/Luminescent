@@ -1,7 +1,7 @@
 //! The fields that are not one box: the lists with their own editors and the buttons that do things
 //! (Backup, Quit everything, the notification test, Updates).
 
-use egui::{Align, Layout, Sense, Stroke, StrokeKind, Ui, UiBuilder, vec2};
+use egui::{Align, Layout, Sense, StrokeKind, Ui, UiBuilder, vec2};
 use lum_core::settings::{Field, Section};
 use lum_platform::dialogs::Request;
 use serde_json::Value;
@@ -19,7 +19,9 @@ const LONG_NOTIFICATION: &str = "A longer message, the kind an error has, so you
 impl SettingsUi {
     pub(super) fn custom_control(&mut self, ui: &mut Ui, section: &Section, field: &Field, env: &Env<'_>) {
         match full_key(section, field).as_str() {
-            "ui.nav_order" => self.nav_editor(ui, section, field),
+            "nav.pages" => self.nav_editor(ui),
+            "nav.style" => self.bar_styles(ui),
+            "nav.start" | "nav.end" => self.bar_end(ui, section, field),
             "general.start_panels" => self.check_list(ui, section, field, START_PANELS),
             "general.tray_items" => self.check_list(ui, section, field, TRAY_ITEMS),
             "general.backup" => self.backup_buttons(ui, env),
@@ -36,7 +38,7 @@ impl SettingsUi {
 
     /// The overlay's page switcher: tick the pages you want and put them in order with ↑ ↓. Dashboard and
     /// Settings are always there.
-    fn nav_editor(&mut self, ui: &mut Ui, section: &Section, field: &Field) {
+    fn nav_editor(&mut self, ui: &mut Ui) {
         let tokens = Tokens::of(ui.ctx());
         let width = ui.available_width().min(360.0);
         let keys = self.nav.keys.clone();
@@ -52,7 +54,7 @@ impl SettingsUi {
             let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
             let radius = tokens.rs();
             paint::fill(ui.painter(), rect, radius, &tokens, Role::BgCard, 1.0);
-            ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, tokens.p.border), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, radius, tokens.p.line(), StrokeKind::Inside);
             let inner = rect.shrink2(vec2(10.0, 0.0));
             let mut left =
                 ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
@@ -87,7 +89,7 @@ impl SettingsUi {
         }
         if changed {
             let value = Value::Array(self.nav.value().into_iter().map(Value::String).collect());
-            self.set_value(&section.key, &field.key, value);
+            self.set_value("ui", "nav_order", value);
         }
     }
 

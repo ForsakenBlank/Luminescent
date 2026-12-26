@@ -1,6 +1,7 @@
 //! The node types, grouped as `core/automation.py` groups them.
 
 mod actions;
+mod desk;
 mod logic;
 mod triggers;
 mod values;
@@ -27,11 +28,11 @@ pub fn make(spec: &NodeSpec) -> Box<dyn NodeRuntime> {
         "command" => Box::new(actions::Command::default()),
         "open" => Box::new(actions::Open),
         "close_program" => Box::new(actions::CloseProgram),
-        "lum_action" => Box::new(actions::LumAction),
+        "lum_action" => Box::new(actions::AskApp::new("action", |id, reply| Out::RunAction { id, reply })),
         "overlay" => Box::new(actions::Overlay),
-        "dash_item" => Box::new(actions::AskApp(Out::RunItem, "item")),
-        "switch_board" => Box::new(actions::AskApp(Out::SwitchBoard, "board")),
-        "theme" => Box::new(actions::AskApp(Out::Theme, "theme")),
+        "dash_item" => Box::new(actions::AskApp::new("item", |id, reply| Out::RunItem { id, reply })),
+        "switch_board" => Box::new(actions::AskApp::new("board", |id, reply| Out::SwitchBoard { id, reply })),
+        "theme" => Box::new(actions::AskApp::new("theme", |id, reply| Out::Theme { id, reply })),
         "timer" => Box::new(actions::Timer::default()),
         "workspace" => Box::new(actions::Workspace),
         "notify" => Box::new(actions::Notify),
@@ -41,10 +42,10 @@ pub fn make(spec: &NodeSpec) -> Box<dyn NodeRuntime> {
         "speak" => Box::new(actions::Speak::default()),
         "type_text" => Box::new(actions::TypeText::default()),
         "keys" => Box::new(actions::Keys),
-        "set_clipboard" => Box::new(actions::SetClipboard),
+        "set_clipboard" => Box::new(actions::SetClipboard::default()),
         "http" => Box::new(actions::Http::default()),
-        "download" => Box::new(actions::Download),
-        "file_op" => Box::new(actions::FileOp),
+        "download" => Box::new(actions::Download::default()),
+        "file_op" => Box::new(actions::FileOp::default()),
         "write_file" => Box::new(actions::WriteFile),
         "alert" => Box::new(actions::Alert::default()),
         "volume" => Box::new(actions::Volume::default()),
@@ -78,6 +79,18 @@ pub fn make(spec: &NodeSpec) -> Box<dyn NodeRuntime> {
         "random_num" => Box::new(values::RandomNum),
 
         "wallpaper" => Box::<actions::Wallpaper>::default(),
+
+        "hypr_window" | "hypr_workspace" | "hypr_monitor" | "hypr_fullscreen" | "hypr_submap" | "notice" => {
+            Box::new(desk::News::default())
+        }
+        "track" => Box::new(desk::Track::default()),
+        "usb" => Box::new(desk::Usb::default()),
+        "session_lock" => Box::new(desk::SessionLock::default()),
+        "sun" => Box::new(desk::Sun::default()),
+        "hypr_go" | "hypr_move" | "hypr_state" | "hypr_launch" | "hypr_dispatch" | "media_control"
+        | "cael_drawer" | "cael_scheme" | "screen_light" | "screenshot" | "sound_output" => {
+            Box::new(desk::Do::default())
+        }
 
         "comment" => Box::new(Plain),
         _ => Box::new(Unavailable),

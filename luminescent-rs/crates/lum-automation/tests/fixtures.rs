@@ -63,11 +63,23 @@ fn tokens_expand_like_python() {
 fn saved_files_are_repaired_like_python() {
     for case in lum_fixtures::read_json("automation_load_cases.json").as_array().unwrap() {
         let saved = (!case["saved"].is_null()).then(|| case["saved"].clone());
-        let ours = doc::load(saved.clone());
+        let mut ours = doc::load(saved.clone());
+        without_unknown_nodes(&mut ours);
         let theirs = case["result"].clone();
         let mut ids = HashMap::new();
         let known = saved.map(|s| s.to_string()).unwrap_or_default();
         same(&ours, &theirs, &known, &mut ids, case["name"].as_str().unwrap());
+    }
+}
+
+/// Python dropped node types it did not know, and the wires to them; here they stay.
+fn without_unknown_nodes(doc: &mut Value) {
+    for ws in doc["workspaces"].as_array_mut().unwrap() {
+        let known = |n: &Value| lum_automation::spec::spec(n["type"].as_str().unwrap()).is_some();
+        ws["nodes"].as_array_mut().unwrap().retain(known);
+        let ids: Vec<Value> = ws["nodes"].as_array().unwrap().iter().map(|n| n["id"].clone()).collect();
+        let there = |w: &Value| ids.contains(&w["src"][0]) && ids.contains(&w["dst"][0]);
+        ws["wires"].as_array_mut().unwrap().retain(there);
     }
 }
 

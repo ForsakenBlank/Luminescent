@@ -169,7 +169,8 @@ fn a_snoozed_reminder_fires_when_the_snooze_ends_and_replaces_the_one_it_postpon
     let mut state = state_in(&dir);
     let items = [daily("a", "09:00")];
     state.prime(&items, at("2026-11-22T20:00:00"));
-    state.snooze("a", at("2026-11-23T09:45:00"));
+    state.snooze(&items[0], at("2026-11-23T09:35:00"), 10);
+    assert_eq!(state.snoozed_until("a"), Some(at("2026-11-23T09:45:00")));
     assert!(state.tick(&items, at("2026-11-23T09:30:00"), 120, 10).0.is_empty(), "still snoozed");
     let (fired, changed) = state.tick(&items, at("2026-11-23T09:46:00"), 120, 10);
     assert_eq!(fired.len(), 1);
@@ -184,7 +185,7 @@ fn a_snooze_far_in_the_future_is_cut_back() {
     let mut state = state_in(&dir);
     let items = [daily("a", "09:00")];
     state.prime(&items, at("2026-11-23T08:00:00"));
-    state.snooze("a", at("2027-01-01T00:00:00"));
+    state.snooze(&items[0], at("2026-12-31T23:50:00"), 10);
     let (fired, _) = state.tick(&items, at("2026-11-23T09:30:00"), 120, 10);
     assert_eq!(fired.len(), 1, "saved while the clock was ahead, so it goes off now");
 }
@@ -197,7 +198,79 @@ fn the_next_reminder_is_the_soonest_and_a_snooze_counts() {
     let now = at("2026-11-23T14:30:00");
     state.prime(&items, now);
     assert_eq!(state.next_reminder(&items, now), Some((at("2026-11-23T16:00:00"), "b".to_owned())));
-    state.snooze("a", at("2026-11-23T14:45:00"));
+    state.snooze(&items[0], at("2026-11-23T14:35:00"), 10);
     assert_eq!(state.next_reminder(&items, now), Some((at("2026-11-23T14:45:00"), "a".to_owned())));
     assert_eq!(state.next_wake(&items, now, 120), Some(at("2026-11-23T14:45:00")));
+}
+
+fn once(id: &str, on: bool) -> Value {
+    let schedule = json!({"type": "once", "date": "2026-11-23", "time": "09:00"});
+    json!({"id": id, "title": id, "enabled": on, "schedule": schedule})
+}
+
+#[test]
+fn a_snoozed_one_off_comes_back_though_it_switched_itself_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(&dir);
+    state.prime(&[once("a", true)], at("2026-11-23T08:00:00"));
+    let fired = state.tick(&[once("a", true)], at("2026-11-23T09:00:10"), 120, 10).0;
+    assert_eq!(fired, [Fired { id: "a".into(), once: true }]);
+    // that switched it off, and then Snooze was pressed
+    let off = [once("a", false)];
+    state.snooze(&off[0], at("2026-11-23T09:01:00"), 5);
+    assert_eq!(state.next_wake(&off, at("2026-11-23T09:02:00"), 120), Some(at("2026-11-23T09:06:00")));
+    assert!(state.next_reminder(&off, at("2026-11-23T09:02:00")).is_some(), "the overlay's chip shows it");
+    assert!(state.tick(&off, at("2026-11-23T09:05:00"), 120, 10).0.is_empty());
+    assert_eq!(state.tick(&off, at("2026-11-23T09:06:30"), 120, 10).0.len(), 1);
+    assert!(state.tick(&off, at("2026-11-23T09:07:00"), 120, 10).0.is_empty(), "once");
+}
+
+#[test]
+fn switching_a_reminder_off_by_hand_ends_its_snooze() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(&dir);
+    let now = at("2026-11-23T09:01:00");
+    // a daily one while it is snoozed
+    state.snooze(&daily("d", "09:00"), now, 5);
+    let mut off = daily("d", "09:00");
+    off["enabled"] = json!(false);
+    assert!(state.tick(&[off], at("2026-11-23T09:10:00"), 120, 10).0.is_empty());
+    // a one-off that was switched on again first
+    state.snooze(&once("a", false), now, 5);
+    state.tick(&[once("a", true)], at("2026-11-23T09:02:00"), 120, 10);
+    assert!(state.tick(&[once("a", false)], at("2026-11-23T09:10:00"), 120, 10).0.is_empty());
+}
+
+#[test]
+fn an_hours_snooze_lasts_an_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reminders_state.json");
+    let mut state = State::load(&path);
+    let items = [daily("a", "09:00")];
+    let now = at("2026-11-23T09:01:00");
+    state.prime(&items, now);
+    state.snooze(&items[0], now, 60);
+    assert!(state.tick(&items, at("2026-11-23T09:01:01"), 120, 10).0.is_empty(), "went off again at once");
+    assert_eq!(state.tick(&items, at("2026-11-23T10:02:00"), 120, 10).0.len(), 1);
+    // a file from before the length was kept
+    std::fs::write(
+        &path,
+        r#"{"a": {"last": "2026-11-23T09:00:00", "snoozed_until": "2026-11-23T10:01:00"}}"#,
+    )
+    .unwrap();
+    assert!(State::load(&path).tick(&items, now, 120, 10).0.is_empty());
+}
+
+#[test]
+fn a_night_asleep_is_one_reminder_and_not_a_burst() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = state_in(&dir);
+    let every = json!({"id": "a", "title": "a", "enabled": true,
+                       "schedule": {"type": "interval", "every_minutes": 5}});
+    let items = [every];
+    state.prime(&items, at("2026-11-23T04:00:00"));
+    let now = at("2026-11-23T09:02:00");
+    let fired: usize = (0..30).map(|_| state.tick(&items, now, 120, 10).0.len()).sum();
+    assert_eq!(fired, 1);
+    assert!(state.next_wake(&items, now, 120).unwrap() > now, "nothing left to do until the next one");
 }

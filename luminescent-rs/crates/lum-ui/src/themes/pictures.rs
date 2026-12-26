@@ -77,6 +77,11 @@ impl Pictures {
         }
     }
 
+    /// Lets go of every picture but these: a big wallpaper of every theme that was ever on stayed in video memory.
+    pub fn keep(&mut self, paths: &[&str]) {
+        self.slots.retain(|have, _| paths.iter().any(|p| Path::new(p) == have));
+    }
+
     /// Forgets a picture, so it is read again (the file changed).
     pub fn forget(&mut self, path: &str) {
         self.slots.remove(Path::new(path));

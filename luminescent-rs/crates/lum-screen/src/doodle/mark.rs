@@ -17,6 +17,32 @@ pub enum ShapeKind {
     Rect,
     Ellipse,
     Arrow,
+    /// An arrow with a filled triangle as its head.
+    ArrowFilled,
+}
+
+impl ShapeKind {
+    pub fn is_arrow(self) -> bool {
+        matches!(self, ShapeKind::Arrow | ShapeKind::ArrowFilled)
+    }
+
+    /// Where the shape ends with Shift down: squares and circles, and lines in steps of 45 degrees.
+    pub fn constrained(self, a: P, b: P) -> P {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        match self {
+            ShapeKind::Rect | ShapeKind::Ellipse => {
+                let side = dx.abs().max(dy.abs());
+                (a.0 + side.copysign(dx), a.1 + side.copysign(dy))
+            }
+            _ => {
+                let step = std::f32::consts::FRAC_PI_4;
+                let angle = (dy.atan2(dx) / step).round() * step;
+                // as far as the mouse got in that direction
+                let far = dx * angle.cos() + dy * angle.sin();
+                (a.0 + far * angle.cos(), a.1 + far * angle.sin())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,11 +82,26 @@ pub enum Mark {
         fill: bool,
         smooth: bool,
     },
-    /// Typed text: `x` is where it starts, `centre_y` the middle of its line.
+    /// Typed text: `x` is where it starts, `centre_y` the middle of its first line.
     Text {
+        /// To find it again when it is moved.
+        id: u64,
         x: f32,
         centre_y: f32,
         text: String,
+        px: f32,
+        colour: Rgb,
+    },
+    /// A text that was drawn before is somewhere else now.
+    MoveText {
+        id: u64,
+        x: f32,
+        centre_y: f32,
+    },
+    /// A number in a filled circle, `px` high like text.
+    Step {
+        at: P,
+        number: u32,
         px: f32,
         colour: Rgb,
     },
@@ -333,8 +374,25 @@ impl Mark {
                 let ink = Ink { width: *width, colour: *colour, erase: *erase, smooth: *smooth };
                 draw_shape(pixmap, *kind, (*a, *b), ink, *fill, scale);
             }
-            Mark::Text { x, centre_y, text, px, colour } => {
-                draw_text(pixmap, *x, *centre_y, text, *px, *colour, scale)
+            Mark::Text { x, centre_y, text, px, colour, .. } => {
+                for (i, line) in text.lines().enumerate() {
+                    let y = centre_y + i as f32 * crate::font::line_height(*px);
+                    draw_text(pixmap, *x, y, line, *px, *colour, scale);
+                }
+            }
+            // the canvas paints the text itself where it is now
+            Mark::MoveText { .. } => {}
+            Mark::Step { at, number, px, colour } => {
+                dot(
+                    pixmap,
+                    *at,
+                    Ink { width: step_radius(*px) * 2.0, colour: *colour, erase: false, smooth: true },
+                    scale,
+                );
+                let text = number.to_string();
+                let size = px * if text.len() > 2 { 0.6 } else { 0.8 };
+                let x = at.0 - crate::font::width(&text, size) / 2.0;
+                draw_text(pixmap, x, at.1, &text, size, on_colour(*colour), scale);
             }
             Mark::Clear => pixmap.fill(Color::TRANSPARENT),
         }
@@ -347,17 +405,36 @@ impl Mark {
             Mark::Pixels { points, cell, .. } => (points.clone(), *cell as f32 * 2.0),
             Mark::Highlight { points, width, .. } => (points.clone(), *width),
             Mark::Shape { kind, a, b, width, .. } => {
-                let head = if *kind == ShapeKind::Arrow { head_length(*width) } else { 0.0 };
+                let head = if kind.is_arrow() { head_length(*width) } else { 0.0 };
                 (vec![*a, *b], width + head)
             }
             Mark::Text { x, centre_y, text, px, .. } => {
-                let w = crate::font::width(text, *px);
-                (vec![(*x, centre_y - px), (x + w, centre_y + px)], 4.0)
+                let (a, b) = text_box(*x, *centre_y, text, *px);
+                (vec![a, b], 4.0)
             }
-            Mark::Clear => return None,
+            Mark::Step { at, px, .. } => (vec![*at], step_radius(*px)),
+            Mark::Clear | Mark::MoveText { .. } => return None,
         };
         Some(points_bounds(&points, pad, scale))
     }
+}
+
+/// A step's circle for a text size.
+pub fn step_radius(px: f32) -> f32 {
+    px * 0.72
+}
+
+/// Black or white, whichever can be read on `colour`.
+pub fn on_colour(colour: Rgb) -> Rgb {
+    let light = 0.299 * f32::from(colour.r) + 0.587 * f32::from(colour.g) + 0.114 * f32::from(colour.b);
+    if light > 150.0 { Rgb::new(0, 0, 0) } else { Rgb::WHITE }
+}
+
+/// The corners of a text of one or more lines.
+pub fn text_box(x: f32, centre_y: f32, text: &str, px: f32) -> (P, P) {
+    let wide = text.lines().map(|l| crate::font::width(l, px)).fold(0.0, f32::max);
+    let below = text.lines().count().saturating_sub(1) as f32 * crate::font::line_height(px);
+    ((x, centre_y - px), (x + wide, centre_y + px + below))
 }
 
 /// The box around `points`, grown by `pad`, in canvas pixels.
@@ -393,6 +470,23 @@ fn draw_shape(pixmap: &mut Pixmap, kind: ShapeKind, (a, b): (P, P), ink: Ink, fi
         ay.max(by).max(ay.min(by) + 1.0),
     );
     match kind {
+        ShapeKind::ArrowFilled => {
+            let head = arrow_head(a, b, head_length(width) * 1.4);
+            if let [(tip, left), (_, right)] = head[..] {
+                // the line stops inside the head, or its round end would stick out of the tip
+                let base = mid(left, right);
+                pb.move_to(ax, ay);
+                pb.line_to(base.0 * scale, base.1 * scale);
+                let mut triangle = PathBuilder::new();
+                triangle.move_to(tip.0 * scale, tip.1 * scale);
+                triangle.line_to(left.0 * scale, left.1 * scale);
+                triangle.line_to(right.0 * scale, right.1 * scale);
+                triangle.close();
+                if let Some(path) = triangle.finish() {
+                    pixmap.fill_path(&path, &pen, FillRule::Winding, Transform::identity(), None);
+                }
+            }
+        }
         ShapeKind::Line | ShapeKind::Arrow => {
             pb.move_to(ax, ay);
             pb.line_to(bx, by);
@@ -420,7 +514,7 @@ fn draw_shape(pixmap: &mut Pixmap, kind: ShapeKind, (a, b): (P, P), ink: Ink, fi
     }
     // lines and arrows have round ends like Qt's pen on them
     let stroke =
-        if matches!(kind, ShapeKind::Line | ShapeKind::Arrow) { round_stroke(width * scale) } else { stroke };
+        if kind.is_arrow() || kind == ShapeKind::Line { round_stroke(width * scale) } else { stroke };
     pixmap.stroke_path(&path, &pen, &stroke, Transform::identity(), None);
 }
 
@@ -521,6 +615,23 @@ mod tests {
     }
 
     #[test]
+    fn shift_makes_squares_and_right_angles() {
+        let near = |a: P, b: P| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+        assert!(near(ShapeKind::Rect.constrained((10.0, 10.0), (40.0, -5.0)), (40.0, -20.0)));
+        assert!(near(ShapeKind::Line.constrained((0.0, 0.0), (100.0, 8.0)), (100.0, 0.0)));
+        assert!(near(ShapeKind::Arrow.constrained((0.0, 0.0), (50.0, 60.0)), (55.0, 55.0)));
+    }
+
+    #[test]
+    fn a_step_is_a_number_on_its_colour() {
+        let mut pm = Pixmap::new(80, 80).expect("a pixmap");
+        Mark::Step { at: (40.0, 40.0), number: 7, px: 28.0, colour: Rgb::new(255, 0, 0) }.draw(&mut pm, 1.0);
+        assert_eq!(pm.pixel(26, 40).map(|c| (c.red(), c.green())), Some((255, 0)));
+        assert!(pm.pixels().iter().any(|c| c.green() > 250), "white on red");
+        assert_eq!(on_colour(Rgb::new(255, 255, 0)), Rgb::new(0, 0, 0));
+    }
+
+    #[test]
     fn the_pixel_brush_walks_the_grid() {
         assert_eq!(pixel_cells((0.0, 0.0), (12.0, 4.0), 4), [(0, 0), (1, 0), (2, 1), (3, 1)]);
         assert_eq!(pixel_cells((5.0, 5.0), (5.0, 5.0), 4), [(1, 1)]);
@@ -615,8 +726,15 @@ mod tests {
     #[test]
     fn text_is_painted_in_its_colour() {
         let mut pm = Pixmap::new(300, 60).expect("a pixmap");
-        Mark::Text { x: 5.0, centre_y: 30.0, text: "Hello".into(), px: 28.0, colour: Rgb::new(0, 0, 255) }
-            .draw(&mut pm, 1.0);
+        Mark::Text {
+            id: 1,
+            x: 5.0,
+            centre_y: 30.0,
+            text: "Hello".into(),
+            px: 28.0,
+            colour: Rgb::new(0, 0, 255),
+        }
+        .draw(&mut pm, 1.0);
         let inked: Vec<_> = pm.pixels().iter().filter(|p| p.alpha() == 255).collect();
         assert!(inked.len() > 100, "{}", inked.len());
         assert!(inked.iter().all(|p| p.blue() == 255 && p.red() == 0));

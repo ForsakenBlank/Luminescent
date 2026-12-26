@@ -202,6 +202,29 @@ pub struct Item {
     pub kind: Kind,
     /// The event's own colour as `#RRGGBB`; none for everything else (the page picks a theme colour).
     pub colour: Option<String>,
+    /// A reminder that comes every single day.
+    pub daily: bool,
+}
+
+/// In front of "30 min": the column is as wide as a time.
+const EVERY: &str = "\u{21bb} ";
+
+impl Item {
+    /// It is there every day, so it says nothing about this one.
+    pub fn is_constant(&self) -> bool {
+        self.kind == Kind::Reminder && self.when.starts_with(EVERY)
+    }
+}
+
+fn is_daily(rem: &Value) -> bool {
+    let Some(schedule) = rem.get("schedule") else { return true };
+    let days = || schedule.get("days").and_then(Value::as_array).map_or(0, Vec::len);
+    match text(schedule, "type") {
+        "" | "daily" => true,
+        "weekly" => days() >= 7,
+        "every_days" => int(schedule.get("every_days")) == 1,
+        _ => false,
+    }
 }
 
 fn clock(ms: i64, tz: &TimeZone) -> String {
@@ -228,6 +251,7 @@ pub fn items_on(day: Date, calendar: &Calendar, reminders: Option<&[Value]>, tz:
                 title: title.to_owned(),
                 kind: Kind::Event,
                 colour: Some(int_to_colour(event.get("color"))).filter(|c| !c.is_empty()),
+                daily: false,
             });
         }
     }
@@ -244,12 +268,25 @@ pub fn items_on(day: Date, calendar: &Calendar, reminders: Option<&[Value]>, tz:
             title: title.to_owned(),
             kind: if done { Kind::Done } else { Kind::Task },
             colour: None,
+            daily: false,
         });
     }
     let before = day.at(0, 0, 0, 0).checked_sub(SignedDuration::from_secs(1)).ok();
     for rem in
         reminders.unwrap_or_default().iter().filter(|r| r.get("enabled").is_none_or(|e| truthy(Some(e))))
     {
+        if let Some((every, window)) = reminder::every_minutes(rem) {
+            let title = Some(text(rem, "title")).filter(|s| !s.is_empty()).unwrap_or("Reminder");
+            out.push(Item {
+                sort: 1,
+                when: EVERY.to_owned() + &every,
+                title: window.map_or_else(|| title.to_owned(), |w| format!("{title} ({w})")),
+                kind: Kind::Reminder,
+                colour: None,
+                daily: true,
+            });
+            continue;
+        }
         let Some(due) = before.and_then(|b| reminder::next_due(rem, b)) else { continue };
         if due.date() != day {
             continue;
@@ -261,14 +298,53 @@ pub fn items_on(day: Date, calendar: &Calendar, reminders: Option<&[Value]>, tz:
             title: title.to_owned(),
             kind: Kind::Reminder,
             colour: None,
+            daily: is_daily(rem),
         });
     }
     out.sort_by_key(|i| i.sort);
     out
 }
 
+/// How far ahead [`upcoming`] looks.
+const AHEAD_DAYS: i32 = 14;
+
+/// The next `count` things from `now` on, the first one first, each with its day. A reminder that comes every day
+/// is there once, at its next time, and one that comes every few minutes not at all: it would be the whole list.
+pub fn upcoming(
+    now: DateTime,
+    count: usize,
+    calendar: &Calendar,
+    reminders: Option<&[Value]>,
+    tz: &TimeZone,
+) -> Vec<(Date, Item)> {
+    let from = to_ms(now, tz).unwrap_or(0);
+    let mut out: Vec<(Date, Item)> = Vec::new();
+    for ahead in 0..AHEAD_DAYS {
+        let Ok(day) = now.date().checked_add(ahead.days()) else { break };
+        for item in items_on(day, calendar, reminders, tz) {
+            // all-day events and tasks have no time of their own, and sort before everything that has one
+            let over = item.sort > 1 && item.sort < from;
+            let again = item.daily && out.iter().any(|(_, i)| i.daily && i.title == item.title);
+            if over || again || item.is_constant() || item.kind == Kind::Done {
+                continue;
+            }
+            out.push((day, item));
+            if out.len() == count {
+                return out;
+            }
+        }
+    }
+    out
+}
+
 /// The weeks of a month for the grid, Monday first: from the Monday on or before the 1st to the Sunday on or
 /// after the last day, so the days of the months either side fill the first and last row.
+/// The seven days from Monday that `day` is in.
+pub fn week_of(day: Date) -> Vec<Date> {
+    let monday = day.checked_sub(i64::from(day.weekday().to_monday_zero_offset()).days()).unwrap_or(day);
+    (0..7).filter_map(|i: i64| monday.checked_add(i.days()).ok()).collect()
+}
+
 pub fn month_weeks(first_of_month: Date) -> Vec<[Date; 7]> {
     let first = first_of_month.first_of_month();
     let last = first.last_of_month();
@@ -427,6 +503,31 @@ mod tests {
         assert!(sample.events.is_empty() && sample.tasks.is_empty());
         assert_eq!(sample.last_sync_ms, 1_795_444_200_000);
         assert_eq!(Calendar::load(&dir.path().join("missing.json")), Calendar::default());
+    }
+
+    #[test]
+    fn what_comes_up_is_in_order_and_a_daily_reminder_is_there_once() {
+        let reminders = [
+            json!({"title": "Stretch", "schedule": {"type": "interval", "minutes": 30}}),
+            json!({"title": "Plants", "schedule": {"type": "daily", "time": "08:15"}}),
+            json!({"title": "Dentist", "schedule": {"type": "once", "date": "2026-11-27", "time": "17:00"}}),
+        ];
+        let at = |text: &str| to_ms(text.parse().expect("a time"), &TimeZone::UTC).expect("a time");
+        let calendar = Calendar {
+            events: vec![
+                json!({"title": "Over", "startsAt": at("2026-11-27T09:00:00"), "endsAt": at("2026-11-27T10:00:00")}),
+                json!({"title": "Lunch", "startsAt": at("2026-11-28T12:00:00"), "endsAt": at("2026-11-28T13:00:00")}),
+            ],
+            tasks: vec![json!({"title": "Tax", "due": at("2026-11-29T00:00:00")})],
+            last_sync_ms: 0,
+        };
+        let now: DateTime = "2026-11-27T10:30:00".parse().expect("a time");
+        let next = |count| -> Vec<String> {
+            let list = upcoming(now, count, &calendar, Some(&reminders), &TimeZone::UTC);
+            list.iter().map(|(day, i)| format!("{} {} {}", day.day(), i.when, i.title)).collect()
+        };
+        assert_eq!(next(9), ["27 17:00 Dentist", "28 08:15 Plants", "28 12:00 Lunch", "29 Task Tax"]);
+        assert_eq!(next(2).len(), 2);
     }
 
     #[test]
